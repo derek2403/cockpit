@@ -1,0 +1,84 @@
+# Claude Deck: design notes
+
+`build.md` is the product spec. This file records what was verified against Claude Code
+2.1.302 on macOS and the decisions that follow. Where the two differ, this file wins.
+`crates/protocol/src/lib.rs` is the wire contract.
+
+## Verified facts
+
+**History directories.** The absolute path with every non-alphanumeric ASCII character
+replaced by `-` (`liew_qijian` -> `-Users-derek-Developer-liew-qijian`). Encoding is
+lossy, so two folders can share a directory; the `cwd` field inside records disambiguates.
+Only top-level `<uuid>.jsonl` files are sessions; `<uuid>/subagents/**` is not.
+
+**Transcripts are large** (up to 115 MB, single lines of many MB) and append-only. Most
+lines are bookkeeping (`data-flow-records`, `api-request*`, `attachment`...). Never load
+a whole file, or JSON-parse lines whose type is irrelevant. Relevant record types:
+- `ai-title` `{aiTitle}`: last one is the title. Fallback: first human prompt.
+- `user`: `message.content` is a string or blocks `text` / `image` / `tool_result`
+  (`tool_use_id`, `content` string or block array, `is_error`). Skip `isMeta: true` and
+  `isSidechain: true`. `origin.kind` tells human prompts from injected ones.
+- `assistant`: `message.content` blocks `text` / `tool_use` (`id`,`name`,`input`) /
+  `thinking` (ignored). One record per block, sharing `message.id`.
+- `system`: `compact_boundary`, `api_error`, `informational`, `local_command`.
+- `timestamp` is ISO 8601; `cwd`, `gitBranch`, `sessionId`, `uuid` are on user/assistant.
+
+**CLI invocation**, cwd = the project folder, prompt on **stdin** (never argv: prompts can
+start with `-`, and argv is visible in `ps`):
+
+    claude -p (--session-id <uuid> | --resume <uuid>) --output-format stream-json \
+           --verbose --include-partial-messages
+
+`--session-id` when no transcript exists yet, else `--resume`; both keep the id.
+Resuming an unknown id exits 1 with a `result` of `is_error: true, errors: [...]`.
+Every inherited `CLAUDE*` variable must be removed from the child environment.
+SIGINT to the process group exits 0 within about 0.5 s.
+The partial answer is then in the transcript, followed by an interruption marker. Stopped
+within its first few hundredths of a second, the CLI records nothing, not even the prompt;
+the next prompt still works. The UI keeps what it showed of a stopped run until the next.
+After `result`, the process may stay alive for background tasks and emit further turns
+and results. The run ends when the **process exits**, not at `result`.
+
+**Stream lines used**: `stream_event` (`event.type` = `content_block_start` /
+`content_block_delta` with `delta.type` = `text_delta`; `parent_tool_use_id`), `assistant`
+(complete blocks; take `tool_use` from here, as the stream has only partial JSON), `user`
+(`tool_result` blocks), `result` (`is_error`, `errors`, `result`), and:
+
+    {"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{
+      "five_hour":{"utilization":0.02,"resetsAt":1798070400},
+      "seven_day":{"utilization":0.74,"resetsAt":1798423200}}}}
+
+(fraction and Unix seconds). This feeds the header, so no statusline hook is needed.
+`unifiedWindows`, or either window, can be absent.
+
+**Live processes**: `~/.claude/sessions/<pid>.json` has `pid`, `sessionId`, `cwd`, `status`
+(`idle`/`busy`...), `entrypoint`. Files outlive crashes, so check the pid is alive. Ignore
+the `.key` files next to them: they are secrets.
+
+## Decisions
+
+- **Auth**: a bearer token is required everywhere except `/api/health` and the static UI,
+  on loopback too (any local web page can reach loopback). The daemon refuses to start with
+  a missing, placeholder or under-32-character token, or a non-private bind address.
+  Constant-time comparison. WebSockets authenticate through the subprotocol.
+- **Runs outlive sockets.** A phone dropping off must not kill a prompt. One run per
+  session; a second prompt is rejected with `error`. Each run keeps its frames for replay.
+- **No duplicate output**: while a run is active, `/history` stops at the transcript length
+  recorded when the run started; the socket replays the rest. See `HistoryPage`.
+- **Open elsewhere**: sessions held by another live Claude process are flagged, and prompts
+  to them are rejected by the daemon.
+- **Permissions** follow the user's own Claude settings; `CLAUDE_PERMISSION_MODE` overrides.
+  `-p` cannot ask, so anything that would prompt is denied and shows as a tool error.
+- **Rendered Markdown is untrusted** and shares a page with a shell: no raw HTML, only
+  http/https/mailto links, and a strict CSP. xterm.js is vendored, with no CDN.
+- **Cloud mode transport**: an https page cannot call `http://100.x.y.z` (mixed content), so
+  the daemon stays on loopback and `tailscale serve` provides https/wss at
+  `https://<mac>.<tailnet>.ts.net`. The UI keeps a configurable daemon URL.
+- **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
+
+## Working rules for this repo
+
+- Daemon builds use `target/`; UI builds use `CARGO_TARGET_DIR=target/ui`, so they can run
+  at the same time. Use dev builds while iterating.
+- Tests must not touch the real `~/.claude`, and must use a fake `claude` script instead of
+  the real CLI. Reading real transcripts to check performance is fine; print no content.
