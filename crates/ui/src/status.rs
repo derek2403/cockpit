@@ -1,11 +1,10 @@
 //! The line at the end of the chat that says what Claude is doing, and for how long.
 
 use leptos::prelude::*;
-use protocol::{Activity, ActivityState, ChatEvent, ChatFrame, RunState, TaskInfo, TaskKind};
+use protocol::{Activity, ActivityState, ChatEvent, ChatFrame, RunState, TaskKind, WorkingTask};
 
 use crate::chat::{Chat, Phase};
 use crate::state::use_cockpit;
-use crate::tasks::is_running;
 
 /// How long a word stays.
 const WORD_MS: u64 = 30_000;
@@ -163,11 +162,8 @@ fn waiting_text(elsewhere: bool) -> &'static str {
 }
 
 /// What goes on without Claude. The prompt box says how many there are.
-fn awaited(tasks: &[TaskInfo]) -> Option<&'static str> {
-    let count = |kind| {
-        let of_kind = |task: &&TaskInfo| is_running(task) && task.kind == kind;
-        tasks.iter().filter(of_kind).count()
-    };
+fn awaited(tasks: &[WorkingTask]) -> Option<&'static str> {
+    let count = |kind| tasks.iter().filter(|at| at.task.kind == kind).count();
     match (count(TaskKind::Agent), count(TaskKind::Workflow)) {
         (0, 0) => (count(TaskKind::Command) + count(TaskKind::Other) > 0)
             .then_some("Waiting for a command in the background"),
@@ -180,7 +176,7 @@ fn awaited(tasks: &[TaskInfo]) -> Option<&'static str> {
 fn line(
     activity: Option<Activity>,
     elsewhere: bool,
-    tasks: &[TaskInfo],
+    tasks: &[WorkingTask],
     before: Option<&Line>,
 ) -> Option<Line> {
     let Activity { state, since_ms } = activity?;
@@ -217,7 +213,7 @@ pub fn StatusLine(chat: Chat) -> impl IntoView {
         } else {
             doing.elsewhere.get()
         };
-        chat.tasks
+        chat.working
             .with(|tasks| line(activity, !running, tasks, before.and_then(Option::as_ref)))
     });
     let is_shown = Memo::new(move |_| shown.with(Option::is_some));
@@ -259,7 +255,7 @@ pub fn StatusLine(chat: Chat) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use protocol::TaskState;
+    use protocol::{TaskInfo, TaskState};
 
     use super::*;
 
@@ -318,19 +314,23 @@ mod tests {
         assert_eq!(doing.run.get_untracked(), Some(IDLE));
     }
 
-    fn agent(state: TaskState) -> TaskInfo {
-        TaskInfo {
+    fn agent() -> WorkingTask {
+        let task = TaskInfo {
             key: "a".into(),
             kind: TaskKind::Agent,
             title: "a".into(),
             agent_type: None,
             model: None,
-            state,
+            state: TaskState::Running,
             background: true,
             activity: None,
             tool_count: 0,
             started_at_ms: Some(1),
             ended_at_ms: None,
+        };
+        WorkingTask {
+            task,
+            agents: Vec::new(),
         }
     }
 
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(line(None, true, &[], None), None);
         assert_eq!(line(doing(Idle), true, &[], None), None);
         // Subagents that Claude waits for are part of its work.
-        let busy = [agent(TaskState::Running)];
+        let busy = [agent()];
         assert_eq!(
             line(doing(Working), false, &busy, None),
             Some(Line::Working { since_ms: Some(5) })
@@ -357,11 +357,10 @@ mod tests {
         );
         let waits = line(doing(Background), false, &busy, None);
         assert_eq!(waits, Some(Line::Background("Waiting for a subagent")));
-        let two = [agent(TaskState::Running), agent(TaskState::Running)];
+        let two = [agent(), agent()];
         assert_eq!(awaited(&two), Some("Waiting for subagents"));
         // No other words for the moment until Claude goes on.
-        let done = [agent(TaskState::Completed)];
-        assert_eq!(line(doing(Background), false, &done, waits.as_ref()), waits);
+        assert_eq!(line(doing(Background), false, &[], waits.as_ref()), waits);
         assert_eq!(
             line(doing(Background), true, &[], None),
             Some(Line::Background("Waiting for work in the background"))
