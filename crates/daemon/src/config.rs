@@ -10,7 +10,12 @@ use std::{
     time::Duration,
 };
 
+use axum::http::Uri;
+use base64::{Engine, prelude::BASE64_STANDARD};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+
+use crate::push;
 
 const MIN_TOKEN_LEN: usize = 32;
 
@@ -71,6 +76,11 @@ impl Token {
     pub fn matches(&self, candidate: &str) -> bool {
         self.0.as_bytes().ct_eq(candidate.as_bytes()).into()
     }
+
+    /// Tells whether the token has changed, without giving it away.
+    pub fn fingerprint(&self) -> String {
+        BASE64_STANDARD.encode(Sha256::digest(&self.0))
+    }
 }
 
 impl fmt::Debug for Token {
@@ -98,6 +108,8 @@ pub struct Config {
     pub ui_dir: PathBuf,
     /// How long a terminal lives on without a client.
     pub terminal_keep: Duration,
+    /// Whether notifications may be sent to this address. Only tests change it.
+    pub push_service: fn(&Uri) -> bool,
 }
 
 impl Config {
@@ -174,6 +186,7 @@ impl Config {
             state_dir: path("COCKPIT_STATE_DIR", home.join(".cockpit")),
             ui_dir: path("UI_DIR", cwd.join("dist")),
             terminal_keep: parse_keep(get("COCKPIT_TERMINAL_KEEP_MINUTES").as_deref())?,
+            push_service: push::is_known_service,
         })
     }
 

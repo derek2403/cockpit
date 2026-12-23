@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::{
     auth, btw, chat, folders, live,
     prompts::Refusal,
-    sessions,
+    push, sessions,
     state::Shared,
     terminal::{self, Target},
     transcript::{self, HistoryError, Page},
@@ -77,6 +77,13 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/terminals", get(terminals))
         .route("/api/terminals/{id}", delete(end_terminal))
+        .route(
+            "/api/push",
+            get(push::key)
+                .post(push::subscribe)
+                .delete(push::unsubscribe),
+        )
+        .route("/api/push/test", post(push::test))
         .route("/api/uploads", post(uploads::create))
         .route(
             "/api/uploads/{id}",

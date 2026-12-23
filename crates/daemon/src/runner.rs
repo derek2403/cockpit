@@ -30,7 +30,7 @@ use crate::{
     config::{Config, scrubbed_env},
     folders, live,
     messages::{self, Address},
-    options, prompts,
+    options, prompts, push,
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
     transcript::{self, IMAGE_TITLE, OpenTask, title_from_prompt},
@@ -948,6 +948,11 @@ impl Drop for Run {
         };
         self.state.notify_session(&self.folder, self.session.id);
         if let Some(run) = ended {
+            // Not for a run the user stopped, nor while the daemon shuts down.
+            if !self.outcome.aborted && !self.state.shutdown.is_cancelled() {
+                let failed = self.outcome.is_error;
+                push::run_finished(&self.state, &run.folder, self.session.id, run.title, failed);
+            }
             self.state.notify(DashboardEvent::RunFinished {
                 folder: run.folder,
                 session_id: self.session.id.to_string(),

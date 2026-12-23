@@ -177,6 +177,23 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   - *Unread* ones are listed in `Waiting`. What is still there when the run ends was not
     read, and the device that sent it puts it back into the prompt box. If the page is gone by
     then, so is the text.
+- **Notifications** (Web Push, `push.rs`) are sent at the same event as `run_finished`, except
+  for stopped runs. A run never waits for them, and a failed one is not repeated.
+  - *Crates*: `ring` has all of the cryptography (P-256, HKDF, AES-GCM, ECDSA) in one crate,
+    and `hyper-tls` adds macOS's own TLS to the hyper that is there already, whose
+    client follows no redirects. `web-push` would bring OpenSSL and a second HTTP client.
+  - *Endpoints* are secret addresses that a client hands in, so only https at the known push
+    services is accepted, and logs name just the host.
+  - *Devices* (`push.json`) belong to the token, by its hash: a new token cuts off a lost
+    device. The page subscribes again whenever it loads, as either side can lose the
+    subscription. The key (`push-key.json`) is made on first use.
+  - *Contact*: the first https origin in `ALLOWED_ORIGIN` is the VAPID `sub`. Without one the
+    claim is left out, which the standard allows but a push service may refuse.
+  - *The service worker* (`sw.js`) has no fetch handler and caches nothing. While a cockpit
+    window has the focus it shows nothing, as the page rings; Apple's subscriptions end if a
+    push shows nothing, so there it shows a silent notification. The page's policy lets it
+    load through `script-src`; its own allows only the icon.
+  - It opens chats on its own origin, so it works the same for the hosted page.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
 
 ## Working rules for this repo

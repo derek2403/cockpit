@@ -498,6 +498,10 @@ async fn every_route_needs_the_token() {
         (Method::PUT, "/api/prompts"),
         (Method::GET, "/api/terminals"),
         (Method::DELETE, "/api/terminals/x"),
+        (Method::GET, "/api/push"),
+        (Method::POST, "/api/push"),
+        (Method::DELETE, "/api/push"),
+        (Method::POST, "/api/push/test"),
         (Method::GET, history.as_str()),
         (Method::POST, btw.as_str()),
         (Method::POST, "/api/uploads"),
@@ -635,6 +639,7 @@ async fn static_ui() {
     fs::write(cockpit.path("ui/app-0123456789abcdef.js"), "plain").unwrap();
     fs::write(cockpit.path("ui/app-0123456789abcdef.js.br"), "squeezed").unwrap();
     fs::write(cockpit.path("ui/xterm.js"), "x").unwrap();
+    fs::write(cockpit.path("ui/sw.js"), "x").unwrap();
     for path in ["/", "/index.html", "/some/route"] {
         let res = get(path).await;
         assert_eq!(res.status(), StatusCode::OK);
@@ -665,6 +670,10 @@ async fn static_ui() {
         get("/xterm.js").await.headers()["cache-control"],
         "no-cache"
     );
+    let worker = get("/sw.js").await;
+    assert_eq!(worker.headers()["cache-control"], "no-cache");
+    let csp = worker.headers()["content-security-policy"].to_str();
+    assert!(csp.unwrap().contains("img-src 'self'"));
     assert_eq!(get("/missing.js").await.status(), StatusCode::NOT_FOUND);
 }
 

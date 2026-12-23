@@ -1,0 +1,31 @@
+/* Notifications, in the settings dialog */
+
+.push-choice {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 18px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.push-choice .switch-row {
+  margin-top: 0;
+  text-align: left;
+}
+
+.push-choice .switch-row:disabled {
+  background: none;
+  cursor: default;
+}
+
+.push-choice .switch-row:disabled .switch {
+  opacity: 0.5;
+}
+
+.push-choice .button {
+  justify-self: start;
+}
+
+.push-choice p:empty {
+  display: none;
+}

@@ -19,7 +19,7 @@ use crate::dom::{page_origin, sleep, string_array};
 use crate::route::encode;
 use crate::settings::Settings;
 
-const REQUEST_TIMEOUT_MS: u32 = 20_000;
+pub const REQUEST_TIMEOUT_MS: u32 = 20_000;
 const HEALTH_TIMEOUT_MS: u32 = 5_000;
 const CONNECT_TIMEOUT_MS: u32 = 10_000;
 const HISTORY_PAGE: u32 = 100;
@@ -57,7 +57,7 @@ async fn request<T: DeserializeOwned>(
     exchange(settings, method, path, None, REQUEST_TIMEOUT_MS).await
 }
 
-async fn exchange<T: DeserializeOwned>(
+pub async fn exchange<T: DeserializeOwned>(
     settings: &Settings,
     method: &str,
     path: &str,
@@ -104,6 +104,7 @@ async fn exchange_until<T: DeserializeOwned>(
         .map_err(unreachable)?;
     let body = body.as_string().unwrap_or_default();
     match status {
+        204 => serde_json::from_str("null").map_err(|_| Failure::NotFound),
         200..=299 => serde_json::from_str(&body).map_err(|_| {
             Failure::Refused("The daemon sent an answer this page does not understand.".into())
         }),

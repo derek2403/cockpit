@@ -14,6 +14,7 @@ use crate::chat::Chat;
 use crate::chime;
 use crate::composer::drafts;
 use crate::dom::{TRUSTED_MS, fragment, is_hidden, now_ms, on_wake, set_fragment, sleep};
+use crate::push;
 use crate::quick::Quick;
 use crate::route::Route;
 use crate::settings::Settings;
@@ -251,6 +252,7 @@ impl Cockpit {
     pub fn start(self) {
         self.refresh_folders();
         chime::watch(self);
+        push::watch(self);
         Effect::new(move |before: Option<bool>| {
             let open = self.panel_open.get();
             if before.is_some_and(|before| before != open) {

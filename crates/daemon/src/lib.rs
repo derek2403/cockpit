@@ -10,6 +10,7 @@ pub mod live;
 pub mod messages;
 pub mod options;
 pub mod prompts;
+pub mod push;
 pub mod routes;
 pub mod runner;
 pub mod scrollback;

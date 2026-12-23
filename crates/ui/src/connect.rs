@@ -8,6 +8,7 @@ use crate::api::{self, Failure};
 use crate::chime::{self, Sound};
 use crate::dom::page_origin;
 use crate::icons::{Glyph, Icon, Logo};
+use crate::push::{self, PushChoice};
 use crate::settings::{Settings, check_token, is_mixed_content, parse_base, published_base};
 use crate::state::{Gate, use_cockpit};
 
@@ -16,6 +17,7 @@ pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) ->
     let has_token = !Settings::load().token.is_empty();
     let disconnect = move |_| {
         let mut settings = Settings::load();
+        push::leave(&settings);
         settings.forget_token();
         on_change.run(settings);
     };
@@ -202,6 +204,7 @@ pub fn SettingsDialog(
     });
     let disconnect = move |_| {
         let mut settings = cockpit.settings.get_value();
+        push::leave(&settings);
         settings.forget_token();
         on_change.run(settings);
     };
@@ -215,6 +218,7 @@ pub fn SettingsDialog(
             </div>
             <Show when=move || open.get()>
                 <SoundChoice />
+                <PushChoice />
                 <ConnectForm on_change=on_change />
             </Show>
             <button type="button" class="button is-quiet" on:click=disconnect>

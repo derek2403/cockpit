@@ -21,6 +21,7 @@ mod keyrow;
 mod markdown;
 mod panel;
 mod picker;
+mod push;
 mod quick;
 mod route;
 mod settings;

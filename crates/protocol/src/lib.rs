@@ -540,6 +540,35 @@ pub enum RunState {
     Idle,
 }
 
+// ---------------------------------------------------------------- Web Push
+
+/// `GET /api/push`: what a browser needs to subscribe.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushKey {
+    pub public_key: String,
+}
+
+/// `POST /api/push`: a browser's subscription, as its `toJSON` gives it. Posting it again
+/// is fine. No body in the answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushDevice {
+    pub endpoint: String,
+    pub keys: PushDeviceKeys,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushDeviceKeys {
+    pub p256dh: String,
+    pub auth: String,
+}
+
+/// `DELETE /api/push` ends a subscription and `POST /api/push/test` tries it. No body in
+/// the answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushTarget {
+    pub endpoint: String,
+}
+
 // ---------------------------------------------------------------- WS /ws/events
 
 /// Dashboard-wide pushes. After `Lagged` or a reconnect the client refetches.

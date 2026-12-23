@@ -1,0 +1,275 @@
+//! Notifications on this device while no page is open. The daemon sends them and
+//! `assets/sw.js` shows them.
+
+use js_sys::{JSON, Reflect};
+use leptos::prelude::*;
+use protocol::{PushKey, PushTarget};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{
+    MessageEvent, Notification, NotificationPermission, PushSubscription,
+    PushSubscriptionOptionsInit, ServiceWorkerContainer, ServiceWorkerRegistration,
+};
+
+use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
+use crate::dom::{listen, media, storage};
+use crate::route::Route;
+use crate::settings::Settings;
+use crate::state::{Cockpit, use_cockpit};
+
+/// The key of the daemon this device has subscribed to; absent when notifications are off.
+const KEY: &str = "cockpit.push-key";
+
+const BLOCKED: &str = "Notifications are blocked. Allow them for cockpit in the settings of \
+                       the browser or the device.";
+const NOT_SUBSCRIBED: &str = "This device could not be registered for notifications.";
+
+fn workers() -> Option<ServiceWorkerContainer> {
+    let navigator = window().navigator();
+    Reflect::has(&navigator, &"serviceWorker".into())
+        .unwrap_or(false)
+        .then(|| navigator.service_worker())
+}
+
+/// Why this page cannot have notifications, if so.
+fn missing() -> Option<&'static str> {
+    let has = |name: &str| Reflect::has(&window(), &name.into()).unwrap_or(false);
+    if workers().is_some() && has("PushManager") && has("Notification") {
+        return None;
+    }
+    let agent = window().navigator().user_agent().unwrap_or_default();
+    // Safari on an iPad calls itself a Mac.
+    let mobile = agent.contains("iPhone")
+        || agent.contains("iPad")
+        || (agent.contains("Macintosh") && window().navigator().max_touch_points() > 1);
+    let app = media("(display-mode: standalone)");
+    Some(needed(window().is_secure_context(), mobile, app))
+}
+
+fn needed(secure: bool, mobile: bool, app: bool) -> &'static str {
+    match (secure, mobile, app) {
+        (false, ..) => "This needs an https address, such as the one from tailscale serve.",
+        (_, true, false) => {
+            "On an iPad or iPhone, add cockpit to the home screen and open it from there."
+        }
+        (_, true, true) => "This needs iPadOS or iOS 16.4 or later.",
+        _ => "This browser has no notifications from websites. A private window has none either.",
+    }
+}
+
+fn is_on() -> bool {
+    storage::get(KEY).is_some()
+        && missing().is_none()
+        && Notification::permission() == NotificationPermission::Granted
+}
+
+async fn send<T: DeserializeOwned>(
+    settings: &Settings,
+    method: &str,
+    path: &str,
+    json: Option<String>,
+) -> Result<T, String> {
+    api::exchange(settings, method, path, json, REQUEST_TIMEOUT_MS)
+        .await
+        .map_err(|failure| match failure {
+            Failure::NotFound => "The daemon on the Mac is too old for this. Update it.".into(),
+            failure => failure.message(),
+        })
+}
+
+fn json(value: &impl Serialize) -> Option<String> {
+    serde_json::to_string(value).ok()
+}
+
+async fn subscription() -> Option<PushSubscription> {
+    let registration = JsFuture::from(workers()?.get_registration()).await.ok()?;
+    let registration: ServiceWorkerRegistration = registration.dyn_into().ok()?;
+    let found = registration.push_manager().ok()?.get_subscription().ok()?;
+    JsFuture::from(found).await.ok()?.dyn_into().ok()
+}
+
+/// Subscribes to pushes signed with `key`, or returns the subscription there is.
+async fn subscribe(key: &str) -> Result<PushSubscription, JsValue> {
+    let workers = workers().ok_or(JsValue::NULL)?;
+    JsFuture::from(workers.register("/sw.js")).await?;
+    if let Some(current) = subscription().await {
+        if storage::get(KEY).as_deref() == Some(key) {
+            return Ok(current);
+        }
+        JsFuture::from(current.unsubscribe()?).await?;
+    }
+    let ready: ServiceWorkerRegistration = JsFuture::from(workers.ready()?).await?.dyn_into()?;
+    let options = PushSubscriptionOptionsInit::new();
+    options.set_user_visible_only(true);
+    options.set_application_server_key(&key.into());
+    let made = ready.push_manager()?.subscribe_with_options(&options)?;
+    JsFuture::from(made).await?.dyn_into()
+}
+
+/// Makes sure that the browser is subscribed and that the daemon knows.
+async fn register(settings: &Settings) -> Result<(), String> {
+    let PushKey { public_key } = send(settings, "GET", "/api/push", None).await?;
+    let subscription = subscribe(&public_key)
+        .await
+        .map_err(|_| NOT_SUBSCRIBED.to_owned())?;
+    let body = JSON::stringify(&subscription).map_err(|_| NOT_SUBSCRIBED.to_owned())?;
+    send::<()>(settings, "POST", "/api/push", Some(body.into())).await?;
+    storage::set(KEY, &public_key);
+    Ok(())
+}
+
+/// Asks for permission. Call it straight from the click, or Safari refuses.
+fn ask() -> impl Future<Output = Result<(), String>> {
+    let asked = Notification::request_permission();
+    async move {
+        if let Ok(asked) = asked {
+            let _ = JsFuture::from(asked).await;
+        }
+        match Notification::permission() {
+            NotificationPermission::Granted => Ok(()),
+            NotificationPermission::Denied => Err(BLOCKED.into()),
+            _ => Err("Notifications stay off until you allow them.".into()),
+        }
+    }
+}
+
+/// Ends notifications on this device before the token is forgotten.
+pub fn leave(settings: &Settings) {
+    if storage::get(KEY).is_some() {
+        let settings = settings.clone();
+        spawn_local(async move { end(&settings).await });
+    }
+}
+
+/// Works without the daemon too: that notices with the next notification it sends.
+async fn end(settings: &Settings) {
+    storage::set(KEY, "");
+    let Some(subscription) = subscription().await else {
+        return;
+    };
+    let target = PushTarget {
+        endpoint: subscription.endpoint(),
+    };
+    if let Ok(ended) = subscription.unsubscribe() {
+        let _ = JsFuture::from(ended).await;
+    }
+    let _ = send::<()>(settings, "DELETE", "/api/push", json(&target)).await;
+}
+
+async fn test(settings: &Settings) -> Result<(), String> {
+    let subscription = subscription().await.ok_or(NOT_SUBSCRIBED)?;
+    let target = PushTarget {
+        endpoint: subscription.endpoint(),
+    };
+    send(settings, "POST", "/api/push/test", json(&target)).await
+}
+
+/// Renews the subscription, as browser and daemon can both lose it, and opens the chat of
+/// a notification that was clicked.
+pub fn watch(cockpit: Cockpit) {
+    let Some(workers) = workers() else { return };
+    listen(&workers, "message", move |event| {
+        let event: MessageEvent = event.unchecked_into();
+        let chat = Reflect::get(&event.data(), &"chat".into()).ok();
+        let route = chat.and_then(|chat| chat.as_string());
+        let route = route.map(|fragment| Route::parse(&fragment));
+        if let Some(Route {
+            folder: Some(folder),
+            session,
+        }) = route
+        {
+            cockpit.sidebar_open.set(false);
+            cockpit.navigate(folder, session, false);
+        }
+    });
+    if is_on() {
+        let settings = cockpit.settings.get_value();
+        spawn_local(async move {
+            let _ = register(&settings).await;
+        });
+    }
+}
+
+#[component]
+pub fn PushChoice() -> impl IntoView {
+    let cockpit = use_cockpit();
+    let missing = missing();
+    let on = RwSignal::new(is_on());
+    let busy = RwSignal::new(false);
+    let said = RwSignal::new(None::<String>);
+    let toggle = move |_| {
+        if missing.is_some() || busy.get_untracked() {
+            return;
+        }
+        said.set(None);
+        busy.set(true);
+        let settings = cockpit.settings.get_value();
+        if on.get_untracked() {
+            on.set(false);
+            return spawn_local(async move {
+                end(&settings).await;
+                busy.try_set(false);
+            });
+        }
+        let asked = ask();
+        spawn_local(async move {
+            let result = match asked.await {
+                Ok(()) => register(&settings).await,
+                refused => refused,
+            };
+            busy.try_set(false);
+            on.try_set(result.is_ok());
+            said.try_set(result.err());
+        });
+    };
+    let try_it = move |_| {
+        busy.set(true);
+        said.set(None);
+        let settings = cockpit.settings.get_value();
+        spawn_local(async move {
+            let result = test(&settings).await;
+            busy.try_set(false);
+            said.try_set(Some(result.err().unwrap_or("Sent.".into())));
+        });
+    };
+    view! {
+        <div class="push-choice">
+            <button
+                type="button"
+                class="switch-row"
+                role="switch"
+                aria-checked=move || on.get().to_string()
+                aria-describedby="push-note"
+                disabled=missing.is_some()
+                on:click=toggle
+            >
+                <span class="switch-text">
+                    <b>"Notify this device when Claude finishes"</b>
+                    <span>"Also while cockpit is closed"</span>
+                </span>
+                <span class="switch"></span>
+            </button>
+            <Show when=move || on.get()>
+                <button type="button" class="button is-small" disabled=busy on:click=try_it>"Send a test"</button>
+            </Show>
+            <p id="push-note" class="muted" role="status">
+                {move || said.get().or(missing.map(Into::into))}
+            </p>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_missing() {
+        assert!(needed(false, true, false).contains("https"));
+        assert!(needed(true, true, false).contains("home screen"));
+        assert!(needed(true, true, true).contains("16.4"));
+        assert!(needed(true, false, false).contains("browser"));
+    }
+}
