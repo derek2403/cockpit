@@ -110,7 +110,11 @@ pub fn run(request: Request) -> Result<String, String> {
         let _ = write!(report, "\nThe file as it was: {}", backup.display());
     }
     if request.change == Change::Install {
-        report += "\nTo undo this: cockpit hooks uninstall";
+        let _ = write!(
+            report,
+            "\nTo undo this: {} hooks uninstall",
+            program.display()
+        );
         let settings: Value = serde_json::from_str(&after).unwrap_or_default();
         if settings["disableAllHooks"] == true {
             report += "\nNote that \"disableAllHooks\" in this file switches the hook off.";
