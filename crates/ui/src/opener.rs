@@ -69,19 +69,16 @@ pub fn standing(cockpit: Cockpit) -> Standing {
     })
 }
 
-/// The last part of the path, after its parent if another open folder is called the same.
+/// The last part of the path, after as many parents as tell it from the other open folders.
 pub fn label(folders: &[FolderInfo], folder: &FolderInfo) -> String {
-    let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
-    let base = last(&folder.path);
-    let mut others = folders.iter().filter(|other| other.path != folder.path);
-    if others.any(|other| last(&other.path) == base) {
-        let parent = folder
-            .path
-            .rsplit_once('/')
-            .map_or("", |(parent, _)| parent);
-        return format!("{}/{base}", last(parent));
-    }
-    base
+    let path = folder.path.as_str();
+    let is_shared = |end: &str| {
+        let mut others = folders.iter().filter(|other| other.path != path);
+        others.any(|other| other.path.ends_with(end))
+    };
+    let mut ends = path.rmatch_indices('/').map(|(at, _)| &path[at..]);
+    let end = ends.find(|end| !is_shared(end)).unwrap_or(path);
+    end.trim_start_matches('/').to_owned()
 }
 
 /// Opens a folder on the Mac and goes there.
@@ -523,5 +520,8 @@ mod tests {
         let all = ["/w/a/app", "/w/b/app", "/w/lib"].map(folder);
         let labels = all.each_ref().map(|folder| label(&all, folder));
         assert_eq!(labels, ["a/app", "b/app", "lib"]);
+        let all = ["/w/a/x/app", "/w/b/x/app", "/w/my-app"].map(folder);
+        let labels = all.each_ref().map(|folder| label(&all, folder));
+        assert_eq!(labels, ["a/x/app", "b/x/app", "my-app"]);
     }
 }
