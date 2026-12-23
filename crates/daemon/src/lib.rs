@@ -19,6 +19,7 @@ pub mod terminal;
 pub mod transcript;
 pub mod trust;
 pub mod ui;
+pub mod uploads;
 pub mod usage;
 pub mod watcher;
 pub mod windows;
@@ -81,6 +82,10 @@ impl Daemon {
         if let Err(e) = watcher::spawn(state.clone()).await {
             tracing::error!("live updates are off: {e}");
         }
+        let expiring = state.clone();
+        state
+            .tasks
+            .spawn_blocking(move || uploads::clean_up(&expiring.config.state_dir));
         let router = routes::router(state.clone());
         let mut addresses = Vec::new();
         for listener in listeners {

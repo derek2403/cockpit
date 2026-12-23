@@ -109,6 +109,13 @@ the `.key` files next to them: they are secrets.
   only once their height is known. On every entry instead, it makes typing slow in Safari.
 - **Chime**: the UI rings only on `run_finished` from `/ws/events`, which the daemon sends
   once per run and never replays. Chat frames are replayed, so they must not ring.
+- **Images in prompts** are uploaded first, to `uploads/` in the state directory, and go away
+  after 7 days or beyond 500 MB in total (checked at the start and at each upload). The
+  prompt ends with a `<cockpit_images>` block of `@"path"` mentions: the CLI itself then
+  attaches the pictures, without a tool call or a permission, and Claude knows the paths.
+  `--add-dir` lets it open them later in the chat too. The history turns the block back into
+  image ids, so no path reaches the UI. The UI draws them from `data:` URLs, which the CSP
+  allows, since an `<img>` cannot send the token.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
 
 ## Working rules for this repo

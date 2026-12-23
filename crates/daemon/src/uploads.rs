@@ -1,0 +1,423 @@
+//! Images attached to prompts: short-lived files that Claude opens by path.
+//!
+//! A client only ever names an image by its id. The prompt that reaches Claude ends with a
+//! block that [`split`] recognises in the transcript, so the chat shows pictures, not paths.
+
+use std::{
+    fs::{self, File},
+    future::poll_fn,
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
+
+use axum::{
+    Json,
+    body::{Body, HttpBody},
+    extract::{self, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use protocol::{ImageKind, MAX_PROMPT_IMAGES, MAX_UPLOAD_BYTES, Upload};
+use tokio::{process::Command, sync::Semaphore, time::timeout};
+use uuid::Uuid;
+
+use crate::{
+    routes::ApiFailure,
+    state::{Shared, lock},
+};
+
+const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+const MAX_TOTAL: u64 = 500 << 20;
+/// What a write that was cut off leaves behind goes sooner.
+const MAX_TEMPORARY_AGE: Duration = Duration::from_secs(3600);
+const TEMPORARY: &str = "tmp";
+/// How long a client may send nothing.
+const STALL: Duration = Duration::from_secs(30);
+
+/// Each upload is held in memory until it is complete.
+static SLOTS: Semaphore = Semaphore::const_new(4);
+/// Held while files are added and old ones removed.
+static WRITING: Mutex<()> = Mutex::new(());
+
+// ---------------------------------------------------------------- HTTP
+
+/// `POST /api/uploads`
+pub async fn create(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<(StatusCode, Json<Upload>), ApiFailure> {
+    let _slot = SLOTS.acquire().await.map_err(|_| storage_failed())?;
+    let image = receive(&headers, body).await?;
+    let kind = ImageKind::sniff(&image).ok_or_else(|| {
+        ApiFailure(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "only PNG, JPEG, GIF and WebP images can be attached".into(),
+        )
+    })?;
+    let id = blocking(move || store(&folder(&state.config.state_dir), kind, &image))
+        .await?
+        .map_err(|e| {
+            tracing::error!("cannot store an image: {e}");
+            storage_failed()
+        })?;
+    Ok((StatusCode::CREATED, Json(Upload { id: id.to_string() })))
+}
+
+/// `GET /api/uploads/{id}`
+pub async fn read(
+    State(state): State<Shared>,
+    extract::Path(id): extract::Path<String>,
+) -> Result<Response, ApiFailure> {
+    let id = parse_id(&id)?;
+    let found = blocking(move || {
+        let image = fs::read(find(&folder(&state.config.state_dir), id)?).ok()?;
+        Some((ImageKind::sniff(&image)?, image))
+    });
+    let (kind, image) = found.await?.ok_or_else(gone)?;
+    let headers = [
+        (header::CONTENT_TYPE, kind.mime()),
+        // An id never gets other content, but it does expire.
+        (header::CACHE_CONTROL, "private, max-age=86400, immutable"),
+    ];
+    Ok((headers, image).into_response())
+}
+
+/// `DELETE /api/uploads/{id}`, for an image removed before it was sent.
+pub async fn delete(
+    State(state): State<Shared>,
+    extract::Path(id): extract::Path<String>,
+) -> Result<StatusCode, ApiFailure> {
+    let id = parse_id(&id)?;
+    let removed = blocking(move || {
+        let path = find(&folder(&state.config.state_dir), id)?;
+        fs::remove_file(path).ok()
+    });
+    removed.await?.ok_or_else(gone)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Reads the body, but never keeps more than an image may have. Slightly larger ones are
+/// read to the end: a browser that is still sending would not see the answer.
+async fn receive(headers: &HeaderMap, mut body: Body) -> Result<Vec<u8>, ApiFailure> {
+    let too_large = || {
+        let text = format!("an image can have at most {} MB", MAX_UPLOAD_BYTES >> 20);
+        ApiFailure(StatusCode::PAYLOAD_TOO_LARGE, text)
+    };
+    let announced = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
+    if announced.is_some_and(|len| len > 2 * MAX_UPLOAD_BYTES) {
+        return Err(too_large());
+    }
+    let (mut image, mut len) = (Vec::new(), 0);
+    loop {
+        let next = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx));
+        let frame = timeout(STALL, next).await.map_err(|_| {
+            ApiFailure(StatusCode::REQUEST_TIMEOUT, "the upload has stalled".into())
+        })?;
+        let Some(frame) = frame else { break };
+        let frame = frame
+            .map_err(|_| ApiFailure(StatusCode::BAD_REQUEST, "the upload was cut off".into()))?;
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        len += data.len();
+        if len <= MAX_UPLOAD_BYTES {
+            image.extend_from_slice(&data);
+        } else {
+            image = Vec::new();
+        }
+        if len > 2 * MAX_UPLOAD_BYTES {
+            break;
+        }
+    }
+    if len > MAX_UPLOAD_BYTES {
+        return Err(too_large());
+    }
+    Ok(image)
+}
+
+fn parse_id(raw: &str) -> Result<Uuid, ApiFailure> {
+    known_id(raw).ok_or_else(|| {
+        ApiFailure(
+            StatusCode::BAD_REQUEST,
+            "that is not the id of an image".into(),
+        )
+    })
+}
+
+fn gone() -> ApiFailure {
+    ApiFailure(
+        StatusCode::NOT_FOUND,
+        "the image has expired or was removed".into(),
+    )
+}
+
+fn storage_failed() -> ApiFailure {
+    ApiFailure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the image cannot be saved on the Mac".into(),
+    )
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiFailure> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| storage_failed())
+}
+
+// ---------------------------------------------------------------- files
+
+fn folder(state_dir: &Path) -> PathBuf {
+    state_dir.join("uploads")
+}
+
+/// Accepts the plain lowercase hyphenated form only, which is safe as a file name.
+fn known_id(raw: &str) -> Option<Uuid> {
+    Uuid::parse_str(raw).ok().filter(|id| id.to_string() == raw)
+}
+
+/// The id in a file name such as `<uuid>.png`, and its extension.
+fn parse_name(name: &str) -> Option<(Uuid, &str)> {
+    let (id, extension) = name.split_once('.')?;
+    let known = extension == TEMPORARY || ImageKind::ALL.iter().any(|k| k.extension() == extension);
+    known_id(id).filter(|_| known).map(|id| (id, extension))
+}
+
+fn find(folder: &Path, id: Uuid) -> Option<PathBuf> {
+    ImageKind::ALL
+        .iter()
+        .map(|kind| folder.join(format!("{id}.{}", kind.extension())))
+        .find(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+}
+
+fn store(folder: &Path, kind: ImageKind, image: &[u8]) -> io::Result<Uuid> {
+    let _writing = lock(&WRITING);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    let id = Uuid::new_v4();
+    let temporary = folder.join(format!("{id}.{TEMPORARY}"));
+    let write = || {
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        file.write_all(image)?;
+        fs::rename(
+            &temporary,
+            folder.join(format!("{id}.{}", kind.extension())),
+        )
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&temporary);
+    })?;
+    prune(folder, SystemTime::now(), MAX_TOTAL);
+    Ok(id)
+}
+
+/// Deletes what has expired. Called when the daemon starts; later, each upload does it.
+pub fn clean_up(state_dir: &Path) {
+    let _writing = lock(&WRITING);
+    prune(&folder(state_dir), SystemTime::now(), MAX_TOTAL);
+}
+
+/// Deletes files that are too old, then the oldest until `max_total` bytes are left.
+/// Anything not named like an upload is left alone.
+fn prune(folder: &Path, now: SystemTime, max_total: u64) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let mut kept = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((_, extension)) = name.to_str().and_then(parse_name) else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else { continue };
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let max_age = if extension == TEMPORARY {
+            MAX_TEMPORARY_AGE
+        } else {
+            MAX_AGE
+        };
+        // A time in the future gives an error and counts as new.
+        if now.duration_since(modified).is_ok_and(|age| age > max_age) {
+            let _ = fs::remove_file(entry.path());
+        } else {
+            kept.push((modified, meta.len(), entry.path()));
+        }
+    }
+    kept.sort();
+    let mut total: u64 = kept.iter().map(|(_, len, _)| len).sum();
+    for (_, len, path) in kept {
+        if total <= max_total {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- prompts
+
+const OPEN: &str = "<cockpit_images>";
+const CLOSE: &str = "</cockpit_images>";
+
+/// The files of a prompt's images. Blocking.
+pub fn resolve(state_dir: &Path, ids: &[String]) -> Result<Vec<PathBuf>, String> {
+    if ids.len() > MAX_PROMPT_IMAGES {
+        return Err(format!(
+            "A message can have at most {MAX_PROMPT_IMAGES} images"
+        ));
+    }
+    let folder = folder(state_dir);
+    // The CLI compares real paths.
+    let folder = folder.canonicalize().unwrap_or(folder);
+    ids.iter()
+        .map(|id| {
+            known_id(id)
+                .and_then(|id| find(&folder, id))
+                .ok_or_else(|| {
+                    "An attached image is no longer on the Mac; remove it and attach it again"
+                        .to_owned()
+                })
+        })
+        .collect()
+}
+
+/// The prompt as Claude gets it. For an `@` mention the CLI itself reads the file and
+/// attaches the picture, so nothing depends on Claude deciding to open it. The path is
+/// there as well, for "put this into the assets folder".
+pub fn prompt(text: String, images: &[PathBuf]) -> String {
+    if images.is_empty() {
+        return text;
+    }
+    let mut prompt = format!(
+        "{}\n\n{OPEN}\nImages attached by the user, kept in temporary files:\n",
+        text.trim_end()
+    );
+    for path in images {
+        prompt += &format!("@\"{}\"\n", path.display());
+    }
+    prompt + CLOSE
+}
+
+/// Undoes [`prompt`]: the user's own text and the ids of the images.
+pub fn split(text: &str) -> (&str, Vec<String>) {
+    let ids = |list: &str| -> Vec<String> {
+        list.lines()
+            .filter_map(|line| {
+                line.strip_prefix("@\"")?
+                    .strip_suffix('"')?
+                    .rsplit('/')
+                    .next()
+            })
+            .filter_map(|name| Some(parse_name(name)?.0.to_string()))
+            .collect()
+    };
+    let parts = text
+        .trim_end()
+        .strip_suffix(CLOSE)
+        .and_then(|rest| rest.rsplit_once(OPEN))
+        .map(|(own, list)| (own.trim_end(), ids(list)));
+    match parts {
+        Some((own, ids)) if !ids.is_empty() => (own, ids),
+        _ => (text, Vec::new()),
+    }
+}
+
+/// Lets Claude reach the images, whatever the permission mode. Not only for prompts with
+/// images: a later one may ask to do something with an earlier image.
+pub fn allow(command: &mut Command, state_dir: &Path) {
+    if let Ok(folder) = folder(state_dir).canonicalize() {
+        command.arg("--add-dir").arg(folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "2b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10";
+
+    #[test]
+    fn prompts_and_back() {
+        let path = PathBuf::from(format!("/Users/x y/.deck/uploads/{ID}.png"));
+        let sent = prompt("look <here>\n".into(), &[path.clone(), path.clone()]);
+        assert!(sent.contains(&format!("\n@\"{}\"\n", path.display())));
+        assert_eq!(split(&sent), ("look <here>", vec![ID.into(), ID.into()]));
+        assert_eq!(
+            split(&prompt(String::new(), &[path])),
+            ("", vec![ID.into()])
+        );
+        assert_eq!(prompt("as is \n".into(), &[]), "as is \n");
+        for other in [
+            "plain",
+            "</cockpit_images>",
+            "a <cockpit_images>\n@\"/etc/passwd\"\n</cockpit_images>",
+            "<cockpit_images> is a tag",
+        ] {
+            assert_eq!(split(other), (other, vec![]));
+        }
+    }
+
+    #[test]
+    fn names() {
+        for good in ["png", "jpg", "gif", "webp", "tmp"] {
+            assert!(parse_name(&format!("{ID}.{good}")).is_some());
+        }
+        for bad in [
+            ID.to_owned(),
+            format!("{ID}.svg"),
+            format!("{ID}.png.png"),
+            format!("{}.png", ID.to_uppercase()),
+            "../x.png".into(),
+            ".png".into(),
+        ] {
+            assert!(parse_name(&bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn old_and_surplus_files_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        let hours = |n: u64| Duration::from_secs(n * 3600);
+        let add = |extension: &str, age: Duration| {
+            let path = dir.path().join(format!("{}.{extension}", Uuid::new_v4()));
+            fs::write(&path, [0; 100]).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(now - age).unwrap();
+            path
+        };
+        let expired = add("png", hours(7 * 24 + 1));
+        let cut_off = add("tmp", hours(2));
+        let [oldest, older, newer] = [30, 20, 10].map(|age| add("jpg", hours(age)));
+        let foreign = dir.path().join("notes.png");
+        fs::write(&foreign, "x").unwrap();
+        let left = || -> Vec<bool> {
+            [&expired, &cut_off, &oldest, &older, &newer, &foreign]
+                .map(|path| path.exists())
+                .into()
+        };
+        prune(dir.path(), now, 300);
+        assert_eq!(left(), [false, false, true, true, true, true]);
+        prune(dir.path(), now, 299);
+        assert_eq!(left(), [false, false, false, true, true, true]);
+        prune(dir.path(), now, 0);
+        assert_eq!(left(), [false, false, false, false, false, true]);
+        prune(&dir.path().join("missing"), now, 0);
+    }
+}

@@ -127,7 +127,7 @@ pub fn ChatBar() -> impl IntoView {
         let unsent = unsent.into_iter().map(|id| {
             let is_current = current.as_ref() == Some(&id);
             let text = drafts::get(&id);
-            let title = text.trim().lines().next().unwrap_or_default().to_owned();
+            let title = text.trim().lines().next().unwrap_or("Image").to_owned();
             view! {
                 <li>
                     <button

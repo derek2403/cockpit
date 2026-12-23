@@ -15,6 +15,8 @@ use protocol::{
 };
 use serde_json::Value;
 
+use crate::attachments::signature;
+
 #[derive(Clone)]
 pub struct Entry(Arc<EntryData>);
 
@@ -42,7 +44,10 @@ impl Deref for Entry {
 pub enum Body {
     User {
         text: String,
+        /// How many images are in the message itself.
         images: u32,
+        /// Ids of uploaded images.
+        uploads: Vec<String>,
     },
     Assistant(Prose),
     Tool(ToolCall),
@@ -457,8 +462,10 @@ impl Timeline {
             let slot = match reusable.remove(&item.id) {
                 Some(slot) => slot,
                 None => {
-                    if let (true, HistoryBody::User { text, .. }) = (self.loaded, &item.body) {
-                        changes.prompts.push(text.clone());
+                    if let (true, HistoryBody::User { text, images, .. }) =
+                        (self.loaded, &item.body)
+                    {
+                        changes.prompts.push(signature(text, images));
                     }
                     self.slot(item, &mut retired)
                 }
@@ -606,8 +613,17 @@ impl Timeline {
             body => body,
         };
         let same = |live: &Live| match (&live.entry.body, &body) {
-            (Body::User { text: a, .. }, HistoryBody::User { text: b, .. })
-            | (Body::Notice(a), HistoryBody::Notice { text: b }) => a.trim() == b.trim(),
+            (
+                Body::User {
+                    text: a,
+                    uploads: x,
+                    ..
+                },
+                HistoryBody::User {
+                    text: b, images: y, ..
+                },
+            ) => a.trim() == b.trim() && x == y,
+            (Body::Notice(a), HistoryBody::Notice { text: b }) => a.trim() == b.trim(),
             (Body::Assistant(prose), HistoryBody::Assistant { text }) => {
                 let cut_short = self.cut_short.is_some_and(|cut| cut.run == live.run);
                 prose.text.with_untracked(|shown| {
@@ -662,9 +678,14 @@ impl Timeline {
             };
         }
         let body = match body {
-            HistoryBody::User { text, image_count } => Body::User {
+            HistoryBody::User {
+                text,
+                image_count,
+                images,
+            } => Body::User {
                 text,
                 images: image_count,
+                uploads: images,
             },
             HistoryBody::Assistant { text } => Body::Assistant(Prose::new(text, false)),
             HistoryBody::ToolUse {
@@ -759,8 +780,8 @@ impl Timeline {
             }
             return;
         }
-        if let ChatEvent::UserMessage { text } = &event {
-            changes.prompts.push(text.clone());
+        if let ChatEvent::UserMessage { text, images } = &event {
+            changes.prompts.push(signature(text, images));
         }
         if Some(run_id) <= self.completed_run || Some((run_id, seq)) <= self.last_applied {
             return;
@@ -774,9 +795,15 @@ impl Timeline {
             ChatEvent::Status {
                 state: RunState::Idle,
             } => self.stop(changes),
-            ChatEvent::UserMessage { text } => {
-                self.push(run_id, Body::User { text, images: 0 }, changes)
-            }
+            ChatEvent::UserMessage { text, images } => self.push(
+                run_id,
+                Body::User {
+                    text,
+                    images: 0,
+                    uploads: images,
+                },
+                changes,
+            ),
             ChatEvent::TextStart => self.close_text(),
             ChatEvent::TextDelta { text } => match &self.open_text {
                 Some(prose) => prose.text.update(|t| t.push_str(&text)),
@@ -951,7 +978,10 @@ mod tests {
         ChatEvent::TextDelta { text: text.into() }
     }
     fn prompt(text: &str) -> ChatEvent {
-        ChatEvent::UserMessage { text: text.into() }
+        ChatEvent::UserMessage {
+            text: text.into(),
+            images: vec![],
+        }
     }
     fn tool(id: &str, parent: Option<&str>) -> ChatEvent {
         ChatEvent::ToolUse {
@@ -989,6 +1019,7 @@ mod tests {
             HistoryBody::User {
                 text: id.into(),
                 image_count: 0,
+                images: vec![],
             },
         )
     }

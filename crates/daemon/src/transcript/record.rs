@@ -10,6 +10,7 @@ use serde::{
 use serde_json::Value;
 
 use super::task::{self, ToolUseResult};
+use crate::uploads;
 
 /// Largest tool output or tool input passed on to clients.
 const MAX_TOOL_BYTES: usize = 20 << 10;
@@ -360,8 +361,17 @@ fn user_text(
         .map(|t| strip_wrappers(t))
         .filter(|t| !t.is_empty())
         .collect();
-    let text = cleaned.join("\n");
-    if text.is_empty() && image_count == 0 {
+    let mut images = Vec::new();
+    let own: Vec<&str> = cleaned
+        .iter()
+        .map(|text| {
+            let (own, ids) = uploads::split(text);
+            images.extend(ids);
+            own
+        })
+        .collect();
+    let text = own.join("\n");
+    if text.is_empty() && images.is_empty() && image_count == 0 {
         return Vec::new();
     }
     if origin == Some("task-notification") || text.starts_with("<task-notification>") {
@@ -374,7 +384,11 @@ fn user_text(
             } else if text.starts_with('<') && is_command_wrapper(&text) {
                 command_text(&text)
             } else {
-                Some(HistoryBody::User { text, image_count })
+                Some(HistoryBody::User {
+                    text,
+                    image_count,
+                    images,
+                })
             }
         }
         Some(kind) => Some(notice(format!("Message from {kind}: {text}"))),
@@ -415,16 +429,19 @@ fn is_command_wrapper(text: &str) -> bool {
 fn command_text(text: &str) -> Option<HistoryBody> {
     if let Some(name) = tag_body(text, "command-name") {
         let args = tag_body(text, "command-args").unwrap_or_default();
+        let (args, images) = uploads::split(args);
         let text = format!("{} {}", name.trim(), args.trim()).trim().to_owned();
         return (!text.is_empty()).then_some(HistoryBody::User {
             text,
             image_count: 0,
+            images,
         });
     }
     if let Some(command) = tag_body(text, "bash-input") {
         return Some(HistoryBody::User {
             text: format!("!{}", command.trim()),
             image_count: 0,
+            images: Vec::new(),
         });
     }
     let tagged: Vec<&str> = [
@@ -445,12 +462,19 @@ fn command_text(text: &str) -> Option<HistoryBody> {
     (!output.is_empty()).then(|| notice(output))
 }
 
-/// The prompt a person typed, for titles and counts. Images alone give an empty string.
+/// Stands in for the text of a prompt that only has uploaded images.
+pub const IMAGE_TITLE: &str = "Image";
+
+/// The prompt a person typed, for titles and counts. Pasted images alone, which only other
+/// clients send, give an empty string.
 pub fn human_prompt(record: Record) -> Option<String> {
     record
         .into_items(0)
         .into_iter()
         .find_map(|item| match item.body {
+            HistoryBody::User { text, images, .. } if text.is_empty() && !images.is_empty() => {
+                Some(IMAGE_TITLE.to_owned())
+            }
             HistoryBody::User { text, .. } => Some(text),
             _ => None,
         })
@@ -624,6 +648,7 @@ mod tests {
         vec![HistoryBody::User {
             text: text.into(),
             image_count: 0,
+            images: vec![],
         }]
     }
 
@@ -656,8 +681,35 @@ mod tests {
             ),
             [HistoryBody::User {
                 text: String::new(),
-                image_count: 1
+                image_count: 1,
+                images: vec![]
             }]
+        );
+    }
+
+    #[test]
+    fn uploaded_images_replace_their_paths() {
+        let id = "2b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10";
+        let path = std::path::PathBuf::from(format!("/x/uploads/{id}.png"));
+        let says = |text: &str| {
+            vec![HistoryBody::User {
+                text: text.into(),
+                image_count: 0,
+                images: vec![id.into()],
+            }]
+        };
+        let sent = |text: &str| uploads::prompt(text.into(), std::slice::from_ref(&path));
+        assert_eq!(user(json!(sent("hi")), Some("human")), says("hi"));
+        assert_eq!(user(json!(sent("")), None), says(""));
+        let command = format!(
+            "<command-name>/fix</command-name>\n<command-args>{}</command-args>",
+            sent("it")
+        );
+        assert_eq!(user(json!(command), None), says("/fix it"));
+        let record = json!({"type":"user","message":{"content":sent("")}}).to_string();
+        assert_eq!(
+            human_prompt(serde_json::from_str(&record).unwrap()).as_deref(),
+            Some(IMAGE_TITLE)
         );
     }
 

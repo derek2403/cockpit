@@ -28,7 +28,8 @@ use crate::{
     folders, live, options,
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
-    transcript::{self, title_from_prompt},
+    transcript::{self, IMAGE_TITLE, title_from_prompt},
+    uploads,
 };
 
 const MAX_PROMPT: usize = 1 << 20;
@@ -322,8 +323,9 @@ pub async fn start(
     folder: String,
     text: String,
     options: RunOptions,
+    images: Vec<String>,
 ) -> Result<(), String> {
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && images.is_empty() {
         return Err("The prompt is empty".into());
     }
     if text.len() > MAX_PROMPT {
@@ -337,11 +339,16 @@ pub async fn start(
     if session.is_active() {
         return Err("This session is already answering a prompt".into());
     }
-    let (cwd, transcript) = {
+    let (cwd, transcript, files) = {
         let (state, folder, id) = (Arc::clone(state), folder.clone(), session.id);
-        tokio::task::spawn_blocking(move || check(&state, &folder, id))
-            .await
-            .map_err(|_| "Internal error".to_owned())??
+        let images = images.clone();
+        tokio::task::spawn_blocking(move || {
+            let (cwd, transcript) = check(&state, &folder, id)?;
+            let files = uploads::resolve(&state.config.state_dir, &images)?;
+            Ok::<_, String>((cwd, transcript, files))
+        })
+        .await
+        .map_err(|_| "Internal error".to_owned())??
     };
 
     let abort = state.shutdown.child_token();
@@ -350,7 +357,7 @@ pub async fn start(
         session_state.active = Some(ActiveRun {
             run_id: state.runner.next_run_id(),
             folder: folder.clone(),
-            title: title_from_prompt(&text),
+            title: title_from_prompt(&text).or((!images.is_empty()).then(|| IMAGE_TITLE.into())),
             started_ms: now_ms(),
             transcript_len: transcript.as_deref().map_or(0, file_len),
             transcript: transcript.clone(),
@@ -362,7 +369,10 @@ pub async fn start(
         session_state.publish(ChatEvent::Status {
             state: RunState::Running,
         });
-        session_state.publish(ChatEvent::UserMessage { text: text.clone() });
+        session_state.publish(ChatEvent::UserMessage {
+            text: text.clone(),
+            images,
+        });
     }
     let run = Run {
         state: Arc::clone(state),
@@ -379,13 +389,15 @@ pub async fn start(
         context: None,
     };
     state.notify_session(&run.folder, session.id);
-    let command = command(
+    let mut command = command(
         &state.config,
         session.id,
         &cwd,
         transcript.is_some(),
         &options,
     );
+    uploads::allow(&mut command, &state.config.state_dir);
+    let text = uploads::prompt(text, &files);
     state.tasks.spawn(run.execute(command, text, abort));
     Ok(())
 }

@@ -3,6 +3,7 @@
 use leptos::html;
 use leptos::prelude::*;
 
+use crate::attachments::SentImages;
 use crate::blocks::ToolView;
 use crate::dom::local_time;
 use crate::format::{elapsed, plural};
@@ -12,13 +13,18 @@ use crate::timeline::{Body, Entry, Prose};
 #[component]
 pub fn EntryView(entry: Entry) -> impl IntoView {
     match &entry.body {
-        Body::User { text, images } => {
+        Body::User {
+            text,
+            images,
+            uploads,
+        } => {
             let images = (*images > 0).then(|| {
                 view! { <p class="attachment">{format!("{} attached", plural(*images, "image"))}</p> }
             });
             view! {
                 <article class="entry is-user" aria-label="You" title=entry.at_ms.map(local_time)>
-                    <div class="prompt">{text.clone()}</div>
+                    {(!text.is_empty()).then(|| view! { <div class="prompt">{text.clone()}</div> })}
+                    {(!uploads.is_empty()).then(|| view! { <SentImages ids=uploads.clone() /> })}
                     {images}
                 </article>
             }

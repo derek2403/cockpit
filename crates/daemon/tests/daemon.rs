@@ -19,7 +19,11 @@ use protocol::{
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{self, Message, client::IntoClientRequest, http::HeaderValue},
@@ -464,6 +468,7 @@ async fn every_route_needs_the_token() {
     assert_eq!(health.status(), StatusCode::OK);
 
     let history = format!("/api/sessions/{ID}/history");
+    let upload = format!("/api/uploads/{ID}");
     for (method, path) in [
         (Method::GET, "/api"),
         (Method::GET, "/api/usage"),
@@ -473,6 +478,9 @@ async fn every_route_needs_the_token() {
         (Method::POST, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/trust"),
         (Method::GET, history.as_str()),
+        (Method::POST, "/api/uploads"),
+        (Method::GET, upload.as_str()),
+        (Method::DELETE, upload.as_str()),
         (Method::GET, "/api/unknown"),
         (Method::DELETE, "/api/folders"),
         (Method::GET, "/ws/events"),
@@ -634,7 +642,8 @@ async fn history_pages() {
         all.items[0].body,
         HistoryBody::User {
             text: "m0".into(),
-            image_count: 0
+            image_count: 0,
+            images: vec![]
         }
     );
 
@@ -675,7 +684,8 @@ async fn a_run_streams_and_lands_in_history() {
     assert_eq!(
         frames[1].event,
         ChatEvent::UserMessage {
-            text: "-starts with a dash".into()
+            text: "-starts with a dash".into(),
+            images: vec![]
         }
     );
     assert_eq!(
@@ -756,6 +766,245 @@ async fn a_run_streams_and_lands_in_history() {
             ChatEvent::Error { .. }
         ));
     }
+}
+
+/// Enough of an image for the daemon, which only looks at how it begins.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n and so on";
+
+impl Deck {
+    async fn post_image(&self, image: impl Into<reqwest::Body>) -> reqwest::Response {
+        self.http
+            .post(self.url("/api/uploads"))
+            .bearer_auth(TOKEN)
+            .header("content-type", "image/png")
+            .body(image)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn upload(&self, image: &'static [u8]) -> String {
+        let res = self.post_image(image).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let id = &res.json::<Value>().await.unwrap()["id"];
+        id.as_str().unwrap().to_owned()
+    }
+
+    fn uploads(&self) -> Vec<String> {
+        let names = fs::read_dir(self.path("state/uploads")).into_iter();
+        let mut names: Vec<_> = names
+            .flatten()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+#[tokio::test]
+async fn uploads_are_stored_by_what_they_are() {
+    let deck = Deck::start();
+    for (image, extension, mime) in [
+        (PNG, "png", "image/png"),
+        (b"\xff\xd8\xff\xe0 jpeg", "jpg", "image/jpeg"),
+        (b"GIF89a gif", "gif", "image/gif"),
+        (b"RIFF\0\0\0\0WEBPVP8 ", "webp", "image/webp"),
+    ] {
+        let id = deck.upload(image).await;
+        let file = deck.path(&format!("state/uploads/{id}.{extension}"));
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(file.parent().unwrap()), 0o700);
+
+        let res = deck.get(&format!("/api/uploads/{id}")).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()["content-type"], mime);
+        assert_eq!(res.headers()["x-content-type-options"], "nosniff");
+        let caching = res.headers()["cache-control"].to_str().unwrap();
+        assert!(caching.starts_with("private"), "{caching}");
+        assert_eq!(res.bytes().await.unwrap(), image);
+    }
+    let stored = deck.uploads();
+    assert_eq!(stored.len(), 4);
+
+    for image in [
+        &b"<svg xmlns='http://www.w3.org/2000/svg'/>"[..],
+        b"",
+        b"%PDF",
+    ] {
+        let res = deck.post_image(image).await;
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let error = &res.json::<Value>().await.unwrap()["error"];
+        assert!(error.as_str().unwrap().contains("PNG"), "{error}");
+    }
+    assert_eq!(deck.uploads(), stored);
+}
+
+#[tokio::test]
+async fn uploads_have_a_size_limit() {
+    let deck = Deck::start();
+    let sized = |len: usize| {
+        let mut image = PNG.to_vec();
+        image.resize(len, 0);
+        image
+    };
+    // Without a length up front, the daemon has to count.
+    let streamed = async |image: Vec<u8>| {
+        let mut stream = TcpStream::connect(&deck.address).await.unwrap();
+        let head = format!(
+            "POST /api/uploads HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {TOKEN}\r\n\
+             transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        for chunk in image.chunks(1 << 20) {
+            let size = format!("{:x}\r\n", chunk.len());
+            stream.write_all(size.as_bytes()).await.unwrap();
+            stream.write_all(chunk).await.unwrap();
+            stream.write_all(b"\r\n").await.unwrap();
+        }
+        stream.write_all(b"0\r\n\r\n").await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer.split(' ').nth(1).unwrap().to_owned()
+    };
+    let limit = 10 << 20;
+    assert_eq!(deck.post_image(sized(limit)).await.status(), 201);
+    assert_eq!(streamed(sized(limit)).await, "201");
+    assert_eq!(deck.post_image(sized(limit + 1)).await.status(), 413);
+    assert_eq!(streamed(sized(limit + 1)).await, "413");
+    assert_eq!(deck.uploads().len(), 2);
+}
+
+#[tokio::test]
+async fn upload_ids_are_strict_and_images_can_be_removed() {
+    let deck = Deck::start();
+    let id = deck.upload(PNG).await;
+    fs::write(deck.path("state/uploads/secret.png"), PNG).unwrap();
+    for bad in [
+        "secret",
+        "..%2Fusage.json",
+        "%2Fetc%2Fpasswd",
+        &format!("{id}.png"),
+        &id.to_uppercase(),
+        &id.replace('-', ""),
+        &format!("%7B{id}%7D"),
+    ] {
+        for method in [Method::GET, Method::DELETE] {
+            let url = deck.url(&format!("/api/uploads/{bad}"));
+            let req = deck.http.request(method, url).bearer_auth(TOKEN);
+            let status = req.send().await.unwrap().status();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        }
+    }
+    let path = format!("/api/uploads/{id}");
+    let delete = async || {
+        let req = deck.http.delete(deck.url(&path)).bearer_auth(TOKEN);
+        req.header("origin", ORIGIN).send().await.unwrap()
+    };
+    assert_eq!(delete().await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(deck.uploads(), ["secret.png"]);
+    assert_eq!(delete().await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(deck.get(&path).await.status(), StatusCode::NOT_FOUND);
+
+    let preflight = deck
+        .http
+        .request(Method::OPTIONS, deck.url(&path))
+        .header("origin", ORIGIN)
+        .header("access-control-request-method", "DELETE")
+        .header("access-control-request-headers", "authorization")
+        .send()
+        .await
+        .unwrap();
+    let methods = &preflight.headers()["access-control-allow-methods"];
+    assert!(methods.to_str().unwrap().contains("DELETE"));
+}
+
+#[tokio::test]
+async fn uploads_expire() {
+    let home = prepare();
+    let dir = home.path().join("state/uploads");
+    fs::create_dir_all(&dir).unwrap();
+    let old = |name: &str| {
+        let path = dir.join(name);
+        fs::write(&path, PNG).unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        let age = Duration::from_secs(8 * 24 * 3600);
+        file.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+        path
+    };
+    let at_start = old(&format!("{ID}.png"));
+    let deck = Deck::start_in(home);
+    eventually(|| !at_start.exists()).await;
+    let while_running = old(&format!("{ID}.png"));
+    let id = deck.upload(PNG).await;
+    assert!(!while_running.exists());
+    assert_eq!(deck.uploads(), [format!("{id}.png")]);
+}
+
+#[tokio::test]
+async fn prompts_with_images() {
+    let deck = Deck::start();
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "before").await;
+    whole_run(&mut ws).await;
+    let args = || fs::read_to_string(deck.path("args")).unwrap();
+    assert!(!args().contains("--add-dir"));
+
+    let ids = [deck.upload(PNG).await, deck.upload(b"GIF89a").await];
+    let ask = async |ws: &mut Ws, text: &str, images: Value| {
+        let command = json!({"type":"prompt","folder":"app","text":text,"images":images});
+        send(ws, command).await;
+    };
+    for text in ["what is \"this\"?\nand that", ""] {
+        ask(&mut ws, text, json!(ids)).await;
+        let frames = whole_run(&mut ws).await;
+        assert_eq!(done(&frames), (false, false));
+        assert_eq!(
+            frames[1].event,
+            ChatEvent::UserMessage {
+                text: text.into(),
+                images: ids.to_vec()
+            }
+        );
+        let sent = fs::read_to_string(deck.path("prompt")).unwrap();
+        let folder = deck.path("state/uploads");
+        assert!(sent.starts_with(text));
+        assert!(sent.contains(&format!("\n@\"{}/{}.png\"\n", folder.display(), ids[0])));
+        assert!(sent.contains(&format!("\n@\"{}/{}.gif\"\n", folder.display(), ids[1])));
+        assert!(args().contains(&format!("--add-dir {}", folder.display())));
+
+        let shown = deck.history(ID).await.items;
+        let last = shown
+            .into_iter()
+            .rfind(|i| matches!(i.body, HistoryBody::User { .. }));
+        assert_eq!(
+            last.unwrap().body,
+            HistoryBody::User {
+                text: text.into(),
+                image_count: 0,
+                images: ids.to_vec()
+            }
+        );
+    }
+
+    let before = deck.history(ID).await.items.len();
+    for images in [
+        json!([ID]),
+        json!(["../usage.json"]),
+        json!([ids[0], "x"]),
+        json!(vec![&ids[0]; 11]),
+    ] {
+        ask(&mut ws, "x", images).await;
+        let refusal = frame(&mut ws).await;
+        assert_eq!(refusal.run_id, 0);
+        assert!(
+            matches!(&refusal.event, ChatEvent::Error { message } if message.contains("image")),
+            "{refusal:?}"
+        );
+    }
+    assert_eq!(deck.history(ID).await.items.len(), before);
 }
 
 #[tokio::test]

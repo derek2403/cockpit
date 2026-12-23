@@ -37,8 +37,8 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
                 let Some(message) = message else { return };
                 let Message::Text(text) = message else { continue };
                 match serde_json::from_str(&text) {
-                    Ok(ChatCommand::Prompt { folder, text, options }) => {
-                        match runner::start(&state, &session, folder, text, options).await {
+                    Ok(ChatCommand::Prompt { folder, text, options, images }) => {
+                        match runner::start(&state, &session, folder, text, options, images).await {
                             Ok(()) => Ok(()),
                             Err(message) => reply(&mut socket, ChatEvent::Error { message }).await,
                         }

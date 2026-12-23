@@ -5,6 +5,9 @@ echo "$@" > "$HOME/args"
 env > "$HOME/env"
 id=$3
 prompt=$(cat)
+printf '%s' "$prompt" > "$HOME/prompt"
+# Escaped for JSON, as far as the tests need it.
+quoted=$(printf '%s' "$prompt" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk '{ printf "%s%s", (NR > 1 ? "\\n" : ""), $0 }')
 dir="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')"
 log="$dir/$id.jsonl"
 
@@ -32,7 +35,7 @@ stubborn)
     ;;
 esac
 
-record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$prompt\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
+record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
 echo '{"type":"system","subtype":"init","model":"claude-test-1"}'
 if [ "$prompt" = tasks ] || [ "$prompt" = "tasks cut" ]; then
     use='{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":3000,"output_tokens"'

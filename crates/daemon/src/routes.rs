@@ -29,7 +29,7 @@ use crate::{
     state::Shared,
     terminal::{self, Target},
     transcript::{self, HistoryError, Page},
-    ui,
+    ui, uploads,
 };
 
 const DEFAULT_PAGE: usize = 200;
@@ -62,6 +62,11 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/folders/{name}/trust", post(trust_folder))
         .route("/api/sessions/{id}/history", get(history))
+        .route("/api/uploads", post(uploads::create))
+        .route(
+            "/api/uploads/{id}",
+            get(uploads::read).delete(uploads::delete),
+        )
         .route("/api", any(unknown))
         .route("/api/{*rest}", any(unknown))
         .layer(CompressionLayer::new());
@@ -101,7 +106,7 @@ fn cors(origins: &[String]) -> Option<CorsLayer> {
     Some(
         CorsLayer::new()
             .allow_origin(origins)
-            .allow_methods([Method::GET, Method::POST])
+            .allow_methods([Method::GET, Method::POST, Method::DELETE])
             .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
             .allow_private_network(AllowPrivateNetwork::yes())
             .max_age(std::time::Duration::from_secs(3600)),

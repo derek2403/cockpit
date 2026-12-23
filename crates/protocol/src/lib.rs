@@ -103,7 +103,11 @@ pub struct HistoryItem {
 pub enum HistoryBody {
     User {
         text: String,
+        /// Images inside the message itself, which this API does not serve.
         image_count: u32,
+        /// Ids of uploaded images. They may have expired since.
+        #[serde(default)]
+        images: Vec<String>,
     },
     Assistant {
         text: String,
@@ -218,6 +222,74 @@ pub struct ModelOption {
     pub label: String,
 }
 
+// ---------------------------------------------------------------- uploads
+
+/// Largest body of `POST /api/uploads`, which is the image itself.
+pub const MAX_UPLOAD_BYTES: usize = 10 << 20;
+pub const MAX_PROMPT_IMAGES: usize = 10;
+
+/// Answer to `POST /api/uploads`. `GET` and `DELETE /api/uploads/{id}` read and remove the
+/// image. The daemon deletes it by itself after a week, or sooner if space runs out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Upload {
+    pub id: String,
+}
+
+/// The image types that can be uploaded. The content decides, not what a client says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageKind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+impl ImageKind {
+    pub const ALL: [Self; 4] = [Self::Png, Self::Jpeg, Self::Gif, Self::Webp];
+
+    pub fn sniff(bytes: &[u8]) -> Option<Self> {
+        match bytes {
+            [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some(Self::Png),
+            [0xff, 0xd8, 0xff, ..] => Some(Self::Jpeg),
+            [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some(Self::Gif),
+            [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..,
+            ] => Some(Self::Webp),
+            _ => None,
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Gif => "gif",
+            Self::Webp => "webp",
+        }
+    }
+}
+
 // ---------------------------------------------------------------- usage
 
 /// `GET /api/usage`. Windows are `None` until the first turn has reported them.
@@ -246,6 +318,9 @@ pub enum ChatCommand {
         text: String,
         #[serde(default)]
         options: RunOptions,
+        /// Ids of uploaded images, at most [`MAX_PROMPT_IMAGES`]. The text may then be empty.
+        #[serde(default)]
+        images: Vec<String>,
     },
     Abort,
 }
@@ -276,6 +351,9 @@ pub enum ChatEvent {
     /// The prompt being answered, so other attached devices show it.
     UserMessage {
         text: String,
+        /// Ids of uploaded images.
+        #[serde(default)]
+        images: Vec<String>,
     },
     /// A new assistant text block begins.
     TextStart,
@@ -425,7 +503,8 @@ mod tests {
             ChatCommand::Prompt {
                 folder: "agave".into(),
                 text: "hi".into(),
-                options: RunOptions::default()
+                options: RunOptions::default(),
+                images: vec![],
             }
         );
         let c: ChatCommand = serde_json::from_value(json!({"type":"abort"})).unwrap();
@@ -439,6 +518,23 @@ mod tests {
                 rows: 32
             }
         );
+    }
+
+    #[test]
+    fn image_kinds() {
+        for (bytes, kind) in [
+            (&b"\x89PNG\r\n\x1a\nrest"[..], Some(ImageKind::Png)),
+            (b"\xff\xd8\xff\xe0", Some(ImageKind::Jpeg)),
+            (b"GIF89a", Some(ImageKind::Gif)),
+            (b"GIF87a..", Some(ImageKind::Gif)),
+            (b"RIFF\x01\x02\x03\x04WEBPVP8 ", Some(ImageKind::Webp)),
+            (b"RIFF\x01\x02\x03\x04WAVE", None),
+            (b"<svg xmlns='http://www.w3.org/2000/svg'/>", None),
+            (b"\x89PNG", None),
+            (b"", None),
+        ] {
+            assert_eq!(ImageKind::sniff(bytes), kind, "{bytes:?}");
+        }
     }
 
     #[test]

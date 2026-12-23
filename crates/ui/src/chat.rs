@@ -14,6 +14,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::Element;
 
 use crate::api::{self, Failure, Link, LinkEvent};
+use crate::attachments::signature;
 use crate::chunks::{Chunk, Chunks};
 use crate::composer::Composer;
 use crate::dom::{copy_text, is_hidden, now_ms, on_resize, on_wake, sleep};
@@ -544,12 +545,14 @@ impl Chat {
         }
     }
 
-    pub fn send(self, text: String) {
+    pub fn send(self, text: String, images: Vec<String>) {
+        let signature = signature(&text, &images);
         let options = self.deck.choice.get_untracked();
         let command = ChatCommand::Prompt {
             folder: self.folder.get_value(),
-            text: text.clone(),
+            text,
             options: options.clone(),
+            images,
         };
         self.rejected.set(None);
         if !self.send_command(&command) {
@@ -561,7 +564,7 @@ impl Chat {
             .with_value(|session| choices::used(session, &options));
         self.sending.set(true);
         self.with(|inner| {
-            inner.pending = Some(text.clone());
+            inner.pending = Some(signature.clone());
             inner.pending_lost = false;
         });
         self.jump_to_latest();
@@ -572,7 +575,7 @@ impl Chat {
                 inner
                     .link
                     .clone()
-                    .filter(|_| inner.pending.as_ref() == Some(&text))
+                    .filter(|_| inner.pending.as_ref() == Some(&signature))
             });
             if let Some(link) = stuck.flatten() {
                 link.kick(true);

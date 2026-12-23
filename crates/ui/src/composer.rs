@@ -4,6 +4,7 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 
+use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::chat::{Chat, Phase};
 use crate::dom::{now_ms, storage};
 use crate::format::{duration, elapsed};
@@ -33,7 +34,7 @@ pub mod drafts {
     pub fn sessions(folder: &str) -> Vec<String> {
         let index = storage::get(&index_key(folder)).unwrap_or_default();
         let mut sessions = parse(&index);
-        sessions.retain(|session| !get(session).trim().is_empty());
+        sessions.retain(|session| is_draft(session, &get(session)));
         sessions
     }
 
@@ -41,10 +42,14 @@ pub mod drafts {
         storage::set(&text_key(session), text);
         let key = index_key(folder);
         let index = storage::get(&key).unwrap_or_default();
-        let updated = update(&index, session, !text.trim().is_empty());
+        let updated = update(&index, session, is_draft(session, text));
         if updated != index {
             storage::set(&key, &updated);
         }
+    }
+
+    fn is_draft(session: &str, text: &str) -> bool {
+        !text.trim().is_empty() || super::attachments::drafted(session)
     }
 
     pub(super) fn parse(index: &str) -> Vec<String> {
@@ -106,6 +111,7 @@ pub fn Composer(
     let started = run_clock(chat, &session);
     let draft = RwSignal::new(drafts::get(&session));
     let name = StoredValue::new(folder.clone());
+    let images = Attachments::new(&folder, &session);
     let place = StoredValue::new((folder, session));
     let field = NodeRef::<html::Textarea>::new();
 
@@ -119,6 +125,7 @@ pub fn Composer(
         let accepted = chat.accepted.get();
         if seen.is_some_and(|seen| seen != accepted) {
             write(String::new());
+            images.accepted();
         }
         accepted
     });
@@ -142,13 +149,17 @@ pub fn Composer(
             && !blocked()
             && !chat.sending.get()
             && chat.phase.get() != Phase::Loading
-            && draft.with(|text| !text.trim().is_empty())
+            && images.can_send(draft.with(|text| !text.trim().is_empty()))
     };
     let submit = move || {
-        if !untrack(|| chat.running.get()) && untrack(can_send) {
-            chat.send(draft.get_untracked());
+        if !untrack(|| chat.running.get())
+            && untrack(can_send)
+            && let Some(images) = images.take()
+        {
+            chat.send(draft.get_untracked(), images);
         }
     };
+    images.on_ready(submit);
     let on_keydown = move |event: ev::KeyboardEvent| {
         // 229 is how Safari reports the Enter that ends an IME composition.
         let composing = event.is_composing() || event.key_code() == 229;
@@ -206,6 +217,7 @@ pub fn Composer(
         }) == Some(true)
     });
     let next = Memo::new(move |_| next_run(deck));
+    let no_images = Signal::derive(move || blocked() || untrusted.get());
 
     view! {
         <form class="composer" aria-label="Message" on:submit=move |event| { event.prevent_default(); submit() }>
@@ -237,6 +249,7 @@ pub fn Composer(
                     "This session is open in another Claude Code window. Close it there to continue here, or start a new chat."
                 </p>
             </Show>
+            <AttachmentTray images=images disabled=no_images />
             <Show when=move || !untrusted.get() fallback=move || view! { <TrustPanel folder=name /> }>
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
                     <textarea
@@ -257,6 +270,7 @@ pub fn Composer(
                         on:keydown=on_keydown
                     ></textarea>
                     <div class="composer-foot">
+                        <AttachButton images=images disabled=no_images />
                         <button
                             type="button"
                             class="run-options"
