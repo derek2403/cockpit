@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     activity,
     flags::Viewer,
-    folders,
+    folders, outside,
     runner::{self, Frame, Session, encode},
     state::Shared,
     working,
@@ -19,7 +19,10 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
     let mut socket = Socket::new(socket);
     let session = state.runner.session(id);
     let (missed, mut live) = session.subscribe();
-    for frame in missed {
+    // Read after subscribing: one that is closed meanwhile is then reported as closed.
+    let outside = state.outside.of(id).into_iter();
+    let outside = outside.map(|question| encode(0, 0, ChatEvent::Question { question }));
+    for frame in missed.into_iter().chain(outside) {
         if socket.send(Message::Text(frame)).await.is_err() {
             return;
         }
@@ -29,7 +32,7 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
     loop {
         let sent = tokio::select! {
             () = state.shutdown.cancelled() => {
-                return finish_chat(&session, live, socket).await;
+                return finish_chat(&state, &session, live, socket).await;
             }
             frame = live.recv() => match frame {
                 Ok(frame) => socket.send(Message::Text(frame)).await,
@@ -63,7 +66,11 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
                         }
                     }
                     Ok(ChatCommand::Answer { id, answer }) => {
-                        match runner::answer(&session, id.clone(), answer).await {
+                        let result = match outside::answer(&state, &id, &answer) {
+                            Some(result) => result,
+                            None => runner::answer(&session, id.clone(), answer).await,
+                        };
+                        match result {
                             Ok(()) => Ok(()),
                             Err(message) => {
                                 reply(&mut socket, ChatEvent::AnswerRefused { id, message }).await
@@ -92,9 +99,14 @@ async fn reply(socket: &mut Socket, event: ChatEvent) -> Result<(), Gone> {
     socket.send(Message::Text(encode(0, 0, event))).await
 }
 
-/// On shutdown the run is being aborted; lets the client see its last frames.
-async fn finish_chat(session: &Session, mut live: Receiver<Frame>, mut socket: Socket) {
-    while session.is_active() || !live.is_empty() {
+/// On shutdown the run is being aborted and questions are withdrawn; lets the client see that.
+async fn finish_chat(
+    state: &Shared,
+    session: &Session,
+    mut live: Receiver<Frame>,
+    mut socket: Socket,
+) {
+    while session.is_active() || !state.outside.of(session.id).is_empty() || !live.is_empty() {
         let Ok(frame) = live.recv().await else { break };
         if socket.send(Message::Text(frame)).await.is_err() {
             return;

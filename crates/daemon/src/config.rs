@@ -18,6 +18,7 @@ use subtle::ConstantTimeEq;
 use crate::push;
 
 const MIN_TOKEN_LEN: usize = 32;
+const DEFAULT_BIND: &str = "127.0.0.1:4123";
 
 /// Settings of this daemon; none of them belong in the environment of its children.
 const OWN_KEYS: [&str; 7] = [
@@ -71,6 +72,11 @@ impl Token {
             return Err(format!("AGENT_AUTH_TOKEN is too easy to guess; {HINT}"));
         }
         Ok(Self(raw.to_owned()))
+    }
+
+    /// For the header of a request to the daemon itself.
+    pub fn bearer(&self) -> String {
+        format!("Bearer {}", self.0)
     }
 
     pub fn matches(&self, candidate: &str) -> bool {
@@ -181,7 +187,7 @@ impl Config {
             },
             claude_dir_is_custom,
             claude_dir,
-            bind: parse_bind(get("BIND_ADDR").as_deref().unwrap_or("127.0.0.1:4123"))?,
+            bind: parse_bind(get("BIND_ADDR").as_deref().unwrap_or(DEFAULT_BIND))?,
             token: Token::parse(&token)?,
             allowed_origins: parse_origins(get("ALLOWED_ORIGIN").as_deref().unwrap_or(""))?,
             claude_bin: find_claude(get("CLAUDE_BIN"), get("PATH"), &home, cwd)?,
@@ -199,6 +205,37 @@ impl Config {
 
     pub fn live_sessions_dir(&self) -> PathBuf {
         self.claude_dir.join("sessions")
+    }
+}
+
+/// What the permission hook needs to reach the daemon.
+pub struct HookAccess {
+    pub address: SocketAddr,
+    pub token: Token,
+    /// Claude Code's directory, if it is not the usual one.
+    pub claude_dir: Option<PathBuf>,
+}
+
+impl HookAccess {
+    /// Only from the file: the environment of a hook belongs to the project it runs in, which
+    /// must not choose where the token goes. The address is a loopback one for the same
+    /// reason.
+    pub fn load(env_file: &Path) -> Result<Self, String> {
+        let file = read_env_file(env_file)?;
+        let get = |key: &str| {
+            let value = file.get(key).map(|v| v.trim().to_owned());
+            value.filter(|v| !v.is_empty())
+        };
+        let token = get("AGENT_AUTH_TOKEN").ok_or("AGENT_AUTH_TOKEN is not in the file")?;
+        let bind = parse_bind(get("BIND_ADDR").as_deref().unwrap_or(DEFAULT_BIND))?;
+        let mut bind = bind.into_iter();
+        Ok(Self {
+            address: bind
+                .find(|address| address.ip().is_loopback())
+                .ok_or("BIND_ADDR has no loopback address, which the hook needs")?,
+            token: Token::parse(&token)?,
+            claude_dir: get("CLAUDE_DIR").map(PathBuf::from),
+        })
     }
 }
 

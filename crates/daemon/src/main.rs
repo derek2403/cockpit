@@ -1,6 +1,6 @@
 use std::{path::PathBuf, process::ExitCode};
 
-use cockpit::{Daemon, config::Config, server};
+use cockpit::{Daemon, config::Config, hook, server};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
@@ -30,13 +30,29 @@ Settings (environment variables win over the file):
 
 enum Action {
     Print(String),
-    Run { env_file: Option<PathBuf> },
+    Run {
+        env_file: Option<PathBuf>,
+    },
+    /// What Claude Code runs. Not in the help, as it is of no use by hand.
+    Ask {
+        env_file: PathBuf,
+    },
+}
+
+fn parse_hooks_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
+    match (args.next().as_deref(), args.next().as_deref(), args.next()) {
+        (Some("ask"), Some("--env-file"), Some(path)) => Ok(Action::Ask {
+            env_file: path.into(),
+        }),
+        _ => Err("hooks ask needs --env-file".into()),
+    }
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
     let mut env_file = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "hooks" if env_file.is_none() => return parse_hooks_args(args),
             "-h" | "--help" => return Ok(Action::Print(HELP.into())),
             "-V" | "--version" => {
                 return Ok(Action::Print(
@@ -60,6 +76,15 @@ fn main() -> ExitCode {
         Ok(Action::Run { env_file }) => env_file,
         Ok(Action::Print(text)) => {
             println!("{text}");
+            return ExitCode::SUCCESS;
+        }
+        // Always a success: the failure of a hook could show up in the user's chat.
+        Ok(Action::Ask { env_file }) => {
+            match hook::ask(&env_file) {
+                Ok(Some(decision)) => println!("{decision}"),
+                Ok(None) => {}
+                Err(e) => eprintln!("cockpit does not answer: {e}"),
+            }
             return ExitCode::SUCCESS;
         }
         Err(e) => {

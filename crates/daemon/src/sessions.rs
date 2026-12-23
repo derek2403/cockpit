@@ -58,11 +58,13 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
             }),
         }
     }
+    let asking = state.outside.sessions();
     for session in &mut sessions {
         for other in live.iter().filter(|l| l.session_id == session.session_id) {
             session.open_elsewhere = true;
             session.running |= other.is_busy();
         }
+        session.waiting |= asking.contains(&session.session_id);
     }
     sessions.sort_by(|a, b| {
         b.updated_at_ms

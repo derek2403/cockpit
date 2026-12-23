@@ -15,7 +15,7 @@ use protocol::{
     About, Activity, ActivityState, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo,
     HistoryBody, HistoryPage, Listing, LiveMessage, NewSession, Place, PromptOptions, Prompts,
     Question, QuestionOutcome, RunFlag, RunState, SessionSummary, TaskInfo, TaskKind, TaskState,
-    TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL, WorkingTask,
+    TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL, Window, WorkingTask,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -524,6 +524,7 @@ async fn every_route_needs_the_token() {
         (Method::GET, history.as_str()),
         (Method::POST, btw.as_str()),
         (Method::POST, "/api/uploads"),
+        (Method::POST, "/api/hooks/permission?entrypoint=cli"),
         (Method::GET, upload.as_str()),
         (Method::DELETE, upload.as_str()),
         (Method::GET, "/api/unknown"),
@@ -2215,6 +2216,392 @@ async fn questions_do_not_outlive_what_asked_them() {
         let _ = fs::remove_file(cockpit.path("go"));
     }
     assert_eq!(cockpit.answers(), []);
+}
+
+// ---------------------------------------------------------------- sessions elsewhere
+
+/// The hook in an editor or a terminal, waiting for the daemon.
+struct Hook {
+    process: Child,
+    started: Instant,
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Hook {
+    async fn end(&mut self) {
+        eventually(|| self.process.try_wait().unwrap().is_some()).await;
+    }
+
+    /// What it has printed for Claude Code. It must never fail, as that could be shown.
+    async fn decision(mut self) -> Value {
+        self.end().await;
+        assert!(self.process.wait().unwrap().success());
+        let mut said = String::new();
+        std::io::Read::read_to_string(&mut self.process.stdout.take().unwrap(), &mut said).unwrap();
+        if said.is_empty() {
+            return Value::Null;
+        }
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(
+            said["hookSpecificOutput"]["hookEventName"],
+            "PermissionRequest"
+        );
+        said["hookSpecificOutput"]["decision"].clone()
+    }
+}
+
+fn permission(tool: &str, input: Value) -> Value {
+    json!({"hook_event_name":"PermissionRequest","session_id":ID,"permission_mode":"default",
+           "tool_name":tool,"tool_input":input,"cwd":"/x","transcript_path":"/x"})
+}
+
+fn removal() -> Value {
+    let input = json!({"command":"rm -rf b/*","description":"Empty the folder"});
+    permission("Bash", input)
+}
+
+impl Cockpit {
+    /// The file with the token, as the installer makes it.
+    fn env_file(&self, address: &str, token: &str) -> PathBuf {
+        let path = self.path("hook env");
+        let text = format!("BIND_ADDR={address}\nAGENT_AUTH_TOKEN={token}\n");
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    }
+
+    fn hook(&self, entrypoint: &str, event: &Value) -> Hook {
+        self.hook_with(entrypoint, event, &self.env_file(&self.address, TOKEN))
+    }
+
+    fn hook_with(&self, entrypoint: &str, event: &Value, env_file: &Path) -> Hook {
+        let started = Instant::now();
+        let mut process = Command::new(env!("CARGO_BIN_EXE_cockpit"))
+            .args(["hooks", "ask", "--env-file"])
+            .arg(env_file)
+            .env_clear()
+            .env("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+            // What a project could set.
+            .env("BIND_ADDR", "127.0.0.1:9")
+            .env("AGENT_AUTH_TOKEN", "x".repeat(40))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = process.stdin.take().unwrap();
+        std::io::Write::write_all(&mut stdin, event.to_string().as_bytes()).unwrap();
+        Hook { process, started }
+    }
+
+    /// The chat that an editor or terminal has open.
+    fn open_elsewhere(&self) -> PathBuf {
+        self.elsewhere_is("busy");
+        self.write_transcript("app", ID, &[self.user("app", "Tidy up")])
+    }
+
+    fn elsewhere_is(&self, status: &str) {
+        let me = std::process::id();
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+        fs::create_dir_all(self.path("cc/sessions")).unwrap();
+        let session = json!({"pid":me,"sessionId":ID,"cwd":self.path("Developer/app"),
+                             "status":status,"startedAt":now});
+        let file = self.path(&format!("cc/sessions/{me}.json"));
+        fs::write(file, session.to_string()).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn questions_from_elsewhere_are_answered_here() {
+    let cockpit = Cockpit::start();
+    cockpit.open_elsewhere();
+    let mut events = cockpit.ws("/ws/events").await;
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+
+    let hook = cockpit.hook("claude-vscode", &removal());
+    let asked = question(&mut ws).await;
+    assert_eq!(
+        (asked.session_id.as_str(), asked.folder.as_str()),
+        (ID, "app")
+    );
+    let elsewhere = asked.elsewhere.unwrap();
+    assert_eq!(
+        (elsewhere.place, elsewhere.asks_too),
+        (Window::Editor, true)
+    );
+    assert_eq!(
+        asked.about,
+        About::Tool {
+            name: "Bash".into(),
+            input: json!({"command":"rm -rf b/*","description":"Empty the folder"}),
+            is_cut: false,
+            description: Some("Empty the folder".into()),
+            reason: None,
+        }
+    );
+    assert_eq!(cockpit.is_waiting().await, (true, true));
+    // Another device comes later.
+    let mut late = cockpit.chat(ID).await;
+    idle_hello(&mut late).await;
+    assert_eq!(question(&mut late).await, asked);
+    answer(&mut late, &asked.id, json!({"decision":"yes"})).await;
+    assert!(refusal(&mut late).await.contains("not understand"));
+    answer(&mut late, &asked.id, json!({"decision":"allow"})).await;
+    assert_eq!(
+        closed(&mut ws).await,
+        (asked.id.clone(), QuestionOutcome::Allowed)
+    );
+    answer(&mut ws, &asked.id, json!({"decision":"deny"})).await;
+    assert!(refused(&mut ws).await.1.contains("already been allowed"));
+    let decision = hook.decision().await;
+    assert_eq!(decision["behavior"], "allow");
+    assert_eq!(cockpit.is_waiting().await, (false, false));
+
+    let hook = cockpit.hook("cli", &removal());
+    let asked = question(&mut ws).await;
+    assert_eq!(asked.elsewhere.unwrap().place, Window::Terminal);
+    let no = json!({"decision":"deny","message":"Use mv"});
+    answer(&mut ws, &asked.id, no).await;
+    let decision = hook.decision().await;
+    assert_eq!(decision["behavior"], "deny");
+    let message = decision["message"].as_str().unwrap();
+    assert!(message.ends_with("the user said:\nUse mv"), "{message}");
+
+    let input = json!({"questions":[{"question":"Which?","header":"W","options":[{"label":"A"}]}]});
+    let hook = cockpit.hook("cli", &permission("AskUserQuestion", input));
+    let asked = question(&mut ws).await;
+    let chosen = json!({"decision":"allow","answers":{"Which?":"A"}});
+    answer(&mut ws, &asked.id, chosen).await;
+    let decision = hook.decision().await;
+    let updated = &decision["updatedInput"];
+    assert_eq!(updated["answers"], json!({"Which?":"A"}));
+    assert_eq!(updated["questions"][0]["header"], "W");
+
+    let mut seen = Vec::new();
+    while seen.len() < 6 {
+        let event = serde_json::from_str(next(&mut events).await.to_text().unwrap()).unwrap();
+        match event {
+            DashboardEvent::QuestionAsked { title, summary, .. } => {
+                assert_eq!(title.as_deref(), Some("Tidy up"));
+                seen.push(summary);
+            }
+            DashboardEvent::QuestionClosed { outcome, .. } => seen.push(format!("{outcome:?}")),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            "Bash: rm -rf b/*",
+            "Allowed",
+            "Bash: rm -rf b/*",
+            "Denied",
+            "Which?",
+            "Allowed"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn questions_settled_elsewhere_go_away() {
+    let cockpit = Cockpit::start();
+    let transcript = cockpit.open_elsewhere();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let withdrawn = |asked: &Question| (asked.id.clone(), QuestionOutcome::Withdrawn);
+
+    // A no there ends the hook.
+    let mut hook = cockpit.hook("cli", &removal());
+    let asked = question(&mut ws).await;
+    let pid = hook.process.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    assert_eq!(closed(&mut ws).await, withdrawn(&asked));
+    hook.end().await;
+    answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
+    assert!(refused(&mut ws).await.1.contains("not wait"));
+    assert_eq!(cockpit.is_waiting().await, (false, false));
+
+    // After a yes the session goes on, while the hook still waits.
+    let hook = cockpit.hook("cli", &removal());
+    let asked = question(&mut ws).await;
+    cockpit.elsewhere_is("waiting");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(cockpit.is_waiting().await, (true, true));
+    cockpit.elsewhere_is("busy");
+    assert_eq!(closed(&mut ws).await, withdrawn(&asked));
+    assert_eq!(hook.decision().await, Value::Null);
+
+    // Or the call has a result, whatever else is still being asked.
+    let hook = cockpit.hook("claude-vscode", &removal());
+    let asked = question(&mut ws).await;
+    cockpit.elsewhere_is("waiting");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let input = removal()["tool_input"].clone();
+    let mut lines = fs::read_to_string(&transcript).unwrap();
+    for line in [
+        json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":"t1","name":"Bash","input":input}]}}),
+        json!({"type":"user","message":{"content":[
+            {"tool_use_id":"t1","type":"tool_result","content":"done"}]}}),
+    ] {
+        lines += &format!("{line}\n");
+    }
+    fs::write(&transcript, lines).unwrap();
+    assert_eq!(closed(&mut ws).await, withdrawn(&asked));
+    assert_eq!(hook.decision().await, Value::Null);
+
+    // The session is gone, but not its hook.
+    let hook = cockpit.hook("cli", &removal());
+    let asked = question(&mut ws).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let session = format!("cc/sessions/{}.json", std::process::id());
+    fs::remove_file(cockpit.path(&session)).unwrap();
+    assert_eq!(closed(&mut ws).await, withdrawn(&asked));
+    assert_eq!(hook.decision().await, Value::Null);
+}
+
+/// Whatever is not a clear answer leaves the question to Claude Code, and soon.
+#[tokio::test]
+async fn the_hook_steps_aside() {
+    let mut cockpit = Cockpit::start();
+    cockpit.open_elsewhere();
+    const SOON: Duration = Duration::from_secs(3);
+    let aside = async |hook: Hook, why: &str| {
+        let started = hook.started;
+        assert_eq!(hook.decision().await, Value::Null, "{why}");
+        assert!(started.elapsed() < SOON, "{why}");
+    };
+    // Nobody could answer, and the dialog there would wait for the hook.
+    let mut agent = removal();
+    agent["agent_id"] = "a1".into();
+    agent["agent_type"] = "Explore".into();
+    aside(cockpit.hook("cli", &agent), "a subagent without a viewer").await;
+    let mut bypass = removal();
+    bypass["permission_mode"] = "bypassPermissions".into();
+    aside(cockpit.hook("claude-vscode", &bypass), "bypass, no viewer").await;
+    aside(cockpit.hook("sdk-cli", &removal()), "unattended").await;
+    aside(cockpit.hook("", &removal()), "not in Claude Code").await;
+    let mut unknown = removal();
+    unknown["session_id"] = "00000000-0000-4000-8000-000000000000".into();
+    aside(cockpit.hook("cli", &unknown), "a chat outside of cockpit").await;
+    unknown["session_id"] = "../../etc".into();
+    aside(cockpit.hook("cli", &unknown), "not a session id").await;
+    aside(cockpit.hook("cli", &json!({"a":1})), "not a question").await;
+    let wrong = cockpit.env_file(&cockpit.address, &TOKEN.replace('0', "1"));
+    aside(cockpit.hook_with("cli", &removal(), &wrong), "wrong token").await;
+    let missing = cockpit.path("nothing here");
+    aside(
+        cockpit.hook_with("cli", &removal(), &missing),
+        "no env file",
+    )
+    .await;
+    let remote = cockpit.env_file("10.1.2.3:4123", TOKEN);
+    aside(
+        cockpit.hook_with("cli", &removal(), &remote),
+        "not loopback",
+    )
+    .await;
+
+    // A daemon that hangs.
+    let pid = cockpit.process.id().to_string();
+    let signal = |name: &str| {
+        let status = Command::new("kill").args([name, &pid]).status();
+        assert!(status.unwrap().success());
+    };
+    signal("-STOP");
+    aside(cockpit.hook("cli", &removal()), "a daemon that hangs").await;
+    signal("-CONT");
+    // It may find that question only now, without anybody waiting for it.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(cockpit.is_waiting().await, (false, false));
+
+    // One that stops while the hook waits, which it says to nobody.
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let hook = cockpit.hook("cli", &removal());
+    let asked = question(&mut ws).await;
+    signal("-TERM");
+    assert_eq!(
+        closed(&mut ws).await,
+        (asked.id, QuestionOutcome::Withdrawn)
+    );
+    aside(hook, "a daemon that stops").await;
+    eventually(|| cockpit.process.try_wait().unwrap().is_some()).await;
+    aside(cockpit.hook("cli", &removal()), "no daemon").await;
+}
+
+#[tokio::test]
+async fn a_killed_daemon_decides_nothing() {
+    let mut cockpit = Cockpit::start();
+    cockpit.open_elsewhere();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let hook = cockpit.hook("cli", &removal());
+    question(&mut ws).await;
+    cockpit.process.kill().unwrap();
+    assert_eq!(hook.decision().await, Value::Null);
+}
+
+/// The dialog in the terminal waits for the hook when a subagent asks.
+#[tokio::test]
+async fn a_subagent_in_a_terminal_does_not_wait_long() {
+    let cockpit = Cockpit::start();
+    cockpit.open_elsewhere();
+    let _events = cockpit.ws("/ws/events").await;
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let mut agent = removal();
+    agent["agent_id"] = "a1".into();
+    agent["agent_type"] = "Explore".into();
+    let hook = cockpit.hook("cli", &agent);
+    let asked = question(&mut ws).await;
+    let elsewhere = asked.elsewhere.unwrap();
+    assert_eq!((elsewhere.asks_too, elsewhere.limit_secs), (false, 20));
+    let asker = asked.agent.unwrap();
+    assert_eq!(asker.agent_type.as_deref(), Some("Explore"));
+    let limit = Duration::from_secs(20);
+    let ended = timeout(limit + Duration::from_secs(3), async {
+        while let Some(Ok(message)) = ws.next().await {
+            if message
+                .to_text()
+                .is_ok_and(|text| text.contains("question_closed"))
+            {
+                return;
+            }
+        }
+    });
+    ended.await.unwrap();
+    assert!(hook.started.elapsed() >= limit);
+    assert_eq!(hook.decision().await, Value::Null);
+}
+
+/// The CLI asks for these on its output; the hook must not ask a second time.
+#[tokio::test]
+async fn own_runs_are_not_asked_about_twice() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "ask").await;
+    let asked = question(&mut ws).await;
+    cockpit.write_transcript("app", ID, &[cockpit.user("app", "ask")]);
+    for entrypoint in ["sdk-cli", "cli"] {
+        let hook = cockpit.hook(entrypoint, &removal());
+        assert_eq!(hook.decision().await, Value::Null);
+    }
+    let mut late = cockpit.chat(ID).await;
+    assert_eq!(question(&mut late).await, asked);
+    answer(&mut late, &asked.id, json!({"decision":"allow"})).await;
+    let frames = whole_run(&mut late).await;
+    assert!(went_on(&frames));
+    let is_question = |f: &&ChatFrame| matches!(f.event, ChatEvent::Question { .. });
+    assert_eq!(frames.iter().filter(is_question).count(), 0);
 }
 
 /// Stopping the daemon allows nothing.

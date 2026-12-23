@@ -39,6 +39,11 @@ impl LiveSession {
         self.status.as_deref().is_some_and(|s| s != "idle")
     }
 
+    /// It shows a question that only the user can answer.
+    pub fn is_waiting(&self) -> bool {
+        self.status.as_deref() == Some("waiting")
+    }
+
     pub fn is_in(&self, folder: &Path) -> bool {
         Path::new(&self.cwd).starts_with(folder)
     }

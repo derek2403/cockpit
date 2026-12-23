@@ -367,6 +367,13 @@ impl Session {
         state.active.as_ref().map(|run| run.inbox.clone())
     }
 
+    /// Tells the attached clients something that is not part of a run.
+    pub fn tell(&self, event: ChatEvent) {
+        if let Some(live) = &lock(&self.state).live {
+            let _ = live.send(encode(0, 0, event));
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         lock(&self.state).active.is_some()
     }

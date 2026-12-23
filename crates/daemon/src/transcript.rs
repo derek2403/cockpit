@@ -1,6 +1,7 @@
 //! Reading Claude Code's `<uuid>.jsonl` transcripts, which can be huge.
 
 mod appended;
+mod calls;
 mod history;
 mod json;
 mod lines;
@@ -11,6 +12,7 @@ mod summary;
 mod task;
 mod turn;
 
+pub use calls::CallTrace;
 pub use history::{HistoryError, Page, page};
 pub use json::{has_messages, parse};
 pub use open::OpenTask;

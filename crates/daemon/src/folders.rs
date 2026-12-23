@@ -1,7 +1,7 @@
 //! The open folders and their Claude Code history directories.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::Read,
     os::unix::fs::MetadataExt,
@@ -181,6 +181,8 @@ struct Snapshot {
     live: Vec<LiveSession>,
     /// Whether one of the folder's runs waits for the user.
     active: HashMap<String, bool>,
+    /// Folders with a session elsewhere that waits for the user.
+    asking: HashSet<String>,
 }
 
 impl Snapshot {
@@ -189,6 +191,7 @@ impl Snapshot {
             folders: state.opened.all(),
             live: live::list(&state.config.live_sessions_dir(), &state.process_groups()),
             active: state.runner.active_folders(),
+            asking: state.outside.folders(),
         }
     }
 
@@ -199,7 +202,7 @@ impl Snapshot {
             session_count: sessions.len() as u32,
             last_activity_ms: sessions.iter().map(|s| millis(s.modified)).max(),
             running: self.active.contains_key(name) || self.is_busy(path),
-            waiting: self.active.get(name).copied().unwrap_or(false),
+            waiting: self.active.get(name).copied().unwrap_or(false) || self.asking.contains(name),
             git_branch: git_branch(path),
             trusted: state.trust.is_trusted(path),
             missing: !state.opened.is_there(folder),

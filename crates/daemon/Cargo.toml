@@ -19,6 +19,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 base64 = "0.22"
 dotenvy = "0.15"
+futures-util = { version = "0.3", default-features = false }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-tls = "0.6"
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
@@ -38,7 +39,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["a
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile = "3"
 tokio-tungstenite = "0.29"

@@ -512,7 +512,7 @@ pub struct Question {
 /// there, so an answer from here is not the only one that counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Elsewhere {
-    pub place: Place,
+    pub place: Window,
     /// The question is open there at the same time, and the first answer counts.
     pub asks_too: bool,
     /// How long it stays open here. After that Claude Code goes on as it would without the
@@ -522,7 +522,7 @@ pub struct Elsewhere {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Place {
+pub enum Window {
     /// The panel of the extension for VS Code and its relatives.
     Editor,
     Terminal,
