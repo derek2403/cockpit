@@ -78,6 +78,8 @@ pub struct Deck {
     pub title: RwSignal<String>,
     /// The chat on screen, which receives transcript changes.
     pub chat: StoredValue<Option<Chat>, LocalStorage>,
+    /// The socket of a shell that can be returned to.
+    pub terminal: StoredValue<Option<Link>, LocalStorage>,
     folder_refresh: StoredValue<Rc<Coalesce>, LocalStorage>,
     session_refresh: StoredValue<Rc<Coalesce>, LocalStorage>,
 }
@@ -200,6 +202,7 @@ impl Deck {
             unseen: RwSignal::new(0),
             title: RwSignal::new("Claude Deck".to_owned()),
             chat: StoredValue::new_local(None),
+            terminal: StoredValue::new_local(None),
             folder_refresh: StoredValue::new_local(Rc::default()),
             session_refresh: StoredValue::new_local(Rc::default()),
         }
@@ -244,7 +247,8 @@ impl Deck {
         let links = move || {
             let chat = self.chat.try_get_value().flatten();
             let chat = chat.and_then(Chat::link);
-            std::iter::once(events.clone()).chain(chat)
+            let terminal = self.terminal.try_get_value().flatten();
+            std::iter::once(events.clone()).chain(chat).chain(terminal)
         };
         Effect::new(move || {
             let now = self.now.get();

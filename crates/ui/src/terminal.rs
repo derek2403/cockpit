@@ -614,6 +614,10 @@ fn Screen(
         }
     });
 
+    on_cleanup(move || {
+        let _ = deck.terminal.try_set_value(None);
+    });
+
     let settings = deck.settings.get_value();
     Effect::new(move || {
         let Some(host) = host.get() else { return };
@@ -649,6 +653,7 @@ fn Screen(
             };
             let end = |reason: String| {
                 link.close();
+                deck.terminal.set_value(None);
                 if let Some(id) = &*session.id.borrow() {
                     Saved::forget(&daemon, id);
                 }
@@ -665,6 +670,7 @@ fn Screen(
                         let open = deck.drawer.get_untracked() == Drawer::Open;
                         session.id.replace(Some(id.clone()));
                         Saved { id, folder, open }.store(&daemon);
+                        deck.terminal.set_value(Some(link.clone()));
                         state.set(State::Running);
                     }
                     Ok(TerminalEvent::Exit { code: Some(code) }) if code != 0 => {
@@ -676,6 +682,7 @@ fn Screen(
                     }
                     Ok(TerminalEvent::Replaced) => {
                         link.close();
+                        deck.terminal.set_value(None);
                         state.set(State::Replaced);
                     }
                     Ok(TerminalEvent::Error { message }) => end(message),
