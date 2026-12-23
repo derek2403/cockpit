@@ -108,15 +108,22 @@ async fn subscribe(key: &str) -> Result<PushSubscription, JsValue> {
     JsFuture::from(made).await?.dyn_into()
 }
 
-/// Makes sure that the browser is subscribed and that the daemon knows.
-async fn register(settings: &Settings) -> Result<(), String> {
+/// Makes sure that the browser is subscribed and that the daemon knows. A `renewal` stops
+/// when notifications are turned off meanwhile.
+async fn register(settings: &Settings, renewal: bool) -> Result<(), String> {
+    let ended = || renewal && storage::get(KEY).is_none();
     let PushKey { public_key } = send(settings, "GET", "/api/push", None).await?;
+    if ended() {
+        return Ok(());
+    }
     let subscription = subscribe(&public_key)
         .await
         .map_err(|_| NOT_SUBSCRIBED.to_owned())?;
     let body = JSON::stringify(&subscription).map_err(|_| NOT_SUBSCRIBED.to_owned())?;
     send::<()>(settings, "POST", "/api/push", Some(body.into())).await?;
-    storage::set(KEY, &public_key);
+    if !ended() {
+        storage::set(KEY, &public_key);
+    }
     Ok(())
 }
 
@@ -187,7 +194,7 @@ pub fn watch(cockpit: Cockpit) {
     if is_on() {
         let settings = cockpit.settings.get_value();
         spawn_local(async move {
-            let _ = register(&settings).await;
+            let _ = register(&settings, true).await;
         });
     }
 }
@@ -216,7 +223,7 @@ pub fn PushChoice() -> impl IntoView {
         let asked = ask();
         spawn_local(async move {
             let result = match asked.await {
-                Ok(()) => register(&settings).await,
+                Ok(()) => register(&settings, false).await,
                 refused => refused,
             };
             busy.try_set(false);
