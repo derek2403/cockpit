@@ -1,0 +1,300 @@
+//! HTTP routes. Everything under `/api` and `/ws` answers errors as JSON.
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{
+        FromRequestParts, Path, Query, Request, State, WebSocketUpgrade, rejection::QueryRejection,
+        ws::rejection::WebSocketUpgradeRejection,
+    },
+    http::{HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{any, get},
+};
+use protocol::{
+    ApiError, FolderInfo, Health, HistoryPage, NewSession, SessionSummary, UsageSnapshot,
+    WS_PROTOCOL,
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use tower_http::{
+    compression::CompressionLayer,
+    cors::{AllowPrivateNetwork, CorsLayer},
+};
+use uuid::Uuid;
+
+use crate::{
+    auth, chat, folders, sessions,
+    state::Shared,
+    terminal,
+    transcript::{self, HistoryError},
+    ui,
+};
+
+const DEFAULT_PAGE: usize = 200;
+const MAX_PAGE: usize = 1000;
+/// Room for a 1 MB prompt with JSON escapes; the runner enforces the real limit.
+const MAX_CHAT_MESSAGE: usize = 8 << 20;
+const MAX_TERMINAL_MESSAGE: usize = 4 << 20;
+
+/// An error response with an [`ApiError`] body.
+#[derive(Debug)]
+pub struct ApiFailure(pub StatusCode, pub String);
+
+impl IntoResponse for ApiFailure {
+    fn into_response(self) -> Response {
+        (self.0, Json(ApiError { error: self.1 })).into_response()
+    }
+}
+
+type Reply<T> = Result<Json<T>, ApiFailure>;
+
+pub fn router(state: Shared) -> Router {
+    let api = Router::new()
+        .route("/api/health", get(health))
+        .route("/api/usage", get(usage))
+        .route("/api/folders", get(list_folders))
+        .route(
+            "/api/folders/{name}/sessions",
+            get(list_sessions).post(new_session),
+        )
+        .route("/api/sessions/{id}/history", get(history))
+        .route("/api", any(unknown))
+        .route("/api/{*rest}", any(unknown))
+        .layer(CompressionLayer::new());
+    let sockets = Router::new()
+        .route("/ws/chat/{session_id}", get(chat_socket))
+        .route("/ws/events", get(events_socket))
+        .route("/ws/terminal", get(terminal_socket))
+        .route("/ws", any(unknown))
+        .route("/ws/{*rest}", any(unknown));
+
+    let mut router = Router::new()
+        .merge(api)
+        .merge(sockets)
+        .method_not_allowed_fallback(|| async {
+            ApiFailure(StatusCode::METHOD_NOT_ALLOWED, "method not allowed".into())
+        })
+        .fallback(ui::serve)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_token,
+        ));
+    if let Some(cors) = cors(&state.config.allowed_origins) {
+        // Outside the token check: a preflight cannot carry the header.
+        router = router.layer(cors);
+    }
+    router.layer(middleware::from_fn(finish)).with_state(state)
+}
+
+fn cors(origins: &[String]) -> Option<CorsLayer> {
+    if origins.is_empty() {
+        return None;
+    }
+    let origins: Vec<HeaderValue> = origins
+        .iter()
+        .filter_map(|o| HeaderValue::from_str(o).ok())
+        .collect();
+    Some(
+        CorsLayer::new()
+            .allow_origin(origins)
+            .allow_methods([Method::GET, Method::POST])
+            .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+            .allow_private_network(AllowPrivateNetwork::yes())
+            .max_age(std::time::Duration::from_secs(3600)),
+    )
+}
+
+async fn finish(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    ui::harden(headers);
+    res
+}
+
+async fn unknown() -> ApiFailure {
+    ApiFailure(StatusCode::NOT_FOUND, "no such endpoint".into())
+}
+
+async fn health(State(state): State<Shared>) -> Json<Health> {
+    Json(Health {
+        status: "ok".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        uptime_secs: state.started.elapsed().as_secs(),
+    })
+}
+
+async fn usage(State(state): State<Shared>) -> Json<UsageSnapshot> {
+    Json(state.usage.snapshot())
+}
+
+async fn list_folders(State(state): State<Shared>) -> Reply<Vec<FolderInfo>> {
+    blocking(move || folders::list(&state)).await.map(Json)
+}
+
+async fn list_sessions(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+) -> Reply<Vec<SessionSummary>> {
+    let folder = resolve(&state, &name).await?;
+    Ok(Json(sessions::list(&state, name, folder).await))
+}
+
+async fn new_session(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+) -> Result<(StatusCode, Json<NewSession>), ApiFailure> {
+    resolve(&state, &name).await?;
+    let session = NewSession {
+        session_id: Uuid::new_v4().to_string(),
+        folder: name,
+    };
+    Ok((StatusCode::CREATED, Json(session)))
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    limit: Option<usize>,
+    before: Option<u64>,
+}
+
+async fn history(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    query: Result<Query<HistoryQuery>, QueryRejection>,
+) -> Reply<HistoryPage> {
+    let query = parsed(query)?;
+    let id = session_id(&id)?;
+    let limit = query.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
+    let slots = Arc::clone(&state);
+    let _slot = slots.scan_slots.acquire().await.map_err(|_| internal())?;
+    blocking(move || {
+        let bounds = state
+            .runner
+            .history_bounds(&state.config.projects_dir(), id);
+        let (items, prev_cursor) = match bounds.transcript {
+            Some(path) => {
+                transcript::page(&path, bounds.end, query.before, limit).map_err(|e| match e {
+                    HistoryError::BadCursor => {
+                        bad_request("before is not a cursor of this session")
+                    }
+                    HistoryError::Io(e) => {
+                        tracing::warn!("cannot read {}: {e}", path.display());
+                        ApiFailure(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "the transcript cannot be read".into(),
+                        )
+                    }
+                })?
+            }
+            None => (Vec::new(), None),
+        };
+        Ok(Json(HistoryPage {
+            session_id: id.to_string(),
+            items,
+            prev_cursor,
+            completed_run_id: Some(bounds.completed_run_id),
+        }))
+    })
+    .await?
+}
+
+/// An upgrade that echoes only the version protocol, never the one holding the token.
+struct Upgrade(WebSocketUpgrade);
+
+impl FromRequestParts<Shared> for Upgrade {
+    type Rejection = ApiFailure;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &Shared,
+    ) -> Result<Self, ApiFailure> {
+        WebSocketUpgrade::from_request_parts(parts, state)
+            .await
+            .map(|ws| Self(ws.protocols([WS_PROTOCOL])))
+            .map_err(|e: WebSocketUpgradeRejection| ApiFailure(e.status(), e.body_text()))
+    }
+}
+
+async fn chat_socket(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Upgrade(ws): Upgrade,
+) -> Result<Response, ApiFailure> {
+    let id = session_id(&id)?;
+    Ok(ws
+        .max_message_size(MAX_CHAT_MESSAGE)
+        .max_frame_size(MAX_CHAT_MESSAGE)
+        .on_upgrade(move |socket| tracked(state, move |s| chat::serve_chat(s, socket, id))))
+}
+
+async fn events_socket(State(state): State<Shared>, Upgrade(ws): Upgrade) -> Response {
+    ws.max_message_size(64 << 10)
+        .on_upgrade(move |socket| tracked(state, move |s| chat::serve_events(s, socket)))
+}
+
+#[derive(Deserialize)]
+struct TerminalQuery {
+    folder: Option<String>,
+    cols: Option<u16>,
+    rows: Option<u16>,
+}
+
+async fn terminal_socket(
+    State(state): State<Shared>,
+    query: Result<Query<TerminalQuery>, QueryRejection>,
+    Upgrade(ws): Upgrade,
+) -> Result<Response, ApiFailure> {
+    let query = parsed(query)?;
+    let cwd = match query.folder.as_deref().filter(|f| !f.is_empty()) {
+        Some(name) => resolve(&state, name).await?,
+        None => state.config.watch_root.clone(),
+    };
+    let size = terminal::size(query.cols.unwrap_or(80), query.rows.unwrap_or(24));
+    Ok(ws
+        .max_message_size(MAX_TERMINAL_MESSAGE)
+        .on_upgrade(move |socket| tracked(state, move |s| terminal::serve(s, socket, cwd, size))))
+}
+
+/// Lets shutdown wait for the socket's cleanup.
+async fn tracked<F: Future<Output = ()>>(state: Shared, serve: impl FnOnce(Shared) -> F) {
+    let task = serve(state.clone());
+    state.tasks.track_future(task).await;
+}
+
+async fn resolve(state: &Shared, name: &str) -> Result<std::path::PathBuf, ApiFailure> {
+    let (state, name) = (state.clone(), name.to_owned());
+    blocking(move || folders::resolve(&state.config.watch_root, &name))
+        .await?
+        .ok_or_else(|| ApiFailure(StatusCode::NOT_FOUND, "no such folder".into()))
+}
+
+fn session_id(raw: &str) -> Result<Uuid, ApiFailure> {
+    folders::parse_session_id(raw).ok_or_else(|| bad_request("the session id is not a UUID"))
+}
+
+fn parsed<T: DeserializeOwned>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiFailure> {
+    query
+        .map(|Query(q)| q)
+        .map_err(|e| bad_request(&e.body_text()))
+}
+
+fn bad_request(message: &str) -> ApiFailure {
+    ApiFailure(StatusCode::BAD_REQUEST, message.to_owned())
+}
+
+fn internal() -> ApiFailure {
+    ApiFailure(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiFailure> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| internal())
+}

@@ -1,0 +1,128 @@
+//! The Claude Deck daemon: HTTP and WebSocket access to the Claude Code sessions, runs
+//! and a terminal on this Mac.
+
+pub mod auth;
+pub mod chat;
+pub mod config;
+pub mod folders;
+pub mod live;
+pub mod routes;
+pub mod runner;
+pub mod sessions;
+pub mod state;
+pub mod stream;
+pub mod terminal;
+pub mod transcript;
+pub mod ui;
+pub mod usage;
+pub mod watcher;
+pub mod ws;
+
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+
+use axum::Router;
+use tokio::net::TcpListener;
+
+use crate::{
+    config::Config,
+    state::{AppState, Shared},
+};
+
+/// Longer than an aborted run or terminal takes to be killed.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(8);
+/// How often an address that does not exist yet is tried again.
+const REBIND_EVERY: Duration = Duration::from_secs(30);
+
+/// A running daemon.
+pub struct Daemon {
+    pub addresses: Vec<SocketAddr>,
+    state: Shared,
+}
+
+impl Daemon {
+    /// Binds and serves. An address that this Mac does not have right now (Tailscale may be
+    /// off) is retried in the background, provided at least one other works.
+    pub async fn start(config: Config) -> io::Result<Self> {
+        let mut listeners = Vec::new();
+        let mut absent = Vec::new();
+        for &address in &config.bind {
+            match TcpListener::bind(address).await {
+                Ok(listener) => listeners.push(listener),
+                Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => absent.push((address, e)),
+                Err(e) => {
+                    return Err(io::Error::new(
+                        e.kind(),
+                        format!("cannot bind {address}: {e}"),
+                    ));
+                }
+            }
+        }
+        if listeners.is_empty() {
+            let (address, e) = absent.swap_remove(0);
+            return Err(io::Error::new(
+                e.kind(),
+                format!("cannot bind {address}: {e}"),
+            ));
+        }
+
+        if !ui::is_built(&config.ui_dir) {
+            tracing::warn!(
+                "no web UI in {}; serving the API only",
+                config.ui_dir.display()
+            );
+        }
+        let state = Arc::new(AppState::new(config));
+        if let Err(e) = watcher::spawn(state.clone()).await {
+            tracing::error!("live updates are off: {e}");
+        }
+        let router = routes::router(state.clone());
+        let mut addresses = Vec::new();
+        for listener in listeners {
+            let address = listener.local_addr()?;
+            addresses.push(address);
+            serve(&state, router.clone(), listener, address);
+        }
+        for (address, e) in absent {
+            tracing::warn!("{address} is not available yet ({e}); will keep trying");
+            tokio::spawn(bind_later(state.clone(), router.clone(), address));
+        }
+        Ok(Self { addresses, state })
+    }
+
+    /// Stops accepting, aborts runs, hangs up terminals and waits for all of that.
+    pub async fn shutdown(self) {
+        self.state.shutdown.cancel();
+        self.state.tasks.close();
+        if tokio::time::timeout(SHUTDOWN_LIMIT, self.state.tasks.wait())
+            .await
+            .is_err()
+        {
+            tracing::warn!("some connections did not close in time");
+        }
+    }
+}
+
+fn serve(state: &Shared, router: Router, listener: TcpListener, address: SocketAddr) {
+    tracing::info!("listening on http://{address}");
+    let stop = state.shutdown.clone();
+    state.tasks.spawn(async move {
+        let server = axum::serve(listener, router).with_graceful_shutdown(stop.cancelled_owned());
+        if let Err(e) = server.await {
+            tracing::error!("server on {address} failed: {e}");
+        }
+    });
+}
+
+async fn bind_later(state: Shared, router: Router, address: SocketAddr) {
+    loop {
+        tokio::select! {
+            () = state.shutdown.cancelled() => return,
+            () = tokio::time::sleep(REBIND_EVERY) => {}
+        }
+        match TcpListener::bind(address).await {
+            Ok(listener) => return serve(&state, router, listener, address),
+            Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => {}
+            Err(e) => return tracing::error!("giving up on {address}: {e}"),
+        }
+    }
+}

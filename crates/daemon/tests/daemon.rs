@@ -1,0 +1,1057 @@
+//! Drives the real binary over HTTP and WebSockets, with a fake `claude` and temp dirs.
+
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use futures_util::{SinkExt, StreamExt};
+use protocol::{
+    ChatEvent, ChatFrame, DashboardEvent, FolderInfo, HistoryBody, HistoryPage, NewSession,
+    RunState, SessionSummary, TerminalEvent, UsageSnapshot, WS_PROTOCOL,
+};
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::{net::TcpStream, time::timeout};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{self, Message, client::IntoClientRequest, http::HeaderValue},
+};
+
+const TOKEN: &str = "0123456789abcdef-test-token-0123456789";
+const ORIGIN: &str = "https://deck.example";
+const ID: &str = "2b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10";
+const PATIENCE: Duration = Duration::from_secs(15);
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+struct Deck {
+    process: Child,
+    address: String,
+    home: TempDir,
+    http: reqwest::Client,
+}
+
+impl Drop for Deck {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+fn prepare() -> TempDir {
+    let home = tempfile::tempdir().unwrap();
+    for dir in [
+        "Developer/app",
+        "Developer/my_app",
+        "Developer/.hidden",
+        "outside",
+        "cc",
+        "ui",
+    ] {
+        fs::create_dir_all(home.path().join(dir)).unwrap();
+    }
+    fs::write(home.path().join("Developer/build.log"), "log").unwrap();
+    fs::write(home.path().join(".zshrc"), "PS1='ready> '\n").unwrap();
+    std::os::unix::fs::symlink(
+        home.path().join("outside"),
+        home.path().join("Developer/escape"),
+    )
+    .unwrap();
+    home
+}
+
+impl Deck {
+    fn start() -> Self {
+        Self::start_in(prepare())
+    }
+
+    fn start_in(home: TempDir) -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_claude-deck"))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("CLAUDECODE", "1")
+            .env("WATCH_ROOT", home.path().join("Developer"))
+            .env("CLAUDE_DIR", home.path().join("cc"))
+            .env(
+                "CLAUDE_BIN",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh"),
+            )
+            .env("CLAUDE_PERMISSION_MODE", "acceptEdits")
+            .env("DECK_STATE_DIR", home.path().join("state"))
+            .env("UI_DIR", home.path().join("ui"))
+            .env("BIND_ADDR", "127.0.0.1:0")
+            .env("ALLOWED_ORIGIN", ORIGIN)
+            .env("AGENT_AUTH_TOKEN", TOKEN)
+            .current_dir(home.path())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut log = BufReader::new(process.stderr.take().unwrap()).lines();
+        let address = log
+            .by_ref()
+            .map_while(Result::ok)
+            .find_map(|line| {
+                line.split_once("listening on http://")
+                    .map(|(_, a)| a.to_owned())
+            })
+            .expect("the daemon did not start");
+        // Keeps the pipe from filling up, and checks what must never be logged.
+        std::thread::spawn(move || {
+            for line in log.map_while(Result::ok) {
+                assert!(!line.contains(TOKEN), "token in the log");
+            }
+        });
+        Self {
+            process,
+            address,
+            home,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.home.path().canonicalize().unwrap().join(relative)
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.address)
+    }
+
+    async fn get(&self, path: &str) -> reqwest::Response {
+        self.http
+            .get(self.url(path))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn json<T: serde::de::DeserializeOwned>(&self, path: &str) -> T {
+        let res = self.get(path).await;
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        res.json().await.unwrap()
+    }
+
+    async fn history(&self, id: &str) -> HistoryPage {
+        self.json(&format!("/api/sessions/{id}/history")).await
+    }
+
+    async fn ws(&self, path: &str) -> Ws {
+        self.try_ws(path, Some(TOKEN), None).await.unwrap()
+    }
+
+    async fn try_ws(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        origin: Option<&str>,
+    ) -> Result<Ws, tungstenite::Error> {
+        let mut req = format!("ws://{}{path}", self.address)
+            .into_client_request()
+            .unwrap();
+        let protocols = match token {
+            Some(token) => format!("{WS_PROTOCOL}, bearer.{token}"),
+            None => WS_PROTOCOL.to_owned(),
+        };
+        let headers = req.headers_mut();
+        headers.insert("sec-websocket-protocol", protocols.parse().unwrap());
+        if let Some(origin) = origin {
+            headers.insert("origin", HeaderValue::from_str(origin).unwrap());
+        }
+        let (ws, res) = connect_async(req).await?;
+        assert_eq!(res.headers()["sec-websocket-protocol"], WS_PROTOCOL);
+        Ok(ws)
+    }
+
+    async fn chat(&self, id: &str) -> Ws {
+        self.ws(&format!("/ws/chat/{id}")).await
+    }
+
+    async fn wait_for_file(&self, relative: &str) {
+        let path = self.path(relative);
+        eventually(|| path.exists()).await;
+    }
+
+    /// Writes a transcript for `folder` and returns its path.
+    fn write_transcript(&self, folder: &str, id: &str, lines: &[Value]) -> PathBuf {
+        let cwd = self.path(&format!("Developer/{folder}"));
+        let encoded: String = cwd
+            .to_str()
+            .unwrap()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = self.path("cc").join("projects").join(encoded);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn user(&self, folder: &str, text: &str) -> Value {
+        json!({"type":"user","message":{"content":text},"origin":{"kind":"human"},
+               "cwd": self.path(&format!("Developer/{folder}"))})
+    }
+}
+
+async fn eventually(mut check: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !check() {
+        assert!(start.elapsed() < PATIENCE, "timed out");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn next(ws: &mut Ws) -> Message {
+    loop {
+        match timeout(PATIENCE, ws.next())
+            .await
+            .expect("no message")
+            .expect("closed")
+            .unwrap()
+        {
+            Message::Ping(_) | Message::Pong(_) => {}
+            message => return message,
+        }
+    }
+}
+
+async fn frame(ws: &mut Ws) -> ChatFrame {
+    serde_json::from_str(next(ws).await.to_text().unwrap()).unwrap()
+}
+
+async fn send(ws: &mut Ws, value: Value) {
+    ws.send(Message::text(value.to_string())).await.unwrap();
+}
+
+async fn prompt(ws: &mut Ws, folder: &str, text: &str) {
+    send(ws, json!({"type":"prompt","folder":folder,"text":text})).await;
+}
+
+async fn idle_hello(ws: &mut Ws) {
+    let first = frame(ws).await;
+    assert_eq!(
+        (first.run_id, first.event),
+        (
+            0,
+            ChatEvent::Status {
+                state: RunState::Idle
+            }
+        )
+    );
+}
+
+/// Frames up to and including the run's final `idle`.
+async fn whole_run(ws: &mut Ws) -> Vec<ChatFrame> {
+    let mut frames = Vec::new();
+    loop {
+        let frame = frame(ws).await;
+        let last = frame.event
+            == ChatEvent::Status {
+                state: RunState::Idle,
+            };
+        frames.push(frame);
+        if last {
+            return frames;
+        }
+    }
+}
+
+fn text_of(frames: &[ChatFrame]) -> String {
+    frames
+        .iter()
+        .filter_map(|f| match &f.event {
+            ChatEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_ordered(frames: &[ChatFrame]) {
+    assert!(frames[0].run_id > 0);
+    assert!(
+        frames
+            .windows(2)
+            .all(|w| w[0].run_id == w[1].run_id && w[0].seq < w[1].seq)
+    );
+}
+
+fn done(frames: &[ChatFrame]) -> (bool, bool) {
+    match frames[frames.len() - 2].event {
+        ChatEvent::Done {
+            is_error, aborted, ..
+        } => (is_error, aborted),
+        ref other => panic!("expected done, got {other:?}"),
+    }
+}
+
+fn rejected(result: Result<Ws, tungstenite::Error>) -> u16 {
+    match result {
+        Err(tungstenite::Error::Http(res)) => res.status().as_u16(),
+        other => panic!("expected a refusal, got {:?}", other.map(|_| "a socket")),
+    }
+}
+
+#[tokio::test]
+async fn folders_and_sessions() {
+    let deck = Deck::start();
+    let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+    let names: Vec<_> = folders.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["app", "my_app"]);
+
+    let me = std::process::id();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    fs::create_dir(deck.path("cc/sessions")).unwrap();
+    fs::write(
+        deck.path(&format!("cc/sessions/{me}.json")),
+        json!({"pid":me,"sessionId":ID,"cwd":deck.path("Developer/my_app"),"status":"busy",
+               "startedAt":now.as_millis() as u64})
+        .to_string(),
+    )
+    .unwrap();
+    deck.write_transcript(
+        "my_app",
+        ID,
+        &[
+            deck.user(
+                "my_app",
+                "<ide_opened_file>x</ide_opened_file>Fix the build",
+            ),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}),
+        ],
+    );
+    let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+    assert_eq!(folders[0].name, "my_app");
+    assert_eq!((folders[0].session_count, folders[0].running), (1, true));
+    assert!(folders[0].last_activity_ms.is_some() && !folders[1].running);
+
+    let sessions: Vec<SessionSummary> = deck.json("/api/folders/my_app/sessions").await;
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        (sessions[0].title.as_str(), sessions[0].message_count),
+        ("Fix the build", 2)
+    );
+    assert!(sessions[0].open_elsewhere && sessions[0].running);
+    let none: Vec<SessionSummary> = deck.json("/api/folders/app/sessions").await;
+    assert!(none.is_empty());
+
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "my_app", "hi").await;
+    let ChatEvent::Error { message } = frame(&mut ws).await.event else {
+        panic!()
+    };
+    assert!(message.contains("open in another"));
+
+    let created = deck
+        .http
+        .post(deck.url("/api/folders/app/sessions"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: NewSession = created.json().await.unwrap();
+    assert_eq!(
+        (created.folder.as_str(), created.session_id.len()),
+        ("app", 36)
+    );
+    assert!(deck.history(&created.session_id).await.items.is_empty());
+}
+
+#[tokio::test]
+async fn paths_cannot_escape() {
+    let deck = Deck::start();
+    for name in [
+        "..",
+        "%2e%2e",
+        "..%2Foutside",
+        "%2Fetc",
+        "escape",
+        "build.log",
+        ".hidden",
+        "app%2F..",
+        "missing",
+        "app%00",
+    ] {
+        let status = deck
+            .get(&format!("/api/folders/{name}/sessions"))
+            .await
+            .status();
+        assert!(matches!(status.as_u16(), 400 | 404), "{name}: {status}");
+        // An unencoded `..` is resolved by the client itself.
+        let refused = deck
+            .try_ws(&format!("/ws/terminal?folder={name}"), Some(TOKEN), None)
+            .await;
+        assert_eq!(rejected(refused), 404, "{name}");
+    }
+    for id in [
+        "..%2F..%2Fsecret",
+        "x",
+        "2B1F7C3E-0C5E-4D83-9F0A-6A5B1D1C9E10",
+    ] {
+        let status = deck
+            .get(&format!("/api/sessions/{id}/history"))
+            .await
+            .status();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            rejected(
+                deck.try_ws(&format!("/ws/chat/{id}"), Some(TOKEN), None)
+                    .await
+            ),
+            400
+        );
+    }
+    fs::write(deck.path("secret.txt"), "secret").unwrap();
+    for path in ["/%2e%2e/secret.txt", "/..%2fsecret.txt"] {
+        let res = deck.http.get(deck.url(path)).send().await.unwrap();
+        assert!(!res.text().await.unwrap().contains("secret"));
+    }
+}
+
+#[tokio::test]
+async fn every_route_needs_the_token() {
+    let deck = Deck::start();
+    let health = deck.http.get(deck.url("/api/health")).send().await.unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+
+    let history = format!("/api/sessions/{ID}/history");
+    for (method, path) in [
+        (Method::GET, "/api"),
+        (Method::GET, "/api/usage"),
+        (Method::GET, "/api/folders"),
+        (Method::GET, "/api/folders/app/sessions"),
+        (Method::POST, "/api/folders/app/sessions"),
+        (Method::GET, history.as_str()),
+        (Method::GET, "/api/unknown"),
+        (Method::DELETE, "/api/folders"),
+        (Method::GET, "/ws/events"),
+        (Method::GET, "/ws/unknown"),
+    ] {
+        for token in [
+            None,
+            Some("wrong"),
+            Some("0123456789abcdef-test-token-012345678"),
+        ] {
+            let mut req = deck.http.request(method.clone(), deck.url(path));
+            if let Some(token) = token {
+                req = req.bearer_auth(token);
+            }
+            let res = req.send().await.unwrap();
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{method} {path}");
+            assert!(res.json::<Value>().await.unwrap()["error"].is_string());
+        }
+    }
+    for path in [
+        format!("/ws/chat/{ID}"),
+        "/ws/terminal".into(),
+        "/ws/events".into(),
+    ] {
+        assert_eq!(rejected(deck.try_ws(&path, None, None).await), 401);
+        assert_eq!(rejected(deck.try_ws(&path, Some("wrong"), None).await), 401);
+        let evil = deck
+            .try_ws(&path, Some(TOKEN), Some("https://evil.example"))
+            .await;
+        assert_eq!(rejected(evil), 403);
+        deck.try_ws(&path, Some(TOKEN), Some(ORIGIN)).await.unwrap();
+        let same = format!("https://{}", deck.address);
+        deck.try_ws(&path, Some(TOKEN), Some(&same)).await.unwrap();
+    }
+
+    let missing = deck.get("/api/unknown").await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(missing.json::<Value>().await.unwrap()["error"].is_string());
+    let wrong_method = deck
+        .http
+        .delete(deck.url("/api/folders"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let bad_query = deck.get(&format!("{history}?limit=x")).await;
+    assert_eq!(bad_query.status(), StatusCode::BAD_REQUEST);
+    assert!(bad_query.json::<Value>().await.unwrap()["error"].is_string());
+}
+
+#[tokio::test]
+async fn cross_origin_access() {
+    let deck = Deck::start();
+    let preflight = async |origin: &'static str| {
+        deck.http
+            .request(Method::OPTIONS, deck.url("/api/folders"))
+            .header("origin", origin)
+            .header("access-control-request-method", "GET")
+            .header("access-control-request-headers", "authorization")
+            .header("access-control-request-private-network", "true")
+            .send()
+            .await
+            .unwrap()
+    };
+    let ok = preflight(ORIGIN).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(ok.headers()["access-control-allow-origin"], ORIGIN);
+    assert_eq!(ok.headers()["access-control-allow-private-network"], "true");
+    assert!(
+        ok.headers()["access-control-allow-headers"]
+            .to_str()
+            .unwrap()
+            .contains("authorization")
+    );
+    assert!(
+        !preflight("https://evil.example")
+            .await
+            .headers()
+            .contains_key("access-control-allow-origin")
+    );
+
+    let denied = deck
+        .http
+        .get(deck.url("/api/folders"))
+        .header("origin", ORIGIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.headers()["access-control-allow-origin"], ORIGIN);
+}
+
+#[tokio::test]
+async fn static_ui() {
+    let deck = Deck::start();
+    let get = async |path: &str| {
+        deck.http
+            .get(deck.url(path))
+            .header("accept-encoding", "br")
+            .send()
+            .await
+            .unwrap()
+    };
+    assert_eq!(get("/").await.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    fs::write(
+        deck.path("ui/index.html"),
+        "<html><script type=\"module\">alert(1)</script></html>",
+    )
+    .unwrap();
+    fs::write(deck.path("ui/app-0123456789abcdef.js"), "plain").unwrap();
+    fs::write(deck.path("ui/app-0123456789abcdef.js.br"), "squeezed").unwrap();
+    fs::write(deck.path("ui/xterm.js"), "x").unwrap();
+    for path in ["/", "/index.html", "/some/route"] {
+        let res = get(path).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()["cache-control"], "no-cache");
+        let csp = res.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        // printf 'alert(1)' | openssl dgst -sha256 -binary | base64
+        assert!(
+            csp.contains("'sha256-bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI='"),
+            "{csp}"
+        );
+        assert!(csp.contains(&format!("wss://{}", deck.address)));
+        assert!(csp.contains("frame-ancestors 'none'"));
+    }
+    let asset = get("/app-0123456789abcdef.js").await;
+    assert!(
+        asset.headers()["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
+    assert_eq!(asset.headers()["content-encoding"], "br");
+    assert_eq!(asset.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(asset.text().await.unwrap(), "squeezed");
+    assert_eq!(
+        get("/xterm.js").await.headers()["cache-control"],
+        "no-cache"
+    );
+    assert_eq!(get("/missing.js").await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn history_pages() {
+    let deck = Deck::start();
+    let lines: Vec<Value> = (0..25)
+        .map(|i| deck.user("app", &format!("m{i}")))
+        .collect();
+    deck.write_transcript("app", ID, &lines);
+    let all = deck.history(ID).await;
+    assert_eq!((all.items.len(), all.prev_cursor), (25, None));
+    assert_eq!(
+        all.items[0].body,
+        HistoryBody::User {
+            text: "m0".into(),
+            image_count: 0
+        }
+    );
+
+    let mut collected = Vec::new();
+    let mut query = "limit=10".to_owned();
+    loop {
+        let page: HistoryPage = deck
+            .json(&format!("/api/sessions/{ID}/history?{query}"))
+            .await;
+        collected.splice(0..0, page.items);
+        let Some(cursor) = page.prev_cursor else {
+            break;
+        };
+        query = format!("limit=10&before={cursor}");
+    }
+    assert_eq!(collected, all.items);
+    let bad = deck
+        .get(&format!("/api/sessions/{ID}/history?before=5"))
+        .await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_run_streams_and_lands_in_history() {
+    let deck = Deck::start();
+    let mut events = deck.ws("/ws/events").await;
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "-starts with a dash").await;
+    let frames = whole_run(&mut ws).await;
+    assert_ordered(&frames);
+    assert_eq!(
+        frames[0].event,
+        ChatEvent::Status {
+            state: RunState::Running
+        }
+    );
+    assert_eq!(
+        frames[1].event,
+        ChatEvent::UserMessage {
+            text: "-starts with a dash".into()
+        }
+    );
+    assert_eq!(frames[2].event, ChatEvent::TextStart);
+    assert_eq!(text_of(&frames), "Hello there");
+    assert_eq!(done(&frames), (false, false));
+    let count = |f: fn(&ChatEvent) -> bool| frames.iter().filter(|x| f(&x.event)).count();
+    assert_eq!(count(|e| matches!(e, ChatEvent::TextStart)), 1);
+    assert_eq!(count(|e| matches!(e, ChatEvent::ToolUse { .. })), 1);
+    assert_eq!(count(|e| matches!(e, ChatEvent::ToolResult { .. })), 1);
+    assert_eq!(count(|e| matches!(e, ChatEvent::UsageUpdate { .. })), 1);
+
+    let args = fs::read_to_string(deck.path("args")).unwrap();
+    assert!(
+        args.starts_with(&format!("-p --session-id {ID} --output-format stream-json")),
+        "{args}"
+    );
+    assert!(args.contains("--permission-mode acceptEdits") && !args.contains("dash"));
+    let env = fs::read_to_string(deck.path("env")).unwrap();
+    assert!(!env.contains(TOKEN) && !env.contains("CLAUDECODE") && !env.contains("CLAUDE_BIN"));
+
+    let page = deck.history(ID).await;
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.completed_run_id, Some(frames[0].run_id));
+
+    let usage: UsageSnapshot = deck.json("/api/usage").await;
+    assert_eq!(usage.five_hour.as_ref().unwrap().used_percent, 25.0);
+    assert!(usage.seven_day.is_none());
+    let saved = deck.path("state/usage.json");
+    eventually(|| {
+        fs::read(&saved).is_ok_and(|b| serde_json::from_slice(&b).ok() == Some(usage.clone()))
+    })
+    .await;
+
+    let (mut hello, mut session, mut folders, mut limits) = (false, false, false, false);
+    while !(hello && session && folders && limits) {
+        match serde_json::from_str(next(&mut events).await.to_text().unwrap()).unwrap() {
+            DashboardEvent::Hello { .. } => hello = true,
+            DashboardEvent::FoldersChanged => folders = true,
+            DashboardEvent::UsageUpdate { usage: got } => limits = got == usage,
+            DashboardEvent::SessionChanged { folder, session_id } => {
+                assert_eq!((folder.as_str(), session_id.as_str()), ("app", ID));
+                session = true;
+            }
+            DashboardEvent::Lagged => {}
+        }
+    }
+
+    prompt(&mut ws, "app", "again").await;
+    let second = whole_run(&mut ws).await;
+    assert!(second[0].run_id > frames[0].run_id);
+    assert!(
+        fs::read_to_string(deck.path("args"))
+            .unwrap()
+            .contains("-p --resume")
+    );
+    assert_eq!(deck.history(ID).await.items.len(), 4);
+
+    prompt(&mut ws, "my_app", "wrong place").await;
+    let refusal = frame(&mut ws).await;
+    assert_eq!(refusal.run_id, 0);
+    assert!(
+        matches!(refusal.event, ChatEvent::Error { message } if message.contains("different folder"))
+    );
+    for (folder, text) in [
+        ("app", " \n"),
+        ("..", "x"),
+        ("app", &"x".repeat((1 << 20) + 1)),
+    ] {
+        prompt(&mut ws, folder, text).await;
+        assert!(matches!(
+            frame(&mut ws).await.event,
+            ChatEvent::Error { .. }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn reconnecting_mid_run_replays_exactly() {
+    let deck = Deck::start();
+    deck.write_transcript("app", ID, &[deck.user("app", "before")]);
+    let mut first = deck.chat(ID).await;
+    idle_hello(&mut first).await;
+    prompt(&mut first, "app", "hold").await;
+    deck.wait_for_file("started").await;
+    let mut seen = Vec::new();
+    while text_of(&seen) != "Hello " {
+        seen.push(frame(&mut first).await);
+    }
+
+    let mut second = deck.chat(ID).await;
+    prompt(&mut second, "app", "me too").await;
+    let mut other = Vec::new();
+    loop {
+        let frame = frame(&mut second).await;
+        if frame.run_id == 0 {
+            assert!(
+                matches!(frame.event, ChatEvent::Error { message } if message.contains("already"))
+            );
+            break;
+        }
+        other.push(frame);
+    }
+    assert_eq!(other, seen);
+
+    // The run has already written its prompt, which the socket shows instead.
+    let page = deck.history(ID).await;
+    assert_eq!(page.items.len(), 1);
+    assert!(page.completed_run_id.unwrap() < seen[0].run_id);
+    let sessions: Vec<SessionSummary> = deck.json("/api/folders/app/sessions").await;
+    assert!(sessions[0].running && !sessions[0].open_elsewhere);
+    let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+    assert!(folders[0].running);
+
+    drop(first);
+    fs::write(deck.path("go"), "").unwrap();
+    other.extend(whole_run(&mut second).await);
+    assert_ordered(&other);
+    assert_eq!(text_of(&other), "Hello there");
+    let page = deck.history(ID).await;
+    assert_eq!(page.items.len(), 3);
+    assert_eq!(page.completed_run_id, Some(seen[0].run_id));
+    idle_hello(&mut deck.chat(ID).await).await;
+}
+
+#[tokio::test]
+async fn aborting() {
+    let deck = Deck::start();
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    send(&mut ws, json!({"type":"abort"})).await;
+    idle_hello(&mut ws).await;
+
+    prompt(&mut ws, "app", "hold").await;
+    deck.wait_for_file("started").await;
+    let start = Instant::now();
+    send(&mut ws, json!({"type":"abort"})).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+    assert!(start.elapsed() < Duration::from_secs(3));
+
+    fs::remove_file(deck.path("started")).unwrap();
+    let other = "3c2a8d4f-1d6f-4e94-8a1b-7b6c2e2daf21";
+    let mut ws = deck.chat(other).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "stubborn").await;
+    deck.wait_for_file("started").await;
+    let start = Instant::now();
+    send(&mut ws, json!({"type":"abort"})).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+    assert!((4..8).contains(&start.elapsed().as_secs()));
+}
+
+#[tokio::test]
+async fn failures_and_huge_lines() {
+    let deck = Deck::start();
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "crash").await;
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(done(&frames), (true, false));
+    assert!(frames.iter().any(
+        |f| matches!(&f.event, ChatEvent::Error { message } if message.contains("something broke"))
+    ));
+
+    prompt(&mut ws, "app", "huge").await;
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(done(&frames), (false, false));
+    assert!(frames.iter().any(|f| matches!(
+        &f.event,
+        ChatEvent::ToolResult { content, truncated: true, .. } if content.len() == 20 << 10
+    )));
+}
+
+/// A client that stops reading is cut off without holding up the run, and one that joins
+/// late gets a shortened replay.
+#[tokio::test]
+async fn slow_clients_do_not_block_a_run() {
+    let deck = Deck::start();
+    let mut stuck = deck.chat(ID).await;
+    idle_hello(&mut stuck).await;
+    prompt(&mut stuck, "app", "flood").await;
+    deck.wait_for_file("flooded").await;
+    let mut late = deck.chat(ID).await;
+    fs::write(deck.path("go"), "").unwrap();
+    let frames = whole_run(&mut late).await;
+    assert_eq!(done(&frames), (false, false));
+    assert_ordered(&frames);
+    assert!(matches!(frames[1].event, ChatEvent::UserMessage { .. }));
+    assert!(matches!(&frames[2].event, ChatEvent::Notice { text } if text.contains("left out")));
+    assert_eq!(frames[3].seq, frames[2].seq + 1);
+    assert!(
+        frames.len() > 1000 && frames.len() < 3000,
+        "{}",
+        frames.len()
+    );
+
+    let closed = loop {
+        match timeout(PATIENCE, stuck.next()).await.unwrap() {
+            Some(Ok(Message::Close(Some(close)))) => break u16::from(close.code),
+            Some(Ok(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(closed, 1013);
+}
+
+#[tokio::test]
+async fn shutdown_aborts_runs() {
+    let mut deck = Deck::start();
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    deck.wait_for_file("started").await;
+    let pid = deck.process.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = deck.process.try_wait().unwrap() {
+            break status;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(status.success());
+}
+
+#[tokio::test]
+async fn directories_created_later_are_watched() {
+    let home = prepare();
+    fs::remove_dir(home.path().join("cc")).unwrap();
+    let deck = Deck::start_in(home);
+    let mut events = deck.ws("/ws/events").await;
+    next(&mut events).await;
+    let mut wait_for = async |wanted: DashboardEvent| loop {
+        let event = next(&mut events).await;
+        if serde_json::from_str::<DashboardEvent>(event.to_text().unwrap()).unwrap() == wanted {
+            break;
+        }
+    };
+    let changed = || DashboardEvent::SessionChanged {
+        folder: "app".into(),
+        session_id: ID.into(),
+    };
+    let path = deck.write_transcript("app", ID, &[deck.user("app", "x")]);
+    wait_for(DashboardEvent::FoldersChanged).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let more = format!(
+        "{}{}\n",
+        fs::read_to_string(&path).unwrap(),
+        deck.user("app", "y")
+    );
+    fs::write(&path, more).unwrap();
+    wait_for(changed()).await;
+    fs::create_dir(deck.path("Developer/new-repo")).unwrap();
+    wait_for(DashboardEvent::FoldersChanged).await;
+}
+
+/// Reads terminal output until `wanted` shows up.
+async fn expect_output(ws: &mut Ws, wanted: &str) -> String {
+    let mut seen = Vec::new();
+    loop {
+        if let Message::Binary(bytes) = next(ws).await {
+            seen.extend_from_slice(&bytes);
+        }
+        let text = String::from_utf8_lossy(&seen);
+        if text.contains(wanted) {
+            return text.into_owned();
+        }
+    }
+}
+
+async fn type_in(ws: &mut Ws, text: &str) {
+    ws.send(Message::binary(text.as_bytes().to_vec()))
+        .await
+        .unwrap();
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn read_trimmed(path: &Path) -> String {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn terminal() {
+    let deck = Deck::start();
+    let mut ws = deck.ws("/ws/terminal?folder=app&cols=91&rows=17").await;
+    expect_output(&mut ws, "ready> ").await;
+    type_in(
+        &mut ws,
+        "pwd; stty size; echo $TERM \"[$AGENT_AUTH_TOKEN$CLAUDECODE]\" done\r",
+    )
+    .await;
+    let out = expect_output(&mut ws, "] done\r\n").await;
+    assert!(
+        out.contains(deck.path("Developer/app").to_str().unwrap()),
+        "{out}"
+    );
+    assert!(
+        out.contains("17 91") && out.contains("xterm-256color [] done"),
+        "{out}"
+    );
+    send(&mut ws, json!({"type":"resize","cols":120,"rows":32})).await;
+    type_in(&mut ws, "stty size\r").await;
+    expect_output(&mut ws, "32 120").await;
+
+    type_in(
+        &mut ws,
+        "seq 1 200000 | tail -c 2000000; echo fin$((1+1))\r",
+    )
+    .await;
+    expect_output(&mut ws, "fin2").await;
+    type_in(&mut ws, "exit 7\r").await;
+    loop {
+        if let Message::Text(text) = next(&mut ws).await {
+            let event: TerminalEvent = serde_json::from_str(&text).unwrap();
+            assert_eq!(event, TerminalEvent::Exit { code: Some(7) });
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn disconnecting_kills_the_shell() {
+    let deck = Deck::start();
+    // A shell and a foreground job that both ignore the hang-up, and a half-typed command.
+    for (script, slowest) in [
+        ("sleep 1000", 2),
+        ("trap '' HUP; sh -c 'trap \"\" HUP; sleep 1000'", 5),
+    ] {
+        let pid_file = deck.path("shell.pid");
+        let _ = fs::remove_file(&pid_file);
+        let mut ws = deck.ws("/ws/terminal").await;
+        expect_output(&mut ws, "ready> ").await;
+        type_in(&mut ws, &format!("echo $$ > ~/shell.pid; {script}\r")).await;
+        eventually(|| !read_trimmed(&pid_file).is_empty()).await;
+        let pid = read_trimmed(&pid_file);
+        assert!(alive(&pid));
+        let start = Instant::now();
+        drop(ws);
+        eventually(|| !alive(&pid)).await;
+        assert!(
+            start.elapsed().as_secs() <= slowest,
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    let threads = || {
+        let pid = deck.process.id().to_string();
+        let out = Command::new("ps")
+            .args(["-M", "-p", &pid])
+            .output()
+            .unwrap()
+            .stdout;
+        out.iter().filter(|&&b| b == b'\n').count()
+    };
+    let before = threads();
+    let mut open = Vec::new();
+    for _ in 0..8 {
+        let mut ws = deck.ws("/ws/terminal").await;
+        expect_output(&mut ws, "ready> ").await;
+        // Floods the output and leaves input that nobody reads.
+        type_in(&mut ws, "yes\r").await;
+        type_in(&mut ws, &"z".repeat(100_000)).await;
+        open.push(ws);
+    }
+    assert!(threads() >= before + 24);
+    drop(open);
+    eventually(|| threads() < before + 8).await;
+
+    let mut ws = deck.ws("/ws/terminal").await;
+    expect_output(&mut ws, "ready> ").await;
+    type_in(&mut ws, "touch ~/half-typed").await;
+    expect_output(&mut ws, "half-typed").await;
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!deck.path("half-typed").exists());
+}
+
+#[test]
+fn refuses_unsafe_settings() {
+    let home = prepare();
+    let run = |key: &str, value: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_claude-deck"))
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("CLAUDE_BIN", "/bin/sh")
+            .env("AGENT_AUTH_TOKEN", TOKEN)
+            .env("BIND_ADDR", "127.0.0.1:0")
+            .env(key, value)
+            .current_dir(home.path())
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{key}={value}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(run("BIND_ADDR", "0.0.0.0:0").contains("refusing 0.0.0.0"));
+    assert!(run("AGENT_AUTH_TOKEN", "").contains("not set"));
+    assert!(run("AGENT_AUTH_TOKEN", "short").contains("32"));
+    assert!(run("CLAUDE_BIN", "").contains("which claude"));
+    assert!(run("WATCH_ROOT", "/nope").contains("WATCH_ROOT"));
+    fs::write(
+        home.path().join(".env"),
+        "AGENT_AUTH_TOKEN=0123 45 oops secret\n",
+    )
+    .unwrap();
+    assert!(!run("WATCH_ROOT", "/nope").contains("oops"));
+}

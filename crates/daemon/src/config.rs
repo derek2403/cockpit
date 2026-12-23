@@ -1,0 +1,385 @@
+//! Settings from the environment, with an optional `.env` file underneath.
+
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    fmt,
+    net::{IpAddr, SocketAddr},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+
+use subtle::ConstantTimeEq;
+
+const MIN_TOKEN_LEN: usize = 32;
+
+/// Settings of this daemon; none of them belong in the environment of its children.
+const OWN_KEYS: [&str; 6] = [
+    "AGENT_AUTH_TOKEN",
+    "WATCH_ROOT",
+    "BIND_ADDR",
+    "ALLOWED_ORIGIN",
+    "DECK_STATE_DIR",
+    "UI_DIR",
+];
+
+/// The bearer token. Its `Debug` form never shows the value.
+#[derive(Clone)]
+pub struct Token(String);
+
+impl Token {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        const HINT: &str = "generate one with `openssl rand -hex 32`";
+        let lower = raw.to_ascii_lowercase();
+        if [
+            "replace-with",
+            "changeme",
+            "change-me",
+            "placeholder",
+            "your-token",
+        ]
+        .iter()
+        .any(|p| lower.contains(p))
+        {
+            return Err(format!("AGENT_AUTH_TOKEN is still a placeholder; {HINT}"));
+        }
+        if raw.len() < MIN_TOKEN_LEN {
+            return Err(format!(
+                "AGENT_AUTH_TOKEN must have at least {MIN_TOKEN_LEN} characters; {HINT}"
+            ));
+        }
+        // It travels as a WebSocket subprotocol, which must be an HTTP "token".
+        if !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        {
+            return Err(format!(
+                "AGENT_AUTH_TOKEN may only contain letters, digits and !#$%&'*+-.^_`|~; {HINT}"
+            ));
+        }
+        let mut distinct = raw.as_bytes().to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        if distinct.len() < 6 {
+            return Err(format!("AGENT_AUTH_TOKEN is too easy to guess; {HINT}"));
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub fn matches(&self, candidate: &str) -> bool {
+        self.0.as_bytes().ct_eq(candidate.as_bytes()).into()
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Canonical.
+    pub watch_root: PathBuf,
+    /// Canonical as far as it exists.
+    pub claude_dir: PathBuf,
+    /// Set when `claude_dir` is not the CLI's default and it has to be told.
+    pub claude_dir_is_custom: bool,
+    pub bind: Vec<SocketAddr>,
+    pub token: Token,
+    pub allowed_origins: Vec<String>,
+    pub claude_bin: PathBuf,
+    pub permission_mode: Option<String>,
+    pub state_dir: PathBuf,
+    pub ui_dir: PathBuf,
+}
+
+impl Config {
+    /// Real environment variables win over the file. Without `env_file`, a `.env` in the
+    /// working directory is used if there is one.
+    pub fn load(env_file: Option<&Path>) -> Result<Self, String> {
+        let cwd = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
+        let path = env_file.map_or_else(|| cwd.join(".env"), Path::to_path_buf);
+        let file = if env_file.is_some() || path.exists() {
+            read_env_file(&path)?
+        } else {
+            HashMap::new()
+        };
+        Self::from_lookup(&cwd, |key| {
+            std::env::var(key).ok().or_else(|| file.get(key).cloned())
+        })
+    }
+
+    pub fn from_lookup(
+        cwd: &Path,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let get = |key: &str| {
+            lookup(key)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
+        let home = get("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+        let path = |key: &str, default: PathBuf| {
+            get(key).map_or(default, |raw| match raw.strip_prefix("~/") {
+                Some(rest) => home.join(rest),
+                None => cwd.join(raw),
+            })
+        };
+
+        let watch_root = path("WATCH_ROOT", home.join("Developer"));
+        let watch_root = watch_root
+            .canonicalize()
+            .ok()
+            .filter(|p| p.is_dir())
+            .ok_or_else(|| format!("WATCH_ROOT {} is not a directory", watch_root.display()))?;
+
+        let default_claude_dir = home.join(".claude");
+        let claude_dir = canonical_prefix(&path("CLAUDE_DIR", default_claude_dir.clone()));
+
+        let token = get("AGENT_AUTH_TOKEN")
+            .ok_or("AGENT_AUTH_TOKEN is not set; generate one with `openssl rand -hex 32`")?;
+
+        let permission_mode = get("CLAUDE_PERMISSION_MODE");
+        if permission_mode
+            .as_ref()
+            .is_some_and(|m| !m.bytes().all(|b| b.is_ascii_alphabetic()))
+        {
+            return Err("CLAUDE_PERMISSION_MODE must be a single word such as acceptEdits".into());
+        }
+
+        Ok(Self {
+            watch_root,
+            claude_dir_is_custom: claude_dir != canonical_prefix(&default_claude_dir),
+            claude_dir,
+            bind: parse_bind(get("BIND_ADDR").as_deref().unwrap_or("127.0.0.1:4123"))?,
+            token: Token::parse(&token)?,
+            allowed_origins: parse_origins(get("ALLOWED_ORIGIN").as_deref().unwrap_or(""))?,
+            claude_bin: find_claude(get("CLAUDE_BIN"), get("PATH"), &home, cwd)?,
+            permission_mode,
+            state_dir: path("DECK_STATE_DIR", home.join(".claude-deck")),
+            ui_dir: path("UI_DIR", cwd.join("dist")),
+        })
+    }
+
+    pub fn projects_dir(&self) -> PathBuf {
+        self.claude_dir.join("projects")
+    }
+
+    pub fn live_sessions_dir(&self) -> PathBuf {
+        self.claude_dir.join("sessions")
+    }
+}
+
+/// Inherited variables that must not reach `claude` or a terminal: a Claude session's own
+/// markers (a nested CLI misbehaves with them) and this daemon's settings and secret.
+pub fn scrubbed_env() -> Vec<OsString> {
+    std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            key.as_encoded_bytes().starts_with(b"CLAUDE") || OWN_KEYS.iter().any(|own| key == own)
+        })
+        .collect()
+}
+
+fn read_env_file(path: &Path) -> Result<HashMap<String, String>, String> {
+    let fail = |e: &dyn fmt::Display| format!("cannot read {}: {e}", path.display());
+    // dotenvy quotes the offending line in parse errors, and that line may hold the token.
+    let vars = dotenvy::from_path_iter(path)
+        .map_err(|e| fail(&e))?
+        .collect::<Result<HashMap<_, _>, _>>()
+        .map_err(|e| match e {
+            dotenvy::Error::LineParse(..) => fail(&"a line is not KEY=value"),
+            other => fail(&other),
+        })?;
+    let mode = std::fs::metadata(path)
+        .map_err(|e| fail(&e))?
+        .permissions()
+        .mode();
+    if mode & 0o077 != 0 && vars.contains_key("AGENT_AUTH_TOKEN") {
+        tracing::warn!(
+            "{} holds the token but others can read it; chmod 600 it",
+            path.display()
+        );
+    }
+    Ok(vars)
+}
+
+fn parse_bind(raw: &str) -> Result<Vec<SocketAddr>, String> {
+    let mut addrs = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let addr: SocketAddr = part
+            .parse()
+            .map_err(|_| format!("BIND_ADDR: {part:?} is not an ip:port"))?;
+        if !is_private(addr.ip()) {
+            return Err(format!(
+                "BIND_ADDR: refusing {addr}; only loopback, private (RFC 1918) and Tailscale \
+                 addresses are allowed"
+            ));
+        }
+        if !addrs.contains(&addr) {
+            addrs.push(addr);
+        }
+    }
+    if addrs.is_empty() {
+        return Err("BIND_ADDR is empty".into());
+    }
+    Ok(addrs)
+}
+
+fn is_private(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_loopback() || ip.is_private() || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(ip) => ip.is_loopback() || matches!(ip.segments(), [0xfd7a, 0x115c, 0xa1e0, ..]),
+    }
+}
+
+fn parse_origins(raw: &str) -> Result<Vec<String>, String> {
+    raw.split(',')
+        .map(|o| o.trim().trim_end_matches('/'))
+        .filter(|o| !o.is_empty())
+        .map(|origin| {
+            let host = origin
+                .strip_prefix("https://")
+                .or_else(|| origin.strip_prefix("http://"));
+            match host {
+                Some(host)
+                    if !host.is_empty()
+                        && host
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b)) =>
+                {
+                    Ok(origin.to_ascii_lowercase())
+                }
+                _ => Err(format!(
+                    "ALLOWED_ORIGIN: {origin:?} is not an origin such as https://deck.example.com"
+                )),
+            }
+        })
+        .collect()
+}
+
+fn find_claude(
+    configured: Option<String>,
+    path: Option<String>,
+    home: &Path,
+    cwd: &Path,
+) -> Result<PathBuf, String> {
+    let name = configured.as_deref().unwrap_or("claude");
+    if name.contains('/') {
+        let bin = match name.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None => cwd.join(name),
+        };
+        return if is_executable(&bin) {
+            Ok(bin)
+        } else {
+            Err(format!(
+                "CLAUDE_BIN {} is not an executable file",
+                bin.display()
+            ))
+        };
+    }
+    let path = path.unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|bin| is_executable(bin))
+        .ok_or_else(|| {
+            format!(
+                "{name:?} was not found on PATH ({path}). Set CLAUDE_BIN to its absolute path, \
+                 as printed by `which claude`; launchd starts programs with a minimal PATH"
+            )
+        })
+}
+
+fn is_executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Canonicalizes the part that exists, since FSEvents reports canonical paths and the
+/// directory may only be created later.
+fn canonical_prefix(path: &Path) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => canonical_prefix(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_private_addresses_bind() {
+        for ok in [
+            "127.0.0.1:1",
+            "10.1.2.3:1",
+            "172.16.0.1:1",
+            "192.168.1.1:1",
+            "100.64.0.1:1",
+            "100.127.255.254:1",
+            "[::1]:1",
+            "[fd7a:115c:a1e0::1]:1",
+            "127.0.0.1:1, 100.100.1.1:1",
+        ] {
+            assert!(parse_bind(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "0.0.0.0:1",
+            "[::]:1",
+            "8.8.8.8:1",
+            "172.32.0.1:1",
+            "100.63.0.1:1",
+            "100.128.0.1:1",
+            "[fd7a:115c:a1e1::1]:1",
+            "[fe80::1]:1",
+            "127.0.0.1:1,0.0.0.0:1",
+            "localhost:1",
+            "",
+        ] {
+            assert!(parse_bind(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn weak_tokens_are_refused() {
+        assert!(Token::parse("short").is_err());
+        assert!(Token::parse("replace-with-long-random-secret-0123456789").is_err());
+        assert!(Token::parse(&"a".repeat(64)).is_err());
+        assert!(Token::parse("0123456789abcdef0123456789abcde/").is_err());
+        let token = Token::parse("0123456789abcdef0123456789abcdef").unwrap();
+        assert!(token.matches("0123456789abcdef0123456789abcdef"));
+        assert!(!token.matches("0123456789abcdef0123456789abcdeF"));
+        assert!(!token.matches(""));
+        assert!(!format!("{token:?}").contains("0123"));
+    }
+
+    #[test]
+    fn origins_are_exact() {
+        assert_eq!(
+            parse_origins("https://a.example, http://localhost:8080/").unwrap(),
+            ["https://a.example", "http://localhost:8080"]
+        );
+        assert!(parse_origins("*").is_err());
+        assert!(parse_origins("https://a.example/path").is_err());
+    }
+
+    #[test]
+    fn missing_claude_is_explained() {
+        let err = find_claude(
+            None,
+            Some("/nonexistent".into()),
+            Path::new("/"),
+            Path::new("/"),
+        );
+        assert!(err.unwrap_err().contains("CLAUDE_BIN"));
+    }
+}

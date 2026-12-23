@@ -1,0 +1,420 @@
+//! Translates `claude --output-format stream-json` lines into chat events.
+
+use std::collections::HashSet;
+
+use protocol::ChatEvent;
+use serde::Deserialize;
+
+use crate::{
+    transcript::{Block, Content, tag_body, trim_input, trim_output},
+    usage::RateLimitInfo,
+};
+
+#[derive(Debug)]
+pub enum Output {
+    /// More text for the current block; the caller may batch it.
+    Text(String),
+    Event(ChatEvent),
+    Limits(RateLimitInfo),
+}
+
+#[derive(Debug, Deserialize)]
+struct Line {
+    #[serde(rename = "type")]
+    kind: String,
+    subtype: Option<String>,
+    parent_tool_use_id: Option<String>,
+    event: Option<StreamEvent>,
+    message: Option<Message>,
+    rate_limit_info: Option<RateLimitInfo>,
+    is_error: Option<bool>,
+    result: Option<serde_json::Value>,
+    errors: Option<Vec<serde_json::Value>>,
+    #[serde(rename = "isApiErrorMessage")]
+    is_api_error: Option<bool>,
+    // `system` lines
+    status: Option<String>,
+    summary: Option<String>,
+    content: Option<Content>,
+    attempt: Option<u32>,
+    max_retries: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamEvent {
+    #[serde(rename = "type", default)]
+    kind: String,
+    message: Option<Message>,
+    content_block: Option<Block>,
+    delta: Option<Delta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Delta {
+    #[serde(rename = "type", default)]
+    kind: String,
+    text: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Message {
+    id: Option<String>,
+    content: Option<Content>,
+}
+
+#[derive(Default)]
+pub struct Translator {
+    current_message: Option<String>,
+    /// Messages whose text went out as deltas, so their complete blocks are repeats.
+    streamed: HashSet<String>,
+    /// Same, for deltas that arrived without a message id.
+    streamed_unnamed: bool,
+    block_open: bool,
+    text_since_result: bool,
+    shown_error: Option<String>,
+    failed: bool,
+}
+
+impl Translator {
+    /// Whether the latest result was an error.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Lines that are not JSON, or of an unknown type, give nothing.
+    pub fn line(&mut self, line: &[u8]) -> Vec<Output> {
+        let Ok(line) = serde_json::from_slice::<Line>(line) else {
+            return Vec::new();
+        };
+        match line.kind.as_str() {
+            "stream_event" if line.parent_tool_use_id.is_none() => {
+                line.event.map(|e| self.stream_event(e)).unwrap_or_default()
+            }
+            "assistant" => self.assistant(line),
+            "user" => tool_results(line),
+            "result" => self.result(line),
+            "rate_limit_event" => line
+                .rate_limit_info
+                .map(Output::Limits)
+                .into_iter()
+                .collect(),
+            "system" => system_notice(line)
+                .map(|text| Output::Event(ChatEvent::Notice { text }))
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn stream_event(&mut self, event: StreamEvent) -> Vec<Output> {
+        match event.kind.as_str() {
+            "message_start" => {
+                self.current_message = event.message.and_then(|m| m.id);
+                self.block_open = false;
+            }
+            "message_stop" => self.current_message = None,
+            "content_block_start" => {
+                self.block_open = false;
+                let Some(block) = event.content_block.filter(|b| b.kind == "text") else {
+                    return Vec::new();
+                };
+                return self.streamed_text(block.text.unwrap_or_default());
+            }
+            "content_block_delta" => {
+                if let Some(Delta {
+                    kind,
+                    text: Some(text),
+                }) = event.delta
+                    && kind == "text_delta"
+                {
+                    return self.streamed_text(text);
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    /// `TextStart` waits for the first text, so an empty block leaves no trace.
+    fn streamed_text(&mut self, text: String) -> Vec<Output> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        match &self.current_message {
+            Some(id) => {
+                if !self.streamed.contains(id) {
+                    self.streamed.insert(id.clone());
+                }
+            }
+            None => self.streamed_unnamed = true,
+        }
+        self.text_since_result = true;
+        let mut out = Vec::with_capacity(2);
+        if !std::mem::replace(&mut self.block_open, true) {
+            out.push(Output::Event(ChatEvent::TextStart));
+        }
+        out.push(Output::Text(text));
+        out
+    }
+
+    fn assistant(&mut self, line: Line) -> Vec<Output> {
+        let Some(message) = line.message else {
+            return Vec::new();
+        };
+        let blocks = match message.content {
+            Some(Content::Blocks(blocks)) => blocks,
+            Some(Content::Text(_)) | None => return Vec::new(),
+        };
+        let has_text = blocks.iter().any(|b| b.kind == "text");
+        let already_streamed = message.id.is_some_and(|id| self.streamed.contains(&id))
+            || (has_text && std::mem::take(&mut self.streamed_unnamed));
+        let mut out = Vec::new();
+        for block in blocks {
+            match block.kind.as_str() {
+                "text" if line.parent_tool_use_id.is_none() && !already_streamed => {
+                    let Some(text) = block.text.filter(|t| !t.trim().is_empty()) else {
+                        continue;
+                    };
+                    self.block_open = false;
+                    if line.is_api_error == Some(true) {
+                        out.push(self.error(text));
+                    } else {
+                        self.text_since_result = true;
+                        out.push(Output::Event(ChatEvent::TextStart));
+                        out.push(Output::Text(text));
+                    }
+                }
+                "tool_use" => {
+                    let Some(id) = block.id else { continue };
+                    self.block_open &= line.parent_tool_use_id.is_some();
+                    out.push(Output::Event(ChatEvent::ToolUse {
+                        id,
+                        name: block.name.unwrap_or_default(),
+                        input: trim_input(block.input.unwrap_or_default()),
+                        parent_tool_use_id: line.parent_tool_use_id.clone(),
+                    }));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn result(&mut self, line: Line) -> Vec<Output> {
+        self.failed = line.is_error == Some(true);
+        self.block_open = false;
+        let had_text = std::mem::take(&mut self.text_since_result);
+        let result = line
+            .result
+            .as_ref()
+            .and_then(|r| r.as_str())
+            .unwrap_or_default()
+            .trim();
+        if !self.failed {
+            // Slash commands answer only here.
+            if had_text || result.is_empty() {
+                return Vec::new();
+            }
+            return vec![
+                Output::Event(ChatEvent::TextStart),
+                Output::Text(result.to_owned()),
+            ];
+        }
+        let errors: Vec<&str> = line
+            .errors
+            .iter()
+            .flatten()
+            .filter_map(|e| e.as_str())
+            .collect();
+        let message = if !errors.is_empty() {
+            errors.join("\n")
+        } else if !result.is_empty() {
+            result.to_owned()
+        } else {
+            format!(
+                "Claude stopped: {}",
+                line.subtype.as_deref().unwrap_or("unknown error")
+            )
+        };
+        if self.shown_error.as_deref() == Some(message.as_str()) {
+            return Vec::new();
+        }
+        vec![self.error(message)]
+    }
+
+    fn error(&mut self, message: String) -> Output {
+        self.shown_error = Some(message.clone());
+        Output::Event(ChatEvent::Error { message })
+    }
+
+    /// Whether the user has been told about a failure.
+    pub fn has_shown_error(&self) -> bool {
+        self.shown_error.is_some()
+    }
+}
+
+fn tool_results(line: Line) -> Vec<Output> {
+    let Some(Content::Blocks(blocks)) = line.message.and_then(|m| m.content) else {
+        return Vec::new();
+    };
+    blocks
+        .into_iter()
+        .filter(|b| b.kind == "tool_result")
+        .filter_map(|block| {
+            let (content, truncated) =
+                trim_output(block.content.map(Content::into_text).unwrap_or_default());
+            Some(Output::Event(ChatEvent::ToolResult {
+                tool_use_id: block.tool_use_id?,
+                content,
+                is_error: block.is_error == Some(true),
+                truncated,
+                parent_tool_use_id: line.parent_tool_use_id.clone(),
+            }))
+        })
+        .collect()
+}
+
+fn system_notice(line: Line) -> Option<String> {
+    match line.subtype.as_deref()? {
+        "compact_boundary" => Some("Conversation compacted".to_owned()),
+        "api_retry" => Some(match (line.attempt, line.max_retries) {
+            (Some(n), Some(max)) => format!("API error, retrying ({n} of {max})"),
+            _ => "API error, retrying".to_owned(),
+        }),
+        "task_notification" => line
+            .summary
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| line.status.map(|s| format!("Background task {s}"))),
+        "local_command_output" => {
+            let text = line.content?.into_text();
+            let text = tag_body(&text, "local-command-stdout")
+                .unwrap_or(&text)
+                .trim();
+            (!text.is_empty()).then(|| trim_output(text.to_owned()).0)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// Renders outputs compactly: `|` starts a text block.
+    fn run(lines: &[Value]) -> String {
+        let mut t = Translator::default();
+        let mut out = String::new();
+        for line in lines {
+            for output in t.line(line.to_string().as_bytes()) {
+                match output {
+                    Output::Text(text) => out += &text,
+                    Output::Event(ChatEvent::TextStart) => out += "|",
+                    Output::Event(ChatEvent::Error { message }) => out += &format!("<E {message}>"),
+                    Output::Event(ChatEvent::ToolUse {
+                        name,
+                        parent_tool_use_id,
+                        ..
+                    }) => {
+                        out += &format!(
+                            "<T {name}{}>",
+                            if parent_tool_use_id.is_some() {
+                                "^"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                    Output::Event(ChatEvent::ToolResult { content, .. }) => {
+                        out += &format!("<R {content}>")
+                    }
+                    Output::Event(other) => out += &format!("<{other:?}>"),
+                    Output::Limits(_) => out += "<L>",
+                }
+            }
+        }
+        out
+    }
+
+    fn event(e: Value) -> Value {
+        json!({"type":"stream_event","event":e,"parent_tool_use_id":null})
+    }
+
+    fn delta(text: &str) -> Value {
+        event(json!({"type":"content_block_delta","delta":{"type":"text_delta","text":text}}))
+    }
+
+    fn assistant(id: &str, block: Value, parent: Option<&str>) -> Value {
+        json!({"type":"assistant","message":{"id":id,"content":[block]},"parent_tool_use_id":parent})
+    }
+
+    #[test]
+    fn streamed_text_is_not_repeated() {
+        let start =
+            |id: &str| event(json!({"type":"message_start","message":{"id":id,"content":[]}}));
+        let block =
+            event(json!({"type":"content_block_start","content_block":{"type":"text","text":""}}));
+        let text = |id, text: &str| assistant(id, json!({"type":"text","text":text}), None);
+        assert_eq!(
+            run(&[
+                start("m1"),
+                block.clone(),
+                delta("he"),
+                delta("llo"),
+                text("m1", "hello"),
+                block.clone(),
+                delta("two"),
+                text("m1", "two"),
+                assistant(
+                    "m1",
+                    json!({"type":"tool_use","id":"t","name":"Bash","input":{}}),
+                    None
+                ),
+                event(json!({"type":"message_stop"})),
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"ok"}]}}),
+                text("m2", "whole"),
+                json!({"type":"result","is_error":false,"result":"whole"}),
+            ]),
+            "|hello|two<T Bash><R ok>|whole"
+        );
+        assert_eq!(run(&[delta("a"), text("x", "a"), text("y", "b")]), "|a|b");
+    }
+
+    #[test]
+    fn subagents_only_show_tools() {
+        let mut sub = delta("hidden");
+        sub["parent_tool_use_id"] = json!("p");
+        assert_eq!(
+            run(&[
+                sub,
+                assistant("s", json!({"type":"text","text":"hidden"}), Some("p")),
+                assistant(
+                    "s",
+                    json!({"type":"tool_use","id":"t","name":"Read","input":{}}),
+                    Some("p")
+                ),
+            ]),
+            "<T Read^>"
+        );
+    }
+
+    #[test]
+    fn results() {
+        let error = json!({"type":"result","is_error":true,"errors":["No conversation"]});
+        assert_eq!(run(&[error]), "<E No conversation>");
+        assert_eq!(
+            run(&[json!({"type":"result","is_error":false,"result":"cost: 1"})]),
+            "|cost: 1"
+        );
+        let api = json!({"type":"assistant","isApiErrorMessage":true,
+            "message":{"id":"e","content":[{"type":"text","text":"API Error"}]}});
+        assert_eq!(
+            run(&[
+                api,
+                json!({"type":"result","is_error":true,"result":"API Error"})
+            ]),
+            "<E API Error>"
+        );
+        assert_eq!(run(&[json!({"type":"mystery"}), json!(3)]), "");
+    }
+}

@@ -1,0 +1,108 @@
+//! `/ws/chat/{session_id}` and `/ws/events`.
+
+use axum::extract::ws::{Message, WebSocket, close_code};
+use protocol::{ChatCommand, ChatEvent, DashboardEvent, RunState};
+use tokio::sync::broadcast::{Receiver, error::RecvError};
+use uuid::Uuid;
+
+use crate::{
+    runner::{self, Frame, Session, encode},
+    state::Shared,
+    ws::{Gone, Socket},
+};
+
+pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
+    let mut socket = Socket::new(socket);
+    let session = state.runner.session(id);
+    let (missed, mut live) = session.subscribe();
+    for frame in missed {
+        if socket.send(Message::Text(frame)).await.is_err() {
+            return;
+        }
+    }
+    loop {
+        let sent = tokio::select! {
+            () = state.shutdown.cancelled() => {
+                return finish_chat(&session, live, socket).await;
+            }
+            frame = live.recv() => match frame {
+                Ok(frame) => socket.send(Message::Text(frame)).await,
+                Err(RecvError::Lagged(_)) => {
+                    // The client reconnects and catches up from the replay.
+                    return socket.close(close_code::AGAIN, "too slow; reconnect").await;
+                }
+                Err(RecvError::Closed) => return,
+            },
+            message = socket.recv() => {
+                let Some(message) = message else { return };
+                let Message::Text(text) = message else { continue };
+                match serde_json::from_str(&text) {
+                    Ok(ChatCommand::Prompt { folder, text }) => {
+                        match runner::start(&state, &session, folder, text).await {
+                            Ok(()) => Ok(()),
+                            Err(message) => reply(&mut socket, ChatEvent::Error { message }).await,
+                        }
+                    }
+                    Ok(ChatCommand::Abort) if session.abort() => Ok(()),
+                    Ok(ChatCommand::Abort) => {
+                        reply(&mut socket, ChatEvent::Status { state: RunState::Idle }).await
+                    }
+                    Err(_) => {
+                        let message = "The daemon did not understand that message".to_owned();
+                        reply(&mut socket, ChatEvent::Error { message }).await
+                    }
+                }
+            }
+        };
+        if sent.is_err() {
+            return;
+        }
+    }
+}
+
+/// A frame for this client only, outside any run.
+async fn reply(socket: &mut Socket, event: ChatEvent) -> Result<(), Gone> {
+    socket.send(Message::Text(encode(0, 0, event))).await
+}
+
+/// On shutdown the run is being aborted; lets the client see its last frames.
+async fn finish_chat(session: &Session, mut live: Receiver<Frame>, mut socket: Socket) {
+    while session.is_active() || !live.is_empty() {
+        let Ok(frame) = live.recv().await else { break };
+        if socket.send(Message::Text(frame)).await.is_err() {
+            return;
+        }
+    }
+    socket.close(close_code::AWAY, "daemon is stopping").await;
+}
+
+pub async fn serve_events(state: Shared, socket: WebSocket) {
+    let mut socket = Socket::new(socket);
+    let mut events = state.events.subscribe();
+    let hello = DashboardEvent::Hello {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        usage: state.usage.snapshot(),
+    };
+    if socket.send_json(&hello).await.is_err() {
+        return;
+    }
+    loop {
+        let event = tokio::select! {
+            () = state.shutdown.cancelled() => {
+                return socket.close(close_code::AWAY, "daemon is stopping").await;
+            }
+            message = socket.recv() => match message {
+                Some(_) => continue,
+                None => return,
+            },
+            event = events.recv() => match event {
+                Ok(event) => event,
+                Err(RecvError::Lagged(_)) => DashboardEvent::Lagged,
+                Err(RecvError::Closed) => return,
+            },
+        };
+        if socket.send_json(&event).await.is_err() {
+            return;
+        }
+    }
+}
