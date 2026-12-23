@@ -128,6 +128,11 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   - *Closing* only takes a folder off the list. Runs and terminals in it go on.
   - *Watching* covers the parents of the open folders. The watcher starts anew when these
     change, which can drop events, so clients are then told to fetch everything (`Lagged`).
+- **Flags** (`flags.rs`, `flags.json`) mark chats whose run ended unseen. Each page says on
+  its events socket which chat is visible (`Viewing`). That takes the flag down everywhere,
+  and none is raised while somebody is looking. A device that vanishes without a word counts
+  as looking until its socket is given up, within about 50 s. Runs that wrote no transcript
+  and Claude processes elsewhere show no flag.
 - **The running creature** is one strip of poses, moved by a `steps()` animation of
   `transform`, so the browser neither lays out nor paints for it.
 - **Folder trust**: `claude -p` skips the CLI's workspace trust dialog, so a cloned repo's

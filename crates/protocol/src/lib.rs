@@ -52,6 +52,9 @@ pub struct FolderInfo {
     /// It is no longer on the disk. All that can be done is to close it.
     #[serde(default)]
     pub missing: bool,
+    /// The gravest of its chats' flags.
+    #[serde(default)]
+    pub flag: Option<RunFlag>,
 }
 
 /// Body of `POST /api/folders`.
@@ -83,6 +86,15 @@ pub struct Place {
     pub is_open: bool,
 }
 
+/// How the last run of a chat ended, until a device has shown that chat. There is none if
+/// the user stopped the run or was looking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunFlag {
+    Finished,
+    Failed,
+}
+
 /// One entry of `GET /api/folders/{name}/sessions`, newest first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSummary {
@@ -95,6 +107,8 @@ pub struct SessionSummary {
     /// Set when a Claude process *not* started by this daemon has the session open
     /// (IDE or terminal). Prompting it from here would interleave two writers.
     pub open_elsewhere: bool,
+    #[serde(default)]
+    pub flag: Option<RunFlag>,
 }
 
 /// `POST /api/folders/{name}/sessions`. Nothing is written to disk: the transcript
@@ -606,6 +620,14 @@ pub struct PushTarget {
 }
 
 // ---------------------------------------------------------------- WS /ws/events
+
+/// What a client may send on the events socket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DashboardCommand {
+    /// The chat that is visible on this device from now on, or none. Takes its flag down.
+    Viewing { session_id: Option<String> },
+}
 
 /// Dashboard-wide pushes. After `Lagged` or a reconnect the client refetches.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

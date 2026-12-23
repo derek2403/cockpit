@@ -6,7 +6,8 @@ one IDE window at a time.
 
 - **Your projects and chats**: open the folders you work in, as in an IDE, and browse, resume
   and start Claude Code sessions. They are the same ones the CLI and the IDE extension use.
-- **See who is busy**: a little creature runs beside a folder while Claude works there.
+- **See who is busy**: a little creature runs beside a folder while Claude works there, and
+  a flag waits for you when it is done.
 - **Work as it happens**: replies, highlighted commands, diffs and subagents with their
   running time.
 - **Your settings at hand**: model, effort, plan mode, context window and usage limits in

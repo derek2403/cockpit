@@ -18,6 +18,7 @@ use crate::opener::{Opener, Standing, standing};
 use crate::push;
 use crate::quick::Quick;
 use crate::route::Route;
+use crate::seen;
 use crate::settings::Settings;
 use crate::terminal;
 use crate::terminals::Terminals;
@@ -194,10 +195,13 @@ pub fn unsent(sessions: &[SessionSummary], mut drafts: Vec<String>) -> Vec<Strin
     drafts
 }
 
-/// What opening a folder shows: an unsent chat, else the most recent one.
+/// What opening a folder shows: a chat with a flag, an unsent one, else the most recent.
 fn landing(sessions: &[SessionSummary], drafts: Vec<String>) -> Option<String> {
-    let unsent = unsent(sessions, drafts).into_iter().next();
-    unsent.or_else(|| sessions.first().map(|s| s.session_id.clone()))
+    let id = |session: &SessionSummary| session.session_id.clone();
+    let flagged = sessions.iter().find(|s| s.flag.is_some()).map(id);
+    flagged
+        .or_else(|| unsent(sessions, drafts).into_iter().next())
+        .or_else(|| sessions.first().map(id))
 }
 
 mod panel {
@@ -271,6 +275,7 @@ impl Cockpit {
         let watch = Rc::new(RefCell::new(Watch::new(now_ms())));
         self.watch_links(link.clone(), watch.clone());
         let link = StoredValue::new_local(link);
+        seen::report(self, link);
         on_cleanup(move || link.with_value(Link::close));
         on_wake(move |force| {
             watch.borrow_mut().woke(now_ms());
@@ -537,9 +542,15 @@ impl Cockpit {
 
     pub fn open_folder(self, folder: String) {
         self.sidebar_open.set(false);
-        if self
-            .route
-            .with_untracked(|route| route.folder.as_ref() != Some(&folder))
+        let is_flagged = self.folders.with_untracked(|folders| {
+            let mut list = folders.value.iter().flatten();
+            list.any(|f| f.name == folder && f.flag.is_some() && !f.running)
+        });
+        // In the folder on screen, the flag is on another chat.
+        if is_flagged
+            || self
+                .route
+                .with_untracked(|route| route.folder.as_ref() != Some(&folder))
         {
             self.navigate(folder, None, false);
         }
@@ -676,6 +687,7 @@ mod tests {
             message_count: 1,
             running: false,
             open_elsewhere: false,
+            flag: None,
         };
         let sessions = [summary("new"), summary("old")];
         let drafts = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
@@ -686,5 +698,10 @@ mod tests {
         assert_eq!(landing(&sessions, both).as_deref(), Some("b"));
         assert_eq!(landing(&[], drafts(&["a"])).as_deref(), Some("a"));
         assert_eq!(landing(&[], vec![]), None);
+        // The flag that was clicked goes away only if its chat is what opens.
+        let mut sessions = sessions;
+        sessions[1].flag = Some(protocol::RunFlag::Finished);
+        let draft = drafts(&["a"]);
+        assert_eq!(landing(&sessions, draft).as_deref(), Some("old"));
     }
 }

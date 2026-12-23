@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::{
     config::{Config, scrubbed_env},
-    folders, live,
+    flags, folders, live,
     messages::{self, Address},
     options, prompts, push,
     state::{AppState, Shared, lock, now_ms},
@@ -948,6 +948,9 @@ impl Drop for Run {
             state.live.take_if(|live| live.receiver_count() == 0);
             ended
         };
+        if !self.outcome.aborted {
+            flags::raise(&self.state, self.session.id, self.outcome.is_error);
+        }
         self.state.notify_session(&self.folder, self.session.id);
         if let Some(run) = ended {
             // Not for a run the user stopped, nor while the daemon shuts down.

@@ -137,6 +137,7 @@ fn FolderRow(name: String) -> impl IntoView {
         })
     };
     let missing = move || info.with(|f| f.as_ref().is_some_and(|f| f.missing));
+    let flag = move || info.with(|f| f.as_ref()?.flag);
     let close = {
         let name = name.clone();
         move |_| opener::close(cockpit, name.clone())
@@ -154,7 +155,7 @@ fn FolderRow(name: String) -> impl IntoView {
         <li class="folder-row" class:is-missing=missing>
             <button type="button" class="folder" title=move || info.with(|f| f.as_ref().map(|f| f.path.clone())) aria-current=move || selected.get().then_some("true") on:click=open>
                 <span class="folder-name">{shown}</span>
-                <RunMark running=Signal::derive(running) />
+                <RunMark running=Signal::derive(running) flag=Signal::derive(flag) />
                 <span class="folder-age" title=move || last().map(|at| format!("Last used {}", age_words(cockpit.now.get(), at)))>
                     {move || last().map(|at| age(cockpit.now.get(), at))}
                 </span>

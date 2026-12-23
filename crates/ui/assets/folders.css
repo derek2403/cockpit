@@ -34,6 +34,20 @@
   }
 }
 
+.run-flag {
+  display: block;
+  flex: none;
+  fill: var(--ok);
+}
+
+.run-flag.is-failed {
+  fill: var(--error);
+}
+
+.run-flag .run-flag-pole {
+  fill: var(--edge);
+}
+
 .tag.is-marked {
   display: inline-flex;
   align-items: center;

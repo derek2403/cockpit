@@ -517,6 +517,7 @@ mod tests {
             git_branch: None,
             trusted: true,
             missing: false,
+            flag: None,
         };
         let all = ["/w/a/app", "/w/b/app", "/w/lib"].map(folder);
         let labels = all.each_ref().map(|folder| label(&all, folder));

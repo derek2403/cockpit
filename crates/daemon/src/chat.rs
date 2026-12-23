@@ -1,11 +1,13 @@
 //! `/ws/chat/{session_id}` and `/ws/events`.
 
 use axum::extract::ws::{Message, WebSocket, close_code};
-use protocol::{ChatCommand, ChatEvent, DashboardEvent, RunState};
+use protocol::{ChatCommand, ChatEvent, DashboardCommand, DashboardEvent, RunState};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
 use uuid::Uuid;
 
 use crate::{
+    flags::Viewer,
+    folders,
     runner::{self, Frame, Session, encode},
     state::Shared,
     working,
@@ -91,6 +93,7 @@ async fn finish_chat(session: &Session, mut live: Receiver<Frame>, mut socket: S
 pub async fn serve_events(state: Shared, socket: WebSocket) {
     let mut socket = Socket::new(socket);
     let mut events = state.events.subscribe();
+    let mut viewer = Viewer::new(&state);
     let hello = DashboardEvent::Hello {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         usage: state.usage.snapshot(),
@@ -104,6 +107,12 @@ pub async fn serve_events(state: Shared, socket: WebSocket) {
                 return socket.close(close_code::AWAY, "daemon is stopping").await;
             }
             message = socket.recv() => match message {
+                Some(Message::Text(text)) => {
+                    if let Ok(DashboardCommand::Viewing { session_id }) = serde_json::from_str(&text) {
+                        viewer.show(session_id.and_then(|id| folders::parse_session_id(&id)));
+                    }
+                    continue;
+                }
                 Some(_) => continue,
                 None => return,
             },

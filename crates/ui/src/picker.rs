@@ -10,9 +10,10 @@ use crate::composer::drafts;
 use crate::dom::listen;
 use crate::format::{age, plural};
 use crate::icons::{Glyph, Icon};
-use crate::mascot::Mascot;
+use crate::mascot::{Flag, Mascot};
 use crate::opener::label;
 use crate::state::{unsent, use_cockpit};
+use protocol::RunFlag;
 
 const UNTITLED: &str = "New chat";
 
@@ -173,6 +174,9 @@ pub fn ChatBar() -> impl IntoView {
                         <span class="session-meta">
                             {session.running.then(|| view! {
                                 <span class="tag is-marked"><Mascot />"Working"</span>
+                            })}
+                            {session.flag.filter(|_| !session.running).map(|flag| view! {
+                                <span class="tag is-marked"><Flag flag=flag />{if flag == RunFlag::Finished { "Finished" } else { "Failed" }}</span>
                             })}
                             {session.open_elsewhere.then(|| view! { <span class="tag">"Open elsewhere"</span> })}
                             <span>{move || age(cockpit.now.get(), session.updated_at_ms)}</span>

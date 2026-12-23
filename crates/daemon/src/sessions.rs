@@ -50,6 +50,7 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
                 message_count: 1,
                 running: true,
                 open_elsewhere: false,
+                flag: None,
             }),
         }
     }
@@ -80,5 +81,6 @@ fn summarize(state: &Shared, file: SessionFile) -> Option<SessionSummary> {
         message_count: summary.message_count,
         running: false,
         open_elsewhere: false,
+        flag: state.flags.get(file.id),
     })
 }

@@ -27,6 +27,7 @@ mod picker;
 mod push;
 mod quick;
 mod route;
+mod seen;
 mod settings;
 mod sidebar;
 mod signin;

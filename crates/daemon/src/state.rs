@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::{
     btw::SideQuestions,
     config::Config,
+    flags::FlagStore,
     opened::OpenFolders,
     options::Settings,
     prompts::PromptStore,
@@ -44,6 +45,7 @@ pub struct AppState {
     pub settings: Settings,
     pub trust: TrustStore,
     pub opened: OpenFolders,
+    pub flags: FlagStore,
     pub prompts: PromptStore,
     pub push: PushStore,
     pub guests: Guests,
@@ -67,6 +69,7 @@ impl AppState {
             settings: Settings::new(&config.claude_dir),
             trust: TrustStore::new(&config),
             opened: OpenFolders::load(&config),
+            flags: FlagStore::load(&config.state_dir),
             prompts: PromptStore::load(&config.state_dir),
             push: PushStore::load(&config),
             guests: Guests::default(),

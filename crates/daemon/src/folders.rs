@@ -201,6 +201,7 @@ impl Snapshot {
             git_branch: git_branch(path),
             trusted: state.trust.is_trusted(path),
             missing: !state.opened.is_there(folder),
+            flag: sessions.iter().filter_map(|s| state.flags.get(s.id)).max(),
             path: path.to_string_lossy().into_owned(),
             name: name.clone(),
         }

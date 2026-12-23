@@ -13,9 +13,9 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo, HistoryBody, HistoryPage,
-    Listing, LiveMessage, NewSession, Place, PromptOptions, Prompts, RunState, SessionSummary,
-    TaskInfo, TaskKind, TaskState, TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL,
-    WorkingTask,
+    Listing, LiveMessage, NewSession, Place, PromptOptions, Prompts, RunFlag, RunState,
+    SessionSummary, TaskInfo, TaskKind, TaskState, TerminalEvent, TerminalInfo, UsageSnapshot,
+    WS_PROTOCOL, WorkingTask,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -164,6 +164,13 @@ impl Cockpit {
             http: reqwest::Client::new(),
             log: kept,
         }
+    }
+
+    fn restart(mut self) -> Self {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+        let home = std::mem::replace(&mut self.home, tempfile::tempdir().unwrap());
+        Self::start_in(home)
     }
 
     fn path(&self, relative: &str) -> PathBuf {
@@ -2115,6 +2122,69 @@ async fn folders_are_chosen_by_the_user() {
         matches!(frame(&mut ws).await.event, ChatEvent::Error { message } if message.contains("not open"))
     );
     assert!(cockpit.path("Developer/app").is_dir());
+}
+
+#[tokio::test]
+async fn finished_runs_are_flagged_until_seen() {
+    let cockpit = Cockpit::start();
+    let flags = async |cockpit: &Cockpit| {
+        let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
+        let sessions: Vec<SessionSummary> = cockpit.json("/api/folders/app/sessions").await;
+        let folder = folders.iter().find(|f| f.name == "app").unwrap().flag;
+        (folder, sessions[0].flag)
+    };
+    let viewing = |id: Option<&str>| json!({"type": "viewing", "session_id": id});
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let finished = (Some(RunFlag::Finished), Some(RunFlag::Finished));
+    let failed = (Some(RunFlag::Failed), Some(RunFlag::Failed));
+    for (text, expected) in [("hi", finished), ("crash", failed), ("hi", finished)] {
+        prompt(&mut ws, "app", text).await;
+        whole_run(&mut ws).await;
+        assert_eq!(flags(&cockpit).await, expected, "{text}");
+    }
+
+    // One device shows the chat, and the others hear that the flag is gone.
+    let mut other = cockpit.ws("/ws/events").await;
+    next(&mut other).await;
+    let mut events = cockpit.ws("/ws/events").await;
+    send(&mut events, viewing(Some(ID))).await;
+    assert!(
+        next(&mut other)
+            .await
+            .to_text()
+            .unwrap()
+            .contains("folders_changed")
+    );
+    assert_eq!(flags(&cockpit).await, (None, None));
+
+    // Nothing to flag while it is visible there.
+    prompt(&mut ws, "app", "hi").await;
+    whole_run(&mut ws).await;
+    assert_eq!(flags(&cockpit).await, (None, None));
+
+    // Nor after a run that the user stopped.
+    send(&mut events, viewing(None)).await;
+    send(&mut events, json!({"type": "unknown"})).await;
+    prompt(&mut ws, "app", "hold").await;
+    cockpit.wait_for_file("started").await;
+    send(&mut ws, json!({"type": "abort"})).await;
+    whole_run(&mut ws).await;
+    assert_eq!(flags(&cockpit).await, (None, None));
+
+    // Closing the page counts as looking away, and a restart changes nothing.
+    send(&mut events, viewing(Some(ID))).await;
+    drop(events);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    prompt(&mut ws, "app", "crash").await;
+    whole_run(&mut ws).await;
+    assert_eq!(flags(&cockpit).await, failed);
+    let path = cockpit.path("state/flags.json");
+    eventually(|| fs::read_to_string(&path).is_ok_and(|text| text.contains("failed"))).await;
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let cockpit = cockpit.restart();
+    assert_eq!(flags(&cockpit).await, failed);
 }
 
 async fn put_prompts(cockpit: &Cockpit, body: Value) -> (StatusCode, Value) {
