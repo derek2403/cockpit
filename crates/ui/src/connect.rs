@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure};
+use crate::chime::{self, Sound};
 use crate::dom::page_origin;
 use crate::icons::{Glyph, Icon};
 use crate::settings::{Settings, check_token, is_mixed_content, parse_base, published_base};
@@ -206,17 +207,36 @@ pub fn SettingsDialog(
     view! {
         <dialog class="dialog" node_ref=dialog aria-labelledby="settings-title" on:close=move |_| open.set(false)>
             <div class="dialog-head">
-                <h2 id="settings-title">"Connection"</h2>
+                <h2 id="settings-title">"Settings"</h2>
                 <button type="button" class="icon-button" aria-label="Close" on:click=move |_| open.set(false)>
                     <Icon glyph=Glyph::Close />
                 </button>
             </div>
             <Show when=move || open.get()>
+                <SoundChoice />
                 <ConnectForm on_change=on_change />
             </Show>
             <button type="button" class="button is-quiet" on:click=disconnect>
                 "Disconnect and forget the token"
             </button>
         </dialog>
+    }
+}
+
+#[component]
+fn SoundChoice() -> impl IntoView {
+    let chosen = Sound::chosen();
+    view! {
+        <div class="connect-form sound-choice">
+            <label>
+                <span>"Sound when Claude finishes, on this device"</span>
+                <select on:change=move |event| chime::choose(&event_target_value(&event))>
+                    {Sound::ALL.map(|sound| view! {
+                        <option value=sound.name() selected=sound == chosen>{sound.name()}</option>
+                    })}
+                </select>
+            </label>
+            <button type="button" class="button is-small" on:click=move |_| chime::preview()>"Play"</button>
+        </div>
     }
 }

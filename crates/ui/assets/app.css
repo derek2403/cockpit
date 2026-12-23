@@ -2458,6 +2458,27 @@ kbd {
   min-height: 38px;
 }
 
+.sound-choice {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  margin-bottom: 18px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.sound-choice select {
+  width: 100%;
+  height: 38px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+
 .connect-mac {
   display: flex;
   align-items: center;
@@ -2821,6 +2842,7 @@ kbd {
   }
 
   .connect-form input,
+  .connect-form select,
   .connect-form .button {
     height: 44px;
   }
