@@ -1,0 +1,59 @@
+//! Inline icons on a 16 by 16 grid, drawn with the current text colour.
+
+use leptos::prelude::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Alert,
+    ArrowDown,
+    Branch,
+    Check,
+    Chevron,
+    Close,
+    Cross,
+    Dash,
+    Menu,
+    Minus,
+    Plus,
+    Restart,
+    Search,
+    Send,
+    Settings,
+    Stop,
+    Terminal,
+}
+
+impl Glyph {
+    fn path(self) -> &'static str {
+        match self {
+            Glyph::Alert => "M8 2.5 14 13H2L8 2.5ZM8 6.5v3M8 11.2v.1",
+            Glyph::ArrowDown => "M8 3v10M4 9l4 4 4-4",
+            Glyph::Branch => {
+                "M5 5.5v5M5 5.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM5 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM11 6.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM11 6.5c0 2.5-3 2-5.5 4"
+            }
+            Glyph::Check => "m3.5 8.5 3 3 6-7",
+            Glyph::Chevron => "m6 4 4 4-4 4",
+            Glyph::Close | Glyph::Cross => "m4 4 8 8M12 4l-8 8",
+            Glyph::Dash | Glyph::Minus => "M4 8h8",
+            Glyph::Menu => "M2.5 4.5h11M2.5 8h11M2.5 11.5h11",
+            Glyph::Plus => "M8 3v10M3 8h10",
+            Glyph::Restart => "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",
+            Glyph::Search => "M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM10.3 10.3l3.2 3.2",
+            Glyph::Send => "M8 13V3M4 7l4-4 4 4",
+            Glyph::Settings => {
+                "M2.5 5h5M11.5 5h2M2.5 11h2M8.5 11h5M9.5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM6.5 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
+            }
+            Glyph::Stop => "M4.5 4.5h7v7h-7z",
+            Glyph::Terminal => "M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10h3",
+        }
+    }
+}
+
+#[component]
+pub fn Icon(glyph: Glyph) -> impl IntoView {
+    view! {
+        <svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+            <path d=glyph.path() />
+        </svg>
+    }
+}

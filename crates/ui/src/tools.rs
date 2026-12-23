@@ -1,0 +1,305 @@
+//! One-line summaries and detail views of tool calls.
+
+use serde_json::Value;
+
+const MAX_DIFF_CELLS: usize = 1_000_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub label: String,
+    pub detail: String,
+}
+
+fn text<'a>(input: &'a Value, key: &str) -> &'a str {
+    input.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn first_line(s: &str) -> String {
+    let mut lines = s.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first: String = lines.next().unwrap_or("").chars().take(300).collect();
+    if lines.next().is_some() {
+        first + " \u{2026}"
+    } else {
+        first
+    }
+}
+
+/// Shows paths inside the project relative to it.
+pub fn short_path(path: &str, root: &str) -> String {
+    let root = root.trim_end_matches('/');
+    match path.strip_prefix(root) {
+        Some(rest) if !root.is_empty() && rest.starts_with('/') => rest[1..].to_owned(),
+        _ => path.to_owned(),
+    }
+}
+
+pub fn summarize(name: &str, input: &Value, root: &str) -> Summary {
+    let path = |key| short_path(text(input, key), root);
+    let detail = match name {
+        "Bash" => first_line(text(input, "command")),
+        "Read" => match (
+            input.get("offset").and_then(Value::as_u64),
+            input.get("limit").and_then(Value::as_u64),
+        ) {
+            (Some(from), Some(n)) => format!(
+                "{}:{from}-{}",
+                path("file_path"),
+                from + n.saturating_sub(1)
+            ),
+            (Some(from), None) => format!("{}:{from}", path("file_path")),
+            _ => path("file_path"),
+        },
+        "Write" | "Edit" | "MultiEdit" => path("file_path"),
+        "NotebookEdit" => path("notebook_path"),
+        "Grep" | "Glob" => match path("path") {
+            p if p.is_empty() => text(input, "pattern").to_owned(),
+            p => format!("{} in {p}", text(input, "pattern")),
+        },
+        "WebFetch" => text(input, "url").to_owned(),
+        "WebSearch" | "ToolSearch" => text(input, "query").to_owned(),
+        "Task" | "Agent" => first_line(text(input, "description")),
+        "Skill" => text(input, "skill").to_owned(),
+        "TodoWrite" => match input.get("todos").and_then(Value::as_array) {
+            Some(todos) => {
+                let done = todos
+                    .iter()
+                    .filter(|t| text(t, "status") == "completed")
+                    .count();
+                format!("{done} of {} done", todos.len())
+            }
+            None => String::new(),
+        },
+        _ => fallback(input),
+    };
+    let label = match name
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+    {
+        Some((server, tool)) => format!("{server}: {tool}"),
+        None => name.to_owned(),
+    };
+    Summary { label, detail }
+}
+
+fn fallback(input: &Value) -> String {
+    const PREFERRED: [&str; 8] = [
+        "description",
+        "command",
+        "file_path",
+        "path",
+        "query",
+        "pattern",
+        "url",
+        "prompt",
+    ];
+    let preferred = PREFERRED
+        .iter()
+        .map(|key| text(input, key))
+        .find(|s| !s.is_empty());
+    let any = || {
+        input
+            .as_object()?
+            .values()
+            .filter_map(Value::as_str)
+            .find(|s| !s.is_empty())
+    };
+    first_line(preferred.or_else(any).unwrap_or(""))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detail {
+    Code(String),
+    Diff(Vec<Hunk>),
+}
+
+pub type Hunk = Vec<(Mark, String)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    Same,
+    Removed,
+    Added,
+}
+
+pub fn detail(name: &str, input: &Value) -> Detail {
+    let hunk = |edit: &Value| diff(text(edit, "old_string"), text(edit, "new_string"));
+    match name {
+        "Bash" => Detail::Code(text(input, "command").to_owned()),
+        "Edit" => Detail::Diff(vec![hunk(input)]),
+        "MultiEdit" => match input.get("edits").and_then(Value::as_array) {
+            Some(edits) => Detail::Diff(edits.iter().map(hunk).collect()),
+            None => pretty(input),
+        },
+        "Write" => Detail::Diff(vec![diff("", text(input, "content"))]),
+        _ => pretty(input),
+    }
+}
+
+fn pretty(input: &Value) -> Detail {
+    Detail::Code(serde_json::to_string_pretty(input).unwrap_or_default())
+}
+
+/// Line diff by longest common subsequence. Very large inputs fall back to
+/// "all removed, all added" rather than blocking the page.
+pub fn diff(old: &str, new: &str) -> Hunk {
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let (old_rest, new_rest) = (&old[head..], &new[head..]);
+    let tail = old_rest
+        .iter()
+        .rev()
+        .zip(new_rest.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let a = &old_rest[..old_rest.len() - tail];
+    let b = &new_rest[..new_rest.len() - tail];
+
+    let line = |mark, s: &&str| (mark, (*s).to_owned());
+    let mut out: Hunk = old[..head].iter().map(|s| line(Mark::Same, s)).collect();
+    if a.len().saturating_mul(b.len()) > MAX_DIFF_CELLS {
+        out.extend(a.iter().map(|s| line(Mark::Removed, s)));
+        out.extend(b.iter().map(|s| line(Mark::Added, s)));
+    } else {
+        let width = b.len() + 1;
+        let mut common = vec![0u32; (a.len() + 1) * width];
+        for i in (0..a.len()).rev() {
+            for j in (0..b.len()).rev() {
+                common[i * width + j] = if a[i] == b[j] {
+                    common[(i + 1) * width + j + 1] + 1
+                } else {
+                    common[(i + 1) * width + j].max(common[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < a.len() || j < b.len() {
+            if i < a.len() && j < b.len() && a[i] == b[j] {
+                out.push(line(Mark::Same, &a[i]));
+                (i, j) = (i + 1, j + 1);
+            } else if i < a.len()
+                && (j == b.len() || common[(i + 1) * width + j] >= common[i * width + j + 1])
+            {
+                out.push(line(Mark::Removed, &a[i]));
+                i += 1;
+            } else {
+                out.push(line(Mark::Added, &b[j]));
+                j += 1;
+            }
+        }
+    }
+    out.extend(
+        old_rest[old_rest.len() - tail..]
+            .iter()
+            .map(|s| line(Mark::Same, s)),
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn detail_of(name: &str, input: Value) -> String {
+        summarize(name, &input, "/u/dev/agave").detail
+    }
+
+    #[test]
+    fn summaries() {
+        assert_eq!(
+            detail_of("Bash", json!({"command": "\n  cargo test\n"})),
+            "cargo test"
+        );
+        assert_eq!(
+            detail_of("Bash", json!({"command": "cd x\nmake"})),
+            "cd x \u{2026}"
+        );
+        assert_eq!(
+            detail_of("Read", json!({"file_path": "/u/dev/agave/src/a.rs"})),
+            "src/a.rs"
+        );
+        assert_eq!(
+            detail_of(
+                "Read",
+                json!({"file_path": "/u/dev/agave/a.rs", "offset": 10, "limit": 5})
+            ),
+            "a.rs:10-14"
+        );
+        assert_eq!(
+            detail_of("Edit", json!({"file_path": "/etc/hosts"})),
+            "/etc/hosts"
+        );
+        assert_eq!(
+            detail_of("Grep", json!({"pattern": "fn", "path": "/u/dev/agave/src"})),
+            "fn in src"
+        );
+        assert_eq!(detail_of("Glob", json!({"pattern": "**/*.rs"})), "**/*.rs");
+        assert_eq!(
+            detail_of(
+                "TodoWrite",
+                json!({"todos": [{"status": "completed"}, {"status": "pending"}]})
+            ),
+            "1 of 2 done"
+        );
+        let mcp = summarize("mcp__github__get_pr", &json!({"n": 1, "repo": "x"}), "");
+        assert_eq!(
+            (mcp.label.as_str(), mcp.detail.as_str()),
+            ("github: get_pr", "x")
+        );
+        assert_eq!(detail_of("Odd", Value::Null), "");
+    }
+
+    #[test]
+    fn paths_only_shorten_inside_the_root() {
+        assert_eq!(
+            short_path("/u/dev/agave-2/x", "/u/dev/agave"),
+            "/u/dev/agave-2/x"
+        );
+        assert_eq!(short_path("/x", ""), "/x");
+        assert_eq!(short_path("/u/dev/agave/x", "/u/dev/agave/"), "x");
+    }
+
+    fn marks(old: &str, new: &str) -> String {
+        diff(old, new)
+            .iter()
+            .map(|(m, l)| {
+                let sign = match m {
+                    Mark::Same => ' ',
+                    Mark::Removed => '-',
+                    Mark::Added => '+',
+                };
+                format!("{sign}{l};")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn diffs() {
+        assert_eq!(marks("a\nb\nc", "a\nx\nc"), " a;-b;+x; c;");
+        assert_eq!(marks("a\nb\nc\nd", "a\nc\ne\nd"), " a;-b; c;+e; d;");
+        assert_eq!(marks("", "a\nb"), "+a;+b;");
+        assert_eq!(marks("a", ""), "-a;");
+        assert_eq!(marks("a\na", "a"), " a;-a;");
+    }
+
+    #[test]
+    fn huge_diffs_stay_linear() {
+        let old: String = (0..3000).map(|i| format!("o{i}\n")).collect();
+        let new: String = (0..3000).map(|i| format!("n{i}\n")).collect();
+        assert_eq!(diff(&old, &new).len(), 6000);
+    }
+
+    #[test]
+    fn details() {
+        let input =
+            json!({"file_path": "a", "edits": [{"old_string": "a", "new_string": "b"}, {}]});
+        assert!(
+            matches!(detail("MultiEdit", &input), Detail::Diff(h) if h.len() == 2 && h[0].len() == 2)
+        );
+        assert_eq!(
+            detail("Bash", &json!({"command": "ls"})),
+            Detail::Code("ls".into())
+        );
+        assert!(matches!(detail("X", &json!({"a": 1})), Detail::Code(s) if s.contains("\"a\": 1")));
+    }
+}

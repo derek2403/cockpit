@@ -1,0 +1,328 @@
+//! REST and WebSocket access to the daemon.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use leptos::prelude::window;
+use protocol::{ApiError, HistoryPage, NewSession, SessionSummary, UsageSnapshot};
+use serde::de::DeserializeOwned;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{
+    AbortSignal, BinaryType, Headers, MessageEvent, RequestCache, RequestInit, Response, WebSocket,
+};
+
+use crate::dom::{page_origin, sleep, string_array};
+use crate::route::encode;
+use crate::settings::Settings;
+
+const REQUEST_TIMEOUT_MS: u32 = 20_000;
+const CONNECT_TIMEOUT_MS: u32 = 10_000;
+const HISTORY_PAGE: u32 = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The token was not accepted.
+    Unauthorized,
+    NotFound,
+    /// The daemon answered with an error.
+    Refused(String),
+    /// No answer, or the browser blocked it (CORS, mixed content).
+    Unreachable,
+}
+
+impl Failure {
+    pub fn message(&self) -> String {
+        match self {
+            Failure::Unauthorized => "The daemon did not accept the token.".into(),
+            Failure::NotFound => "The daemon could not find it.".into(),
+            Failure::Refused(message) => message.clone(),
+            Failure::Unreachable => "The Mac daemon did not answer.".into(),
+        }
+    }
+}
+
+async fn request<T: DeserializeOwned>(
+    settings: &Settings,
+    method: &str,
+    path: &str,
+) -> Result<T, Failure> {
+    let unreachable = |_: JsValue| Failure::Unreachable;
+    let headers = Headers::new().map_err(unreachable)?;
+    headers
+        .set("Authorization", &format!("Bearer {}", settings.token))
+        .map_err(unreachable)?;
+    let init = RequestInit::new();
+    init.set_method(method);
+    init.set_headers(&headers);
+    init.set_cache(RequestCache::NoStore);
+    init.set_signal(Some(&AbortSignal::timeout_with_u32(REQUEST_TIMEOUT_MS)));
+
+    let url = format!("{}{path}", settings.origin(&page_origin()));
+    let response = JsFuture::from(window().fetch_with_str_and_init(&url, &init))
+        .await
+        .map_err(unreachable)?;
+    let response: Response = response.dyn_into().map_err(unreachable)?;
+    let status = response.status();
+    let body = JsFuture::from(response.text().map_err(unreachable)?)
+        .await
+        .map_err(unreachable)?;
+    let body = body.as_string().unwrap_or_default();
+    match status {
+        200..=299 => serde_json::from_str(&body).map_err(|_| {
+            Failure::Refused("The daemon sent an answer this page does not understand.".into())
+        }),
+        401 => Err(Failure::Unauthorized),
+        404 => Err(Failure::NotFound),
+        _ => Err(Failure::Refused(
+            match serde_json::from_str::<ApiError>(&body) {
+                Ok(ApiError { error }) => error,
+                Err(_) => format!("The daemon answered with status {status}."),
+            },
+        )),
+    }
+}
+
+pub async fn folders(settings: &Settings) -> Result<Vec<protocol::FolderInfo>, Failure> {
+    request(settings, "GET", "/api/folders").await
+}
+
+pub async fn usage(settings: &Settings) -> Result<UsageSnapshot, Failure> {
+    request(settings, "GET", "/api/usage").await
+}
+
+pub async fn sessions(settings: &Settings, folder: &str) -> Result<Vec<SessionSummary>, Failure> {
+    request(
+        settings,
+        "GET",
+        &format!("/api/folders/{}/sessions", encode(folder)),
+    )
+    .await
+}
+
+pub async fn new_session(settings: &Settings, folder: &str) -> Result<NewSession, Failure> {
+    request(
+        settings,
+        "POST",
+        &format!("/api/folders/{}/sessions", encode(folder)),
+    )
+    .await
+}
+
+pub async fn history(
+    settings: &Settings,
+    session: &str,
+    before: Option<u64>,
+) -> Result<HistoryPage, Failure> {
+    let mut path = format!(
+        "/api/sessions/{}/history?limit={HISTORY_PAGE}",
+        encode(session)
+    );
+    if let Some(cursor) = before {
+        path += &format!("&before={cursor}");
+    }
+    request(settings, "GET", &path).await
+}
+
+pub enum LinkEvent {
+    Open,
+    Text(String),
+    Binary(js_sys::Uint8Array),
+    Down {
+        /// Whether this attempt had got as far as connecting.
+        opened: bool,
+    },
+}
+
+/// A WebSocket that optionally reconnects itself until closed.
+#[derive(Clone)]
+pub struct Link(Rc<Inner>);
+
+type Handler = dyn Fn(&Link, LinkEvent);
+
+struct Inner {
+    url: String,
+    protocols: [String; 2],
+    reconnect: bool,
+    on_event: Box<Handler>,
+    socket: RefCell<Option<WebSocket>>,
+    /// Identifies the current attempt; callbacks of earlier ones are ignored.
+    attempt: Cell<u32>,
+    failures: Cell<u32>,
+    opened: Cell<bool>,
+    closed: Cell<bool>,
+}
+
+fn backoff_ms(failures: u32, jitter: f64) -> u32 {
+    let base = 500u32.saturating_mul(1 << failures.min(5)).min(15_000);
+    (f64::from(base) * (0.75 + jitter.clamp(0.0, 1.0) / 2.0)) as u32
+}
+
+impl Link {
+    pub fn open(
+        settings: &Settings,
+        path: &str,
+        reconnect: bool,
+        on_event: impl Fn(&Link, LinkEvent) + 'static,
+    ) -> Self {
+        let link = Link(Rc::new(Inner {
+            url: settings.websocket_url(&page_origin(), path),
+            protocols: settings.websocket_protocols(),
+            reconnect,
+            on_event: Box::new(on_event),
+            socket: RefCell::new(None),
+            attempt: Cell::new(0),
+            failures: Cell::new(0),
+            opened: Cell::new(false),
+            closed: Cell::new(false),
+        }));
+        link.connect();
+        link
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.0
+            .socket
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.ready_state() == WebSocket::OPEN)
+    }
+
+    pub fn send_text(&self, text: &str) -> bool {
+        self.is_open()
+            && self
+                .0
+                .socket
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.send_with_str(text).is_ok())
+    }
+
+    pub fn send_bytes(&self, bytes: &[u8]) -> bool {
+        self.is_open()
+            && self
+                .0
+                .socket
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.send_with_u8_array(bytes).is_ok())
+    }
+
+    /// Reconnects now if the socket is down, or in any case when `force` is set.
+    pub fn kick(&self, force: bool) {
+        if self.0.closed.get() || (self.is_open() && !force) {
+            return;
+        }
+        self.0.failures.set(0);
+        if self.is_open() {
+            self.emit(LinkEvent::Down { opened: true });
+        }
+        self.connect();
+    }
+
+    pub fn close(&self) {
+        self.0.closed.set(true);
+        self.0.attempt.set(self.0.attempt.get() + 1);
+        self.detach();
+    }
+
+    fn emit(&self, event: LinkEvent) {
+        (self.0.on_event)(self, event);
+    }
+
+    fn detach(&self) {
+        if let Some(socket) = self.0.socket.take() {
+            socket.set_onopen(None);
+            socket.set_onmessage(None);
+            socket.set_onclose(None);
+            let _ = socket.close();
+        }
+    }
+
+    fn connect(&self) {
+        self.detach();
+        let attempt = self.0.attempt.get() + 1;
+        self.0.attempt.set(attempt);
+        self.0.opened.set(false);
+        let protocols = string_array(&self.0.protocols);
+        let Ok(socket) = WebSocket::new_with_str_sequence(&self.0.url, &protocols) else {
+            let link = self.clone();
+            spawn_local(async move { link.went_down(attempt) });
+            return;
+        };
+        socket.set_binary_type(BinaryType::Arraybuffer);
+
+        let link = self.clone();
+        let on_open = Closure::<dyn Fn()>::new(move || {
+            if link.0.attempt.get() == attempt {
+                link.0.opened.set(true);
+                link.emit(LinkEvent::Open);
+            }
+        });
+        let link = self.clone();
+        let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |event: MessageEvent| {
+            if link.0.attempt.get() != attempt {
+                return;
+            }
+            link.0.failures.set(0);
+            let data = event.data();
+            if let Some(text) = data.as_string() {
+                link.emit(LinkEvent::Text(text));
+            } else if data.is_instance_of::<js_sys::ArrayBuffer>() {
+                link.emit(LinkEvent::Binary(js_sys::Uint8Array::new(&data)));
+            }
+        });
+        let link = self.clone();
+        let on_close = Closure::<dyn Fn()>::new(move || link.went_down(attempt));
+        // Handing the closures to the garbage collector ties them to the socket.
+        socket.set_onopen(Some(on_open.into_js_value().unchecked_ref()));
+        socket.set_onmessage(Some(on_message.into_js_value().unchecked_ref()));
+        socket.set_onclose(Some(on_close.into_js_value().unchecked_ref()));
+        self.0.socket.replace(Some(socket));
+
+        let link = self.clone();
+        spawn_local(async move {
+            sleep(CONNECT_TIMEOUT_MS).await;
+            if link.0.attempt.get() == attempt && !link.0.opened.get() {
+                link.detach();
+                link.went_down(attempt);
+            }
+        });
+    }
+
+    fn went_down(&self, attempt: u32) {
+        if self.0.attempt.get() != attempt || self.0.closed.get() {
+            return;
+        }
+        self.0.attempt.set(attempt + 1);
+        self.detach();
+        self.emit(LinkEvent::Down {
+            opened: self.0.opened.get(),
+        });
+        if !self.0.reconnect || self.0.attempt.get() != attempt + 1 {
+            return;
+        }
+        let failures = self.0.failures.get();
+        self.0.failures.set(failures + 1);
+        let link = self.clone();
+        spawn_local(async move {
+            sleep(backoff_ms(failures, js_sys::Math::random())).await;
+            if link.0.attempt.get() == attempt + 1 && !link.0.closed.get() {
+                link.connect();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_grows_to_a_cap() {
+        assert_eq!(backoff_ms(0, 0.5), 500);
+        assert_eq!(backoff_ms(3, 0.5), 4_000);
+        assert_eq!(backoff_ms(40, 0.5), 15_000);
+        assert!(backoff_ms(40, 1.0) <= 18_750 && backoff_ms(0, 0.0) >= 375);
+    }
+}

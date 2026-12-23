@@ -1,0 +1,368 @@
+//! Dashboard state shared by the components, and the requests that fill it.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use leptos::prelude::*;
+use protocol::{DashboardEvent, FolderInfo, SessionSummary, UsageSnapshot};
+use wasm_bindgen_futures::spawn_local;
+
+use crate::api::{self, Failure, Link, LinkEvent};
+use crate::chat::Chat;
+use crate::dom::{fragment, now_ms, on_wake, set_fragment, sleep};
+use crate::route::Route;
+use crate::settings::Settings;
+
+/// Decides between the connection screen and the dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    SignIn,
+    /// The daemon rejected the stored token.
+    Rejected,
+    Ready,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    Connecting,
+    Online,
+    Offline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drawer {
+    Closed,
+    Open,
+    /// Hidden, with the shell still running.
+    Minimised,
+}
+
+/// A value fetched from the daemon. A failed refresh keeps the last good value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Remote<T> {
+    pub value: Option<T>,
+    pub error: Option<String>,
+}
+
+impl<T> Default for Remote<T> {
+    fn default() -> Self {
+        Self {
+            value: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Deck {
+    pub settings: StoredValue<Settings>,
+    pub gate: RwSignal<Gate>,
+    pub route: RwSignal<Route>,
+    pub connection: RwSignal<Connection>,
+    pub usage: RwSignal<UsageSnapshot>,
+    pub folders: RwSignal<Remote<Vec<FolderInfo>>>,
+    /// Sessions of the selected folder, newest first.
+    pub sessions: RwSignal<Remote<Vec<SessionSummary>>>,
+    /// The current time, updated every second while the page is visible.
+    pub now: RwSignal<u64>,
+    pub sidebar_open: RwSignal<bool>,
+    pub drawer: RwSignal<Drawer>,
+    /// The chat on screen, which receives transcript changes.
+    pub chat: StoredValue<Option<Chat>, LocalStorage>,
+    folder_refresh: StoredValue<Rc<Coalesce>, LocalStorage>,
+    session_refresh: StoredValue<Rc<Coalesce>, LocalStorage>,
+}
+
+pub fn use_deck() -> Deck {
+    expect_context()
+}
+
+/// Limits a refresh to one request at a time, a little apart. Requests made
+/// meanwhile collapse into one more run.
+#[derive(Default)]
+struct Coalesce {
+    busy: Cell<bool>,
+    again: Cell<bool>,
+}
+
+impl Coalesce {
+    const GAP_MS: u32 = 1_000;
+
+    fn run<F: Future<Output = ()>>(self: Rc<Self>, task: impl Fn() -> F + 'static) {
+        self.again.set(true);
+        if self.busy.replace(true) {
+            return;
+        }
+        spawn_local(async move {
+            while self.again.replace(false) {
+                task().await;
+                sleep(Self::GAP_MS).await;
+            }
+            self.busy.set(false);
+        });
+    }
+}
+
+impl Deck {
+    pub fn new(gate: RwSignal<Gate>, settings: Settings) -> Self {
+        Self {
+            settings: StoredValue::new(settings),
+            gate,
+            route: RwSignal::new(Route::parse(&fragment())),
+            connection: RwSignal::new(Connection::Connecting),
+            usage: RwSignal::default(),
+            folders: RwSignal::default(),
+            sessions: RwSignal::default(),
+            now: RwSignal::new(now_ms()),
+            sidebar_open: RwSignal::new(false),
+            drawer: RwSignal::new(Drawer::Closed),
+            chat: StoredValue::new_local(None),
+            folder_refresh: StoredValue::new_local(Rc::default()),
+            session_refresh: StoredValue::new_local(Rc::default()),
+        }
+    }
+
+    /// Opens the event socket and starts following the route.
+    pub fn start(self) {
+        self.refresh_folders();
+
+        let settings = self.settings.get_value();
+        let link = Link::open(&settings, "/ws/events", true, move |_, event| {
+            self.on_link(event)
+        });
+        let link = StoredValue::new_local(link);
+        on_cleanup(move || link.with_value(Link::close));
+        on_wake(move |force| {
+            self.now.set(now_ms());
+            link.with_value(|link| link.kick(force));
+        });
+
+        let folder_of_list = StoredValue::new(None::<String>);
+        Effect::new(move || {
+            let Route { folder, session } = self.route.get();
+            let changed = folder_of_list.with_value(|listed| *listed != folder);
+            if changed {
+                folder_of_list.set_value(folder.clone());
+                self.sessions.set(Remote::default());
+            }
+            if folder.is_some() && (changed || session.is_none()) {
+                self.load_sessions();
+            }
+        });
+    }
+
+    fn on_link(self, event: LinkEvent) {
+        match event {
+            LinkEvent::Open => {}
+            LinkEvent::Binary(_) => {}
+            LinkEvent::Down { opened } => {
+                let state = if opened {
+                    Connection::Connecting
+                } else {
+                    Connection::Offline
+                };
+                self.connection.set(state);
+                if !opened {
+                    // A browser does not say why a WebSocket failed, so ask over REST.
+                    spawn_local(async move {
+                        let settings = self.settings.try_get_value().unwrap_or_default();
+                        if let Err(failure) = api::usage(&settings).await {
+                            self.check(&failure);
+                        }
+                    });
+                }
+            }
+            LinkEvent::Text(text) => match serde_json::from_str(&text) {
+                Ok(DashboardEvent::Hello { usage, .. }) => {
+                    self.connection.set(Connection::Online);
+                    self.usage.set(usage);
+                    self.refresh_all();
+                }
+                Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
+                Ok(DashboardEvent::FoldersChanged) => {
+                    self.refresh_folders();
+                    self.refresh_sessions();
+                }
+                Ok(DashboardEvent::SessionChanged { folder, session_id }) => {
+                    if self
+                        .route
+                        .with_untracked(|r| r.folder.as_ref() == Some(&folder))
+                    {
+                        self.refresh_sessions();
+                    }
+                    self.chat.with_value(|chat| {
+                        if let Some(chat) = chat.filter(|chat| chat.is_session(&session_id)) {
+                            chat.disk_changed();
+                        }
+                    });
+                }
+                Ok(DashboardEvent::Lagged) => {
+                    self.refresh_all();
+                    self.chat.with_value(|chat| {
+                        if let Some(chat) = chat {
+                            chat.disk_changed();
+                        }
+                    });
+                }
+                // An event kind from a newer daemon.
+                Err(_) => {}
+            },
+        }
+    }
+
+    fn refresh_all(self) {
+        self.refresh_folders();
+        self.refresh_sessions();
+    }
+
+    /// Leaves for the connection screen when the token stopped working.
+    pub fn check(self, failure: &Failure) {
+        if *failure == Failure::Unauthorized && self.gate.try_get_untracked() == Some(Gate::Ready) {
+            self.gate.set(Gate::Rejected);
+        }
+    }
+
+    pub fn refresh_folders(self) {
+        self.folder_refresh.get_value().run(move || async move {
+            let Some(settings) = self.settings.try_get_value() else {
+                return;
+            };
+            let result = api::folders(&settings).await;
+            store(self, self.folders, result);
+        });
+    }
+
+    pub fn refresh_sessions(self) {
+        if self.route.with_untracked(|route| route.folder.is_some()) {
+            self.session_refresh
+                .get_value()
+                .run(move || self.fetch_sessions());
+        }
+    }
+
+    pub fn load_sessions(self) {
+        spawn_local(self.fetch_sessions());
+    }
+
+    async fn fetch_sessions(self) {
+        let Some(settings) = self.settings.try_get_value() else {
+            return;
+        };
+        let Some(folder) = self
+            .route
+            .try_get_untracked()
+            .and_then(|route| route.folder)
+        else {
+            return;
+        };
+        let result = api::sessions(&settings, &folder).await;
+        let Some(route) = self
+            .route
+            .try_get_untracked()
+            .filter(|r| r.folder.as_ref() == Some(&folder))
+        else {
+            return;
+        };
+        let latest = result
+            .as_ref()
+            .ok()
+            .map(|list| list.first().map(|s| s.session_id.clone()));
+        store(self, self.sessions, result);
+        if route.session.is_none() {
+            match latest {
+                Some(Some(session)) => self.navigate(folder, Some(session), true),
+                Some(None) => self.create_session(folder, true).await,
+                None => {}
+            }
+        }
+    }
+
+    pub fn new_chat(self) {
+        if let Some(folder) = self.route.with_untracked(|route| route.folder.clone()) {
+            spawn_local(self.create_session(folder, false));
+        }
+    }
+
+    async fn create_session(self, folder: String, replace: bool) {
+        let Some(settings) = self.settings.try_get_value() else {
+            return;
+        };
+        let before = self.route.try_get_untracked();
+        let result = api::new_session(&settings, &folder).await;
+        // Someone who has moved on should not be pulled back.
+        if before.is_none() || self.route.try_get_untracked() != before {
+            return;
+        }
+        match result {
+            Ok(session) => self.navigate(folder, Some(session.session_id), replace),
+            Err(failure) => {
+                self.check(&failure);
+                self.sessions
+                    .update(|sessions| sessions.error = Some(failure.message()));
+            }
+        }
+    }
+
+    pub fn navigate(self, folder: String, session: Option<String>, replace: bool) {
+        let route = Route {
+            folder: Some(folder),
+            session,
+        };
+        if self.route.with_untracked(|current| *current == route) {
+            return;
+        }
+        set_fragment(&route.fragment(), replace);
+        self.route.set(route);
+    }
+
+    pub fn open_folder(self, folder: String) {
+        self.sidebar_open.set(false);
+        if self
+            .route
+            .with_untracked(|route| route.folder.as_ref() != Some(&folder))
+        {
+            self.navigate(folder, None, false);
+        }
+    }
+
+    pub fn toggle_drawer(self) {
+        self.sidebar_open.set(false);
+        self.drawer.update(|drawer| {
+            *drawer = if *drawer == Drawer::Open {
+                Drawer::Minimised
+            } else {
+                Drawer::Open
+            };
+        });
+    }
+
+    pub fn folder_path(self, name: &str) -> Option<String> {
+        self.folders.with(|folders| {
+            folders
+                .value
+                .as_ref()?
+                .iter()
+                .find(|folder| folder.name == name)
+                .map(|folder| folder.path.clone())
+        })
+    }
+}
+
+fn store<T: Send + Sync + 'static>(
+    deck: Deck,
+    target: RwSignal<Remote<T>>,
+    result: Result<T, Failure>,
+) {
+    let _ = target.try_update(|remote| match result {
+        Ok(value) => {
+            *remote = Remote {
+                value: Some(value),
+                error: None,
+            }
+        }
+        Err(failure) => {
+            remote.error = Some(failure.message());
+            deck.check(&failure);
+        }
+    });
+}

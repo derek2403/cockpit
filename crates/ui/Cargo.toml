@@ -1,0 +1,61 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+leptos = { version = "0.8", features = ["csr"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+send_wrapper = "0.6"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+[dependencies.web-sys]
+version = "0.3"
+features = [
+  "AbortSignal",
+  "BinaryType",
+  "Clipboard",
+  "CloseEvent",
+  "CssStyleDeclaration",
+  "Document",
+  "DomRect",
+  "Element",
+  "Event",
+  "EventTarget",
+  "Headers",
+  "History",
+  "HtmlButtonElement",
+  "HtmlDetailsElement",
+  "HtmlDialogElement",
+  "HtmlElement",
+  "HtmlInputElement",
+  "HtmlScriptElement",
+  "HtmlTextAreaElement",
+  "KeyboardEvent",
+  "Location",
+  "MediaQueryList",
+  "MessageEvent",
+  "MouseEvent",
+  "Navigator",
+  "Node",
+  "NodeList",
+  "PointerEvent",
+  "RequestCache",
+  "RequestInit",
+  "ResizeObserver",
+  "Response",
+  "Storage",
+  "SubmitEvent",
+  "VisibilityState",
+  "VisualViewport",
+  "WebSocket",
+  "Window",
+]

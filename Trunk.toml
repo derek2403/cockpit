@@ -1,0 +1,10 @@
+[build]
+target = "crates/ui/index.html"
+dist = "dist"
+
+[watch]
+watch = ["crates/ui", "crates/protocol"]
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 4180

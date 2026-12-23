@@ -1,0 +1,210 @@
+//! Small wrappers around browser APIs.
+
+use std::rc::Rc;
+
+use js_sys::{Array, Function, Promise};
+use leptos::prelude::*;
+use send_wrapper::SendWrapper;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{HtmlElement, HtmlTextAreaElement, ResizeObserver};
+
+pub mod storage {
+    //! `localStorage`, which may be unavailable or full; callers then just lose
+    //! persistence.
+
+    fn open() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok()?
+    }
+
+    pub fn get(key: &str) -> Option<String> {
+        open()?
+            .get_item(key)
+            .ok()?
+            .filter(|value| !value.is_empty())
+    }
+
+    /// An empty value removes the key.
+    pub fn set(key: &str, value: &str) {
+        if let Some(storage) = open() {
+            let _ = if value.is_empty() {
+                storage.remove_item(key)
+            } else {
+                storage.set_item(key, value)
+            };
+        }
+    }
+}
+
+pub fn now_ms() -> u64 {
+    js_sys::Date::now() as u64
+}
+
+pub fn local_time(at_ms: u64) -> String {
+    js_sys::Date::new(&JsValue::from_f64(at_ms as f64))
+        .to_locale_string("default", &JsValue::UNDEFINED)
+        .into()
+}
+
+pub fn page_origin() -> String {
+    window().location().origin().unwrap_or_default()
+}
+
+pub fn fragment() -> String {
+    window().location().hash().unwrap_or_default()
+}
+
+pub fn set_fragment(fragment: &str, replace: bool) {
+    if let Ok(history) = window().history() {
+        let _ = if replace {
+            history.replace_state_with_url(&JsValue::NULL, "", Some(fragment))
+        } else {
+            history.push_state_with_url(&JsValue::NULL, "", Some(fragment))
+        };
+    }
+}
+
+pub fn is_hidden() -> bool {
+    document().visibility_state() == web_sys::VisibilityState::Hidden
+}
+
+pub fn media(query: &str) -> bool {
+    window()
+        .match_media(query)
+        .ok()
+        .flatten()
+        .is_some_and(|list| list.matches())
+}
+
+pub async fn sleep(ms: u32) {
+    let promise = Promise::new(&mut |resolve, _| {
+        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms as i32);
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
+/// Listens on any target until the current reactive owner is cleaned up.
+pub fn listen(
+    target: &web_sys::EventTarget,
+    event: &'static str,
+    handler: impl Fn(web_sys::Event) + 'static,
+) {
+    let closure = Closure::<dyn Fn(web_sys::Event)>::new(handler);
+    let _ = target.add_event_listener_with_callback(event, closure.as_ref().unchecked_ref());
+    let held = SendWrapper::new((target.clone(), closure));
+    on_cleanup(move || {
+        let (target, closure) = held.take();
+        let _ = target.remove_event_listener_with_callback(event, closure.as_ref().unchecked_ref());
+    });
+}
+
+/// Calls `handler` after layout and before paint whenever one of `elements` changes size.
+pub fn on_resize(elements: &[&web_sys::Element], handler: impl Fn() + 'static) {
+    let closure = Closure::<dyn Fn()>::new(handler);
+    let Ok(observer) = ResizeObserver::new(closure.as_ref().unchecked_ref()) else {
+        return;
+    };
+    for element in elements {
+        observer.observe(element);
+    }
+    let held = SendWrapper::new((observer, closure));
+    on_cleanup(move || held.take().0.disconnect());
+}
+
+/// Runs `wake` when the page becomes usable again. The argument is true when open
+/// sockets can no longer be trusted: the network changed or the page slept.
+pub fn on_wake(wake: impl Fn(bool) + 'static) {
+    const TRUSTED_MS: u64 = 20_000;
+    let wake = Rc::new(wake);
+    let hidden_at = Rc::new(std::cell::Cell::new(None::<u64>));
+    listen(&document(), "visibilitychange", {
+        let wake = wake.clone();
+        move |_| {
+            if is_hidden() {
+                hidden_at.set(Some(now_ms()));
+            } else {
+                let slept = hidden_at
+                    .take()
+                    .is_some_and(|at| now_ms().saturating_sub(at) > TRUSTED_MS);
+                wake(slept);
+            }
+        }
+    });
+    listen(&window(), "online", move |_| wake(true));
+}
+
+/// Copies text, also on plain-http origins where the Clipboard API does not exist.
+pub fn copy_text(text: String, done: impl FnOnce(bool) + 'static) {
+    if window().is_secure_context() {
+        let promise = window().navigator().clipboard().write_text(&text);
+        spawn_local(async move { done(JsFuture::from(promise).await.is_ok()) });
+    } else {
+        done(copy_by_selection(&text).is_some());
+    }
+}
+
+fn copy_by_selection(text: &str) -> Option<()> {
+    let focused = document()
+        .active_element()
+        .and_then(|e| e.dyn_into::<HtmlElement>().ok());
+    let area: HtmlTextAreaElement = document()
+        .create_element("textarea")
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    area.set_class_name("visually-hidden");
+    area.set_value(text);
+    document().body()?.append_child(&area).ok()?;
+    area.select();
+    let command = js_sys::Reflect::get(&document(), &"execCommand".into())
+        .ok()?
+        .dyn_into::<Function>();
+    let copied = command
+        .ok()
+        .and_then(|f| f.call1(&document(), &"copy".into()).ok());
+    area.remove();
+    if let Some(element) = focused {
+        let _ = element.focus();
+    }
+    copied.filter(JsValue::is_truthy).map(|_| ())
+}
+
+/// Loads a same-origin script once; later calls resolve immediately.
+pub async fn load_script(src: &'static str) -> Result<(), ()> {
+    let selector = format!("script[src='{src}'][data-loaded]");
+    if document()
+        .query_selector(&selector)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return Ok(());
+    }
+    let script: web_sys::HtmlScriptElement = document()
+        .create_element("script")
+        .map_err(drop)?
+        .dyn_into()
+        .map_err(drop)?;
+    script.set_src(src);
+    let promise = Promise::new(&mut |resolve, reject| {
+        script.set_onload(Some(&resolve));
+        script.set_onerror(Some(&reject));
+    });
+    document()
+        .head()
+        .ok_or(())?
+        .append_child(&script)
+        .map_err(drop)?;
+    let loaded = JsFuture::from(promise).await;
+    match loaded {
+        Ok(_) => script.set_attribute("data-loaded", "").map_err(drop),
+        Err(_) => {
+            script.remove();
+            Err(())
+        }
+    }
+}
+
+pub fn string_array(items: &[String]) -> Array {
+    items.iter().map(|item| JsValue::from_str(item)).collect()
+}

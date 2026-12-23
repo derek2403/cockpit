@@ -1,0 +1,676 @@
+//! One open session: its socket, history paging, scroll position and layout.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use leptos::ev;
+use leptos::html;
+use leptos::prelude::*;
+use protocol::{ChatCommand, ChatFrame, HistoryPage, SessionSummary};
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
+use web_sys::Element;
+
+use crate::api::{self, Failure, Link, LinkEvent};
+use crate::composer::Composer;
+use crate::dom::{copy_text, is_hidden, on_resize, on_wake, sleep};
+use crate::entry::EntryView;
+use crate::icons::{Glyph, Icon};
+use crate::state::{Connection, Deck, use_deck};
+use crate::timeline::{Changes, Entry, Finished, Timeline};
+
+const FIRST_FRAME_MS: u32 = 1_500;
+const REFRESH_GAP_MS: u32 = 700;
+const PROMPT_TIMEOUT_MS: u32 = 15_000;
+const HIDDEN_FLUSH_MS: u32 = 250;
+const AT_BOTTOM_PX: i32 = 48;
+const LOAD_OLDER_PX: i32 = 400;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Older {
+    None,
+    Available,
+    Loading,
+    Failed,
+}
+
+#[derive(Clone, Copy)]
+pub struct Chat {
+    deck: Deck,
+    session: StoredValue<String>,
+    folder: StoredValue<String>,
+    pub entries: RwSignal<Vec<Entry>>,
+    pub phase: RwSignal<Phase>,
+    pub older: RwSignal<Older>,
+    pub connected: RwSignal<bool>,
+    pub running: RwSignal<bool>,
+    pub stopping: RwSignal<bool>,
+    pub finished: RwSignal<Option<Finished>>,
+    /// A prompt is on its way and not yet confirmed.
+    pub sending: RwSignal<bool>,
+    /// Why the last prompt was not accepted.
+    pub rejected: RwSignal<Option<String>>,
+    /// Counts accepted prompts; the composer clears itself when it changes.
+    pub accepted: RwSignal<u32>,
+    pub at_bottom: RwSignal<bool>,
+    scroller: NodeRef<html::Div>,
+    list: NodeRef<html::Div>,
+    inner: StoredValue<Rc<RefCell<Inner>>, LocalStorage>,
+}
+
+#[derive(Default)]
+struct Inner {
+    timeline: Timeline,
+    link: Option<Link>,
+    queue: Vec<ChatFrame>,
+    flush_scheduled: bool,
+    /// Identifies the current tail request; answers to earlier ones are dropped.
+    request: u32,
+    loading: bool,
+    load_again: bool,
+    /// The history request of the current connection has been made.
+    synced: bool,
+    pending: Option<String>,
+    /// The connection dropped while `pending` was unconfirmed.
+    pending_lost: bool,
+    /// Follow new output.
+    stick: bool,
+    last_top: i32,
+}
+
+impl Chat {
+    fn new(deck: Deck, folder: String, session: String) -> Self {
+        Self {
+            deck,
+            session: StoredValue::new(session),
+            folder: StoredValue::new(folder),
+            entries: RwSignal::default(),
+            phase: RwSignal::new(Phase::Loading),
+            older: RwSignal::new(Older::None),
+            connected: RwSignal::new(false),
+            running: RwSignal::new(false),
+            stopping: RwSignal::new(false),
+            finished: RwSignal::new(None),
+            sending: RwSignal::new(false),
+            rejected: RwSignal::new(None),
+            accepted: RwSignal::new(0),
+            at_bottom: RwSignal::new(true),
+            scroller: NodeRef::new(),
+            list: NodeRef::new(),
+            inner: StoredValue::new_local(Rc::new(RefCell::new(Inner {
+                stick: true,
+                ..Inner::default()
+            }))),
+        }
+    }
+
+    pub fn is_session(self, id: &str) -> bool {
+        self.session
+            .try_with_value(|session| session == id)
+            .unwrap_or(false)
+    }
+
+    /// `None` once the session has been left; late responses end here.
+    fn with<T>(self, f: impl FnOnce(&mut Inner) -> T) -> Option<T> {
+        let inner = self.inner.try_get_value()?;
+        let mut inner = inner.borrow_mut();
+        Some(f(&mut inner))
+    }
+
+    fn start(self) {
+        let path = format!(
+            "/ws/chat/{}",
+            crate::route::encode(&self.session.get_value())
+        );
+        let link = self.deck.settings.with_value(|settings| {
+            Link::open(settings, &path, true, move |_, event| self.on_link(event))
+        });
+        self.with(|inner| inner.link = Some(link.clone()));
+        let link = StoredValue::new_local(link);
+        on_cleanup(move || link.with_value(Link::close));
+        on_wake(move |force| {
+            self.flush();
+            link.with_value(|link| link.kick(force));
+        });
+    }
+
+    fn on_link(self, event: LinkEvent) {
+        match event {
+            LinkEvent::Open => {
+                self.connected.set(true);
+                let request = self.with(|inner| {
+                    inner.queue.clear();
+                    inner.timeline.connected();
+                    inner.synced = false;
+                    inner.request
+                });
+                spawn_local(async move {
+                    sleep(FIRST_FRAME_MS).await;
+                    if self.with(|inner| !inner.synced && Some(inner.request) == request)
+                        == Some(true)
+                    {
+                        self.sync();
+                    }
+                });
+            }
+            LinkEvent::Text(text) => {
+                let Ok(frame) = serde_json::from_str::<ChatFrame>(&text) else {
+                    return;
+                };
+                // The first frame proves the daemon has subscribed this socket, so
+                // nothing can fall between the history response and the live frames.
+                let first = self.with(|inner| {
+                    inner.queue.push(frame);
+                    !inner.synced
+                });
+                if first == Some(true) {
+                    self.sync();
+                }
+                self.schedule_flush();
+            }
+            LinkEvent::Binary(_) => {}
+            LinkEvent::Down { .. } => {
+                self.connected.set(false);
+                self.with(|inner| inner.pending_lost = inner.pending.is_some());
+                // Still show what is on disk when only the socket is unavailable.
+                if self.phase.get_untracked() == Phase::Loading {
+                    self.load_tail();
+                }
+            }
+        }
+    }
+
+    fn sync(self) {
+        self.with(|inner| {
+            inner.synced = true;
+            inner.loading = false;
+        });
+        self.load_tail();
+    }
+
+    pub fn retry(self) {
+        self.phase.set(Phase::Loading);
+        self.load_tail();
+    }
+
+    /// The transcript changed. During a run of ours that is our own output.
+    pub fn disk_changed(self) {
+        if !self.running.get_untracked() {
+            self.load_tail();
+        }
+    }
+
+    fn load_tail(self) {
+        let request = self.with(|inner| {
+            if inner.loading {
+                inner.load_again = true;
+                return None;
+            }
+            inner.loading = true;
+            inner.load_again = false;
+            inner.request += 1;
+            Some(inner.request)
+        });
+        let Some(request) = request.flatten() else {
+            return;
+        };
+        let settings = self.deck.settings.get_value();
+        let session = self.session.get_value();
+        spawn_local(async move {
+            let result = api::history(&settings, &session, None).await;
+            if self.with(|inner| inner.request == request) != Some(true) {
+                return;
+            }
+            // Frames that arrived before the response go first.
+            self.flush();
+            self.take_tail(session, result);
+            sleep(REFRESH_GAP_MS).await;
+            let again = self.with(|inner| {
+                let current = inner.request == request;
+                if current {
+                    inner.loading = false;
+                }
+                current && inner.load_again
+            });
+            if again == Some(true) {
+                self.load_tail();
+            }
+        });
+    }
+
+    fn take_tail(self, session_id: String, result: Result<HistoryPage, Failure>) {
+        let page = match result {
+            Ok(page) => page,
+            // A new chat has no transcript until its first prompt.
+            Err(Failure::NotFound) => HistoryPage {
+                session_id,
+                items: vec![],
+                prev_cursor: None,
+                completed_run_id: None,
+            },
+            Err(failure) => {
+                self.deck.check(&failure);
+                self.feed(Timeline::release);
+                if self.phase.get_untracked() == Phase::Loading {
+                    self.phase.set(Phase::Failed(failure.message()));
+                }
+                return;
+            }
+        };
+        self.keep_position();
+        self.feed(|timeline| timeline.merge_tail(page));
+        self.phase.set(Phase::Ready);
+        self.update_older();
+        let lost = self.with(|inner| {
+            std::mem::take(&mut inner.pending_lost) && inner.pending.take().is_some()
+        });
+        if lost == Some(true) {
+            self.sending.set(false);
+            self.rejected.set(Some(
+                "The connection dropped before Claude received this. Your text is still here."
+                    .into(),
+            ));
+        }
+    }
+
+    fn update_older(self) {
+        let more = self.with(|inner| inner.timeline.prev_cursor().is_some()) == Some(true);
+        self.older
+            .set(if more { Older::Available } else { Older::None });
+    }
+
+    pub fn load_older(self) {
+        if !matches!(self.older.get_untracked(), Older::Available | Older::Failed) {
+            return;
+        }
+        let Some(cursor) = self.with(|inner| inner.timeline.prev_cursor()).flatten() else {
+            return;
+        };
+        self.older.set(Older::Loading);
+        let settings = self.deck.settings.get_value();
+        let session = self.session.get_value();
+        spawn_local(async move {
+            let result = api::history(&settings, &session, Some(cursor)).await;
+            if self.is_gone() {
+                return;
+            }
+            match result {
+                Ok(page) => {
+                    self.keep_position();
+                    if let Some(entries) = self.with(|inner| {
+                        inner.timeline.prepend(cursor, page);
+                        inner.timeline.entries()
+                    }) {
+                        self.entries.set(entries);
+                    }
+                    self.update_older();
+                }
+                Err(failure) => {
+                    self.deck.check(&failure);
+                    self.older.set(Older::Failed);
+                }
+            }
+        });
+    }
+
+    fn is_gone(self) -> bool {
+        self.with(|_| ()).is_none()
+    }
+
+    /// Frames are applied once per painted frame, however fast they arrive.
+    fn schedule_flush(self) {
+        if self.with(|inner| std::mem::replace(&mut inner.flush_scheduled, true)) != Some(false) {
+            return;
+        }
+        if is_hidden() {
+            // Animation frames stop in background tabs.
+            spawn_local(async move {
+                sleep(HIDDEN_FLUSH_MS).await;
+                self.flush();
+            });
+        } else {
+            request_animation_frame(move || self.flush());
+        }
+    }
+
+    fn flush(self) {
+        let queue = self.with(|inner| {
+            inner.flush_scheduled = false;
+            std::mem::take(&mut inner.queue)
+        });
+        if let Some(queue) = queue.filter(|queue| !queue.is_empty()) {
+            self.feed(|timeline| {
+                let mut all = Changes::default();
+                for frame in queue {
+                    let changes = timeline.receive(frame);
+                    all.structure |= changes.structure;
+                    all.prompts.extend(changes.prompts);
+                    all.rejections.extend(changes.rejections);
+                    all.finished = changes.finished.or(all.finished);
+                    all.usage = changes.usage.or(all.usage);
+                }
+                all
+            });
+        }
+    }
+
+    fn feed(self, f: impl FnOnce(&mut Timeline) -> Changes) {
+        let Some((changes, entries, running)) = self.with(|inner| {
+            let changes = f(&mut inner.timeline);
+            let entries = changes.structure.then(|| inner.timeline.entries());
+            (changes, entries, inner.timeline.running())
+        }) else {
+            return;
+        };
+        if let Some(entries) = entries {
+            self.entries.set(entries);
+        }
+        if let Some(usage) = changes.usage.clone() {
+            self.deck.usage.set(usage);
+        }
+        if changes.finished.is_some() {
+            self.finished.set(changes.finished);
+        }
+        self.confirm(&changes);
+        if self.running.get_untracked() != running {
+            self.running.set(running);
+            self.stopping.set(false);
+            if running {
+                self.finished.set(None);
+            } else {
+                // Exchange the streamed entries for the ones on disk.
+                self.load_tail();
+                self.deck.refresh_sessions();
+            }
+        }
+    }
+
+    fn confirm(self, changes: &Changes) {
+        let accepted = self.with(|inner| {
+            let pending = inner.pending.as_ref()?;
+            if changes
+                .prompts
+                .iter()
+                .any(|prompt| prompt.trim() == pending.trim())
+            {
+                inner.pending = None;
+                return Some(true);
+            }
+            if changes.rejections.is_empty() {
+                return None;
+            }
+            inner.pending = None;
+            Some(false)
+        });
+        if let Some(accepted) = accepted.flatten() {
+            self.sending.set(false);
+            if accepted {
+                self.accepted.update(|n| *n += 1);
+            }
+        }
+        if let Some(reason) = changes.rejections.last() {
+            self.rejected.set(Some(reason.clone()));
+        }
+    }
+
+    pub fn send(self, text: String) {
+        let folder = self.folder.get_value();
+        let command = ChatCommand::Prompt {
+            folder,
+            text: text.clone(),
+        };
+        self.rejected.set(None);
+        if !self.send_command(&command) {
+            self.rejected
+                .set(Some("Not connected to the Mac daemon.".into()));
+            return;
+        }
+        self.sending.set(true);
+        self.with(|inner| {
+            inner.pending = Some(text.clone());
+            inner.pending_lost = false;
+        });
+        self.jump_to_latest();
+        spawn_local(async move {
+            sleep(PROMPT_TIMEOUT_MS).await;
+            // No answer at all: the socket is dead without having noticed.
+            let stuck = self.with(|inner| {
+                inner
+                    .link
+                    .clone()
+                    .filter(|_| inner.pending.as_ref() == Some(&text))
+            });
+            if let Some(link) = stuck.flatten() {
+                link.kick(true);
+            }
+        });
+    }
+
+    pub fn stop(self) {
+        if self.send_command(&ChatCommand::Abort) {
+            self.stopping.set(true);
+        }
+    }
+
+    fn send_command(self, command: &ChatCommand) -> bool {
+        let Ok(json) = serde_json::to_string(command) else {
+            return false;
+        };
+        let link = self.with(|inner| inner.link.clone()).flatten();
+        link.is_some_and(|link| link.send_text(&json))
+    }
+
+    // Scrolling. The view sticks to the bottom until the reader scrolls up; otherwise
+    // the entry at the top of the view stays where it is while the list changes.
+
+    pub fn jump_to_latest(self) {
+        self.with(|inner| inner.stick = true);
+        self.settle_scroll();
+    }
+
+    /// Expanding a row should not scroll it away.
+    pub fn release_bottom(self) {
+        self.with(|inner| inner.stick = false);
+    }
+
+    fn settle_scroll(self) {
+        let Some(scroller) = self.scroller.get_untracked() else {
+            return;
+        };
+        let bottom = scroller.scroll_height() - scroller.client_height();
+        if self.with(|inner| inner.stick) == Some(true) {
+            scroller.set_scroll_top(bottom);
+        }
+        let top = scroller.scroll_top();
+        self.with(|inner| inner.last_top = top);
+        self.set_at_bottom(bottom - top <= AT_BOTTOM_PX);
+        if bottom <= 0 && self.older.get_untracked() == Older::Available {
+            self.load_older();
+        }
+    }
+
+    fn set_at_bottom(self, at_bottom: bool) {
+        if self.at_bottom.get_untracked() != at_bottom {
+            self.at_bottom.set(at_bottom);
+        }
+    }
+
+    fn on_scroll(self) {
+        let Some(scroller) = self.scroller.get_untracked() else {
+            return;
+        };
+        let top = scroller.scroll_top();
+        let at_bottom = scroller.scroll_height() - scroller.client_height() - top <= AT_BOTTOM_PX;
+        let moved_up = self.with(|inner| {
+            let moved_up = top < inner.last_top;
+            inner.last_top = top;
+            if at_bottom {
+                inner.stick = true;
+            } else if moved_up {
+                inner.stick = false;
+            }
+            moved_up
+        });
+        self.set_at_bottom(at_bottom);
+        if moved_up == Some(true)
+            && top < LOAD_OLDER_PX
+            && self.older.get_untracked() == Older::Available
+        {
+            self.load_older();
+        }
+    }
+
+    /// Call before changing entries above the view; restores the offset before paint.
+    fn keep_position(self) {
+        if self.with(|inner| inner.stick) != Some(false) {
+            return;
+        }
+        let (Some(scroller), Some(list)) =
+            (self.scroller.get_untracked(), self.list.get_untracked())
+        else {
+            return;
+        };
+        let top = scroller.get_bounding_client_rect().top();
+        let rows = list.children();
+        let anchor = (0..rows.length())
+            .filter_map(|i| rows.item(i))
+            .find(|row| row.get_bounding_client_rect().bottom() > top);
+        let Some(anchor) = anchor else { return };
+        let before = anchor.get_bounding_client_rect().top();
+        request_animation_frame(move || {
+            if anchor.is_connected() {
+                let shift = anchor.get_bounding_client_rect().top() - before;
+                scroller.set_scroll_top(scroller.scroll_top() + shift.round() as i32);
+                self.with(|inner| inner.last_top = scroller.scroll_top());
+            }
+        });
+    }
+}
+
+/// Copy buttons are part of rendered Markdown, so one listener serves them all.
+fn on_copy_click(event: ev::MouseEvent) {
+    let target = event
+        .target()
+        .and_then(|target| target.dyn_into::<Element>().ok());
+    let Some(button) = target.and_then(|t| t.closest("button[data-copy]").ok().flatten()) else {
+        return;
+    };
+    let code = button
+        .closest(".code")
+        .ok()
+        .flatten()
+        .and_then(|b| b.query_selector("pre").ok().flatten());
+    let Some(text) = code.and_then(|code| code.text_content()) else {
+        return;
+    };
+    copy_text(text, move |copied| {
+        button.set_text_content(Some(if copied { "Copied" } else { "Copy failed" }));
+        spawn_local(async move {
+            sleep(1_500).await;
+            button.set_text_content(Some("Copy"));
+        });
+    });
+}
+
+#[component]
+pub fn ChatView(folder: String, session: String) -> impl IntoView {
+    let deck = use_deck();
+    let chat = Chat::new(deck, folder.clone(), session.clone());
+    provide_context(chat);
+    deck.chat.set_value(Some(chat));
+    on_cleanup(move || {
+        let _ = deck.chat.try_update_value(|current| {
+            if current.is_some_and(|current| current.session == chat.session) {
+                *current = None;
+            }
+        });
+    });
+    chat.start();
+
+    Effect::new(move || {
+        if let (Some(scroller), Some(list)) = (chat.scroller.get(), chat.list.get()) {
+            on_resize(&[&scroller, &list], move || chat.settle_scroll());
+        }
+    });
+
+    let summary: Memo<Option<SessionSummary>> = Memo::new({
+        let session = session.clone();
+        move |_| {
+            deck.sessions.with(|s| {
+                s.value
+                    .as_ref()?
+                    .iter()
+                    .find(|s| s.session_id == session)
+                    .cloned()
+            })
+        }
+    });
+    let is_empty = move || chat.phase.get() == Phase::Ready && chat.entries.with(Vec::is_empty);
+
+    view! {
+        <section class="chat" aria-label="Chat">
+            <div class="view">
+                <div class="scroller" node_ref=chat.scroller role="region" aria-label="Conversation" tabindex="0" on:scroll=move |_| chat.on_scroll()>
+                    <div class="column">
+                        <div class="older">
+                            {move || match chat.older.get() {
+                                Older::None => ().into_any(),
+                                Older::Loading => view! { <span class="muted">"Loading earlier messages\u{2026}"</span> }.into_any(),
+                                state => view! {
+                                    <button type="button" class="button is-quiet" on:click=move |_| chat.load_older()>
+                                        {if state == Older::Failed { "Could not load. Try again" } else { "Load earlier messages" }}
+                                    </button>
+                                }.into_any(),
+                            }}
+                        </div>
+                        {move || match chat.phase.get() {
+                            Phase::Loading => view! {
+                                <div class="skeleton" aria-hidden="true"><i></i><i></i><i></i></div>
+                            }.into_any(),
+                            Phase::Failed(reason) => view! {
+                                <div class="empty">
+                                    <h2>"This chat could not be loaded"</h2>
+                                    <p>{reason}</p>
+                                    <button type="button" class="button" on:click=move |_| chat.retry()>"Try again"</button>
+                                </div>
+                            }.into_any(),
+                            Phase::Ready => ().into_any(),
+                        }}
+                        <Show when=is_empty>
+                            <div class="empty">
+                                <h2>"New chat in " {folder.clone()}</h2>
+                                <p>"Claude Code starts in this folder when you send the first message."</p>
+                            </div>
+                        </Show>
+                        <div class="entries" node_ref=chat.list on:click=on_copy_click>
+                            <For each=move || chat.entries.get() key=|entry| entry.key let:entry>
+                                <EntryView entry=entry />
+                            </For>
+                        </div>
+                        <Show when=move || chat.running.get()>
+                            <div class="working" aria-hidden="true"><i></i><i></i><i></i></div>
+                        </Show>
+                    </div>
+                </div>
+                <Show when=move || !chat.at_bottom.get()>
+                    <button type="button" class="jump" on:click=move |_| chat.jump_to_latest()>
+                        <Icon glyph=Glyph::ArrowDown /> "Latest"
+                    </button>
+                </Show>
+            </div>
+            <Composer
+                chat=chat
+                session=session
+                elsewhere=Signal::derive(move || summary.with(|s| s.as_ref().is_some_and(|s| s.open_elsewhere)))
+                online=Signal::derive(move || deck.connection.get() == Connection::Online)
+            />
+        </section>
+    }
+}

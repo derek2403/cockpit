@@ -1,0 +1,389 @@
+//! Markdown to HTML for untrusted text.
+//!
+//! The result is assigned to `innerHTML` on a page that can open a shell, so the only
+//! tags in it are ones written here or by pulldown-cmark for Markdown syntax: raw HTML
+//! becomes text, and only absolute http, https and mailto links become anchors.
+
+use pulldown_cmark::{
+    CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html,
+};
+
+fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH
+}
+
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// An allowlist on the start of the URL, so nothing a browser normalises later
+/// (control characters, case, entities) can turn a rejected URL into an accepted one.
+fn safe_url(url: &str, kind: LinkType) -> Option<String> {
+    if kind == LinkType::Email {
+        return Some(format!("mailto:{url}"));
+    }
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|scheme| {
+            url.get(..scheme.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+        })
+        .then(|| url.to_owned())
+}
+
+fn anchor(url: &str, title: &str, class: &str) -> CowStr<'static> {
+    let title = if title.is_empty() { url } else { title };
+    format!(
+        r#"<a href="{}" title="{}"{class} target="_blank" rel="noopener noreferrer">"#,
+        escape(url),
+        escape(title),
+    )
+    .into()
+}
+
+/// Headings start at h3: the page and the chat own the levels above.
+fn demote(level: HeadingLevel) -> HeadingLevel {
+    match level {
+        HeadingLevel::H1 => HeadingLevel::H3,
+        HeadingLevel::H2 => HeadingLevel::H4,
+        HeadingLevel::H3 => HeadingLevel::H5,
+        _ => HeadingLevel::H6,
+    }
+}
+
+struct Sanitize<'a, I> {
+    events: I,
+    /// One flag per open link or image: whether it wrote an anchor.
+    anchors: Vec<bool>,
+    image_text: Vec<bool>,
+    queued: Option<Event<'a>>,
+}
+
+impl<'a, I: Iterator<Item = Event<'a>>> Sanitize<'a, I> {
+    fn open(&mut self, url: Option<String>, title: &str, class: &str) -> Event<'a> {
+        // Anchors cannot nest: `[![alt](img)](link)` keeps the outer one only.
+        let url = url.filter(|_| !self.anchors.contains(&true));
+        self.anchors.push(url.is_some());
+        Event::InlineHtml(match url {
+            Some(url) => anchor(&url, title, class),
+            None => "".into(),
+        })
+    }
+
+    fn close(&mut self) -> Event<'a> {
+        let wrote = self.anchors.pop().unwrap_or(false);
+        Event::InlineHtml(if wrote { "</a>" } else { "" }.into())
+    }
+}
+
+impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
+    type Item = Event<'a>;
+
+    fn next(&mut self) -> Option<Event<'a>> {
+        if let Some(event) = self.queued.take() {
+            return Some(event);
+        }
+        let event = self.events.next()?;
+        if let Some(seen) = self.image_text.last_mut()
+            && matches!(event, Event::Text(_) | Event::Code(_))
+        {
+            *seen = true;
+        }
+        Some(match event {
+            Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+            Event::Start(Tag::HtmlBlock) => Event::Start(Tag::Paragraph),
+            Event::End(TagEnd::HtmlBlock) => Event::End(TagEnd::Paragraph),
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                ..
+            }) => self.open(safe_url(&dest_url, link_type), &title, ""),
+            Event::End(TagEnd::Link) => self.close(),
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                ..
+            }) => {
+                self.image_text.push(false);
+                self.open(
+                    safe_url(&dest_url, link_type),
+                    &title,
+                    r#" class="image-link""#,
+                )
+            }
+            Event::End(TagEnd::Image) => {
+                let close = self.close();
+                if self.image_text.pop() == Some(false) {
+                    self.queued = Some(close);
+                    Event::Text("image".into())
+                } else {
+                    close
+                }
+            }
+            Event::Start(Tag::Heading { level, .. }) => Event::Start(Tag::Heading {
+                level: demote(level),
+                id: None,
+                classes: vec![],
+                attrs: vec![],
+            }),
+            Event::End(TagEnd::Heading(level)) => Event::End(TagEnd::Heading(demote(level))),
+            Event::Start(Tag::Table(columns)) => {
+                self.queued = Some(Event::Start(Tag::Table(columns)));
+                Event::Html(r#"<div class="table-wrap" tabindex="0">"#.into())
+            }
+            Event::End(TagEnd::Table) => {
+                self.queued = Some(Event::Html("</div>".into()));
+                Event::End(TagEnd::Table)
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let language = match &kind {
+                    CodeBlockKind::Fenced(info) => info.split([' ', ',']).next().unwrap_or(""),
+                    CodeBlockKind::Indented => "",
+                };
+                Event::Html(
+                    format!(
+                        concat!(
+                            r#"<div class="code"><div class="code-head"><span>{}</span>"#,
+                            r#"<button type="button" class="copy" data-copy>Copy</button></div>"#,
+                            r#"<pre tabindex="0"><code>"#
+                        ),
+                        escape(language)
+                    )
+                    .into(),
+                )
+            }
+            Event::End(TagEnd::CodeBlock) => Event::Html("</code></pre></div>\n".into()),
+            event => event,
+        })
+    }
+}
+
+pub fn to_html(text: &str) -> String {
+    let events = Sanitize {
+        events: Parser::new_ext(text, options()),
+        anchors: Vec::new(),
+        image_text: Vec::new(),
+        queued: None,
+    };
+    let mut out = String::with_capacity(text.len() * 3 / 2);
+    html::push_html(&mut out, events);
+    out
+}
+
+/// Byte offset of the last top-level block. While text is streaming, everything before
+/// it can no longer change and need not be rendered again.
+pub fn last_block_start(text: &str) -> usize {
+    let mut depth = 0usize;
+    let mut last = 0;
+    for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
+        match event {
+            Event::Start(_) => {
+                if depth == 0 {
+                    last = range.start;
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth -= 1,
+            _ if depth == 0 => last = range.start,
+            _ => {}
+        }
+    }
+    // An indented block starts after its indentation; keep whole lines together.
+    text[..last].rfind('\n').map_or(0, |newline| newline + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every tag in `html` must be one of ours, and no attribute may be a handler.
+    fn assert_inert(html: &str) {
+        const TAGS: &[&str] = &[
+            "p",
+            "a",
+            "em",
+            "strong",
+            "del",
+            "code",
+            "pre",
+            "div",
+            "span",
+            "button",
+            "ul",
+            "ol",
+            "li",
+            "table",
+            "thead",
+            "tbody",
+            "tr",
+            "th",
+            "td",
+            "blockquote",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "hr",
+            "br",
+            "input",
+        ];
+        for tag in html.split('<').skip(1) {
+            let tag = &tag[..tag.find('>').expect("closed tag")];
+            let name = tag
+                .trim_start_matches('/')
+                .split([' ', '/'])
+                .next()
+                .unwrap();
+            assert!(TAGS.contains(&name), "unexpected <{name}> in {html}");
+            let mut outside_quotes = tag.split('"').step_by(2);
+            assert!(
+                !outside_quotes.any(|s| s.contains(" on")),
+                "handler in {html}"
+            );
+        }
+        for href in html.split("href=\"").skip(1) {
+            let href = href.to_ascii_lowercase();
+            assert!(
+                ["http://", "https://", "mailto:"]
+                    .iter()
+                    .any(|s| href.starts_with(s)),
+                "unsafe href in {html}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_html_is_text() {
+        for source in [
+            "<script>alert(1)</script>",
+            "a <img src=x onerror=alert(1)> b",
+            "<div onclick=\"x()\">\n\n*hi*\n\n</div>",
+            "<!-- c --><svg/onload=alert(1)>",
+            "<iframe src=\"javascript:alert(1)\"></iframe>",
+            "| a |\n|---|\n| <b onmouseover=x>y</b> |",
+            "- <style>*{display:none}</style>",
+            "<![CDATA[<script>x</script>]]>",
+        ] {
+            assert_inert(&to_html(source));
+        }
+        assert!(to_html("<script>alert(1)</script>").contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn unsafe_links_become_text() {
+        for source in [
+            "[x](javascript:alert(1))",
+            "[x](JaVaScRiPt:alert(1))",
+            "[x](java&#115;cript:alert(1))",
+            "[x](<java\tscript:alert(1)>)",
+            "[x](<\u{1}javascript:alert(1)>)",
+            "[x](data:text/html;base64,PHNjcmlwdD4=)",
+            "[x](vbscript:x)",
+            "[x](file:///etc/passwd)",
+            "[x](//evil.example)",
+            "[x](/api/folders)",
+            "[x](#token=evil)",
+            "[x][r]\n\n[r]: javascript:alert(1)",
+            "<javascript:alert(1)>",
+            "![x](javascript:alert(1))",
+            "![x](data:image/svg+xml,<svg/onload=alert(1)>)",
+        ] {
+            let html = to_html(source);
+            assert_inert(&html);
+            assert!(!html.contains("<a"), "{source} -> {html}");
+        }
+    }
+
+    #[test]
+    fn attributes_cannot_be_escaped() {
+        for source in [
+            "[x](https://e.com/\"onmouseover=\"alert(1))",
+            "[x](<https://e.com/\" onmouseover=\"alert(1)>)",
+            "[x](https://e.com 'a\" onfocus=\"alert(1)')",
+            "```\"><img/src/onerror=alert(1)>\nx\n```",
+            "```rust\"onclick=\"x\nx\n```",
+            "[x](https://e.com/&quot;&gt;&lt;script&gt;)",
+        ] {
+            assert_inert(&to_html(source));
+        }
+    }
+
+    #[test]
+    fn safe_links() {
+        let html = to_html("[x](https://e.com/?a=1&b=2)");
+        assert!(html.contains(r#"href="https://e.com/?a=1&amp;b=2""#));
+        assert!(html.contains(r#"target="_blank" rel="noopener noreferrer""#));
+        assert!(to_html("<me@example.com>").contains(r#"href="mailto:me@example.com""#));
+        assert!(to_html("[m](mailto:me@example.com)").contains("<a"));
+        assert!(to_html("[H](HTTPS://E.com)").contains("<a"));
+    }
+
+    #[test]
+    fn images_are_links_and_never_load() {
+        let html = to_html("![a *cat*](https://e.com/c.png)");
+        assert!(
+            !html.contains("<img") && html.contains("class=\"image-link\"") && html.contains("cat")
+        );
+        assert!(to_html("![](https://e.com/c.png)").contains(">image</a>"));
+        let html = to_html("[![alt](https://e.com/i.png)](https://e.com)");
+        assert_eq!(
+            (html.matches("<a ").count(), html.matches("</a>").count()),
+            (1, 1)
+        );
+        let html = to_html("![[in](https://a.com)](https://b.com)");
+        assert_eq!(
+            (html.matches("<a ").count(), html.matches("</a>").count()),
+            (1, 1)
+        );
+    }
+
+    #[test]
+    fn code_blocks() {
+        let html = to_html("```rust\nlet a = \"<b>\";\n```");
+        assert!(html.contains("<span>rust</span>") && html.contains("data-copy"));
+        assert!(html.contains("&lt;b&gt;"));
+        assert_inert(&html);
+        assert_inert(&to_html("    <script>indented</script>"));
+    }
+
+    #[test]
+    fn extensions() {
+        let html = to_html("| a | b |\n|---|--:|\n| 1 | 2 |\n\n- [x] done\n- [ ] todo\n\n~~old~~");
+        assert!(html.contains("<table>") && html.contains("table-wrap"));
+        assert_eq!(html.matches("type=\"checkbox\"").count(), 2);
+        assert!(html.contains("<del>old</del>"));
+        assert_inert(&html);
+        assert!(to_html("# Title").contains("<h3>Title</h3>"));
+    }
+
+    #[test]
+    fn stable_prefix_renders_the_same() {
+        let text =
+            "# One\n\npara *two*\n\n```\ncode\n\nmore\n```\n\n- a\n- b\n\n    indented\n\ntail";
+        for end in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            let part = &text[..end];
+            let cut = last_block_start(part);
+            assert_eq!(
+                to_html(&part[..cut]) + &to_html(&part[cut..]),
+                to_html(part),
+                "at {end}"
+            );
+        }
+        let fence = "intro\n\n```rust\nfn main() {}\n\nstill code";
+        assert_eq!(&fence[last_block_start(fence)..], &fence[7..]);
+        assert_eq!(last_block_start(""), 0);
+    }
+}

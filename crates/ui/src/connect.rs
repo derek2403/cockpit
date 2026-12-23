@@ -1,0 +1,182 @@
+//! The connection screen and the settings dialog, which share one form.
+
+use leptos::html;
+use leptos::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+
+use crate::api::{self, Failure};
+use crate::dom::page_origin;
+use crate::icons::{Glyph, Icon};
+use crate::settings::{Settings, check_token, is_mixed_content, parse_base};
+use crate::state::{Gate, use_deck};
+
+#[component]
+pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) -> impl IntoView {
+    let has_token = !Settings::load().token.is_empty();
+    let disconnect = move |_| {
+        let mut settings = Settings::load();
+        settings.forget_token();
+        on_change.run(settings);
+    };
+    view! {
+        <main class="connect">
+            <div class="connect-card">
+                <h1>"Claude Deck"</h1>
+                {if gate == Gate::Rejected {
+                    view! {
+                        <div class="error-box" role="alert">
+                            <Icon glyph=Glyph::Alert />
+                            <span>"The daemon rejected the saved token. It may have been changed on the Mac."</span>
+                        </div>
+                    }.into_any()
+                } else {
+                    view! {
+                        <p>"Connect to the daemon on your Mac. The token is the " <code>"AGENT_AUTH_TOKEN"</code> " in its configuration."</p>
+                    }.into_any()
+                }}
+                <ConnectForm on_change=on_change />
+                {has_token.then(|| view! {
+                    <button type="button" class="button is-quiet" on:click=disconnect>
+                        "Disconnect and forget the token"
+                    </button>
+                })}
+            </div>
+        </main>
+    }
+}
+
+#[component]
+fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
+    let stored = Settings::load();
+    let base = RwSignal::new(stored.base);
+    let token = RwSignal::new(stored.token);
+    let error = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+
+    let mixed = move || {
+        base.with(|base| parse_base(base).is_ok_and(|base| is_mixed_content(&page_origin(), &base)))
+    };
+    let submit = move || {
+        if busy.get_untracked() {
+            return;
+        }
+        let parsed = parse_base(&base.get_untracked()).and_then(|base| {
+            let token = token.get_untracked().trim().to_owned();
+            check_token(&token).map(|()| Settings { base, token })
+        });
+        let settings = match parsed {
+            Ok(settings) => settings,
+            Err(message) => return error.set(Some(message.into())),
+        };
+        if is_mixed_content(&page_origin(), &settings.base) {
+            return error.set(Some(
+                "This address cannot work from an https page. See below.".into(),
+            ));
+        }
+        error.set(None);
+        busy.set(true);
+        spawn_local(async move {
+            let result = api::usage(&settings).await;
+            if busy.try_set(false).is_some() {
+                return;
+            }
+            match result {
+                Ok(_) => {
+                    settings.save();
+                    on_change.run(settings);
+                }
+                Err(Failure::Unauthorized) => error.set(Some("The daemon rejected this token.".into())),
+                Err(Failure::Unreachable) => error.set(Some(format!(
+                    "No answer from {}. Check that the daemon is running, that Tailscale is connected, and that the daemon allows this page as ALLOWED_ORIGIN.",
+                    settings.origin(&page_origin()),
+                ))),
+                Err(failure) => error.set(Some(failure.message())),
+            }
+        });
+    };
+
+    view! {
+        <form class="connect-form" on:submit=move |event| { event.prevent_default(); submit() }>
+            <label>
+                <span>"Daemon address"</span>
+                <input
+                    type="text"
+                    inputmode="url"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    placeholder=format!("{} (this page)", page_origin())
+                    prop:value=base
+                    on:input=move |event| base.set(event_target_value(&event))
+                />
+            </label>
+            <Show when=mixed>
+                <div class="note">
+                    <p>"This page is served over https, so the browser blocks requests to a plain http address."</p>
+                    <p>
+                        "On the Mac, run " <code>"tailscale serve --bg 4123"</code>
+                        " and use the https address it prints, such as " <code>"https://mac.tailnet.ts.net"</code> "."
+                    </p>
+                </div>
+            </Show>
+            <label>
+                <span>"Access token"</span>
+                <input
+                    type="password"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    prop:value=token
+                    on:input=move |event| token.set(event_target_value(&event))
+                />
+            </label>
+            <Show when=move || error.with(Option::is_some)>
+                <div class="error-box" role="alert">
+                    <Icon glyph=Glyph::Alert />
+                    <span>{move || error.get()}</span>
+                </div>
+            </Show>
+            <button type="submit" class="button is-primary" disabled=busy>
+                {move || if busy.get() { "Connecting\u{2026}" } else { "Connect" }}
+            </button>
+        </form>
+    }
+}
+
+#[component]
+pub fn SettingsDialog(
+    open: RwSignal<bool>,
+    #[prop(into)] on_change: Callback<Settings>,
+) -> impl IntoView {
+    let deck = use_deck();
+    let dialog = NodeRef::<html::Dialog>::new();
+    Effect::new(move || {
+        let Some(dialog) = dialog.get() else { return };
+        if open.get() && !dialog.open() {
+            let _ = dialog.show_modal();
+        } else if !open.get() && dialog.open() {
+            dialog.close();
+        }
+    });
+    let disconnect = move |_| {
+        let mut settings = deck.settings.get_value();
+        settings.forget_token();
+        on_change.run(settings);
+    };
+    view! {
+        <dialog class="dialog" node_ref=dialog aria-labelledby="settings-title" on:close=move |_| open.set(false)>
+            <div class="dialog-head">
+                <h2 id="settings-title">"Connection"</h2>
+                <button type="button" class="icon-button" aria-label="Close" on:click=move |_| open.set(false)>
+                    <Icon glyph=Glyph::Close />
+                </button>
+            </div>
+            <Show when=move || open.get()>
+                <ConnectForm on_change=on_change />
+            </Show>
+            <button type="button" class="button is-quiet" on:click=disconnect>
+                "Disconnect and forget the token"
+            </button>
+        </dialog>
+    }
+}

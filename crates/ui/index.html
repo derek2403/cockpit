@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f5f2" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161a18" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex" />
+    <title>Claude Deck</title>
+    <link data-trunk rel="icon" type="image/svg+xml" href="assets/icon.svg" />
+    <link data-trunk rel="css" href="vendor/xterm.css" />
+    <link data-trunk rel="css" href="assets/app.css" />
+    <link data-trunk rel="copy-dir" href="vendor" />
+    <link
+      data-trunk
+      rel="rust"
+      data-bin="ui"
+      data-integrity="none"
+      data-cargo-profile-release="wasm-release"
+      data-wasm-opt="z"
+      data-wasm-opt-params="--enable-bulk-memory --enable-mutable-globals --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-multivalue"
+    />
+  </head>
+  <body></body>
+</html>
