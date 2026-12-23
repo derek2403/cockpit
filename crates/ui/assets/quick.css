@@ -4,6 +4,7 @@
   display: flex;
   align-items: center;
   min-width: 0;
+  container-type: inline-size;
   /* Kept while the prompts are on their way, so that nothing moves when they arrive. */
   height: var(--control);
 }
@@ -32,8 +33,8 @@
 
 .quick-list {
   display: flex;
+  flex: none;
   gap: 6px;
-  min-width: 0;
   height: 100%;
 }
 
@@ -45,7 +46,7 @@
 .quick-item {
   position: relative;
   display: flex;
-  flex: 0 1 auto;
+  flex: none;
   min-width: 84px;
   max-width: 200px;
 }
@@ -135,6 +136,13 @@
 .quick-new .icon {
   width: 14px;
   height: 14px;
+}
+
+/* Leaves the room to the prompts. */
+@container (max-width: 660px) {
+  .quick-list:not(:empty) ~ .quick-new span {
+    display: none;
+  }
 }
 
 .quick-pin:hover,
