@@ -526,6 +526,31 @@ impl Deck {
         }
     }
 
+    /// The user has confirmed that Claude may run in this folder.
+    pub fn trust_folder(self, name: String) {
+        spawn_local(async move {
+            let Some(settings) = self.settings.try_get_value() else {
+                return;
+            };
+            match api::trust(&settings, &name).await {
+                Ok(trusted) => {
+                    self.folders.try_update(|folders| {
+                        let mut list = folders.value.iter_mut().flatten();
+                        if let Some(folder) = list.find(|folder| folder.name == name) {
+                            *folder = trusted;
+                        }
+                    });
+                    self.refresh_folders();
+                }
+                Err(failure) => {
+                    self.check(&failure);
+                    self.sessions
+                        .try_update(|sessions| sessions.error = Some(failure.message()));
+                }
+            }
+        });
+    }
+
     pub fn toggle_drawer(self) {
         self.sidebar_open.set(false);
         self.drawer.update(|drawer| {

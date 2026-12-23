@@ -2238,6 +2238,24 @@ kbd {
   color: var(--muted);
 }
 
+.trust {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 12px 12px 12px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+}
+
+.trust p {
+  flex: 1 1 280px;
+}
+
+.trust b {
+  color: var(--strong);
+}
+
 /* Terminal */
 
 .drawer {

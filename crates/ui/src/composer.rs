@@ -105,6 +105,7 @@ pub fn Composer(
     });
     let started = run_clock(chat, &session);
     let draft = RwSignal::new(drafts::get(&session));
+    let name = StoredValue::new(folder.clone());
     let place = StoredValue::new((folder, session));
     let field = NodeRef::<html::Textarea>::new();
 
@@ -197,6 +198,13 @@ pub fn Composer(
         }
     });
     let tasks = Memo::new(move |_| chat.tasks.with(|tasks| headline(tasks)));
+    let untrusted = Memo::new(move |_| {
+        deck.folders.with(|folders| {
+            let folder = folders.value.as_ref()?.iter();
+            let folder = name.with_value(|name| folder.clone().find(|f| f.name == *name))?;
+            Some(!folder.trusted)
+        }) == Some(true)
+    });
     let next = Memo::new(move |_| next_run(deck));
 
     view! {
@@ -229,59 +237,78 @@ pub fn Composer(
                     "This session is open in another Claude Code window. Close it there to continue here, or start a new chat."
                 </p>
             </Show>
-            <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
-                <textarea
-                    node_ref=field
-                    rows="1"
-                    aria-label="Message to Claude"
-                    aria-describedby=move || blocked().then_some("elsewhere")
-                    placeholder=move || match (blocked(), next.with(|next| next.2)) {
-                        (true, _) => "Open elsewhere",
-                        (_, true) => "Describe what to plan\u{2026}",
-                        _ => "Ask Claude Code\u{2026}",
-                    }
-                    enterkeyhint="send"
-                    prop:value=draft
-                    disabled=blocked
-                    readonly=move || chat.sending.get()
-                    on:input=move |event| write(event_target_value(&event))
-                    on:keydown=on_keydown
-                ></textarea>
-                <div class="composer-foot">
-                    <button
-                        type="button"
-                        class="run-options"
-                        title="Model, effort and plan mode"
-                        aria-controls="side"
-                        aria-expanded=move || side.is_open().to_string()
-                        on:click=move |_| side.toggle()
-                    >
-                        <Icon glyph=Glyph::Settings />
-                        <span class="visually-hidden">"Model: "</span>
-                        <span class="run-model">{move || next.with(|next| next.0.clone())}</span>
-                        {move || next.with(|next| next.1.clone()).map(|effort| view! {
-                            <span class="run-extra"><span class="visually-hidden">"Effort: "</span>{effort}</span>
-                        })}
-                        {move || next.with(|next| next.2).then(|| view! { <span class="run-plan">"Plan mode"</span> })}
-                    </button>
-                    <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
-                    <button
-                        type="button"
-                        class="send"
-                        class:is-stop=move || chat.running.get()
-                        aria-label=move || if chat.running.get() { "Stop" } else { "Send" }
-                        title=move || if chat.running.get() { "Stop" } else { "Send" }
-                        disabled=move || if chat.running.get() { chat.stopping.get() || !connected() } else { !can_send() }
-                        on:click=on_button
-                    >
-                        {move || {
-                            let glyph = if chat.running.get() { Glyph::Stop } else { Glyph::Send };
-                            view! { <Icon glyph=glyph /> }
-                        }}
-                    </button>
+            <Show when=move || !untrusted.get() fallback=move || view! { <TrustPanel folder=name /> }>
+                <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
+                    <textarea
+                        node_ref=field
+                        rows="1"
+                        aria-label="Message to Claude"
+                        aria-describedby=move || blocked().then_some("elsewhere")
+                        placeholder=move || match (blocked(), next.with(|next| next.2)) {
+                            (true, _) => "Open elsewhere",
+                            (_, true) => "Describe what to plan\u{2026}",
+                            _ => "Ask Claude Code\u{2026}",
+                        }
+                        enterkeyhint="send"
+                        prop:value=draft
+                        disabled=blocked
+                        readonly=move || chat.sending.get()
+                        on:input=move |event| write(event_target_value(&event))
+                        on:keydown=on_keydown
+                    ></textarea>
+                    <div class="composer-foot">
+                        <button
+                            type="button"
+                            class="run-options"
+                            title="Model, effort and plan mode"
+                            aria-controls="side"
+                            aria-expanded=move || side.is_open().to_string()
+                            on:click=move |_| side.toggle()
+                        >
+                            <Icon glyph=Glyph::Settings />
+                            <span class="visually-hidden">"Model: "</span>
+                            <span class="run-model">{move || next.with(|next| next.0.clone())}</span>
+                            {move || next.with(|next| next.1.clone()).map(|effort| view! {
+                                <span class="run-extra"><span class="visually-hidden">"Effort: "</span>{effort}</span>
+                            })}
+                            {move || next.with(|next| next.2).then(|| view! { <span class="run-plan">"Plan mode"</span> })}
+                        </button>
+                        <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
+                        <button
+                            type="button"
+                            class="send"
+                            class:is-stop=move || chat.running.get()
+                            aria-label=move || if chat.running.get() { "Stop" } else { "Send" }
+                            title=move || if chat.running.get() { "Stop" } else { "Send" }
+                            disabled=move || if chat.running.get() { chat.stopping.get() || !connected() } else { !can_send() }
+                            on:click=on_button
+                        >
+                            {move || {
+                                let glyph = if chat.running.get() { Glyph::Stop } else { Glyph::Send };
+                                view! { <Icon glyph=glyph /> }
+                            }}
+                        </button>
+                    </div>
                 </div>
-            </div>
+            </Show>
         </form>
+    }
+}
+
+/// In place of the prompt box while the daemon refuses to run Claude in this folder.
+#[component]
+fn TrustPanel(folder: StoredValue<String>) -> impl IntoView {
+    let deck = use_deck();
+    view! {
+        <div class="trust" role="group" aria-label="Trust this folder">
+            <p>
+                "Claude can run commands and this project's hooks here. "
+                <b>"Trust this folder?"</b>
+            </p>
+            <button type="button" class="button is-primary" on:click=move |_| deck.trust_folder(folder.get_value())>
+                "Trust " {folder.get_value()}
+            </button>
+        </div>
     }
 }
 

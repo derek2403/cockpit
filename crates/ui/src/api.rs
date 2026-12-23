@@ -134,6 +134,16 @@ pub async fn new_session(settings: &Settings, folder: &str) -> Result<NewSession
     .await
 }
 
+/// Lets prompts run in a folder from now on.
+pub async fn trust(settings: &Settings, folder: &str) -> Result<FolderInfo, Failure> {
+    request(
+        settings,
+        "POST",
+        &format!("/api/folders/{}/trust", encode(folder)),
+    )
+    .await
+}
+
 pub async fn history(
     settings: &Settings,
     session: &str,
