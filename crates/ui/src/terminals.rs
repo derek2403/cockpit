@@ -30,7 +30,9 @@ impl Terminals {
     }
 
     pub fn refresh(self, cockpit: Cockpit) {
-        if cockpit.drawer.get_untracked() != Drawer::Closed {
+        // Nothing is left to update once the dashboard has gone.
+        let drawer = cockpit.drawer.try_get_untracked();
+        if drawer.is_some_and(|drawer| drawer != Drawer::Closed) {
             spawn_local(self.request(cockpit, None));
         }
     }
@@ -102,6 +104,12 @@ pub fn TerminalList(
             dialog.close();
         }
     };
+    // The shortcut can hide the drawer around the open list, which would block the page unseen.
+    Effect::new(move || {
+        if cockpit.drawer.get() != Drawer::Open {
+            close();
+        }
+    });
     let show = move |_| {
         terminals.error.set(None);
         terminals.refresh(cockpit);
