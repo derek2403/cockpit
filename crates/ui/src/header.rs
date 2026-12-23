@@ -3,6 +3,7 @@
 use leptos::prelude::*;
 use protocol::UsageWindow;
 
+use crate::chime;
 use crate::format::{self, Level};
 use crate::icons::{Glyph, Icon};
 use crate::state::{Connection, Drawer, use_deck};
@@ -57,6 +58,16 @@ pub fn Header(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 on:click=move |_| deck.toggle_drawer()
             >
                 <Icon glyph=Glyph::Terminal />
+            </button>
+            <button
+                type="button"
+                class="icon-button"
+                aria-label="Sound when Claude finishes"
+                title=move || format!("Sound when Claude finishes: {}", if deck.chime.get() { "on" } else { "off" })
+                aria-pressed=move || deck.chime.get().to_string()
+                on:click=move |_| chime::toggle(deck)
+            >
+                {move || view! { <Icon glyph=if deck.chime.get() { Glyph::Bell } else { Glyph::BellOff } /> }}
             </button>
             <button
                 type="button"

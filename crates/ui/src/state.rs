@@ -9,6 +9,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure, Link, LinkEvent};
 use crate::chat::Chat;
+use crate::chime;
 use crate::dom::{fragment, now_ms, on_wake, set_fragment, sleep};
 use crate::route::Route;
 use crate::settings::Settings;
@@ -67,6 +68,12 @@ pub struct Deck {
     pub now: RwSignal<u64>,
     pub sidebar_open: RwSignal<bool>,
     pub drawer: RwSignal<Drawer>,
+    /// Whether finished runs make a sound on this device.
+    pub chime: RwSignal<bool>,
+    /// Runs that finished while the page was hidden.
+    pub unseen: RwSignal<u32>,
+    /// The tab title, without the mark for `unseen`.
+    pub title: RwSignal<String>,
     /// The chat on screen, which receives transcript changes.
     pub chat: StoredValue<Option<Chat>, LocalStorage>,
     folder_refresh: StoredValue<Rc<Coalesce>, LocalStorage>,
@@ -116,6 +123,9 @@ impl Deck {
             now: RwSignal::new(now_ms()),
             sidebar_open: RwSignal::new(false),
             drawer: RwSignal::new(Drawer::Closed),
+            chime: RwSignal::new(chime::is_on()),
+            unseen: RwSignal::new(0),
+            title: RwSignal::new("Claude Deck".to_owned()),
             chat: StoredValue::new_local(None),
             folder_refresh: StoredValue::new_local(Rc::default()),
             session_refresh: StoredValue::new_local(Rc::default()),
@@ -125,6 +135,7 @@ impl Deck {
     /// Opens the event socket and starts following the route.
     pub fn start(self) {
         self.refresh_folders();
+        chime::watch(self);
 
         let settings = self.settings.get_value();
         let link = Link::open(&settings, "/ws/events", true, move |_, event| {
@@ -196,6 +207,9 @@ impl Deck {
                         }
                     });
                 }
+                Ok(DashboardEvent::RunFinished {
+                    is_error, aborted, ..
+                }) => chime::run_finished(self, is_error, aborted),
                 Ok(DashboardEvent::Lagged) => {
                     self.refresh_all();
                     self.chat.with_value(|chat| {

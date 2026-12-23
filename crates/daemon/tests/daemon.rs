@@ -678,7 +678,7 @@ async fn a_run_streams_and_lands_in_history() {
                 assert_eq!((folder.as_str(), session_id.as_str()), ("app", ID));
                 session = true;
             }
-            DashboardEvent::Lagged => {}
+            DashboardEvent::RunFinished { .. } | DashboardEvent::Lagged => {}
         }
     }
 
@@ -805,6 +805,65 @@ async fn failures_and_huge_lines() {
         &f.event,
         ChatEvent::ToolResult { content, truncated: true, .. } if content.len() == 20 << 10
     )));
+}
+
+/// Every run is announced once, after it is over, whatever became of it.
+#[tokio::test]
+async fn finished_runs_are_announced_once() {
+    let deck = Deck::start();
+    let mut events = deck.ws("/ws/events").await;
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+
+    let mut expected = Vec::new();
+    for (text, is_error, aborted) in [
+        ("hi", false, false),
+        ("crash", true, false),
+        ("hold", false, true),
+        ("hi", false, false),
+    ] {
+        prompt(&mut ws, "app", text).await;
+        if aborted {
+            deck.wait_for_file("started").await;
+            send(&mut ws, json!({"type":"abort"})).await;
+            send(&mut ws, json!({"type":"abort"})).await;
+        }
+        let frames = whole_run(&mut ws).await;
+        assert_eq!(done(&frames), (is_error, aborted), "{text}");
+        expected.push(DashboardEvent::RunFinished {
+            folder: "app".into(),
+            session_id: ID.into(),
+            run_id: frames[0].run_id,
+            is_error,
+            aborted,
+        });
+        // The second abort may arrive after the run, which is answered with `idle`.
+        if aborted {
+            ws = deck.chat(ID).await;
+            idle_hello(&mut ws).await;
+        }
+    }
+    // A refused prompt is not a run.
+    prompt(&mut ws, "my_app", "wrong place").await;
+    assert_eq!(frame(&mut ws).await.run_id, 0);
+
+    let mut late = deck.ws("/ws/events").await;
+    let mut seen = Vec::new();
+    // Long enough for a repeated or replayed event to show up.
+    while let Ok(message) = timeout(Duration::from_secs(1), events.next()).await {
+        let message = message.unwrap().unwrap();
+        let Ok(text) = message.to_text() else {
+            continue;
+        };
+        if let Ok(event @ DashboardEvent::RunFinished { .. }) = serde_json::from_str(text) {
+            seen.push(event);
+        }
+    }
+    assert_eq!(seen, expected);
+    while let Ok(message) = timeout(Duration::from_millis(300), late.next()).await {
+        let message = message.unwrap().unwrap();
+        assert!(!message.to_text().unwrap_or("").contains("run_finished"));
+    }
 }
 
 /// A client that stops reading is cut off without holding up the run, and one that joins

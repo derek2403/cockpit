@@ -21,6 +21,11 @@ wasm-bindgen-futures = "0.4"
 version = "0.3"
 features = [
   "AbortSignal",
+  "AudioContext",
+  "AudioContextState",
+  "AudioDestinationNode",
+  "AudioNode",
+  "AudioParam",
   "BinaryType",
   "Clipboard",
   "CloseEvent",
@@ -30,6 +35,7 @@ features = [
   "Element",
   "Event",
   "EventTarget",
+  "GainNode",
   "Headers",
   "History",
   "HtmlButtonElement",
@@ -47,6 +53,8 @@ features = [
   "Navigator",
   "Node",
   "NodeList",
+  "OscillatorNode",
+  "OscillatorType",
   "PointerEvent",
   "RequestCache",
   "RequestInit",

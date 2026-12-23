@@ -6,6 +6,8 @@ use leptos::prelude::*;
 pub enum Glyph {
     Alert,
     ArrowDown,
+    Bell,
+    BellOff,
     Branch,
     Check,
     Chevron,
@@ -28,6 +30,12 @@ impl Glyph {
         match self {
             Glyph::Alert => "M8 2.5 14 13H2L8 2.5ZM8 6.5v3M8 11.2v.1",
             Glyph::ArrowDown => "M8 3v10M4 9l4 4 4-4",
+            Glyph::Bell => {
+                "M8 2.5A3.5 3.5 0 0 0 4.5 6c0 3.2-1.5 4-1.5 5h10c0-1-1.5-1.8-1.5-5A3.5 3.5 0 0 0 8 2.5ZM6.7 13.3a1.5 1.5 0 0 0 2.6 0"
+            }
+            Glyph::BellOff => {
+                "M5.5 3.6A3.5 3.5 0 0 1 11.5 6c0 1.3.2 2.2.5 2.9M4.5 6.5C4.4 9.3 3 10.1 3 11h7.5M6.7 13.3a1.5 1.5 0 0 0 2.6 0M2.5 2.5l11 11"
+            }
             Glyph::Branch => {
                 "M5 5.5v5M5 5.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM5 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM11 6.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM11 6.5c0 2.5-3 2-5.5 4"
             }

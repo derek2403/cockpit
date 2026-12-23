@@ -230,6 +230,15 @@ pub enum DashboardEvent {
     UsageUpdate {
         usage: UsageSnapshot,
     },
+    /// Sent exactly once per run, after it is over; never replayed.
+    RunFinished {
+        folder: String,
+        session_id: String,
+        run_id: u64,
+        is_error: bool,
+        /// Stopped by the user or by the daemon shutting down.
+        aborted: bool,
+    },
     Lagged,
 }
 

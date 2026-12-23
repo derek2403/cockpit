@@ -40,7 +40,7 @@ pub fn ChatBar() -> impl IntoView {
     });
     Effect::new(move || {
         let folder = folder();
-        document().set_title(&if folder.is_empty() {
+        deck.title.set(if folder.is_empty() {
             "Claude Deck".to_owned()
         } else {
             format!("{} \u{b7} {folder}", title.get())

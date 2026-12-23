@@ -13,7 +13,7 @@ use std::{
 };
 
 use axum::extract::ws::Utf8Bytes;
-use protocol::{ChatEvent, ChatFrame, RunState};
+use protocol::{ChatEvent, ChatFrame, DashboardEvent, RunState};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -601,7 +601,7 @@ impl Run {
 impl Drop for Run {
     fn drop(&mut self) {
         self.flush();
-        {
+        let ended = {
             let mut state = lock(&self.session.state);
             state.publish(ChatEvent::Done {
                 is_error: self.outcome.is_error,
@@ -611,10 +611,20 @@ impl Drop for Run {
             state.publish(ChatEvent::Status {
                 state: RunState::Idle,
             });
-            state.active = None;
+            let ended = state.active.take();
             state.live.take_if(|live| live.receiver_count() == 0);
-        }
+            ended
+        };
         self.state.notify_session(&self.folder, self.session.id);
+        if let Some(run) = ended {
+            self.state.notify(DashboardEvent::RunFinished {
+                folder: run.folder,
+                session_id: self.session.id.to_string(),
+                run_id: run.run_id,
+                is_error: self.outcome.is_error,
+                aborted: self.outcome.aborted,
+            });
+        }
     }
 }
 

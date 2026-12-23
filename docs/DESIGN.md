@@ -74,6 +74,8 @@ the `.key` files next to them: they are secrets.
 - **Cloud mode transport**: an https page cannot call `http://100.x.y.z` (mixed content), so
   the daemon stays on loopback and `tailscale serve` provides https/wss at
   `https://<mac>.<tailnet>.ts.net`. The UI keeps a configurable daemon URL.
+- **Chime**: the UI rings only on `run_finished` from `/ws/events`, which the daemon sends
+  once per run and never replays. Chat frames are replayed, so they must not ring.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
 
 ## Working rules for this repo

@@ -3,6 +3,7 @@
 mod api;
 mod app;
 mod chat;
+mod chime;
 mod composer;
 mod connect;
 mod dom;
