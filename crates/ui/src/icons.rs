@@ -17,6 +17,7 @@ pub enum Glyph {
     Keyboard,
     Menu,
     Minus,
+    Moon,
     Panel,
     Plus,
     Restart,
@@ -24,6 +25,7 @@ pub enum Glyph {
     Send,
     Settings,
     Stop,
+    Sun,
     Terminal,
     Windows,
 }
@@ -49,6 +51,7 @@ impl Glyph {
             Glyph::Keyboard => "M1.5 4h13v8h-13zM4 6.5v.1M6.7 6.5v.1M9.3 6.5v.1M12 6.5v.1M5 9.5h6",
             Glyph::Minus => "M4 8h8",
             Glyph::Menu => "M2.5 4.5h11M2.5 8h11M2.5 11.5h11",
+            Glyph::Moon => "M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8Z",
             Glyph::Panel => "M2.5 3h11v10h-11zM10 3v10",
             Glyph::Plus => "M8 3v10M3 8h10",
             Glyph::Restart => "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",
@@ -58,6 +61,9 @@ impl Glyph {
                 "M2.5 5h5M11.5 5h2M2.5 11h2M8.5 11h5M9.5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM6.5 13a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
             }
             Glyph::Stop => "M4.5 4.5h7v7h-7z",
+            Glyph::Sun => {
+                "M8 10.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6ZM8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"
+            }
             Glyph::Terminal => "M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10h3",
             Glyph::Windows => "M5.5 5.5h8.5v7.5H5.5zM3.5 10.5H2V3h8.5v.5",
         }
