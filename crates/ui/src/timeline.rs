@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use protocol::{
-    ChatEvent, ChatFrame, ContextUsage, HistoryBody, HistoryItem, HistoryPage, RunState, TaskInfo,
-    TaskState, UsageSnapshot,
+    ChatEvent, ChatFrame, ContextUsage, HistoryBody, HistoryItem, HistoryPage, LiveMessage,
+    RunState, TaskInfo, TaskState, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -48,6 +48,8 @@ pub enum Body {
         images: u32,
         /// Ids of uploaded images.
         uploads: Vec<String>,
+        /// The title of the subagent that Claude passed it on to.
+        to: Option<String>,
     },
     Assistant(Prose),
     Tool(ToolCall),
@@ -181,6 +183,12 @@ pub struct Changes {
     pub context: bool,
     /// Prompts that are now known to have reached the daemon.
     pub prompts: Vec<String>,
+    /// The same for messages said during a run; each is reported once.
+    pub messages: Vec<LiveMessage>,
+    /// [`Timeline::waiting`] differs from before.
+    pub waiting: bool,
+    /// Messages that the run ended without reading.
+    pub unread: Vec<LiveMessage>,
     /// Errors outside any run: the prompt was not accepted.
     pub rejections: Vec<String>,
     pub finished: Option<Finished>,
@@ -196,6 +204,33 @@ struct Slot {
 struct Live {
     run: u64,
     entry: Entry,
+    /// The id, if it is a message said during the run.
+    message: Option<String>,
+}
+
+fn message_body(message: LiveMessage) -> Body {
+    let to = message.to.map(|_| {
+        let title = message.to_title.filter(|title| !title.is_empty());
+        title.unwrap_or_else(|| "a subagent".into())
+    });
+    Body::User {
+        text: message.text,
+        images: 0,
+        uploads: message.images,
+        to,
+    }
+}
+
+/// Takes the entry that the transcript has reached.
+fn take_retired(retired: &mut VecDeque<Live>, at: usize) -> Entry {
+    let mut skipped = retired.split_off(at);
+    std::mem::swap(retired, &mut skipped);
+    let entry = retired.pop_front().expect("within the list").entry;
+    // The transcript has moved past thoughts that it does not mention.
+    skipped.retain(|live| !matches!(live.entry.body, Body::Thought(_)));
+    skipped.append(retired);
+    *retired = skipped;
+    entry
 }
 
 struct Task {
@@ -302,6 +337,10 @@ pub struct Timeline {
     replied: Option<(String, Option<u64>)>,
     /// The same for how full the context is.
     context: Option<(ContextUsage, Option<u64>)>,
+    /// Messages that Claude has not read yet.
+    waiting: Vec<LiveMessage>,
+    /// Ids of all messages seen so far, read or not.
+    messages: HashSet<String>,
     next_key: u64,
 }
 
@@ -329,6 +368,23 @@ impl Timeline {
 
     pub fn context(&self) -> Option<ContextUsage> {
         self.context.map(|(context, _)| context)
+    }
+
+    pub fn waiting(&self) -> Vec<LiveMessage> {
+        self.waiting.clone()
+    }
+
+    /// Reports a message that was not known before.
+    fn arrived(&mut self, message: &LiveMessage, changes: &mut Changes) {
+        if self.messages.insert(message.id.clone()) {
+            changes.messages.push(message.clone());
+        }
+    }
+
+    fn read(&mut self, message: &LiveMessage, changes: &mut Changes) {
+        let before = self.waiting.len();
+        self.waiting.retain(|waiting| waiting.id != message.id);
+        changes.waiting |= self.waiting.len() != before;
     }
 
     fn set_model(&mut self, model: String, run: Option<u64>, changes: &mut Changes) {
@@ -458,6 +514,10 @@ impl Timeline {
             // Its state may differ although the record is known.
             if let HistoryBody::Task { task } = &item.body {
                 changes.tasks |= self.recorded(task.clone());
+            }
+            if let HistoryBody::LiveMessage { message } = &item.body {
+                self.arrived(message, &mut changes);
+                self.read(message, &mut changes);
             }
             let slot = match reusable.remove(&item.id) {
                 Some(slot) => slot,
@@ -610,6 +670,9 @@ impl Timeline {
             }
             // Taken by the caller, who knows how recent it is.
             HistoryBody::Task { .. } => return Slot { id, entry: None },
+            HistoryBody::LiveMessage { message } => {
+                return self.said(id, timestamp_ms, message, retired);
+            }
             body => body,
         };
         let same = |live: &Live| match (&live.entry.body, &body) {
@@ -641,13 +704,7 @@ impl Timeline {
             _ => false,
         };
         if let Some(at) = retired.iter().position(same) {
-            let mut skipped = retired.split_off(at);
-            std::mem::swap(retired, &mut skipped);
-            let entry = retired.pop_front().expect("found above").entry;
-            // The transcript has moved past thoughts that it does not mention.
-            skipped.retain(|live| !matches!(live.entry.body, Body::Thought(_)));
-            skipped.append(retired);
-            *retired = skipped;
+            let entry = take_retired(retired, at);
             match (&entry.body, body) {
                 (Body::Assistant(prose), HistoryBody::Assistant { text }) => {
                     if prose
@@ -686,6 +743,7 @@ impl Timeline {
                 text,
                 images: image_count,
                 uploads: images,
+                to: None,
             },
             HistoryBody::Assistant { text } => Body::Assistant(Prose::new(text, false)),
             HistoryBody::ToolUse {
@@ -697,13 +755,35 @@ impl Timeline {
                 Body::Tool(self.call(tool_use_id, name, input, status, timestamp_ms))
             }
             HistoryBody::Thought { duration_ms } => Body::Thought(ArcRwSignal::new(duration_ms)),
-            HistoryBody::LiveMessage { .. } => return Slot { id, entry: None },
             HistoryBody::Notice { text } => Body::Notice(text),
-            HistoryBody::ToolResult { .. } | HistoryBody::Task { .. } => {
+            HistoryBody::ToolResult { .. }
+            | HistoryBody::Task { .. }
+            | HistoryBody::LiveMessage { .. } => {
                 unreachable!("handled above")
             }
         };
         let entry = self.entry(timestamp_ms, body);
+        Slot {
+            id,
+            entry: Some(entry),
+        }
+    }
+
+    /// A message from the transcript, which may be on screen from the run already.
+    fn said(
+        &mut self,
+        id: String,
+        at_ms: Option<u64>,
+        message: LiveMessage,
+        retired: &mut VecDeque<Live>,
+    ) -> Slot {
+        let shown = retired
+            .iter()
+            .position(|live| live.message.as_ref() == Some(&message.id));
+        let entry = match shown {
+            Some(at) => take_retired(retired, at),
+            None => self.entry(at_ms, message_body(message)),
+        };
         Slot {
             id,
             entry: Some(entry),
@@ -784,6 +864,15 @@ impl Timeline {
         if let ChatEvent::UserMessage { text, images } = &event {
             changes.prompts.push(signature(text, images));
         }
+        match &event {
+            ChatEvent::Waiting { messages } => {
+                for message in messages {
+                    self.arrived(message, changes);
+                }
+            }
+            ChatEvent::LiveMessage { message } => self.arrived(message, changes),
+            _ => {}
+        }
         if Some(run_id) <= self.completed_run || Some((run_id, seq)) <= self.last_applied {
             return;
         }
@@ -802,6 +891,7 @@ impl Timeline {
                     text,
                     images: 0,
                     uploads: images,
+                    to: None,
                 },
                 changes,
             ),
@@ -885,7 +975,18 @@ impl Timeline {
                 changes.tasks |= self.put_task(at, info, Some(run_id));
             }
             ChatEvent::UsageUpdate { usage } => changes.usage = Some(usage),
-            ChatEvent::Waiting { .. } | ChatEvent::LiveMessage { .. } => {}
+            ChatEvent::Waiting { messages } => {
+                changes.waiting |= self.waiting != messages;
+                self.waiting = messages;
+            }
+            ChatEvent::LiveMessage { message } => {
+                self.read(&message, changes);
+                let id = message.id.clone();
+                self.push(run_id, message_body(message), changes);
+                if let Some(live) = self.live.last_mut() {
+                    live.message = Some(id);
+                }
+            }
             ChatEvent::Notice { text } => self.push(run_id, Body::Notice(text), changes),
             ChatEvent::Error { message } => {
                 self.close_text();
@@ -914,7 +1015,11 @@ impl Timeline {
 
     fn push(&mut self, run: u64, body: Body, changes: &mut Changes) {
         let entry = self.entry(None, body);
-        self.live.push(Live { run, entry });
+        self.live.push(Live {
+            run,
+            entry,
+            message: None,
+        });
         changes.structure = true;
     }
 
@@ -927,6 +1032,8 @@ impl Timeline {
     fn stop(&mut self, changes: &mut Changes) {
         self.running = false;
         self.settle_run(changes);
+        changes.waiting |= !self.waiting.is_empty();
+        changes.unread.append(&mut self.waiting);
     }
 
     /// No more output is coming: nothing may keep looking busy.
@@ -1068,7 +1175,10 @@ mod tests {
 
     fn show(t: &Timeline) -> String {
         let entry = |e: &Entry| match &e.body {
-            Body::User { text, .. } => format!("U:{text}"),
+            Body::User { text, to, .. } => match to {
+                Some(to) => format!("U>{to}:{text}"),
+                None => format!("U:{text}"),
+            },
             Body::Assistant(p) => {
                 format!(
                     "A:{}{}",
@@ -1101,6 +1211,126 @@ mod tests {
         t.receive(frame(0, 0, status(RunState::Idle)), None);
         t.merge_tail(page(items, None, None));
         t
+    }
+
+    fn message(id: &str, text: &str) -> LiveMessage {
+        LiveMessage {
+            id: id.into(),
+            text: text.into(),
+            images: vec![],
+            to: None,
+            to_title: None,
+        }
+    }
+    fn waiting(messages: &[LiveMessage]) -> ChatEvent {
+        ChatEvent::Waiting {
+            messages: messages.to_vec(),
+        }
+    }
+    fn read(message: &LiveMessage) -> ChatEvent {
+        ChatEvent::LiveMessage {
+            message: message.clone(),
+        }
+    }
+    fn ids(messages: &[LiveMessage]) -> Vec<&str> {
+        messages.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn messages_wait_until_read_and_stay_the_same_entry() {
+        let mut t = idle_with(vec![]);
+        // The same words twice are two messages.
+        let (a, mut b) = (message("m1", "go on"), message("m2", "go on"));
+        b.to = Some("t1".into());
+        b.to_title = Some("Look".into());
+        let start = vec![status(RunState::Running), prompt("p"), delta("one")];
+        feed(&mut t, 1, start);
+        let changes = t.receive(frame(1, 4, waiting(std::slice::from_ref(&a))), None);
+        assert!(changes.waiting && !changes.structure);
+        assert_eq!(ids(&changes.messages), ["m1"]);
+        let changes = t.receive(frame(1, 5, waiting(&[a.clone(), b.clone()])), None);
+        assert_eq!(ids(&changes.messages), ["m2"]);
+        let changes = t.receive(frame(1, 6, read(&a)), None);
+        assert!(changes.messages.is_empty() && changes.structure);
+        assert_eq!(ids(&t.waiting()), ["m2"]);
+        t.receive(frame(1, 7, waiting(std::slice::from_ref(&b))), None);
+        for (seq, event) in [ChatEvent::TextStart, delta("two"), read(&b), DONE]
+            .into_iter()
+            .enumerate()
+        {
+            t.receive(frame(1, 8 + seq as u64, event), None);
+        }
+        assert_eq!(show(&t), "U:p A:one U:go on A:two U>Look:go on");
+        let before = keys(&t);
+        let live = |id: &str, m: &LiveMessage| {
+            let message = m.clone();
+            item(id, HistoryBody::LiveMessage { message })
+        };
+        let items = vec![
+            user("p"),
+            said("x", "one"),
+            live("y", &a),
+            said("z", "two"),
+            live("w", &b),
+        ];
+        let changes = t.merge_tail(page(items, None, Some(1)));
+        assert_eq!(keys(&t), before);
+        assert!(changes.messages.is_empty());
+    }
+
+    #[test]
+    fn a_reconnect_neither_doubles_nor_loses_messages() {
+        let mut t = idle_with(vec![]);
+        let (a, b) = (message("m1", "a"), message("m2", "b"));
+        let mut events = vec![
+            status(RunState::Running),
+            prompt("p"),
+            waiting(&[a.clone(), b.clone()]),
+        ];
+        feed(&mut t, 1, events.clone());
+        t.connected();
+        events.extend([read(&a), waiting(std::slice::from_ref(&b))]);
+        feed(&mut t, 1, events.clone());
+        let changes = t.merge_tail(page(vec![], None, None));
+        assert!(changes.messages.is_empty());
+        assert_eq!((show(&t).as_str(), t.waiting().len()), ("U:p U:a", 1));
+
+        // Read and finished while the connection was down.
+        t.connected();
+        t.receive(frame(0, 0, status(RunState::Idle)), None);
+        let live = |m: &LiveMessage| {
+            let message = m.clone();
+            item(&m.id, HistoryBody::LiveMessage { message })
+        };
+        let changes = t.merge_tail(page(vec![user("p"), live(&a), live(&b)], None, Some(1)));
+        assert_eq!(show(&t), "U:p U:a U:b");
+        assert!(t.waiting().is_empty() && changes.waiting && changes.unread.is_empty());
+    }
+
+    #[test]
+    fn a_message_confirmed_only_by_the_transcript_is_reported() {
+        let mut t = idle_with(vec![]);
+        t.connected();
+        t.receive(frame(0, 0, status(RunState::Idle)), None);
+        let message = message("m1", "a");
+        let items = vec![user("p"), item("x", HistoryBody::LiveMessage { message })];
+        let changes = t.merge_tail(page(items, None, Some(1)));
+        assert_eq!(ids(&changes.messages), ["m1"]);
+    }
+
+    #[test]
+    fn what_a_run_did_not_read_is_handed_back() {
+        let mut t = idle_with(vec![]);
+        let events = vec![
+            status(RunState::Running),
+            prompt("p"),
+            waiting(&[message("m1", "a")]),
+            DONE,
+        ];
+        feed(&mut t, 1, events);
+        let changes = t.receive(frame(1, 5, status(RunState::Idle)), None);
+        assert_eq!(ids(&changes.unread), ["m1"]);
+        assert!(changes.waiting && t.waiting().is_empty());
     }
 
     #[test]

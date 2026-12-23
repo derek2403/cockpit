@@ -540,6 +540,32 @@ impl Attachments {
         self.items().iter().any(|item| item.stage.with(&test))
     }
 
+    pub fn is_empty(self) -> bool {
+        self.items().is_empty()
+    }
+
+    /// Sends nothing by itself any more, as what it was meant for has changed.
+    pub fn hold(self) {
+        self.waiting.set(false);
+    }
+
+    /// Uploaded images return to the draft.
+    pub fn put_back(self, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        let items = ids
+            .into_iter()
+            .map(|id| Item::new("Image".into(), None, Stage::Ready(id)));
+        self.shelf.with_value(|shelf| {
+            shelf.items.update(|shown| {
+                shown.extend(items);
+                shown.truncate(MAX_PROMPT_IMAGES);
+            });
+            shelf.save();
+        });
+    }
+
     /// Whether there is something to send, given whether there is any text.
     pub fn can_send(self, has_text: bool) -> bool {
         let sendable = has_text || !self.items().is_empty();

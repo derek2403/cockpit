@@ -1,16 +1,16 @@
 //! The prompt box.
 
 use leptos::ev;
-use leptos::html;
 use leptos::prelude::*;
+use protocol::LiveMessage;
 
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::chat::{Chat, Phase};
 use crate::dom::{now_ms, storage};
-use crate::format::{duration, elapsed};
+use crate::format::{duration, elapsed, plural};
 use crate::icons::{Glyph, Icon};
 use crate::panel::{next_run, use_side};
-use crate::quick::{QuickPrompts, ShowQuickPrompts};
+use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
 use crate::state::use_deck;
 use crate::tasks::headline;
 
@@ -90,12 +90,41 @@ fn run_clock(chat: Chat, session: &str) -> RwSignal<Option<u64>> {
     started
 }
 
+/// Unread messages go before what has been written since.
+fn put_back(unread: &[LiveMessage], draft: &str) -> String {
+    let texts = unread.iter().map(|message| message.text.trim());
+    let parts = texts.chain([draft]).filter(|text| !text.trim().is_empty());
+    parts.collect::<Vec<_>>().join("\n\n")
+}
+
+/// What Claude has not read yet.
+#[component]
+fn Waiting(messages: RwSignal<Vec<LiveMessage>>) -> impl IntoView {
+    let row = |message: LiveMessage| {
+        let to = message.to.map(|_| message.to_title.unwrap_or_default());
+        let label = match to.filter(|title| !title.is_empty()) {
+            Some(title) => format!("Waiting, to {}: ", first_words(&title, 30)),
+            None => "Waiting: ".to_owned(),
+        };
+        let count = message.images.len() as u32;
+        let images = (count > 0)
+            .then(|| view! { <span class="muted">" + " {plural(count, "image")}</span> });
+        view! { <li title=message.text.clone()><span class="muted">{label}</span>{message.text.clone()}{images}</li> }
+    };
+    view! {
+        <Show when=move || messages.with(|messages| !messages.is_empty())>
+            <ul class="waiting" aria-label="Not read by Claude yet">
+                {move || messages.get().into_iter().map(row).collect_view()}
+            </ul>
+        </Show>
+    }
+}
+
 #[component]
 pub fn Composer(
     chat: Chat,
     folder: String,
     session: String,
-    elsewhere: Signal<bool>,
     online: Signal<bool>,
 ) -> impl IntoView {
     let deck = use_deck();
@@ -114,7 +143,7 @@ pub fn Composer(
     let name = StoredValue::new(folder.clone());
     let images = Attachments::new(&folder, &session);
     let place = StoredValue::new((folder, session));
-    let field = NodeRef::<html::Textarea>::new();
+    let field = chat.field;
 
     let write = move |text: String| {
         place.with_value(|(folder, session)| drafts::set(folder, session, &text));
@@ -123,12 +152,36 @@ pub fn Composer(
     // The text stays in the box until the daemon confirms the prompt, so a rejection
     // or a lost connection cannot lose it.
     Effect::new(move |seen: Option<u32>| {
-        let accepted = chat.accepted.get();
-        if seen.is_some_and(|seen| seen != accepted) {
+        let sent = chat.accepted.get() + chat.delivered.get();
+        if seen.is_some_and(|seen| seen != sent) {
             write(String::new());
             images.accepted();
+            chat.note.set(None);
         }
-        accepted
+        let unread = chat.unread.get();
+        if !unread.is_empty() {
+            chat.unread.set(Vec::new());
+            write(put_back(&unread, &draft.get_untracked()));
+            images.put_back(unread.into_iter().flat_map(|m| m.images).collect());
+            chat.note
+                .set(Some("Claude ended before reading this".into()));
+        }
+        sent
+    });
+    let aimed_well = move || {
+        chat.aim
+            .with(|aim| aim.as_ref().is_none_or(|aim| chat.reaches(&aim.key)))
+    };
+    Effect::new(move || {
+        if !aimed_well()
+            && let Some(aim) = chat.aim.try_update(Option::take).flatten()
+        {
+            images.hold();
+            chat.note.set(Some(format!(
+                "\u{201c}{}\u{201d} has ended. This goes to Claude now.",
+                aim.title
+            )));
+        }
     });
     Effect::new(move || {
         let text = draft.get();
@@ -144,20 +197,27 @@ pub fn Composer(
     });
 
     let connected = move || online.get() && chat.connected.get();
-    let blocked = move || elsewhere.get() && !chat.running.get();
+    let blocked = move || chat.elsewhere.get() && !chat.running.get();
     let can_send = move || {
         connected()
             && !blocked()
             && !chat.sending.get()
+            && !chat.stopping.get()
+            && aimed_well()
             && chat.phase.get() != Phase::Loading
             && images.can_send(draft.with(|text| !text.trim().is_empty()))
     };
     let submit = move || {
-        if !untrack(|| chat.running.get())
-            && untrack(can_send)
+        if untrack(can_send)
             && let Some(images) = images.take()
         {
-            chat.send(draft.get_untracked(), images);
+            let text = draft.get_untracked();
+            if chat.running.get_untracked() {
+                let to = chat.aim.get_untracked().map(|aim| aim.key);
+                chat.message(text, images, to);
+            } else {
+                chat.send(text, images);
+            }
         }
     };
     images.on_ready(submit);
@@ -218,6 +278,18 @@ pub fn Composer(
         }) == Some(true)
     });
     let next = Memo::new(move |_| next_run(deck));
+    let title = move || {
+        chat.aim
+            .with(|aim| Some(first_words(&aim.as_ref()?.title, 40)))
+    };
+    let back_to_claude = move |_| {
+        chat.aim.set(None);
+        chat.note.set(None);
+        if let Some(field) = field.get_untracked() {
+            let _ = field.focus();
+        }
+    };
+    let has_draft = move || draft.with(|text| !text.trim().is_empty()) || !images.is_empty();
     let no_images = Signal::derive(move || blocked() || untrusted.get());
 
     view! {
@@ -257,16 +329,37 @@ pub fn Composer(
                     on_text=write
                     disabled=Signal::derive(move || blocked() || chat.sending.get())
                 />
+                <Waiting messages=chat.waiting />
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
+                    <div class="aim" role="status">
+                        {move || {
+                            let to = chat.aim.get().map(|aim| view! {
+                                <span title="Claude passes it on at its next step">"To " <b>{aim.title}</b></span>
+                            }.into_any());
+                            let line = to.or_else(|| chat.note.get().map(|note| view! { <span>{note}</span> }.into_any()));
+                            let label = if chat.aim.with(Option::is_some) { "Write to Claude instead" } else { "Dismiss" };
+                            line.map(|line| view! {
+                                {line}
+                                <button type="button" class="icon-button" aria-label=label title=label on:click=back_to_claude>
+                                    <Icon glyph=Glyph::Close />
+                                </button>
+                            })
+                        }}
+                    </div>
                     <textarea
                         node_ref=field
                         rows="1"
-                        aria-label="Message to Claude"
+                        aria-label=move || format!("Message to {}", title().unwrap_or("Claude".into()))
                         aria-describedby=move || blocked().then_some("elsewhere")
-                        placeholder=move || match (blocked(), next.with(|next| next.2)) {
-                            (true, _) => "Open elsewhere",
-                            (_, true) => "Describe what to plan\u{2026}",
-                            _ => "Ask Claude Code\u{2026}",
+                        placeholder=move || if let Some(title) = title() {
+                            format!("Message {title}\u{2026}")
+                        } else {
+                            match (blocked(), chat.running.get(), next.with(|next| next.2)) {
+                                (true, ..) => "Open elsewhere",
+                                (_, true, _) => "Message Claude while it works\u{2026}",
+                                (.., true) => "Describe what to plan\u{2026}",
+                                _ => "Ask Claude Code\u{2026}",
+                            }.into()
                         }
                         enterkeyhint="send"
                         prop:value=draft
@@ -295,6 +388,12 @@ pub fn Composer(
                         </button>
                         <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
                         <ShowQuickPrompts />
+                        // Before the other one, so that Stop stays where it is.
+                        <Show when=move || chat.running.get() && has_draft()>
+                            <button type="button" class="send is-message" aria-label="Send" title="Send" disabled=move || !can_send() on:click=move |_| submit()>
+                                <Icon glyph=Glyph::Send />
+                            </button>
+                        </Show>
                         <button
                             type="button"
                             class="send"
@@ -336,6 +435,21 @@ fn TrustPanel(folder: StoredValue<String>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::drafts::{parse, update};
+    use super::*;
+
+    #[test]
+    fn unread_messages_come_back_before_the_draft() {
+        let message = |text: &str| LiveMessage {
+            id: text.into(),
+            text: text.into(),
+            images: vec![],
+            to: None,
+            to_title: None,
+        };
+        let unread = [message("a"), message(""), message("b\n")];
+        assert_eq!(put_back(&unread, " c"), "a\n\nb\n\n c");
+        assert_eq!(put_back(&unread[..1], ""), "a");
+    }
 
     #[test]
     fn draft_index() {

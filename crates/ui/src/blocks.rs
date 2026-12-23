@@ -13,7 +13,7 @@ use crate::highlight::highlight;
 use crate::icons::{Glyph, Icon};
 use crate::markdown;
 use crate::state::use_deck;
-use crate::tasks::{TaskTime, facts, mark};
+use crate::tasks::{MessageButton, TaskTime, facts, mark};
 use crate::timeline::{Outcome, Step, ToolCall, ToolState, ToolStatus};
 use crate::tools::{Detail, Hunk, Mark, detail, language, summarize};
 
@@ -496,6 +496,7 @@ fn AgentView(call: ToolCall) -> impl IntoView {
                     {has_prompt.then(|| tab(Pane::Prompt, "Prompt"))}
                     <Show when=move || step_count.get() != 0>{tab(Pane::Steps, "Steps")}</Show>
                     <Show when=move || answer.with(Option::is_some)>{tab(Pane::Answer, "Answer")}</Show>
+                    <MessageButton task=task />
                 </div>
                 {opened}
             </div>

@@ -17,12 +17,14 @@ pub fn EntryView(entry: Entry) -> impl IntoView {
             text,
             images,
             uploads,
+            to,
         } => {
             let images = (*images > 0).then(|| {
                 view! { <p class="attachment">{format!("{} attached", plural(*images, "image"))}</p> }
             });
             view! {
                 <article class="entry is-user" aria-label="You" title=entry.at_ms.map(local_time)>
+                    {to.clone().map(|title| view! { <p class="sent-to">"To " {title}</p> })}
                     {(!text.is_empty()).then(|| view! { <div class="prompt">{text.clone()}</div> })}
                     {(!uploads.is_empty()).then(|| view! { <SentImages ids=uploads.clone() /> })}
                     {images}

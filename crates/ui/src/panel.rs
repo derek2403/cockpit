@@ -7,7 +7,7 @@ use leptos::html;
 use leptos::prelude::*;
 use protocol::{ContextUsage, SessionSummary, TaskInfo, UsageWindow};
 
-use crate::chat::Chat;
+use crate::chat::{Aim, Chat};
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::{listen, media};
 use crate::format::{self, Level, model_label, tokens};
@@ -28,6 +28,8 @@ pub struct Side {
     covers: RwSignal<bool>,
     /// Counts requests to show the tasks.
     tasks_wanted: RwSignal<u32>,
+    /// What gets the focus when a panel over the page closes.
+    before: StoredValue<Option<web_sys::HtmlElement>, LocalStorage>,
 }
 
 impl Side {
@@ -37,6 +39,7 @@ impl Side {
             chat: RwSignal::new(None),
             covers: RwSignal::new(media(COVERS)),
             tasks_wanted: RwSignal::new(0),
+            before: StoredValue::new_local(None),
         };
         // It must not suddenly cover the chat when the window gets smaller.
         let beside = StoredValue::new(false);
@@ -78,8 +81,26 @@ impl Side {
         self.tasks_wanted.update(|n| *n += 1);
     }
 
+    /// Turns the prompt box to a subagent, and puts the cursor there.
+    pub fn write_to(self, aim: Aim) {
+        let Some(chat) = self.chat.get_untracked() else {
+            return;
+        };
+        chat.note.set(None);
+        chat.aim.set(Some(aim));
+        let Some(field) = chat.field.get_untracked() else {
+            return;
+        };
+        if untrack(|| self.is_covering()) {
+            self.before.set_value(Some((*field).clone()));
+            self.close();
+        } else {
+            let _ = field.focus();
+        }
+    }
+
     /// Reads from the chat on screen. It may be gone while its last effects still run.
-    fn read<T>(self, f: impl FnOnce(Chat) -> Option<T>) -> Option<T> {
+    pub fn read<T>(self, f: impl FnOnce(Chat) -> Option<T>) -> Option<T> {
         self.chat.get().and_then(f)
     }
 }
@@ -137,7 +158,7 @@ pub fn SidePanel() -> impl IntoView {
     let tasks = NodeRef::<html::Section>::new();
 
     // A panel over the page takes the focus, and gives it back.
-    let before = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    let before = side.before;
     Effect::new(move |was: Option<bool>| {
         use wasm_bindgen::JsCast;
         let covering = side.is_covering();

@@ -7,7 +7,7 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use protocol::{
-    ChatCommand, ChatFrame, ContextUsage, HistoryPage, RunOptions, SessionSummary, TaskInfo,
+    ChatCommand, ChatFrame, ContextUsage, HistoryPage, LiveMessage, RunOptions, TaskInfo,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -17,11 +17,12 @@ use crate::api::{self, Failure, Link, LinkEvent};
 use crate::attachments::signature;
 use crate::chunks::{Chunk, Chunks};
 use crate::composer::Composer;
-use crate::dom::{copy_text, is_hidden, now_ms, on_resize, on_wake, sleep};
+use crate::dom::{copy_text, is_hidden, now_ms, on_resize, on_wake, sleep, storage};
 use crate::entry::EntryView;
 use crate::icons::{Glyph, Icon};
 use crate::settings::choices;
 use crate::state::{Connection, Deck, use_deck};
+use crate::tasks::takes_messages;
 use crate::timeline::{Changes, Entry, Finished, Timeline};
 
 const FIRST_FRAME_MS: u32 = 1_500;
@@ -31,6 +32,8 @@ const REFRESH_GAP_MS: u32 = 700;
 /// How long new groups get to be laid out before they may rest.
 const REST_AFTER_MS: u32 = 250;
 const PROMPT_TIMEOUT_MS: u32 = 15_000;
+/// How long a replayed run may take to mention a message, which can be far down in it.
+const REPLAY_MS: u32 = 5_000;
 /// Longer than the daemon gives a stopped run to wind down.
 const STOP_TIMEOUT_MS: u32 = 8_000;
 /// How long live output waits for the history that precedes it.
@@ -52,6 +55,31 @@ pub enum Older {
     Available,
     Loading,
     Failed,
+}
+
+/// The subagent that the prompt box writes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Aim {
+    pub key: String,
+    pub title: String,
+}
+
+/// What is on its way to the daemon and not yet confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pending {
+    Prompt(String),
+    Message(Option<String>, String),
+}
+
+impl Pending {
+    fn is_among(&self, changes: &Changes) -> bool {
+        match self {
+            Self::Prompt(sent) => changes.prompts.iter().any(|p| p.trim() == sent.trim()),
+            Self::Message(to, sent) => changes.messages.iter().any(|message| {
+                message.to == *to && signature(&message.text, &message.images).trim() == sent.trim()
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +110,18 @@ pub struct Chat {
     pub rejected: RwSignal<Option<String>>,
     /// Counts accepted prompts; the composer clears itself when it changes.
     pub accepted: RwSignal<u32>,
+    /// The same for messages sent while Claude works.
+    pub delivered: RwSignal<u32>,
+    /// Messages that Claude has not read yet.
+    pub waiting: RwSignal<Vec<LiveMessage>>,
+    /// Sent from here but never read; the composer takes them back.
+    pub unread: RwSignal<Vec<LiveMessage>>,
+    pub aim: RwSignal<Option<Aim>>,
+    /// Something that happened to the text in the prompt box.
+    pub note: RwSignal<Option<String>>,
+    /// Another Claude process has the session open.
+    pub elsewhere: Memo<bool>,
+    pub field: NodeRef<html::Textarea>,
     pub at_bottom: RwSignal<bool>,
     scroller: NodeRef<html::Div>,
     list: NodeRef<html::Div>,
@@ -101,7 +141,7 @@ struct Inner {
     load_again: bool,
     /// The history request of the current connection has been made.
     synced: bool,
-    pending: Option<String>,
+    pending: Option<Pending>,
     /// The connection dropped while `pending` was unconfirmed.
     pending_lost: bool,
     /// Counts requests to stop, so that a late timeout only affects its own.
@@ -115,6 +155,13 @@ struct Inner {
 
 impl Chat {
     fn new(deck: Deck, folder: String, session: String) -> Self {
+        let id = session.clone();
+        let elsewhere = Memo::new(move |_| {
+            deck.sessions.with(|sessions| {
+                let mut list = sessions.value.iter().flatten();
+                list.any(|s| s.session_id == id && s.open_elsewhere)
+            })
+        });
         Self {
             deck,
             session: StoredValue::new(session),
@@ -134,6 +181,13 @@ impl Chat {
             sending: RwSignal::new(false),
             rejected: RwSignal::new(None),
             accepted: RwSignal::new(0),
+            delivered: RwSignal::new(0),
+            waiting: RwSignal::default(),
+            unread: RwSignal::default(),
+            aim: RwSignal::new(None),
+            note: RwSignal::new(None),
+            elsewhere,
+            field: NodeRef::new(),
             at_bottom: RwSignal::new(true),
             scroller: NodeRef::new(),
             list: NodeRef::new(),
@@ -327,6 +381,29 @@ impl Chat {
         }
         self.phase.set(Phase::Ready);
         self.update_older();
+        let message = self.with(|inner| {
+            let attempt = inner.link.as_ref().map(Link::attempt);
+            let lost = inner.pending.clone().filter(|_| inner.pending_lost);
+            lost.filter(|lost| matches!(lost, Pending::Message(..)))
+                .map(|lost| (lost, attempt))
+        });
+        let Some((message, attempt)) = message.flatten() else {
+            return self.give_up();
+        };
+        spawn_local(async move {
+            sleep(REPLAY_MS).await;
+            let same = self.with(|inner| {
+                inner.pending.as_ref() == Some(&message)
+                    && inner.link.as_ref().map(Link::attempt) == attempt
+            });
+            if same == Some(true) && self.connected.get_untracked() {
+                self.give_up();
+            }
+        });
+    }
+
+    /// Whatever was on its way when the connection dropped has not arrived.
+    fn give_up(self) {
         let lost = self.with(|inner| {
             std::mem::take(&mut inner.pending_lost) && inner.pending.take().is_some()
         });
@@ -451,7 +528,10 @@ impl Chat {
                     all.tasks |= changes.tasks;
                     all.replied |= changes.replied;
                     all.context |= changes.context;
+                    all.waiting |= changes.waiting;
                     all.prompts.extend(changes.prompts);
+                    all.messages.extend(changes.messages);
+                    all.unread.extend(changes.unread);
                     all.rejections.extend(changes.rejections);
                     all.finished = changes.finished.or(all.finished);
                     all.usage = changes.usage.or(all.usage);
@@ -462,22 +542,26 @@ impl Chat {
     }
 
     fn feed(self, f: impl FnOnce(&mut Timeline) -> Changes) {
-        let Some((changes, entries, tasks, replied, context, running)) = self.with(|inner| {
-            let timeline = &mut inner.timeline;
-            let changes = f(timeline);
-            let entries = changes.structure.then(|| timeline.entries());
-            let tasks = changes.tasks.then(|| timeline.tasks());
-            let replied = changes.replied.then(|| timeline.replied());
-            let context = changes.context.then(|| timeline.context());
-            (
-                changes,
-                entries,
-                tasks,
-                replied,
-                context,
-                timeline.running(),
-            )
-        }) else {
+        let Some((changes, entries, tasks, replied, context, waiting, running)) =
+            self.with(|inner| {
+                let timeline = &mut inner.timeline;
+                let changes = f(timeline);
+                let entries = changes.structure.then(|| timeline.entries());
+                let tasks = changes.tasks.then(|| timeline.tasks());
+                let replied = changes.replied.then(|| timeline.replied());
+                let context = changes.context.then(|| timeline.context());
+                let waiting = changes.waiting.then(|| timeline.waiting());
+                (
+                    changes,
+                    entries,
+                    tasks,
+                    replied,
+                    context,
+                    waiting,
+                    timeline.running(),
+                )
+            })
+        else {
             return;
         };
         if let Some(entries) = entries {
@@ -503,13 +587,18 @@ impl Chat {
         if changes.finished.is_some() {
             self.finished.set(changes.finished);
         }
+        if let Some(waiting) = waiting {
+            self.waiting.set(waiting);
+        }
         self.confirm(&changes);
+        self.take_back(changes.unread);
         if self.running.get_untracked() != running {
             self.running.set(running);
             self.stopping.set(false);
             if running {
                 self.finished.set(None);
             } else {
+                storage::set(&self.sent_key(), "");
                 // Exchange the streamed entries for the ones on disk.
                 self.load_tail();
                 self.deck.refresh_sessions();
@@ -520,24 +609,23 @@ impl Chat {
     fn confirm(self, changes: &Changes) {
         let accepted = self.with(|inner| {
             let pending = inner.pending.as_ref()?;
-            if changes
-                .prompts
-                .iter()
-                .any(|prompt| prompt.trim() == pending.trim())
-            {
-                inner.pending = None;
-                return Some(true);
+            if pending.is_among(changes) {
+                return Some((inner.pending.take()?, true));
             }
             if changes.rejections.is_empty() {
                 return None;
             }
-            inner.pending = None;
-            Some(false)
+            Some((inner.pending.take()?, false))
         });
-        if let Some(accepted) = accepted.flatten() {
+        if let Some((pending, accepted)) = accepted.flatten() {
             self.sending.set(false);
-            if accepted {
-                self.accepted.update(|n| *n += 1);
+            match pending {
+                _ if !accepted => {}
+                Pending::Prompt(_) => self.accepted.update(|n| *n += 1),
+                Pending::Message(..) => {
+                    self.remember_sent(&changes.messages);
+                    self.delivered.update(|n| *n += 1);
+                }
             }
         }
         if let Some(reason) = changes.rejections.last() {
@@ -545,8 +633,49 @@ impl Chat {
         }
     }
 
+    // The ids of messages sent from this device, so that only it takes back unread ones.
+    // Kept in `localStorage`, as iPadOS often discards the page during a long run.
+
+    fn sent_key(self) -> String {
+        self.session
+            .with_value(|session| format!("deck.sent.{session}"))
+    }
+
+    fn remember_sent(self, messages: &[LiveMessage]) {
+        let key = self.sent_key();
+        let mut ids = storage::get(&key).unwrap_or_default();
+        for message in messages {
+            ids += &message.id;
+            ids.push('\n');
+        }
+        storage::set(&key, &ids);
+    }
+
+    fn take_back(self, mut unread: Vec<LiveMessage>) {
+        if unread.is_empty() {
+            return;
+        }
+        let sent = storage::get(&self.sent_key()).unwrap_or_default();
+        unread.retain(|message| sent.lines().any(|id| id == message.id));
+        if !unread.is_empty() {
+            self.unread.set(unread);
+        }
+    }
+
+    /// Whether Claude can pass something on to this subagent. Tracks the answer.
+    pub fn reaches(self, key: &str) -> bool {
+        let is_open = |task: &TaskInfo| task.key == key && takes_messages(task);
+        self.running.get() && self.tasks.with(|tasks| tasks.iter().any(is_open))
+    }
+
+    /// Says something to Claude, or through it to a subagent, during a run.
+    pub fn message(self, text: String, images: Vec<String>, to: Option<String>) {
+        let pending = Pending::Message(to.clone(), signature(&text, &images));
+        self.deliver(&ChatCommand::Message { text, images, to }, pending);
+    }
+
     pub fn send(self, text: String, images: Vec<String>) {
-        let signature = signature(&text, &images);
+        let pending = Pending::Prompt(signature(&text, &images));
         let options = self.deck.choice.get_untracked();
         let command = ChatCommand::Prompt {
             folder: self.folder.get_value(),
@@ -554,20 +683,25 @@ impl Chat {
             options: options.clone(),
             images,
         };
+        if self.deliver(&command, pending) {
+            self.session
+                .with_value(|session| choices::used(session, &options));
+            self.jump_to_latest();
+        }
+    }
+
+    fn deliver(self, command: &ChatCommand, pending: Pending) -> bool {
         self.rejected.set(None);
-        if !self.send_command(&command) {
+        if !self.send_command(command) {
             self.rejected
                 .set(Some("Not connected to the Mac daemon.".into()));
-            return;
+            return false;
         }
-        self.session
-            .with_value(|session| choices::used(session, &options));
         self.sending.set(true);
         self.with(|inner| {
-            inner.pending = Some(signature.clone());
+            inner.pending = Some(pending.clone());
             inner.pending_lost = false;
         });
-        self.jump_to_latest();
         spawn_local(async move {
             sleep(PROMPT_TIMEOUT_MS).await;
             // No answer at all: the socket is dead without having noticed.
@@ -575,12 +709,13 @@ impl Chat {
                 inner
                     .link
                     .clone()
-                    .filter(|_| inner.pending.as_ref() == Some(&signature))
+                    .filter(|_| inner.pending.as_ref() == Some(&pending))
             });
             if let Some(link) = stuck.flatten() {
                 link.kick(true);
             }
         });
+        true
     }
 
     pub fn stop(self) {
@@ -793,18 +928,6 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
         }
     });
 
-    let summary: Memo<Option<SessionSummary>> = Memo::new({
-        let session = session.clone();
-        move |_| {
-            deck.sessions.with(|s| {
-                s.value
-                    .as_ref()?
-                    .iter()
-                    .find(|s| s.session_id == session)
-                    .cloned()
-            })
-        }
-    });
     let is_empty = move || chat.phase.get() == Phase::Ready && chat.entries.with(Vec::is_empty);
 
     view! {
@@ -870,7 +993,6 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                 chat=chat
                 folder=folder
                 session=session
-                elsewhere=Signal::derive(move || summary.with(|s| s.as_ref().is_some_and(|s| s.open_elsewhere)))
                 online=Signal::derive(move || deck.connection.get() == Connection::Online)
             />
         </section>

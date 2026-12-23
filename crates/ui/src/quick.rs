@@ -182,7 +182,7 @@ impl Change {
 }
 
 /// The start of a text on one line, cut after a word if possible.
-fn first_words(text: &str, limit: usize) -> String {
+pub fn first_words(text: &str, limit: usize) -> String {
     let mut words = String::new();
     let mut length = 0;
     for word in text.split_whitespace() {

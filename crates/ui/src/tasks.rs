@@ -3,7 +3,10 @@
 use leptos::prelude::*;
 use protocol::{TaskInfo, TaskKind, TaskState};
 
+use crate::chat::Aim;
 use crate::format::{elapsed, model_label, plural};
+use crate::icons::{Glyph, Icon};
+use crate::panel::use_side;
 use crate::state::use_deck;
 
 /// How long a task has been running, or how long it took.
@@ -23,6 +26,12 @@ fn is_listed(task: &TaskInfo) -> bool {
 
 pub fn is_running(task: &TaskInfo) -> bool {
     task.state == TaskState::Running && is_listed(task)
+}
+
+/// Whether Claude can pass a message on to it.
+pub fn takes_messages(task: &TaskInfo) -> bool {
+    // Until the task has reported, its card has no key.
+    task.kind == TaskKind::Agent && task.state == TaskState::Running && !task.key.is_empty()
 }
 
 /// `3 subagents running`, or `2 subagents, 1 command running`; empty without any.
@@ -97,6 +106,35 @@ pub fn TaskTime(#[prop(into)] task: Signal<TaskInfo>) -> impl IntoView {
     }
 }
 
+/// Turns the prompt box to a running subagent.
+#[component]
+pub fn MessageButton(#[prop(into)] task: Signal<TaskInfo>) -> impl IntoView {
+    let side = use_side();
+    let offered = Memo::new(move |_| {
+        task.with(takes_messages)
+            && side.read(|chat| Some(chat.running.try_get()? && !chat.elsewhere.try_get()?))
+                == Some(true)
+    });
+    let aim = move |_| {
+        let (key, title) = task.with_untracked(|task| (task.key.clone(), task.title.clone()));
+        side.write_to(Aim { key, title });
+    };
+    view! {
+        <Show when=move || offered.get()>
+            <button
+                type="button"
+                class="more message"
+                title="Write to this subagent. Claude passes it on at its next step."
+                on:click=aim
+            >
+                <Icon glyph=Glyph::Send />
+                "Message"
+                <span class="visually-hidden">" " {move || task.with(|task| task.title.clone())}</span>
+            </button>
+        </Show>
+    }
+}
+
 /// One task in the panel.
 #[component]
 pub fn TaskRow(#[prop(into)] task: Signal<TaskInfo>) -> impl IntoView {
@@ -117,6 +155,7 @@ pub fn TaskRow(#[prop(into)] task: Signal<TaskInfo>) -> impl IntoView {
             <span class="visually-hidden">{move || state().1}</span>
             <span class="task-facts">{move || task.with(facts)}</span>
             {move || activity().map(|text| view! { <span class="task-now" title=text.clone()>{text.clone()}</span> })}
+            <MessageButton task=task />
         </li>
     }
 }
@@ -167,6 +206,23 @@ mod tests {
         let (running, ended) = listed(&tasks);
         assert_eq!(keys(running), ["a", "c"]);
         assert_eq!(keys(ended), ["b", "old"]);
+    }
+
+    #[test]
+    fn only_running_subagents_take_messages() {
+        let mut agent = task("a", TaskKind::Agent, TaskState::Running, 0, None);
+        assert!(takes_messages(&agent));
+        agent.state = TaskState::Completed;
+        assert!(!takes_messages(&agent));
+        for (key, kind) in [("", TaskKind::Agent), ("w", TaskKind::Workflow)] {
+            assert!(!takes_messages(&task(
+                key,
+                kind,
+                TaskState::Running,
+                0,
+                None
+            )));
+        }
     }
 
     #[test]
