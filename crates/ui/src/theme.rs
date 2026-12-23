@@ -48,23 +48,28 @@ impl Choice {
     }
 
     fn current() -> Self {
-        Self::named(&storage::get(KEY).unwrap_or_default())
+        Self::named(&root_attribute("data-theme-choice").unwrap_or_default())
     }
 
     fn choose(self) {
         storage::set(KEY, self.name());
-        if let Ok(event) = web_sys::Event::new(CHOSEN) {
+        // The event carries the choice too, as storage may be blocked or full.
+        let init = web_sys::CustomEventInit::new();
+        init.set_detail(&self.name().into());
+        if let Ok(event) = web_sys::CustomEvent::new_with_event_init_dict(CHOSEN, &init) {
             let _ = window().dispatch_event(&event);
         }
     }
 }
 
+/// What `theme.js` has set.
+fn root_attribute(name: &str) -> Option<String> {
+    document().document_element()?.get_attribute(name)
+}
+
 /// Whether the page is dark now, by choice or because the system is.
 pub fn is_dark() -> bool {
-    document()
-        .document_element()
-        .and_then(|root| root.get_attribute("data-theme"))
-        .is_some_and(|theme| theme == Choice::Dark.name())
+    root_attribute("data-theme").as_deref() == Some(Choice::Dark.name())
 }
 
 /// Calls `handler` after the theme may have changed, until the current owner is cleaned up.
@@ -141,6 +146,10 @@ mod tests {
         for name in [KEY, CHOSEN, APPLIED] {
             assert!(SCRIPT.contains(&format!("\"{name}\"")), "{name}");
         }
+        assert!(
+            SCRIPT.contains("dataset.themeChoice = "),
+            "data-theme-choice"
+        );
         // The bars of the browser and of iOS continue the page.
         for (theme, start) in [
             ("light", ":root {"),

@@ -196,8 +196,9 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   - It opens chats on its own origin, so it works the same for the hosted page.
 - **Light and dark**: `assets/theme.js` turns the choice on this device (`localStorage`), or
   else the system's, into `data-theme` on the root before the first paint, and again whenever
-  either changes. Styles ask for that attribute, never for `prefers-color-scheme`. The script is
-  inline, so its hash goes into the CSP like that of trunk's own.
+  either changes. A choice that storage does not take holds until the page is reloaded. Styles
+  ask for that attribute, never for `prefers-color-scheme`. The script is inline, so its hash
+  goes into the CSP like that of trunk's own.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
 
 ## Working rules for this repo
