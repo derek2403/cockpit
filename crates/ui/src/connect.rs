@@ -11,6 +11,7 @@ use crate::icons::{Glyph, Icon, Logo};
 use crate::push::{self, PushChoice};
 use crate::settings::{Settings, check_token, is_mixed_content, parse_base, published_base};
 use crate::state::{Gate, use_cockpit};
+use crate::theme::ThemeChoice;
 
 #[component]
 pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) -> impl IntoView {
@@ -218,6 +219,7 @@ pub fn SettingsDialog(
             </div>
             <Show when=move || open.get()>
                 <SoundChoice />
+                <ThemeChoice />
                 <PushChoice />
                 <ConnectForm on_change=on_change />
             </Show>

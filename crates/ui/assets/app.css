@@ -2588,6 +2588,10 @@ kbd {
   border-bottom: 1px solid var(--line);
 }
 
+.sound-choice > label:only-child {
+  grid-column: 1 / -1;
+}
+
 .sound-choice select {
   width: 100%;
   height: 38px;

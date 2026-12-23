@@ -1,4 +1,4 @@
-//! Light or dark, and the button that switches.
+//! Light or dark: the button that switches, and the setting that follows the system again.
 //! `assets/theme.js` applies the choice, on load and in every open tab.
 
 use leptos::prelude::*;
@@ -12,22 +12,43 @@ const APPLIED: &str = "cockpit-theme-applied";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
+    System,
     Light,
     Dark,
 }
 
 impl Choice {
-    /// As stored.
+    const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    /// As stored, where nothing stands for the system.
     fn name(self) -> &'static str {
         match self {
+            Self::System => "",
             Self::Light => "light",
             Self::Dark => "dark",
         }
     }
 
+    fn label(self) -> &'static str {
+        match self {
+            Self::System => "Same as the system",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    fn named(name: &str) -> Self {
+        let known = Self::ALL.into_iter().find(|choice| choice.name() == name);
+        known.unwrap_or(Self::System)
+    }
+
     /// What one press of the button leads to.
     fn other_than(is_dark: bool) -> Self {
         if is_dark { Self::Light } else { Self::Dark }
+    }
+
+    fn current() -> Self {
+        Self::named(&storage::get(KEY).unwrap_or_default())
     }
 
     fn choose(self) {
@@ -72,6 +93,27 @@ pub fn ThemeButton() -> impl IntoView {
     }
 }
 
+#[component]
+pub fn ThemeChoice() -> impl IntoView {
+    let chosen = RwSignal::new(Choice::current());
+    on_change(move || chosen.set(Choice::current()));
+    view! {
+        <div class="connect-form sound-choice">
+            <label>
+                <span>"Appearance, on this device"</span>
+                <select
+                    prop:value=move || chosen.get().name()
+                    on:change=move |event| Choice::named(&event_target_value(&event)).choose()
+                >
+                    {Choice::ALL.map(|choice| view! {
+                        <option value=choice.name() selected=choice == chosen.get_untracked()>{choice.label()}</option>
+                    })}
+                </select>
+            </label>
+        </div>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +121,14 @@ mod tests {
     const SCRIPT: &str = include_str!("../assets/theme.js");
     const PAGE: &str = include_str!("../index.html");
     const STYLES: &str = include_str!("../assets/app.css");
+
+    #[test]
+    fn choices_survive_storage() {
+        for choice in Choice::ALL {
+            assert_eq!(Choice::named(choice.name()), choice);
+        }
+        assert_eq!(Choice::named("sepia"), Choice::System);
+    }
 
     #[test]
     fn one_press_always_changes_what_is_seen() {

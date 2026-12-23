@@ -74,7 +74,7 @@ pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                     {move || view! { <Icon glyph=if cockpit.chime.get() { Glyph::Bell } else { Glyph::BellOff } /> }}
                     <span>{move || if cockpit.chime.get() { "Sound on" } else { "Sound off" }}</span>
                 </button>
-                <button type="button" class="foot-button" aria-label="Settings" title="Sound and connection" on:click=move |_| on_settings.run(())>
+                <button type="button" class="foot-button" aria-label="Settings" title="Sound, appearance and connection" on:click=move |_| on_settings.run(())>
                     <Icon glyph=Glyph::Settings />
                     <span>"Settings"</span>
                 </button>
