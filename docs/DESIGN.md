@@ -173,7 +173,24 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   progress, and at most 64 connections that have not shown the token, so that nobody can use
   up the daemon's file descriptors.
 - **Permissions** follow the user's own Claude settings; `CLAUDE_PERMISSION_MODE` overrides.
-  `-p` cannot ask, so anything that would prompt is denied and shows as a tool error.
+  What Claude Code would ask about is asked here, see the next point.
+- **Questions** (`questions.rs`): with `--permission-prompt-tool stdio` the CLI writes a
+  `control_request` (`can_use_tool`) and waits, without a limit, for a `control_response`. It
+  does so in every permission mode for what it holds to be dangerous, such as some `rm -rf`.
+  `AskUserQuestion` (allowed with `answers` by question text, several labels joined with
+  `, `) and `ExitPlanMode` come the same way, whatever the mode. A subagent's request has
+  `agent_id`, the id of its task. SIGINT makes the CLI send `control_cancel_request`. After
+  an approved plan the CLI goes on in the mode `default`, so it may ask more often.
+  - *Only an answer allows.* The task of the run writes it, so there is one per question, and
+    the first counts. It sends back the input as the CLI wrote it, never one from a client.
+    The end of the run, for whatever reason, withdraws what is open.
+  - *A no with words* uses the CLI's own sentence around them. With any other, Claude takes
+    the words for tool output and does not follow them (haiku: 0 of 8, against 4 of 4).
+  - An open question keeps the input open, also beyond the 15 min of silence.
+  - `Question` in the protocol does not say where a session runs, so others can use it.
+  - *The card* shows all that would run: also fields such as `run_in_background`, invisible
+    characters as `[U+202E]`, and a note if it scrolls or was cut (beyond 1 MB). It never
+    takes the focus, and its buttons rest for 0.7 s, as it can come up under a finger.
 - **Rendered Markdown is untrusted** and shares a page with a shell: no raw HTML, only
   http/https/mailto links, and a strict CSP. xterm.js is vendored, with no CDN.
 - **Cloud mode transport**: an https page cannot call `http://100.x.y.z` (mixed content), so
@@ -193,8 +210,8 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   of a workflow are at work; only the end of an agent's transcript is read. File events of
   the session trigger it, at most twice a second and only for sessions that somebody
   watches. Agents that other subagents start are listed for our own runs only.
-- **Chime**: the UI rings only on `run_finished` from `/ws/events`, which the daemon sends
-  once per run and never replays. Chat frames are replayed, so they must not ring.
+- **Chime**: the UI rings only on `run_finished` and `question_asked` from `/ws/events`, which
+  the daemon sends once each and never replays. Chat frames are replayed, so they must not ring.
 - **Images in prompts** are uploaded first, to `uploads/` in the state directory, and go away
   after 7 days or beyond 500 MB in total (checked at the start and at each upload). The
   prompt ends with a `<cockpit_images>` block of `@"path"` mentions: the CLI itself then
