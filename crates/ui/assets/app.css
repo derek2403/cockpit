@@ -1419,11 +1419,6 @@ button:disabled {
   background: var(--line);
 }
 
-/* The line above the prompt box says so, without moving the text. */
-.working {
-  display: none;
-}
-
 .skeleton {
   display: grid;
   gap: 12px;

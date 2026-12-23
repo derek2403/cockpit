@@ -1,0 +1,79 @@
+/* What Claude is doing, at the end of the chat. Loaded after app.css. */
+
+/* Its height is always taken, partly from the space below the chat. */
+.status-line {
+  position: relative;
+  height: 20px;
+  margin: 4px 0 -8px;
+}
+
+.doing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--size-ui);
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.doing-dots {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  width: 16px;
+}
+
+.doing-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--run);
+  /* Moves on the compositor alone, without layout or paint. */
+  animation: doing 1.2s ease-in-out infinite;
+}
+
+.doing-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.doing-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.doing.is-still .doing-dots i {
+  animation: none;
+}
+
+.doing-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+}
+
+.doing .time {
+  margin-left: 2px;
+}
+
+@keyframes doing {
+  0%,
+  60%,
+  100% {
+    opacity: 0.45;
+    transform: translateY(1px);
+  }
+
+  30% {
+    opacity: 1;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doing-dots i {
+    animation: none;
+  }
+}

@@ -23,6 +23,7 @@ use crate::entry::EntryView;
 use crate::icons::{Glyph, Icon};
 use crate::settings::choices;
 use crate::state::{Cockpit, Connection, use_cockpit};
+use crate::status::{Doing, StatusLine};
 use crate::tasks::takes_messages;
 use crate::timeline::{Changes, Entry, Finished, Timeline};
 
@@ -105,6 +106,7 @@ pub struct Chat {
     pub older: RwSignal<Older>,
     pub connected: RwSignal<bool>,
     pub running: RwSignal<bool>,
+    pub doing: Doing,
     pub stopping: RwSignal<bool>,
     pub finished: RwSignal<Option<Finished>>,
     /// A prompt is on its way and not yet confirmed.
@@ -180,6 +182,7 @@ impl Chat {
             older: RwSignal::new(Older::None),
             connected: RwSignal::new(false),
             running: RwSignal::new(false),
+            doing: Doing::new(),
             stopping: RwSignal::new(false),
             finished: RwSignal::new(None),
             sending: RwSignal::new(false),
@@ -240,6 +243,7 @@ impl Chat {
         match event {
             LinkEvent::Open => {
                 self.connected.set(true);
+                self.doing.forget();
                 self.stopping.set(false);
                 let request = self.with(|inner| {
                     inner.queue.clear();
@@ -260,6 +264,7 @@ impl Chat {
                 let Ok(frame) = serde_json::from_str::<ChatFrame>(&text) else {
                     return;
                 };
+                self.doing.note(&frame);
                 if let ChatEvent::Working { tasks } = frame.event {
                     self.working.set(tasks);
                     return;
@@ -986,9 +991,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                                 </div>
                             </For>
                         </div>
-                        <Show when=move || chat.running.get()>
-                            <div class="working" aria-hidden="true"><i></i><i></i><i></i></div>
-                        </Show>
+                        <StatusLine chat=chat />
                     </div>
                 </div>
                 <Show when=move || !chat.at_bottom.get()>

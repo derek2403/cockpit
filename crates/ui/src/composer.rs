@@ -7,8 +7,7 @@ use protocol::LiveMessage;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::btw::{self, Btw, BtwButton, SideQuestion};
 use crate::chat::{Chat, Phase};
-use crate::dom::{now_ms, storage};
-use crate::format::{duration, elapsed, plural};
+use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
 use crate::keyrow::KeyRow;
 use crate::panel::{next_run, use_side};
@@ -70,28 +69,6 @@ pub mod drafts {
     }
 }
 
-/// When the run on screen began. Kept in `localStorage`, as iPadOS often discards the page
-/// during a long run; the daemon does not say how long one has been going.
-fn run_clock(chat: Chat, session: &str) -> RwSignal<Option<u64>> {
-    let key = format!("cockpit.run.{session}");
-    let started = RwSignal::new(storage::get(&key).and_then(|at| at.parse().ok()));
-    let store = move |at: Option<u64>| {
-        storage::set(&key, &at.map(|at| at.to_string()).unwrap_or_default());
-        started.set(at);
-    };
-    Effect::new(move |seen: Option<u32>| {
-        let accepted = chat.accepted.get();
-        let over = !chat.running.get() && chat.phase.get() == Phase::Ready && chat.connected.get();
-        if seen.is_some_and(|seen| seen != accepted) {
-            store(Some(now_ms()));
-        } else if over && started.with_untracked(Option::is_some) {
-            store(None);
-        }
-        accepted
-    });
-    started
-}
-
 /// Unread messages go before what has been written since.
 fn put_back(unread: &[LiveMessage], draft: &str) -> String {
     let texts = unread.iter().map(|message| message.text.trim());
@@ -140,7 +117,6 @@ pub fn Composer(
             }
         });
     });
-    let started = run_clock(chat, &session);
     let draft = RwSignal::new(drafts::get(&session));
     let name = StoredValue::new(folder.clone());
     let images = Attachments::new(&folder, &session);
@@ -263,10 +239,8 @@ pub fn Composer(
         } else if chat.stopping.get() {
             "Stopping\u{2026}".into()
         } else if chat.running.get() {
-            let time = started.get().map(|at| cockpit.now.get().saturating_sub(at));
-            time.map_or("Working".into(), |time| {
-                format!("Working, {}", elapsed(time))
-            })
+            // The line at the end of the chat says what Claude does.
+            String::new()
         } else if chat.sending.get() {
             "Sending\u{2026}".into()
         } else {
@@ -281,14 +255,7 @@ pub fn Composer(
         }
     };
 
-    // For screen readers, without the seconds that would be read out one by one.
-    let announced = Memo::new(move |_| {
-        let status = status();
-        match status.split_once(", ") {
-            Some((words, _)) => words.to_owned(),
-            None => status,
-        }
-    });
+    let status = Memo::new(move |_| status());
     let tasks = Memo::new(move |_| chat.working.with(|tasks| headline(tasks)));
     let untrusted = Memo::new(move |_| {
         cockpit.folders.with(|folders| {
@@ -344,11 +311,7 @@ pub fn Composer(
             </Show>
             // Always there, so that nothing moves when work starts and ends.
             <div class="activity">
-                <Show when=move || chat.running.get() && connected()>
-                    <i class="dot is-running" aria-hidden="true"></i>
-                </Show>
-                <span class="time" aria-hidden="true">{status}</span>
-                <span class="visually-hidden" role="status">{announced}</span>
+                <span class="time" role="status">{status}</span>
                 <Show when=move || tasks.with(|text| !text.is_empty())>
                     <button type="button" class="more running-tasks" title="Show them in the panel" on:click=move |_| side.show_tasks()>
                         {tasks}

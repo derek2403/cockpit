@@ -32,6 +32,7 @@ mod settings;
 mod sidebar;
 mod signin;
 mod state;
+mod status;
 mod tasks;
 mod terminal;
 mod terminals;

@@ -1,0 +1,319 @@
+//! The line at the end of the chat that says what Claude is doing, and for how long.
+
+use leptos::prelude::*;
+use protocol::{Activity, ActivityState, ChatEvent, ChatFrame, TaskInfo, TaskKind};
+
+use crate::chat::{Chat, Phase};
+use crate::state::use_cockpit;
+use crate::tasks::is_running;
+
+/// How long a word stays.
+const WORD_MS: u64 = 30_000;
+/// Shares no divisor with the number of words, so that all of them get their turn.
+const STRIDE: u64 = 7;
+const WORDS: [&str; 40] = [
+    "Thinking",
+    "Pondering",
+    "Tinkering",
+    "Sketching",
+    "Brewing",
+    "Puzzling",
+    "Weaving",
+    "Exploring",
+    "Polishing",
+    "Musing",
+    "Assembling",
+    "Humming",
+    "Untangling",
+    "Stirring",
+    "Crafting",
+    "Wondering",
+    "Digging",
+    "Composing",
+    "Juggling",
+    "Mapping",
+    "Whittling",
+    "Gathering",
+    "Knitting",
+    "Imagining",
+    "Sorting",
+    "Baking",
+    "Rummaging",
+    "Building",
+    "Daydreaming",
+    "Stitching",
+    "Sifting",
+    "Inventing",
+    "Gardening",
+    "Folding",
+    "Mulling",
+    "Blending",
+    "Doodling",
+    "Tuning",
+    "Sculpting",
+    "Shaping",
+];
+
+/// The word for this moment. It follows from the start of the turn alone, so that all
+/// devices show the same one, also after a reload.
+fn word(since_ms: Option<u64>, now_ms: u64) -> &'static str {
+    let (first, nth) = match since_ms {
+        Some(since) => (since / 1_000, now_ms.saturating_sub(since) / WORD_MS),
+        None => (0, now_ms / WORD_MS),
+    };
+    let count = WORDS.len() as u64;
+    WORDS[((first % count + nth % count * STRIDE) % count) as usize]
+}
+
+/// Such as `9s`, `1m 3s` or `2h 5m`, as in Claude Code itself.
+fn clock(ms: u64) -> String {
+    let seconds = ms / 1_000;
+    match (seconds / 3_600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, m, _) => format!("{h}h {m}m"),
+    }
+}
+
+/// What the daemon last said about this chat.
+#[derive(Clone, Copy)]
+pub struct Doing {
+    /// In a run of the daemon.
+    run: RwSignal<Option<Activity>>,
+    /// In a Claude process outside the daemon.
+    elsewhere: RwSignal<Option<Activity>>,
+}
+
+impl Doing {
+    pub fn new() -> Self {
+        Self {
+            run: RwSignal::new(None),
+            elsewhere: RwSignal::new(None),
+        }
+    }
+
+    pub fn note(self, frame: &ChatFrame) {
+        if let ChatEvent::Activity { activity } = frame.event {
+            let place = if frame.run_id == 0 {
+                self.elsewhere
+            } else {
+                self.run
+            };
+            place.set(Some(activity));
+        }
+    }
+
+    /// A new connection starts with what is going on then.
+    pub fn forget(self) {
+        self.run.set(None);
+        self.elsewhere.set(None);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Line {
+    Working {
+        since_ms: Option<u64>,
+    },
+    /// For the user.
+    Waiting {
+        elsewhere: bool,
+    },
+    /// For what goes on in the background.
+    Background(&'static str),
+}
+
+impl Line {
+    fn is_still(&self) -> bool {
+        matches!(self, Self::Waiting { .. })
+    }
+
+    /// Once for screen readers, without what keeps changing.
+    fn announced(&self) -> &'static str {
+        match self {
+            Self::Working { .. } => "Claude is working",
+            Self::Waiting { elsewhere } => waiting_text(*elsewhere),
+            Self::Background(_) => "Claude waits for work in the background",
+        }
+    }
+}
+
+fn waiting_text(elsewhere: bool) -> &'static str {
+    if elsewhere {
+        "Waiting for your answer in the other window"
+    } else {
+        "Waiting for your answer"
+    }
+}
+
+/// What goes on without Claude. The prompt box says how many there are.
+fn awaited(tasks: &[TaskInfo]) -> Option<&'static str> {
+    let count = |kind| {
+        let of_kind = |task: &&TaskInfo| is_running(task) && task.kind == kind;
+        tasks.iter().filter(of_kind).count()
+    };
+    match (count(TaskKind::Agent), count(TaskKind::Workflow)) {
+        (0, 0) => (count(TaskKind::Command) + count(TaskKind::Other) > 0)
+            .then_some("Waiting for a command in the background"),
+        (0, _) => Some("Waiting for a workflow"),
+        (1, _) => Some("Waiting for a subagent"),
+        _ => Some("Waiting for subagents"),
+    }
+}
+
+fn line(
+    activity: Option<Activity>,
+    elsewhere: bool,
+    tasks: &[TaskInfo],
+    before: Option<&Line>,
+) -> Option<Line> {
+    let Activity { state, since_ms } = activity?;
+    Some(match state {
+        ActivityState::Idle => return None,
+        ActivityState::Working => Line::Working { since_ms },
+        ActivityState::Waiting => Line::Waiting { elsewhere },
+        ActivityState::Background => match (awaited(tasks), before) {
+            (Some(text), _) => Line::Background(text),
+            // They have ended, and Claude is about to go on.
+            (None, Some(before @ Line::Background(_))) => before.clone(),
+            (None, _) => Line::Background("Waiting for work in the background"),
+        },
+    })
+}
+
+/// Always there and always as high, so that nothing moves when work starts and ends.
+#[component]
+pub fn StatusLine(chat: Chat) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let doing = chat.doing;
+    let shown = Memo::new(move |before: Option<&Option<Line>>| {
+        if !chat.connected.get() || chat.phase.get() != Phase::Ready || chat.stopping.get() {
+            return None;
+        }
+        let running = chat.running.get();
+        let activity = if running {
+            // An older daemon says no more than that something runs.
+            doing.run.get().or(Some(Activity {
+                state: ActivityState::Working,
+                since_ms: None,
+            }))
+        } else {
+            doing.elsewhere.get()
+        };
+        chat.tasks
+            .with(|tasks| line(activity, !running, tasks, before.and_then(Option::as_ref)))
+    });
+    let is_shown = Memo::new(move |_| shown.with(Option::is_some));
+    let is_still = move || shown.with(|line| line.as_ref().is_some_and(Line::is_still));
+    let text = Memo::new(move |_| {
+        shown.with(|line| match line {
+            Some(Line::Working { since_ms }) => {
+                format!("{}\u{2026}", word(*since_ms, cockpit.now.get()))
+            }
+            Some(Line::Waiting { elsewhere }) => waiting_text(*elsewhere).into(),
+            Some(Line::Background(text)) => (*text).into(),
+            None => String::new(),
+        })
+    });
+    let time = move || {
+        shown.with(|line| match line {
+            Some(Line::Working {
+                since_ms: Some(since),
+            }) => clock(cockpit.now.get().saturating_sub(*since)),
+            _ => String::new(),
+        })
+    };
+    let announced = Memo::new(move |_| {
+        shown.with(|line| line.as_ref().map(Line::announced).unwrap_or_default())
+    });
+    view! {
+        <div class="status-line">
+            <Show when=move || is_shown.get()>
+                <p class="doing" class:is-still=is_still aria-hidden="true">
+                    <span class="doing-dots"><i></i><i></i><i></i></span>
+                    <span class="doing-text">{text}</span>
+                    <span class="time">{time}</span>
+                </p>
+            </Show>
+            <span class="visually-hidden" role="status">{announced}</span>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::TaskState;
+
+    use super::*;
+
+    #[test]
+    fn words_stay_a_while_and_all_get_their_turn() {
+        let since = 1_798_064_332_272;
+        let at = |ms| word(Some(since), since + ms);
+        assert_eq!(at(0), at(WORD_MS - 1));
+        assert_ne!(at(0), at(WORD_MS));
+        // A device whose clock is behind.
+        assert_eq!(word(Some(since), 5), at(0));
+        let mut seen: Vec<_> = (0..WORDS.len() as u64).map(|n| at(n * WORD_MS)).collect();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), WORDS.len());
+        assert_ne!(word(None, 0), word(None, WORD_MS));
+    }
+
+    #[test]
+    fn clocks() {
+        let texts = [999, 59_999, 63_000, 3_600_000, 7_500_000].map(clock);
+        assert_eq!(texts, ["0s", "59s", "1m 3s", "1h 0m", "2h 5m"]);
+    }
+
+    fn agent(state: TaskState) -> TaskInfo {
+        TaskInfo {
+            key: "a".into(),
+            kind: TaskKind::Agent,
+            title: "a".into(),
+            agent_type: None,
+            model: None,
+            state,
+            background: true,
+            activity: None,
+            tool_count: 0,
+            started_at_ms: Some(1),
+            ended_at_ms: None,
+        }
+    }
+
+    #[test]
+    fn lines() {
+        let doing = |state| {
+            Some(Activity {
+                state,
+                since_ms: Some(5),
+            })
+        };
+        use ActivityState::*;
+        assert_eq!(line(None, true, &[], None), None);
+        assert_eq!(line(doing(Idle), true, &[], None), None);
+        // Subagents that Claude waits for are part of its work.
+        let busy = [agent(TaskState::Running)];
+        assert_eq!(
+            line(doing(Working), false, &busy, None),
+            Some(Line::Working { since_ms: Some(5) })
+        );
+        assert_eq!(
+            line(doing(Waiting), true, &[], None).unwrap().announced(),
+            "Waiting for your answer in the other window"
+        );
+        let waits = line(doing(Background), false, &busy, None);
+        assert_eq!(waits, Some(Line::Background("Waiting for a subagent")));
+        let two = [agent(TaskState::Running), agent(TaskState::Running)];
+        assert_eq!(awaited(&two), Some("Waiting for subagents"));
+        // No other words for the moment until Claude goes on.
+        let done = [agent(TaskState::Completed)];
+        assert_eq!(line(doing(Background), false, &done, waits.as_ref()), waits);
+        assert_eq!(
+            line(doing(Background), true, &[], None),
+            Some(Line::Background("Waiting for work in the background"))
+        );
+    }
+}
