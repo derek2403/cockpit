@@ -2905,6 +2905,35 @@ async fn the_latest_client_takes_over() {
 }
 
 #[tokio::test]
+async fn named_clients_ask_before_they_take_over() {
+    let cockpit = Cockpit::start();
+    let path = |id: &str, rest: &str| format!("/ws/terminal?id={id}&cols=80&rows=24{rest}");
+    let mut first = cockpit.ws("/ws/terminal?folder=app&client=mac").await;
+    let (id, _) = attached(&mut first).await;
+    let mut second = cockpit.ws(&path(&id, "&client=ipad")).await;
+    assert_eq!(event(&mut second).await, TerminalEvent::InUse);
+    type_in(&mut first, "echo mine$((1+1))\r").await;
+    expect_output(&mut first, "mine2").await;
+
+    // One that lost its connection finds its own dead socket still there.
+    let mut again = cockpit.ws(&path(&id, "&client=mac")).await;
+    attached(&mut again).await;
+    assert_eq!(event(&mut first).await, TerminalEvent::Replaced);
+
+    let mut second = cockpit.ws(&path(&id, "&client=ipad&take=true")).await;
+    attached(&mut second).await;
+    assert_eq!(event(&mut again).await, TerminalEvent::Replaced);
+
+    // Nobody has to ask for one that nobody has.
+    drop(second);
+    while cockpit.terminals().await[0].attached {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut again = cockpit.ws(&path(&id, "&client=mac")).await;
+    attached(&mut again).await;
+}
+
+#[tokio::test]
 async fn terminals_have_numbers_and_tell_what_runs() {
     let cockpit = Cockpit::start();
     let mut events = cockpit.ws("/ws/events").await;

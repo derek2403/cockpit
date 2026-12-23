@@ -31,7 +31,7 @@ use crate::{
     prompts::Refusal,
     push, sessions,
     state::Shared,
-    terminal::{self, Target},
+    terminal::{self, Caller, Target},
     transcript::{self, HistoryError, Page},
     ui, uploads,
 };
@@ -420,6 +420,10 @@ struct TerminalQuery {
     folder: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
+    /// What the client calls itself, and whether it takes a terminal from another one.
+    client: Option<String>,
+    #[serde(default)]
+    take: bool,
 }
 
 async fn terminal_socket(
@@ -439,11 +443,17 @@ async fn terminal_socket(
             folder: None,
         },
     };
+    let caller = Caller {
+        name: query.client,
+        take: query.take,
+    };
     let size = terminal::size(query.cols.unwrap_or(80), query.rows.unwrap_or(24));
     Ok(ws
         .max_message_size(MAX_TERMINAL_MESSAGE)
         .on_upgrade(move |socket| {
-            tracked(state, move |s| terminal::serve(s, socket, target, size))
+            tracked(state, move |s| {
+                terminal::serve(s, socket, target, caller, size)
+            })
         }))
 }
 

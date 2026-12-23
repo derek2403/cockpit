@@ -83,6 +83,8 @@ struct Terminal {
     /// The number of the client that has the terminal, or 0. Changed to a client's number
     /// only under the lock of [`Terminals::open`].
     holder: watch::Sender<u64>,
+    /// What the latest client calls itself.
+    held_by: Mutex<Option<String>>,
     clients: AtomicU64,
     /// Cancelled when the terminal has been removed, for whatever reason.
     removed: CancellationToken,
@@ -173,6 +175,7 @@ impl Terminal {
             output: Mutex::default(),
             news: watch::Sender::new(()),
             holder: watch::Sender::new(0),
+            held_by: Mutex::default(),
             clients: AtomicU64::new(0),
             removed: CancellationToken::new(),
         });
@@ -237,16 +240,23 @@ impl Terminal {
         }
     }
 
-    /// Gives the terminal to a new client, taking it from any other.
-    fn attach(self: &Arc<Self>) -> Client {
+    /// Gives the terminal to a new client, taking it from any other. `None` if that one has
+    /// another name and `caller` did not ask to take it.
+    fn attach(self: &Arc<Self>, caller: Caller) -> Option<Client> {
+        let mut held_by = lock(&self.held_by);
+        let in_use = *self.holder.borrow() != 0 && *held_by != caller.name;
+        if in_use && caller.name.is_some() && !caller.take {
+            return None;
+        }
+        *held_by = caller.name;
         let number = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
         self.holder.send_replace(number);
-        Client {
+        Some(Client {
             news: self.news.subscribe(),
             terminal: Arc::clone(self),
             number,
             position: None,
-        }
+        })
     }
 }
 
@@ -267,10 +277,10 @@ impl Default for Terminals {
 }
 
 impl Terminals {
-    fn attach(&self, id: Uuid) -> Option<Client> {
-        lock(&self.open)
-            .get(&id)
-            .map(|(terminal, _)| terminal.attach())
+    fn attach(&self, id: Uuid, caller: Caller) -> Result<Client, TerminalEvent> {
+        let open = lock(&self.open);
+        let (terminal, _) = open.get(&id).ok_or(TerminalEvent::Unknown)?;
+        terminal.attach(caller).ok_or(TerminalEvent::InUse)
     }
 
     /// Adds a terminal, under the lowest number that is free in its folder.
@@ -351,6 +361,7 @@ async fn open(
     state: &Shared,
     cwd: PathBuf,
     folder: Option<String>,
+    caller: Caller,
     size: PtySize,
 ) -> Result<Client, String> {
     let slot = state.terminals.slot().ok_or_else(|| {
@@ -361,7 +372,7 @@ async fn open(
             .await
             .unwrap_or_else(|_| Err("Cannot open a terminal".to_owned()))
             .inspect_err(|message| tracing::warn!("{message}"))?;
-    let client = terminal.attach();
+    let client = terminal.attach(caller).ok_or("Cannot open a terminal")?;
     state.terminals.insert(&terminal, slot);
     state
         .tasks
@@ -588,19 +599,34 @@ pub enum Target {
     Reattach(Option<Uuid>),
 }
 
-pub async fn serve(state: Shared, socket: WebSocket, target: Target, size: PtySize) {
+/// Who asks. A client without a name takes over whatever it asks for.
+pub struct Caller {
+    pub name: Option<String>,
+    /// Also take a terminal that a client with another name has.
+    pub take: bool,
+}
+
+pub async fn serve(
+    state: Shared,
+    socket: WebSocket,
+    target: Target,
+    caller: Caller,
+    size: PtySize,
+) {
     let mut socket = Socket::new(socket);
     let client = match target {
-        Target::Start { cwd, folder } => open(&state, cwd, folder, size)
+        Target::Start { cwd, folder } => open(&state, cwd, folder, caller, size)
             .await
             .map_err(|message| TerminalEvent::Error { message }),
-        Target::Reattach(id) => match id.and_then(|id| state.terminals.attach(id)) {
-            Some(client) => {
+        Target::Reattach(id) => {
+            let client = id
+                .ok_or(TerminalEvent::Unknown)
+                .and_then(|id| state.terminals.attach(id, caller));
+            if let Ok(client) = &client {
                 client.refit(size).await;
-                Ok(client)
             }
-            None => Err(TerminalEvent::Unknown),
-        },
+            client
+        }
     };
     let mut client = match client {
         Ok(client) => client,

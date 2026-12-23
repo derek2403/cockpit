@@ -704,7 +704,9 @@ pub enum DashboardEvent {
 //
 // `?folder=&cols=&rows=` starts a shell, `?id=&cols=&rows=` returns to one. Losing the
 // socket leaves the shell running for a while; only `TerminalControl::Close` ends it.
-// One client at a time: the latest to connect takes the terminal over.
+// One client at a time: the latest to connect takes the terminal over, unless it gives a
+// name of its own (`&client=`). Then it gets one that is in use under another name only with
+// `&take=true`, and `TerminalEvent::InUse` without.
 
 /// Text frames from the client. Keystrokes are **binary** frames of raw bytes, and
 /// PTY output is always binary, so typed text can never be mistaken for control.
@@ -739,6 +741,8 @@ pub enum TerminalEvent {
     Unknown,
     /// Another client has taken the terminal over. Do not reconnect by yourself.
     Replaced,
+    /// Another client has the terminal and keeps it, see `&take=`.
+    InUse,
     Error {
         message: String,
     },
@@ -803,6 +807,7 @@ mod tests {
             ),
             (TerminalEvent::Unknown, json!({"type":"unknown"})),
             (TerminalEvent::Replaced, json!({"type":"replaced"})),
+            (TerminalEvent::InUse, json!({"type":"in_use"})),
         ] {
             assert_eq!(serde_json::to_value(event).unwrap(), shape);
         }
