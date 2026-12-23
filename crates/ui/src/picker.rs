@@ -6,10 +6,11 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, Node};
 
+use crate::composer::drafts;
 use crate::dom::listen;
 use crate::format::{age, plural};
 use crate::icons::{Glyph, Icon};
-use crate::state::use_deck;
+use crate::state::{unsent, use_deck};
 
 const UNTITLED: &str = "New chat";
 
@@ -118,10 +119,30 @@ pub fn ChatBar() -> impl IntoView {
             return view! { <p class="picker-note">{text}</p> }.into_any();
         }
         let list = sessions.value.unwrap_or_default();
-        if list.is_empty() {
+        let unsent = unsent(&list, drafts::sessions(&folder()));
+        if list.is_empty() && unsent.is_empty() {
             return view! { <p class="picker-note">"No earlier chats in this folder."</p> }
                 .into_any();
         }
+        let unsent = unsent.into_iter().map(|id| {
+            let is_current = current.as_ref() == Some(&id);
+            let text = drafts::get(&id);
+            let title = text.trim().lines().next().unwrap_or_default().to_owned();
+            view! {
+                <li>
+                    <button
+                        type="button"
+                        class="session"
+                        aria-current=is_current.then_some("true")
+                        on:click=move |_| untrack(|| choose(id.clone()))
+                    >
+                        <span class="session-title">{title}</span>
+                        <span class="session-meta"><span class="tag">"Not sent"</span></span>
+                    </button>
+                </li>
+            }
+        });
+        let unsent = unsent.collect_view();
         let rows = list.into_iter().map(|session| {
             let is_current = current.as_ref() == Some(&session.session_id);
             let id = session.session_id.clone();
@@ -146,7 +167,7 @@ pub fn ChatBar() -> impl IntoView {
                 </li>
             }
         });
-        view! { <ul>{rows.collect_view()}</ul> }.into_any()
+        view! { <ul>{unsent}{rows.collect_view()}</ul> }.into_any()
     };
 
     view! {

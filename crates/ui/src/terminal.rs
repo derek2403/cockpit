@@ -1,4 +1,4 @@
-//! The terminal drawer. Nothing is loaded and no shell started until it is opened.
+//! The terminal drawer. No shell is started until it is opened.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlElement;
 
 use crate::api::{Link, LinkEvent};
-use crate::dom::{listen, load_script, media, on_resize, storage};
+use crate::dom::{idle, listen, load_script, media, on_resize, sleep, storage};
 use crate::icons::{Glyph, Icon};
 use crate::route::encode;
 use crate::state::{Drawer, use_deck};
@@ -74,6 +74,20 @@ extern "C" {
 const HEIGHT_KEY: &str = "deck.terminal-height";
 const DARK: &str = "(prefers-color-scheme: dark)";
 const MIN_HEIGHT: i32 = 140;
+const PRELOAD_AFTER_MS: u32 = 3_000;
+
+async fn load_xterm() -> Result<(), ()> {
+    load_script("vendor/xterm.js", "Terminal").await?;
+    load_script("vendor/addon-fit.js", "FitAddon").await
+}
+
+/// Fetches xterm.js ahead of its first use: the sign-in that guards the page's files may
+/// have expired by then. A failure is left for the drawer to report.
+pub async fn preload() {
+    sleep(PRELOAD_AFTER_MS).await;
+    idle().await;
+    let _ = load_xterm().await;
+}
 
 fn theme(dark: bool) -> JsValue {
     // Background, foreground, cursor, selection, then the 16 ANSI colours.
@@ -185,6 +199,8 @@ enum State {
     Starting,
     Running,
     Ended(String),
+    /// xterm.js could not be fetched.
+    NotLoaded,
 }
 
 /// Where the current shell was started; changing it starts another one.
@@ -342,7 +358,18 @@ pub fn TerminalDrawer() -> impl IntoView {
                             </button>
                         </div>
                     }.into_any(),
-                    _ => ().into_any(),
+                    State::NotLoaded => view! {
+                        <div class="ended" role="status">
+                            <span>"The terminal could not be loaded. Your sign-in may have expired: reload the page to sign in again."</span>
+                            <button type="button" class="button" on:click=move |_| restart(place.get_untracked().folder)>
+                                "Try again"
+                            </button>
+                            <button type="button" class="button is-primary" on:click=|_| { let _ = window().location().reload(); }>
+                                <Icon glyph=Glyph::Restart /> "Reload page"
+                            </button>
+                        </div>
+                    }.into_any(),
+                    State::Starting | State::Running => ().into_any(),
                 }}
             </div>
             <div class="keys" role="toolbar" aria-label="Terminal keys">
@@ -379,17 +406,13 @@ fn Screen(
     ctrl.set(false);
 
     spawn_local(async move {
-        let scripts = async {
-            load_script("vendor/xterm.js").await?;
-            load_script("vendor/addon-fit.js").await
-        };
-        let result = scripts.await;
+        let result = load_xterm().await;
         if alive.try_get_value().is_none() {
             return;
         }
         match result {
             Ok(()) => loaded.set(true),
-            Err(()) => state.set(State::Ended("The terminal could not be loaded.".into())),
+            Err(()) => state.set(State::NotLoaded),
         }
     });
 

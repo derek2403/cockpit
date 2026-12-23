@@ -5,23 +5,73 @@ use leptos::html;
 use leptos::prelude::*;
 
 use crate::chat::{Chat, Phase};
-use crate::dom::storage;
 use crate::format::duration;
 use crate::icons::{Glyph, Icon};
+
+/// Drafts live in `localStorage`, one per session. A chat that has not been sent is not
+/// on the Mac, so each folder also remembers which of its sessions have a draft.
+pub mod drafts {
+    use crate::dom::storage;
+
+    fn text_key(session: &str) -> String {
+        format!("deck.draft.{session}")
+    }
+
+    fn index_key(folder: &str) -> String {
+        format!("deck.drafts.{folder}")
+    }
+
+    pub fn get(session: &str) -> String {
+        storage::get(&text_key(session)).unwrap_or_default()
+    }
+
+    /// Sessions of the folder that have a draft, the latest one first.
+    pub fn sessions(folder: &str) -> Vec<String> {
+        let index = storage::get(&index_key(folder)).unwrap_or_default();
+        let mut sessions = parse(&index);
+        sessions.retain(|session| !get(session).trim().is_empty());
+        sessions
+    }
+
+    pub fn set(folder: &str, session: &str, text: &str) {
+        storage::set(&text_key(session), text);
+        let key = index_key(folder);
+        let index = storage::get(&key).unwrap_or_default();
+        let updated = update(&index, session, !text.trim().is_empty());
+        if updated != index {
+            storage::set(&key, &updated);
+        }
+    }
+
+    pub(super) fn parse(index: &str) -> Vec<String> {
+        index.lines().map(str::to_owned).collect()
+    }
+
+    pub(super) fn update(index: &str, session: &str, has_draft: bool) -> String {
+        let others = index.lines().filter(|id| *id != session);
+        let latest = has_draft.then_some(session);
+        latest
+            .into_iter()
+            .chain(others)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
 
 #[component]
 pub fn Composer(
     chat: Chat,
+    folder: String,
     session: String,
     elsewhere: Signal<bool>,
     online: Signal<bool>,
 ) -> impl IntoView {
-    let key = StoredValue::new(format!("deck.draft.{session}"));
-    let draft = RwSignal::new(storage::get(&key.get_value()).unwrap_or_default());
+    let draft = RwSignal::new(drafts::get(&session));
+    let place = StoredValue::new((folder, session));
     let field = NodeRef::<html::Textarea>::new();
 
     let write = move |text: String| {
-        storage::set(&key.get_value(), &text);
+        place.with_value(|(folder, session)| drafts::set(folder, session, &text));
         draft.set(text);
     };
     // The text stays in the box until the daemon confirms the prompt, so a rejection
@@ -147,5 +197,24 @@ pub fn Composer(
                 <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
             </div>
         </form>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drafts::{parse, update};
+
+    #[test]
+    fn draft_index() {
+        let index = update("", "a", true);
+        assert_eq!(parse(&index), ["a"]);
+        let index = update(&index, "b", true);
+        assert_eq!(parse(&index), ["b", "a"]);
+        assert_eq!(update(&index, "b", true), index);
+        assert_eq!(parse(&update(&index, "a", true)), ["a", "b"]);
+        assert_eq!(parse(&update(&index, "b", false)), ["a"]);
+        assert_eq!(update("a", "a", false), "");
+        assert_eq!(update("a", "x", false), "a");
+        assert!(parse("").is_empty());
     }
 }

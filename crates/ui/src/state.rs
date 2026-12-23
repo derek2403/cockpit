@@ -1,6 +1,6 @@
 //! Dashboard state shared by the components, and the requests that fill it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use leptos::prelude::*;
@@ -10,9 +10,11 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api::{self, Failure, Link, LinkEvent};
 use crate::chat::Chat;
 use crate::chime;
-use crate::dom::{fragment, now_ms, on_wake, set_fragment, sleep};
+use crate::composer::drafts;
+use crate::dom::{TRUSTED_MS, fragment, is_hidden, now_ms, on_wake, set_fragment, sleep};
 use crate::route::Route;
 use crate::settings::Settings;
+use crate::terminal;
 
 /// Decides between the connection screen and the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,76 @@ impl Coalesce {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Nothing,
+    /// Ask the daemon whether it is still there.
+    Probe,
+    /// The machine slept: replace the sockets without asking.
+    Reconnect,
+}
+
+/// Decides when to look after the sockets, from the clock that ticks every second while
+/// the page is visible. A socket whose network has gone reports nothing by itself.
+struct Watch {
+    ticked: u64,
+    checked: u64,
+    probing: bool,
+}
+
+impl Watch {
+    const EVERY_MS: u64 = 20_000;
+    /// Ticks further apart than this mean that the page did not run.
+    const JUMP_MS: u64 = 5_000;
+
+    fn new(now: u64) -> Self {
+        Self {
+            ticked: now,
+            checked: now,
+            probing: false,
+        }
+    }
+
+    fn tick(&mut self, now: u64) -> Check {
+        let gap = now.saturating_sub(self.ticked);
+        self.ticked = now;
+        // The clock may have been set back.
+        self.checked = self.checked.min(now);
+        if gap > TRUSTED_MS {
+            self.checked = now;
+            return Check::Reconnect;
+        }
+        if self.probing || (gap <= Self::JUMP_MS && now - self.checked < Self::EVERY_MS) {
+            return Check::Nothing;
+        }
+        self.probing = true;
+        Check::Probe
+    }
+
+    /// The page came back and its sockets were seen to, so the pause is not a jump.
+    fn woke(&mut self, now: u64) {
+        self.ticked = now;
+    }
+
+    /// An inconclusive probe is repeated at the next tick.
+    fn probed(&mut self, now: u64, conclusive: bool) {
+        self.probing = false;
+        self.checked = if conclusive { now } else { 0 };
+    }
+}
+
+/// The sessions with a draft that the daemon does not know, as nothing was sent yet.
+pub fn unsent(sessions: &[SessionSummary], mut drafts: Vec<String>) -> Vec<String> {
+    drafts.retain(|draft| sessions.iter().all(|s| s.session_id != *draft));
+    drafts
+}
+
+/// What opening a folder shows: an unsent chat, else the most recent one.
+fn landing(sessions: &[SessionSummary], drafts: Vec<String>) -> Option<String> {
+    let unsent = unsent(sessions, drafts).into_iter().next();
+    unsent.or_else(|| sessions.first().map(|s| s.session_id.clone()))
+}
+
 impl Deck {
     pub fn new(gate: RwSignal<Gate>, settings: Settings) -> Self {
         Self {
@@ -141,12 +213,17 @@ impl Deck {
         let link = Link::open(&settings, "/ws/events", true, move |_, event| {
             self.on_link(event)
         });
+        let watch = Rc::new(RefCell::new(Watch::new(now_ms())));
+        self.watch_links(link.clone(), watch.clone());
         let link = StoredValue::new_local(link);
         on_cleanup(move || link.with_value(Link::close));
         on_wake(move |force| {
+            watch.borrow_mut().woke(now_ms());
             self.now.set(now_ms());
             link.with_value(|link| link.kick(force));
         });
+
+        spawn_local(terminal::preload());
 
         let folder_of_list = StoredValue::new(None::<String>);
         Effect::new(move || {
@@ -158,6 +235,52 @@ impl Deck {
             }
             if folder.is_some() && (changed || session.is_none()) {
                 self.load_sessions();
+            }
+        });
+    }
+
+    fn watch_links(self, events: Link, watch: Rc<RefCell<Watch>>) {
+        let links = move || {
+            let chat = self.chat.try_get_value().flatten();
+            let chat = chat.and_then(Chat::link);
+            std::iter::once(events.clone()).chain(chat)
+        };
+        Effect::new(move || {
+            let now = self.now.get();
+            if is_hidden() {
+                return;
+            }
+            let check = watch.borrow_mut().tick(now);
+            match check {
+                Check::Nothing => {}
+                Check::Reconnect => links().for_each(|link| link.kick(true)),
+                Check::Probe => {
+                    // Links that are down keep trying by themselves.
+                    let open: Vec<_> = links()
+                        .filter(Link::is_open)
+                        .map(|link| (link.attempt(), link))
+                        .collect();
+                    if open.is_empty() {
+                        watch.borrow_mut().probed(now, true);
+                        return;
+                    }
+                    let settings = self.settings.get_value();
+                    let watch = watch.clone();
+                    spawn_local(async move {
+                        let reachable = api::is_reachable(&settings).await;
+                        // Hidden pages may be frozen, which fails requests by itself.
+                        let conclusive = reachable || !is_hidden();
+                        watch.borrow_mut().probed(now_ms(), conclusive);
+                        if reachable || !conclusive {
+                            return;
+                        }
+                        for (attempt, link) in open {
+                            if link.attempt() == attempt {
+                                link.kick(true);
+                            }
+                        }
+                    });
+                }
             }
         });
     }
@@ -277,13 +400,13 @@ impl Deck {
         else {
             return;
         };
-        let latest = result
+        let target = result
             .as_ref()
             .ok()
-            .map(|list| list.first().map(|s| s.session_id.clone()));
+            .map(|list| landing(list, drafts::sessions(&folder)));
         store(self, self.sessions, result);
         if route.session.is_none() {
-            match latest {
+            match target {
                 Some(Some(session)) => self.navigate(folder, Some(session), true),
                 Some(None) => self.create_session(folder, true).await,
                 None => {}
@@ -379,4 +502,75 @@ fn store<T: Send + Sync + 'static>(
             deck.check(&failure);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probes_are_spaced_and_never_overlap() {
+        let mut watch = Watch::new(100_000);
+        let mut probes = vec![];
+        for second in 1..=70 {
+            let now = 100_000 + second * 1_000;
+            if watch.tick(now) == Check::Probe {
+                probes.push(second);
+            }
+            // The first probe takes 25 seconds, the others one.
+            let took = if probes.len() == 1 { 25 } else { 1 };
+            if watch.probing && probes.last().is_some_and(|at| at + took == second) {
+                watch.probed(now, true);
+            }
+        }
+        assert_eq!(probes, [20, 65]);
+    }
+
+    #[test]
+    fn a_jump_of_the_clock_is_checked_at_once() {
+        let mut watch = Watch::new(100_000);
+        assert_eq!(watch.tick(101_000), Check::Nothing);
+        assert_eq!(watch.tick(108_000), Check::Probe);
+        assert_eq!(watch.tick(116_000), Check::Nothing, "still probing");
+        // Sleep outdates the probe as well.
+        assert_eq!(watch.tick(900_000), Check::Reconnect);
+        watch.probed(901_000, true);
+        assert_eq!(watch.tick(901_000), Check::Nothing);
+        // Set back by an hour, it goes on as usual from there.
+        let mut watch = Watch::new(10_000_000);
+        assert_eq!(watch.tick(6_400_000), Check::Nothing);
+        assert_eq!(watch.tick(6_401_000), Check::Nothing);
+    }
+
+    #[test]
+    fn waking_is_not_a_jump_but_keeps_overdue_probes() {
+        let mut watch = Watch::new(100_000);
+        watch.woke(110_000);
+        assert_eq!(watch.tick(110_000), Check::Nothing);
+        watch.woke(121_000);
+        assert_eq!(watch.tick(121_000), Check::Probe);
+        watch.probed(122_000, false);
+        assert_eq!(watch.tick(122_000), Check::Probe);
+    }
+
+    #[test]
+    fn folders_open_at_unsent_drafts() {
+        let summary = |id: &str| SessionSummary {
+            session_id: id.into(),
+            title: String::new(),
+            updated_at_ms: 0,
+            message_count: 1,
+            running: false,
+            open_elsewhere: false,
+        };
+        let sessions = [summary("new"), summary("old")];
+        let drafts = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        assert_eq!(landing(&sessions, vec![]).as_deref(), Some("new"));
+        // A draft in a chat that exists stays with that chat.
+        assert_eq!(landing(&sessions, drafts(&["old"])).as_deref(), Some("new"));
+        let both = drafts(&["old", "b", "a"]);
+        assert_eq!(landing(&sessions, both).as_deref(), Some("b"));
+        assert_eq!(landing(&[], drafts(&["a"])).as_deref(), Some("a"));
+        assert_eq!(landing(&[], vec![]), None);
+    }
 }

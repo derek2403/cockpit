@@ -1072,4 +1072,29 @@ mod tests {
         t.merge_tail(page(vec![user("a")], None, Some(6)));
         assert_eq!(show(&t), "U:a U:q");
     }
+
+    #[test]
+    fn history_that_comes_late_after_a_reconnect_adds_nothing_twice() {
+        let mut t = Timeline::default();
+        t.connected();
+        t.merge_tail(page(vec![user("a")], None, Some(6)));
+        let start = [status(RunState::Running), prompt("q"), delta("par")];
+        feed(&mut t, 7, start.to_vec());
+        // The replay goes on from what was shown, and the run ends before history is there.
+        t.connected();
+        let rest = [delta("tial"), DONE, status(RunState::Idle)];
+        feed(&mut t, 7, start.into_iter().chain(rest).collect());
+        assert!(t.running());
+        t.release();
+        assert!(!t.running());
+        let shown = show(&t);
+        let keys: Vec<_> = t.entries().iter().map(|entry| entry.key).collect();
+        t.merge_tail(page(
+            vec![user("a"), user("q"), said("r", "partial")],
+            None,
+            Some(7),
+        ));
+        assert_eq!(show(&t), shown);
+        assert_eq!(t.entries().iter().map(|e| e.key).collect::<Vec<_>>(), keys);
+    }
 }

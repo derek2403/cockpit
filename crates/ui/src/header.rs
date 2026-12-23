@@ -45,8 +45,8 @@ pub fn Header(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 <MeterView name="5-hour limit" short="5h" window=window(false) />
                 <MeterView name="Weekly limit" short="Week" window=window(true) />
             </div>
-            <p class=move || connection().0 role="status">
-                <i></i><span>{move || connection().1}</span>
+            <p class=move || connection().0 role="status" title=move || connection().1>
+                <i aria-hidden="true"></i><span class="conn-text">{move || connection().1}</span>
             </p>
             <button
                 type="button"

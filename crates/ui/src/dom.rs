@@ -1,5 +1,7 @@
 //! Small wrappers around browser APIs.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use js_sys::{Array, Function, Promise};
@@ -83,6 +85,17 @@ pub async fn sleep(ms: u32) {
     let _ = JsFuture::from(promise).await;
 }
 
+/// Waits until the browser has nothing better to do.
+pub async fn idle() {
+    let promise = Promise::new(&mut |resolve, _| {
+        // Safari has no idle callbacks.
+        if window().request_idle_callback(&resolve).is_err() {
+            let _ = window().set_timeout_with_callback(&resolve);
+        }
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
 /// Listens on any target until the current reactive owner is cleaned up.
 pub fn listen(
     target: &web_sys::EventTarget,
@@ -111,10 +124,12 @@ pub fn on_resize(elements: &[&web_sys::Element], handler: impl Fn() + 'static) {
     on_cleanup(move || held.take().0.disconnect());
 }
 
+/// After a longer pause than this, open sockets cannot be trusted.
+pub const TRUSTED_MS: u64 = 20_000;
+
 /// Runs `wake` when the page becomes usable again. The argument is true when open
 /// sockets can no longer be trusted: the network changed or the page slept.
 pub fn on_wake(wake: impl Fn(bool) + 'static) {
-    const TRUSTED_MS: u64 = 20_000;
     let wake = Rc::new(wake);
     let hidden_at = Rc::new(std::cell::Cell::new(None::<u64>));
     listen(&document(), "visibilitychange", {
@@ -169,17 +184,41 @@ fn copy_by_selection(text: &str) -> Option<()> {
     copied.filter(JsValue::is_truthy).map(|_| ())
 }
 
-/// Loads a same-origin script once; later calls resolve immediately.
-pub async fn load_script(src: &'static str) -> Result<(), ()> {
-    let selector = format!("script[src='{src}'][data-loaded]");
-    if document()
-        .query_selector(&selector)
-        .ok()
-        .flatten()
-        .is_some()
-    {
+thread_local! {
+    /// Scripts that are loaded or on their way.
+    static SCRIPTS: RefCell<HashMap<&'static str, Promise>> = RefCell::default();
+}
+
+/// Loads a same-origin script that defines `global`. Loads it once, however many ask;
+/// after a failure the next call tries again.
+pub async fn load_script(src: &'static str, global: &str) -> Result<(), ()> {
+    let known = SCRIPTS.with_borrow(|scripts| scripts.get(src).cloned());
+    let promise = match known {
+        Some(promise) => promise,
+        None => {
+            let promise = insert_script(src)?;
+            SCRIPTS.with_borrow_mut(|scripts| scripts.insert(src, promise.clone()));
+            promise
+        }
+    };
+    let loaded = JsFuture::from(promise.clone()).await.is_ok();
+    // An expired sign-in can answer with a page, which "loads" without defining anything.
+    if loaded && js_sys::Reflect::has(&window(), &global.into()).unwrap_or(false) {
         return Ok(());
     }
+    SCRIPTS.with_borrow_mut(|scripts| {
+        // Someone else may have started the next attempt already.
+        if scripts
+            .get(src)
+            .is_some_and(|current| js_sys::Object::is(current, &promise))
+        {
+            scripts.remove(src);
+        }
+    });
+    Err(())
+}
+
+fn insert_script(src: &str) -> Result<Promise, ()> {
     let script: web_sys::HtmlScriptElement = document()
         .create_element("script")
         .map_err(drop)?
@@ -195,14 +234,7 @@ pub async fn load_script(src: &'static str) -> Result<(), ()> {
         .ok_or(())?
         .append_child(&script)
         .map_err(drop)?;
-    let loaded = JsFuture::from(promise).await;
-    match loaded {
-        Ok(_) => script.set_attribute("data-loaded", "").map_err(drop),
-        Err(_) => {
-            script.remove();
-            Err(())
-        }
-    }
+    Ok(promise)
 }
 
 pub fn string_array(items: &[String]) -> Array {

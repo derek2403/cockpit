@@ -22,6 +22,10 @@ use crate::timeline::{Changes, Entry, Finished, Timeline};
 const FIRST_FRAME_MS: u32 = 1_500;
 const REFRESH_GAP_MS: u32 = 700;
 const PROMPT_TIMEOUT_MS: u32 = 15_000;
+/// Longer than the daemon gives a stopped run to wind down.
+const STOP_TIMEOUT_MS: u32 = 8_000;
+/// How long live output waits for the history that precedes it.
+const HISTORY_WAIT_MS: u32 = 4_000;
 const HIDDEN_FLUSH_MS: u32 = 250;
 const AT_BOTTOM_PX: i32 = 48;
 const LOAD_OLDER_PX: i32 = 400;
@@ -80,6 +84,8 @@ struct Inner {
     pending: Option<String>,
     /// The connection dropped while `pending` was unconfirmed.
     pending_lost: bool,
+    /// Counts requests to stop, so that a late timeout only affects its own.
+    stops: u32,
     /// Follow new output.
     stick: bool,
     last_top: i32,
@@ -124,6 +130,10 @@ impl Chat {
         Some(f(&mut inner))
     }
 
+    pub fn link(self) -> Option<Link> {
+        self.with(|inner| inner.link.clone()).flatten()
+    }
+
     fn start(self) {
         let path = format!(
             "/ws/chat/{}",
@@ -145,6 +155,7 @@ impl Chat {
         match event {
             LinkEvent::Open => {
                 self.connected.set(true);
+                self.stopping.set(false);
                 let request = self.with(|inner| {
                     inner.queue.clear();
                     inner.timeline.connected();
@@ -178,6 +189,8 @@ impl Chat {
             LinkEvent::Binary(_) => {}
             LinkEvent::Down { .. } => {
                 self.connected.set(false);
+                // The request to stop may not have arrived; the replay will tell.
+                self.stopping.set(false);
                 self.with(|inner| inner.pending_lost = inner.pending.is_some());
                 // Still show what is on disk when only the socket is unavailable.
                 if self.phase.get_untracked() == Phase::Loading {
@@ -193,6 +206,19 @@ impl Chat {
             inner.loading = false;
         });
         self.load_tail();
+        let request = self.with(|inner| inner.request);
+        spawn_local(async move {
+            sleep(HISTORY_WAIT_MS).await;
+            // After a network loss the request can hang on a dead connection of the
+            // browser. A chat already on screen goes on without it; history merges later.
+            if request.is_some()
+                && self.with(|inner| inner.request) == request
+                && self.phase.get_untracked() == Phase::Ready
+            {
+                self.flush();
+                self.feed(Timeline::release);
+            }
+        });
     }
 
     pub fn retry(self) {
@@ -454,17 +480,33 @@ impl Chat {
     }
 
     pub fn stop(self) {
-        if self.send_command(&ChatCommand::Abort) {
-            self.stopping.set(true);
+        if !self.send_command(&ChatCommand::Abort) {
+            return;
         }
+        self.stopping.set(true);
+        let stop = self.with(|inner| {
+            inner.stops += 1;
+            inner.stops
+        });
+        spawn_local(async move {
+            sleep(STOP_TIMEOUT_MS).await;
+            let current = self.with(|inner| inner.stops);
+            if current.is_none() || current != stop || !self.stopping.get_untracked() {
+                return;
+            }
+            // The run should have ended by now: the socket is dead without having noticed.
+            self.stopping.set(false);
+            if let Some(link) = self.link() {
+                link.kick(true);
+            }
+        });
     }
 
     fn send_command(self, command: &ChatCommand) -> bool {
         let Ok(json) = serde_json::to_string(command) else {
             return false;
         };
-        let link = self.with(|inner| inner.link.clone()).flatten();
-        link.is_some_and(|link| link.send_text(&json))
+        self.link().is_some_and(|link| link.send_text(&json))
     }
 
     // Scrolling. The view sticks to the bottom until the reader scrolls up; otherwise
@@ -645,7 +687,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                         }}
                         <Show when=is_empty>
                             <div class="empty">
-                                <h2>"New chat in " {folder.clone()}</h2>
+                                <h2>"New chat in " {chat.folder.get_value()}</h2>
                                 <p>"Claude Code starts in this folder when you send the first message."</p>
                             </div>
                         </Show>
@@ -667,6 +709,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
             </div>
             <Composer
                 chat=chat
+                folder=folder
                 session=session
                 elsewhere=Signal::derive(move || summary.with(|s| s.as_ref().is_some_and(|s| s.open_elsewhere)))
                 online=Signal::derive(move || deck.connection.get() == Connection::Online)

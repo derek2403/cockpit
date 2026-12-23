@@ -17,6 +17,7 @@ use crate::route::encode;
 use crate::settings::Settings;
 
 const REQUEST_TIMEOUT_MS: u32 = 20_000;
+const HEALTH_TIMEOUT_MS: u32 = 5_000;
 const CONNECT_TIMEOUT_MS: u32 = 10_000;
 const HISTORY_PAGE: u32 = 100;
 
@@ -47,6 +48,15 @@ async fn request<T: DeserializeOwned>(
     method: &str,
     path: &str,
 ) -> Result<T, Failure> {
+    request_within(settings, method, path, REQUEST_TIMEOUT_MS).await
+}
+
+async fn request_within<T: DeserializeOwned>(
+    settings: &Settings,
+    method: &str,
+    path: &str,
+    timeout_ms: u32,
+) -> Result<T, Failure> {
     let unreachable = |_: JsValue| Failure::Unreachable;
     let headers = Headers::new().map_err(unreachable)?;
     headers
@@ -56,7 +66,7 @@ async fn request<T: DeserializeOwned>(
     init.set_method(method);
     init.set_headers(&headers);
     init.set_cache(RequestCache::NoStore);
-    init.set_signal(Some(&AbortSignal::timeout_with_u32(REQUEST_TIMEOUT_MS)));
+    init.set_signal(Some(&AbortSignal::timeout_with_u32(timeout_ms)));
 
     let url = format!("{}{path}", settings.origin(&page_origin()));
     let response = JsFuture::from(window().fetch_with_str_and_init(&url, &init))
@@ -85,6 +95,14 @@ async fn request<T: DeserializeOwned>(
 
 pub async fn folders(settings: &Settings) -> Result<Vec<protocol::FolderInfo>, Failure> {
     request(settings, "GET", "/api/folders").await
+}
+
+/// Whether the daemon can be reached now. Any answer counts: only silence says that
+/// open sockets are dead too.
+pub async fn is_reachable(settings: &Settings) -> bool {
+    let answer: Result<serde::de::IgnoredAny, _> =
+        request_within(settings, "GET", "/api/health", HEALTH_TIMEOUT_MS).await;
+    !matches!(answer, Err(Failure::Unreachable))
 }
 
 pub async fn usage(settings: &Settings) -> Result<UsageSnapshot, Failure> {
@@ -186,6 +204,11 @@ impl Link {
             .borrow()
             .as_ref()
             .is_some_and(|s| s.ready_state() == WebSocket::OPEN)
+    }
+
+    /// Changes with every connection, so a late verdict on an old one can be ignored.
+    pub fn attempt(&self) -> u32 {
+        self.0.attempt.get()
     }
 
     pub fn send_text(&self, text: &str) -> bool {
