@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{About, Answer, Asker, Choice, Elsewhere, Place, Question};
+use protocol::{About, Answer, Asker, Choice, Elsewhere, Question, Window};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::Element;
 
@@ -96,8 +96,8 @@ fn asker(agent: &Asker) -> String {
 /// Where else the question can be answered, and what happens without an answer.
 fn whereabouts(elsewhere: &Elsewhere) -> String {
     let place = match elsewhere.place {
-        Place::Editor => "editor",
-        Place::Terminal => "terminal",
+        Window::Editor => "editor",
+        Window::Terminal => "terminal",
     };
     if elsewhere.asks_too {
         return format!("Also open in the {place}. The first answer counts.");
@@ -107,10 +107,10 @@ fn whereabouts(elsewhere: &Elsewhere) -> String {
         secs => plural((secs / 60) as u32, "minute"),
     };
     match elsewhere.place {
-        Place::Editor => {
+        Window::Editor => {
             format!("The editor does not ask. Without an answer in {limit}, the answer is no.")
         }
-        Place::Terminal => format!("Without an answer in {limit}, the terminal asks."),
+        Window::Terminal => format!("Without an answer in {limit}, the terminal asks."),
     }
 }
 
@@ -520,15 +520,15 @@ mod tests {
             })
         };
         assert_eq!(
-            of(Place::Editor, true, 43_200),
+            of(Window::Editor, true, 43_200),
             "Also open in the editor. The first answer counts."
         );
         assert_eq!(
-            of(Place::Editor, false, 600),
+            of(Window::Editor, false, 600),
             "The editor does not ask. Without an answer in 10 minutes, the answer is no."
         );
         assert_eq!(
-            of(Place::Terminal, false, 20),
+            of(Window::Terminal, false, 20),
             "Without an answer in 20 seconds, the terminal asks."
         );
     }
