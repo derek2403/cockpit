@@ -2360,9 +2360,18 @@ async fn questions_from_elsewhere_are_answered_here() {
     );
     answer(&mut ws, &asked.id, json!({"decision":"deny"})).await;
     assert!(refused(&mut ws).await.1.contains("already been allowed"));
-    let decision = hook.decision().await;
-    assert_eq!(decision["behavior"], "allow");
+    // With an input Claude Code would ask again.
+    assert_eq!(hook.decision().await, json!({"behavior":"allow"}));
     assert_eq!(cockpit.is_waiting().await, (false, false));
+
+    // It asks on in spite of the answer.
+    cockpit.elsewhere_is("waiting");
+    let notice = until(&mut ws, |e| matches!(e, ChatEvent::Notice { .. })).await;
+    let ChatEvent::Notice { text } = &notice.last().unwrap().event else {
+        panic!()
+    };
+    assert!(text.contains("still waits"), "{text}");
+    cockpit.elsewhere_is("busy");
 
     let hook = cockpit.hook("cli", &removal());
     let asked = question(&mut ws).await;

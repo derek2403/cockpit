@@ -56,6 +56,8 @@ const IN_THE_WAY_WAIT: Duration = Duration::from_secs(20);
 /// How often to look whether the question has been answered there. There is no timer without
 /// an open question.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
+/// How long Claude Code may take to go on after an answer from here.
+const TAKES_EFFECT: Duration = Duration::from_secs(3);
 
 /// What Claude Code gives to the hook.
 #[derive(Deserialize)]
@@ -73,6 +75,15 @@ struct Event {
     agent_type: Option<String>,
 }
 
+impl Event {
+    /// These are questions by themselves, not calls that need a permission. A yes to them is
+    /// ignored without the input. For all others it is the other way round: Claude Code checks
+    /// an input from a hook anew, and then asks all the same about what it finds dangerous.
+    fn is_claudes_own(&self) -> bool {
+        matches!(self.tool_name.as_str(), "AskUserQuestion" | "ExitPlanMode")
+    }
+}
+
 #[derive(Deserialize)]
 pub struct Origin {
     /// `CLAUDE_CODE_ENTRYPOINT` of the hook.
@@ -81,6 +92,8 @@ pub struct Origin {
 
 struct Open {
     session_id: Uuid,
+    /// Whether a yes has to repeat the input.
+    repeats_input: bool,
     asked: Asked,
     decision: oneshot::Sender<Reply>,
 }
@@ -146,11 +159,12 @@ fn terms(entrypoint: &str, event: &Event, has_viewer: bool) -> Option<Elsewhere>
     if event.hook_event_name != "PermissionRequest" || mode == "dontAsk" {
         return None;
     }
-    let is_claudes_own = matches!(event.tool_name.as_str(), "AskUserQuestion" | "ExitPlanMode");
     let (asks_too, limit) = match place {
         // A subagent works in the background; its dialog waits for the hook.
         Window::Terminal if event.agent_id.is_some() => (false, IN_THE_WAY_WAIT),
-        Window::Editor if mode == "bypassPermissions" && !is_claudes_own => (false, ONLY_HERE_WAIT),
+        Window::Editor if mode == "bypassPermissions" && !event.is_claudes_own() => {
+            (false, ONLY_HERE_WAIT)
+        }
         _ => (true, LONGEST_WAIT),
     };
     // Nothing is held up for a page that is not there.
@@ -194,6 +208,7 @@ pub async fn ask(
 /// Shows the question until it is decided here or settled otherwise.
 async fn hold(state: Shared, session: Uuid, event: Event, terms: Elsewhere) -> Option<String> {
     let limit = Instant::now() + Duration::from_secs(terms.limit_secs);
+    let repeats_input = event.is_claudes_own();
     let (asked, title, mut watch) = blocking({
         let state = Shared::clone(&state);
         move || prepare(&state, session, event, terms)
@@ -204,6 +219,7 @@ async fn hold(state: Shared, session: Uuid, event: Event, terms: Elsewhere) -> O
     let (decision, mut decided) = oneshot::channel();
     lock(&state.outside.0).open.push(Open {
         session_id: session,
+        repeats_input,
         asked,
         decision,
     });
@@ -411,7 +427,7 @@ fn announce_closed(
 /// Decides a question, or says why the answer does not count. `None` if it is not one of
 /// these.
 pub fn answer(state: &Shared, id: &str, answer: &Answer) -> Option<Result<(), String>> {
-    let (outcome, open) = {
+    let (outcome, session, question) = {
         let mut book = lock(&state.outside.0);
         let Some(at) = book.position(id) else {
             let (_, outcome) = book.closed.iter().find(|(closed, _)| closed == id)?;
@@ -419,16 +435,49 @@ pub fn answer(state: &Shared, id: &str, answer: &Answer) -> Option<Result<(), St
         };
         match book.open[at].asked.settle(answer.clone()) {
             Err(reason) => return Some(Err(reason)),
-            Ok((reply, outcome)) => {
+            Ok((mut reply, outcome)) => {
                 let open = book.close(id, outcome)?;
+                if let Reply::Allow { updated_input } = &mut reply
+                    && !open.repeats_input
+                {
+                    *updated_input = None;
+                }
                 // Whoever waits for it only stops after having closed the question.
                 let _ = open.decision.send(reply);
-                (outcome, (open.session_id, open.asked.question.folder))
+                (outcome, open.session_id, open.asked.question)
             }
         }
     };
-    announce_closed(state, open.0, &open.1, id, outcome);
+    announce_closed(state, session, &question.folder, id, outcome);
+    if question.elsewhere.is_some_and(|there| there.asks_too) {
+        tokio::spawn(check_effect(Shared::clone(state), session));
+    }
     Some(Ok(()))
+}
+
+/// Claude Code has the last word: some rules make it ask whatever a hook says. The user must
+/// not believe then that the question is settled.
+async fn check_effect(state: Shared, session: Uuid) {
+    tokio::time::sleep(TAKES_EFFECT).await;
+    let still_waits = {
+        let state = Shared::clone(&state);
+        blocking(move || {
+            let live = live::list(&state.config.live_sessions_dir(), &[]);
+            let id = session.to_string();
+            live.iter().any(|s| s.session_id == id && s.is_waiting())
+        })
+    };
+    // Unless it waits for the next question, which is shown here.
+    if still_waits.await.unwrap_or(false) && state.outside.of(session).is_empty() {
+        tracing::warn!(%session, "still waits after an answer from here");
+        let text = "Claude Code still waits for an answer where this chat is open. \
+                    It can only be given there."
+            .to_owned();
+        state
+            .runner
+            .session(session)
+            .tell(ChatEvent::Notice { text });
+    }
 }
 
 #[cfg(test)]

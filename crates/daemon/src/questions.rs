@@ -96,6 +96,7 @@ impl Asked {
                     _ if answers.is_empty() => self.input.clone(),
                     _ => return Err("This question can only be allowed or denied".into()),
                 };
+                let updated_input = Some(updated_input);
                 Ok((Reply::Allow { updated_input }, QuestionOutcome::Allowed))
             }
             Answer::Deny { message } => {
@@ -368,8 +369,8 @@ struct Success<'a> {
 #[serde(tag = "behavior", rename_all = "snake_case")]
 pub enum Reply {
     Allow {
-        #[serde(rename = "updatedInput")]
-        updated_input: Box<RawValue>,
+        #[serde(rename = "updatedInput", skip_serializing_if = "Option::is_none")]
+        updated_input: Option<Box<RawValue>>,
     },
     Deny {
         message: String,
