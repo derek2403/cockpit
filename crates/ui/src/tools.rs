@@ -36,7 +36,11 @@ pub fn short_path(path: &str, root: &str) -> String {
 pub fn summarize(name: &str, input: &Value, root: &str) -> Summary {
     let path = |key| short_path(text(input, key), root);
     let detail = match name {
-        "Bash" => first_line(text(input, "command")),
+        "Bash" => match first_line(text(input, "description")) {
+            said if said.is_empty() => first_line(text(input, "command")),
+            said => said,
+        },
+        "Workflow" => workflow_title(input),
         "Read" => match (
             input.get("offset").and_then(Value::as_u64),
             input.get("limit").and_then(Value::as_u64),
@@ -81,6 +85,24 @@ pub fn summarize(name: &str, input: &Value, root: &str) -> Summary {
     Summary { label, detail }
 }
 
+/// A workflow is described in the script itself: `meta = { description: '...' }`.
+fn workflow_title(input: &Value) -> String {
+    let in_script = |key: &str| {
+        let head: String = text(input, "script").chars().take(4_000).collect();
+        let rest = head.split_once(&format!("{key}:"))?.1.trim_start();
+        let quote = rest.chars().next().filter(|c| "'\"`".contains(*c))?;
+        let (value, _) = rest[1..].split_once(quote)?;
+        Some(first_line(value))
+    };
+    ["description", "name"]
+        .iter()
+        .map(|key| first_line(text(input, key)))
+        .find(|said| !said.is_empty())
+        .or_else(|| in_script("description"))
+        .or_else(|| in_script("name"))
+        .unwrap_or_else(|| text(input, "scriptPath").to_owned())
+}
+
 fn fallback(input: &Value) -> String {
     const PREFERRED: [&str; 8] = [
         "description",
@@ -108,6 +130,7 @@ fn fallback(input: &Value) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Detail {
+    /// See [`language`].
     Code(String),
     Diff(Vec<Hunk>),
 }
@@ -121,10 +144,26 @@ pub enum Mark {
     Added,
 }
 
+/// What [`Detail::Code`] of a call is written in, for `highlight`.
+pub fn language(name: &str, input: &Value) -> &'static str {
+    match name {
+        "Bash" => "bash",
+        "Workflow" if !text(input, "script").is_empty() => "js",
+        "Task" | "Agent" if !text(input, "prompt").is_empty() => "",
+        _ => "json",
+    }
+}
+
 pub fn detail(name: &str, input: &Value) -> Detail {
     let hunk = |edit: &Value| diff(text(edit, "old_string"), text(edit, "new_string"));
     match name {
         "Bash" => Detail::Code(text(input, "command").to_owned()),
+        "Workflow" if !text(input, "script").is_empty() => {
+            Detail::Code(text(input, "script").to_owned())
+        }
+        "Task" | "Agent" if !text(input, "prompt").is_empty() => {
+            Detail::Code(text(input, "prompt").to_owned())
+        }
         "Edit" => Detail::Diff(vec![hunk(input)]),
         "MultiEdit" => match input.get("edits").and_then(Value::as_array) {
             Some(edits) => Detail::Diff(edits.iter().map(hunk).collect()),
@@ -215,6 +254,24 @@ mod tests {
             "cd x \u{2026}"
         );
         assert_eq!(
+            detail_of(
+                "Bash",
+                json!({"command": "ls", "description": "List files"})
+            ),
+            "List files"
+        );
+        for (input, title) in [
+            (
+                json!({"script": "export const meta = {\n name: 'x',\n description: 'Do it',\n}"}),
+                "Do it",
+            ),
+            (json!({"script": "meta = { name: \"x\" }"}), "x"),
+            (json!({"script": "description: \u{e9}"}), ""),
+            (json!({"scriptPath": "/a/b.js"}), "/a/b.js"),
+        ] {
+            assert_eq!(detail_of("Workflow", input), title);
+        }
+        assert_eq!(
             detail_of("Read", json!({"file_path": "/u/dev/agave/src/a.rs"})),
             "src/a.rs"
         );
@@ -299,6 +356,14 @@ mod tests {
         assert_eq!(
             detail("Bash", &json!({"command": "ls"})),
             Detail::Code("ls".into())
+        );
+        let script = json!({"script": "let a"});
+        assert_eq!(detail("Workflow", &script), Detail::Code("let a".into()));
+        assert_eq!(language("Workflow", &script), "js");
+        assert_eq!(language("Workflow", &json!({"scriptPath": "a"})), "json");
+        assert_eq!(
+            detail("Agent", &json!({"prompt": "Look"})),
+            Detail::Code("Look".into())
         );
         assert!(matches!(detail("X", &json!({"a": 1})), Detail::Code(s) if s.contains("\"a\": 1")));
     }

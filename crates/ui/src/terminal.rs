@@ -124,14 +124,14 @@ fn theme(dark: bool) -> JsValue {
         "brightWhite",
     ];
     const LIGHT_COLORS: [&str; 20] = [
-        "#fbfbf9", "#1d211f", "#0b6b5d", "#cfe3de", "#1d211f", "#b3261e", "#2b6e2f", "#8a5a00",
-        "#1f5fa8", "#94407c", "#0b6b74", "#5c635f", "#6b726e", "#c93a31", "#35803a", "#9c6a0a",
-        "#2c70bd", "#a6518e", "#147c86", "#3a403d",
+        "#ffffff", "#1c1c1c", "#1c1c1c", "#d9d9d9", "#1c1c1c", "#b3261e", "#1a7037", "#8a5a00",
+        "#0a56b5", "#94407c", "#0b6a74", "#636363", "#6f6f6f", "#c9372c", "#22803f", "#96660a",
+        "#1f6bc9", "#a6518e", "#147c86", "#3d3d3d",
     ];
     const DARK_COLORS: [&str; 20] = [
-        "#101312", "#dfe4e1", "#63c4b3", "#2c4a44", "#2a302d", "#f0877d", "#8cc98a", "#e0b05c",
-        "#86b4ec", "#d99ac4", "#6cc5cf", "#c9d0cc", "#7d8782", "#f7a49c", "#a6dba4", "#ecc47e",
-        "#a5c8f4", "#e6b3d5", "#8ed6de", "#f2f5f3",
+        "#1a1a1a", "#e4e4e4", "#e4e4e4", "#474747", "#313131", "#f58d84", "#7fd19a", "#e3b15f",
+        "#80b8ff", "#d99ac4", "#7cc9d2", "#cccccc", "#8c8c8c", "#f9aaa3", "#a0dfb4", "#eec684",
+        "#a5ccff", "#e6b3d5", "#9cd8df", "#ffffff",
     ];
     let colors = if dark { DARK_COLORS } else { LIGHT_COLORS };
     object(

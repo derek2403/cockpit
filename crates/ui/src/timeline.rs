@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use protocol::{
-    ChatEvent, ChatFrame, HistoryBody, HistoryItem, HistoryPage, RunState, UsageSnapshot,
+    ChatEvent, ChatFrame, ContextUsage, HistoryBody, HistoryItem, HistoryPage, RunState, TaskInfo,
+    TaskState, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -31,9 +32,14 @@ impl Deref for Entry {
 }
 
 pub enum Body {
-    User { text: String, images: u32 },
+    User {
+        text: String,
+        images: u32,
+    },
     Assistant(Prose),
     Tool(ToolCall),
+    /// How long Claude thought, in milliseconds. The transcript may correct it.
+    Thought(ArcRwSignal<u64>),
     Notice(String),
     Error(String),
 }
@@ -51,6 +57,61 @@ pub struct ToolCall {
     pub status: ArcRwSignal<ToolStatus>,
     /// Calls made by a subagent that this call started; only known while it runs.
     pub steps: ArcRwSignal<Vec<Step>>,
+    /// The subagent, workflow or background command that this call started.
+    pub task: ArcRwSignal<Option<TaskInfo>>,
+    pub times: ArcRwSignal<Times>,
+}
+
+/// When a call started and ended, as far as known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Times {
+    pub started_ms: Option<u64>,
+    pub ended_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolState {
+    Running,
+    Ok,
+    Error,
+    /// The transcript has no result, for example after an abort.
+    Unknown,
+}
+
+impl ToolCall {
+    /// Tracks the status.
+    pub fn state(&self) -> ToolState {
+        self.status.with(|status| match status {
+            ToolStatus::Running => ToolState::Running,
+            ToolStatus::Finished(outcome) if outcome.is_error => ToolState::Error,
+            ToolStatus::Finished(_) => ToolState::Ok,
+            ToolStatus::Unknown => ToolState::Unknown,
+        })
+    }
+
+    /// How many lines the result has, once there is one.
+    pub fn output_lines(&self) -> Option<usize> {
+        self.status.with(|status| match status {
+            ToolStatus::Finished(outcome) => Some(outcome.lines),
+            _ => None,
+        })
+    }
+
+    /// How long the call took, or has been running. Asks for the time, and so follows
+    /// the clock, only while it runs.
+    pub fn elapsed(&self, now: impl FnOnce() -> u64) -> Option<u64> {
+        let Times {
+            started_ms,
+            ended_ms,
+        } = self.times.get();
+        let started = started_ms?;
+        let until = match ended_ms {
+            Some(ended) => ended,
+            None if self.state() == ToolState::Running => now(),
+            None => return None,
+        };
+        Some(until.saturating_sub(started))
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -66,6 +127,19 @@ pub struct Outcome {
     pub content: String,
     pub is_error: bool,
     pub truncated: bool,
+    /// Lines of `content`, without empty ones at the end.
+    pub lines: usize,
+}
+
+impl Outcome {
+    fn new(content: String, is_error: bool, truncated: bool) -> Self {
+        Self {
+            lines: content.trim_end().lines().count(),
+            content,
+            is_error,
+            truncated,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -88,6 +162,10 @@ pub struct Finished {
 pub struct Changes {
     /// Entries were added, removed or replaced.
     pub structure: bool,
+    /// [`Timeline::tasks`], [`Timeline::replied`] or [`Timeline::context`] differ from before.
+    pub tasks: bool,
+    pub replied: bool,
+    pub context: bool,
     /// Prompts that are now known to have reached the daemon.
     pub prompts: Vec<String>,
     /// Errors outside any run: the prompt was not accepted.
@@ -105,6 +183,63 @@ struct Slot {
 struct Live {
     run: u64,
     entry: Entry,
+}
+
+struct Task {
+    info: TaskInfo,
+    /// The run that last reported on it over the socket; `None` if the transcript did.
+    run: Option<u64>,
+}
+
+fn is_over(task: &TaskInfo) -> bool {
+    matches!(
+        task.state,
+        TaskState::Completed | TaskState::Failed | TaskState::Stopped
+    )
+}
+
+/// `newer` with what only `older` knows. The state is taken as a whole from `newer`.
+fn fill_in(mut newer: TaskInfo, older: &TaskInfo) -> TaskInfo {
+    fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+        a.into_iter().chain(b).min()
+    }
+    if newer.title.is_empty() {
+        newer.title.clone_from(&older.title);
+    }
+    newer.agent_type = newer.agent_type.or_else(|| older.agent_type.clone());
+    newer.model = newer.model.or_else(|| older.model.clone());
+    newer.background |= older.background;
+    // One that was started again counts from its latest start.
+    if !is_restart(&newer, older) {
+        newer.tool_count = newer.tool_count.max(older.tool_count);
+        newer.started_at_ms = earliest(newer.started_at_ms, older.started_at_ms);
+        if is_over(&newer) {
+            newer.ended_at_ms = newer.ended_at_ms.or(older.ended_at_ms);
+        }
+    }
+    newer
+}
+
+/// Whether `task` started after `other` had ended.
+fn is_restart(task: &TaskInfo, other: &TaskInfo) -> bool {
+    task.started_at_ms
+        .zip(other.ended_at_ms)
+        .is_some_and(|(start, end)| is_over(other) && start > end)
+}
+
+/// Joins two reports from the transcript, `late` being the one read later. A task that
+/// is over stays over, unless it verifiably started again.
+fn join(known: &TaskInfo, late: TaskInfo) -> TaskInfo {
+    let known_wins = match (is_over(known), is_over(&late)) {
+        (true, false) => !is_restart(&late, known),
+        (false, true) => is_restart(known, &late),
+        _ => false,
+    };
+    if known_wins {
+        fill_in(known.clone(), &late)
+    } else {
+        fill_in(late, known)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -142,9 +277,18 @@ pub struct Timeline {
     open_text: Option<Prose>,
     tools: HashMap<String, ToolCall>,
     /// Results whose call is on a page that has not been loaded yet.
-    orphans: HashMap<String, Arc<Outcome>>,
+    orphans: HashMap<String, (Arc<Outcome>, Option<u64>)>,
     /// Subagent call id to the top-level call that shows it.
     step_owner: HashMap<String, ToolCall>,
+    /// In the order they started.
+    tasks: Vec<Task>,
+    /// The model in use, and the run that said so if it came over the socket. A run names
+    /// it before it has an answer.
+    model: Option<(String, Option<u64>)>,
+    /// The same for the model that wrote the last reply.
+    replied: Option<(String, Option<u64>)>,
+    /// The same for how full the context is.
+    context: Option<(ContextUsage, Option<u64>)>,
     next_key: u64,
 }
 
@@ -161,6 +305,55 @@ impl Timeline {
         self.running
     }
 
+    pub fn tasks(&self) -> Vec<TaskInfo> {
+        self.tasks.iter().map(|task| task.info.clone()).collect()
+    }
+
+    /// The model that wrote the last reply.
+    pub fn replied(&self) -> Option<String> {
+        self.replied.as_ref().map(|(model, _)| model.clone())
+    }
+
+    pub fn context(&self) -> Option<ContextUsage> {
+        self.context.map(|(context, _)| context)
+    }
+
+    fn set_model(&mut self, model: String, run: Option<u64>, changes: &mut Changes) {
+        if self.model.as_ref().map(|(known, _)| known) != Some(&model) {
+            // Another model has another window.
+            if self.model.is_some()
+                && let Some((context, _)) = &mut self.context
+                && context.window_tokens.take().is_some()
+            {
+                changes.context = true;
+            }
+        }
+        self.model = Some((model, run));
+    }
+
+    fn set_replied(&mut self, model: String, run: Option<u64>, changes: &mut Changes) {
+        changes.replied |= self.replied.as_ref().map(|(known, _)| known) != Some(&model);
+        self.replied = Some((model, run));
+    }
+
+    /// The size of the window may be missing until a run ends; it stays what it was.
+    fn set_context(&mut self, mut new: ContextUsage, run: Option<u64>, changes: &mut Changes) {
+        let known = self.context();
+        new.window_tokens = new
+            .window_tokens
+            .or(known.and_then(|known| known.window_tokens));
+        changes.context |= known != Some(new);
+        self.context = Some((new, run));
+    }
+
+    /// Whether a page that ends with the last completed run cannot contain this run: it
+    /// is newer and known to this connection. Anything older was finished while
+    /// disconnected, or by a daemon that has since restarted.
+    fn is_ahead(&self, run: u64) -> bool {
+        let low = self.connection_runs.map(|(low, _)| low);
+        Some(run) > self.completed_run && low.is_some_and(|low| run >= low)
+    }
+
     pub fn prev_cursor(&self) -> Option<u64> {
         self.prev_cursor
     }
@@ -171,7 +364,9 @@ impl Timeline {
         self.connection_runs = None;
     }
 
-    pub fn receive(&mut self, frame: ChatFrame) -> Changes {
+    /// `now_ms` dates what the frame reports. Frames that have to wait may be a replay of
+    /// something older, so they get no date.
+    pub fn receive(&mut self, frame: ChatFrame, now_ms: Option<u64>) -> Changes {
         let mut changes = Changes::default();
         if frame.run_id != 0 {
             let run = frame.run_id;
@@ -180,7 +375,7 @@ impl Timeline {
         }
         match &mut self.buffer {
             Some(buffer) => buffer.push(frame),
-            None => self.apply(frame, &mut changes),
+            None => self.apply(frame, now_ms, &mut changes),
         }
         changes
     }
@@ -189,7 +384,7 @@ impl Timeline {
     pub fn release(&mut self) -> Changes {
         let mut changes = Changes::default();
         for frame in self.buffer.take().unwrap_or_default() {
-            self.apply(frame, &mut changes);
+            self.apply(frame, None, &mut changes);
         }
         changes
     }
@@ -204,16 +399,12 @@ impl Timeline {
         self.completed_run = self.completed_run.max(page.completed_run_id);
         let completed = self.completed_run;
 
-        // Live output stays only if this page cannot contain it: its run is newer than
-        // the last completed one and is known to this connection. Anything older was
-        // finished while disconnected, or by a daemon that has since restarted.
-        let low = self.connection_runs.map(|(low, _)| low);
+        // Live output stays only if this page cannot contain it.
         let newest = self.live.last().map(|live| live.run);
         let mut retired = VecDeque::new();
         let mut kept = Vec::new();
         for live in std::mem::take(&mut self.live) {
-            let ahead = Some(live.run) > completed && low.is_some_and(|low| live.run >= low);
-            if ahead {
+            if self.is_ahead(live.run) {
                 kept.push(live);
             } else {
                 retired.push_back(live);
@@ -232,11 +423,29 @@ impl Timeline {
         } else {
             self.prev_cursor = page.prev_cursor;
         }
+        if let Some(model) = page.model {
+            if !matches!(self.replied, Some((_, Some(run))) if self.is_ahead(run)) {
+                self.set_replied(model.clone(), None, &mut changes);
+            }
+            if !matches!(self.model, Some((_, Some(run))) if self.is_ahead(run)) {
+                self.set_model(model, None, &mut changes);
+            }
+        }
+        if let Some(context) = page.context
+            && !matches!(self.context, Some((_, Some(run))) if self.is_ahead(run))
+        {
+            self.set_context(context, None, &mut changes);
+        }
+
         let mut reusable: HashMap<String, Slot> = tail
             .into_iter()
             .map(|slot| (slot.id.clone(), slot))
             .collect();
         for item in page.items {
+            // Its state may differ although the record is known.
+            if let HistoryBody::Task { task } = &item.body {
+                changes.tasks |= self.recorded(task.clone());
+            }
             let slot = match reusable.remove(&item.id) {
                 Some(slot) => slot,
                 None => {
@@ -266,34 +475,105 @@ impl Timeline {
             .connection_runs
             .is_some_and(|(_, high)| completed >= Some(high))
         {
-            self.stop();
+            self.stop(&mut changes);
         }
         for frame in self.buffer.take().unwrap_or_default() {
-            self.apply(frame, &mut changes);
+            self.apply(frame, None, &mut changes);
         }
         changes
     }
 
-    /// Adds the page before `cursor` and returns how many visible entries it held, or
-    /// `None` if the list has moved on since it was requested.
-    pub fn prepend(&mut self, cursor: u64, page: HistoryPage) -> Option<usize> {
+    /// Adds the page before `cursor`, unless the list has moved on since it was requested.
+    pub fn prepend(&mut self, cursor: u64, page: HistoryPage) -> Changes {
+        let mut changes = Changes::default();
         if self.prev_cursor != Some(cursor) {
-            return None;
+            return changes;
         }
+        changes.structure = true;
         self.prev_cursor = page.prev_cursor;
         let known: HashSet<String> = self.history.iter().map(|slot| slot.id.clone()).collect();
-        let items = page
-            .items
-            .into_iter()
-            .filter(|item| !known.contains(&item.id));
-        let older: Vec<Slot> = items
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|item| self.slot(item, &mut VecDeque::new()))
-            .collect();
-        let visible = older.iter().filter(|slot| slot.entry.is_some()).count();
+        let mut older = Vec::with_capacity(page.items.len());
+        let mut reports = Vec::new();
+        for item in page.items {
+            if known.contains(&item.id) {
+                continue;
+            }
+            if let HistoryBody::Task { task } = &item.body {
+                reports.push(task.clone());
+            }
+            older.push(self.slot(item, &mut VecDeque::new()));
+        }
         self.history.splice(0..0, older);
-        Some(visible)
+        changes.tasks = self.recorded_earlier(reports);
+        changes
+    }
+
+    /// Takes a report from the newest page, which is later than what is known, except
+    /// for tasks of a run that the page does not contain.
+    fn recorded(&mut self, task: TaskInfo) -> bool {
+        let Some(at) = self.tasks.iter().position(|t| t.info.key == task.key) else {
+            return self.put_task(None, task, None);
+        };
+        let known = &self.tasks[at];
+        let (info, run) = match known.run {
+            Some(run) if self.is_ahead(run) => (fill_in(known.info.clone(), &task), known.run),
+            _ => (join(&known.info, task), None),
+        };
+        self.put_task(Some(at), info, run)
+    }
+
+    /// Takes the reports of a page that precedes all known ones.
+    fn recorded_earlier(&mut self, reports: Vec<TaskInfo>) -> bool {
+        let mut page: Vec<TaskInfo> = Vec::new();
+        for task in reports {
+            match page.iter_mut().find(|known| known.key == task.key) {
+                Some(known) => *known = join(known, task),
+                None => page.push(task),
+            }
+        }
+        let mut changed = false;
+        for task in page {
+            let at = self.tasks.iter().position(|t| t.info.key == task.key);
+            let (info, run) = match at.map(|at| &self.tasks[at]) {
+                Some(known) if known.run.is_some() => {
+                    (fill_in(known.info.clone(), &task), known.run)
+                }
+                Some(known) => (join(&task, known.info.clone()), None),
+                None => (task, None),
+            };
+            changed |= self.put_task(at, info, run);
+        }
+        changed
+    }
+
+    /// Stores a task, shows it in the row that started it and keeps the order.
+    fn put_task(&mut self, at: Option<usize>, info: TaskInfo, run: Option<u64>) -> bool {
+        if let Some(at) = at {
+            let known = &mut self.tasks[at];
+            known.run = run;
+            if known.info == info {
+                return false;
+            }
+            known.info = info.clone();
+        } else {
+            self.tasks.push(Task {
+                info: info.clone(),
+                run,
+            });
+        }
+        // Stable, so that tasks without a time stay where they were reported.
+        self.tasks.sort_by_key(|task| {
+            let TaskInfo {
+                started_at_ms,
+                ended_at_ms,
+                ..
+            } = task.info;
+            started_at_ms.or(ended_at_ms).unwrap_or(u64::MAX)
+        });
+        if let Some(call) = self.tools.get(&info.key) {
+            call.task.set(Some(info));
+        }
+        true
     }
 
     fn slot(&mut self, item: HistoryItem, retired: &mut VecDeque<Live>) -> Slot {
@@ -309,16 +589,12 @@ impl Timeline {
                 is_error,
                 truncated,
             } => {
-                self.settle(
-                    tool_use_id,
-                    Outcome {
-                        content,
-                        is_error,
-                        truncated,
-                    },
-                );
+                let outcome = Outcome::new(content, is_error, truncated);
+                self.settle(tool_use_id, outcome, timestamp_ms);
                 return Slot { id, entry: None };
             }
+            // Taken by the caller, who knows how recent it is.
+            HistoryBody::Task { .. } => return Slot { id, entry: None },
             body => body,
         };
         let same = |live: &Live| match (&live.entry.body, &body) {
@@ -336,21 +612,41 @@ impl Timeline {
                 .tools
                 .get(tool_use_id)
                 .is_some_and(|known| Arc::ptr_eq(&known.input, &call.input)),
+            // Measured in different places, the durations differ a little.
+            (Body::Thought(_), HistoryBody::Thought { .. }) => true,
             _ => false,
         };
-        if let Some(Live { entry, .. }) = retired
-            .iter()
-            .position(same)
-            .and_then(|at| retired.remove(at))
-        {
-            if let (Body::Assistant(prose), HistoryBody::Assistant { text }) = (&entry.body, body) {
-                if prose
-                    .text
-                    .with_untracked(|shown| shown.trim() != text.trim())
-                {
-                    prose.text.set(text);
+        if let Some(at) = retired.iter().position(same) {
+            let mut skipped = retired.split_off(at);
+            std::mem::swap(retired, &mut skipped);
+            let entry = retired.pop_front().expect("found above").entry;
+            // The transcript has moved past thoughts that it does not mention.
+            skipped.retain(|live| !matches!(live.entry.body, Body::Thought(_)));
+            skipped.append(retired);
+            *retired = skipped;
+            match (&entry.body, body) {
+                (Body::Assistant(prose), HistoryBody::Assistant { text }) => {
+                    if prose
+                        .text
+                        .with_untracked(|shown| shown.trim() != text.trim())
+                    {
+                        prose.text.set(text);
+                    }
+                    prose.finish();
                 }
-                prose.finish();
+                (Body::Thought(shown), HistoryBody::Thought { duration_ms }) => {
+                    if shown.get_untracked() != duration_ms {
+                        shown.set(duration_ms);
+                    }
+                }
+                (Body::Tool(call), _) if timestamp_ms.is_some() => {
+                    // The transcript's own times, also for the end that follows.
+                    call.times.set(Times {
+                        started_ms: timestamp_ms,
+                        ended_ms: None,
+                    });
+                }
+                _ => {}
             }
             return Slot {
                 id,
@@ -367,13 +663,15 @@ impl Timeline {
                 tool_use_id,
                 name,
                 input,
-            } => Body::Tool(self.call(tool_use_id, name, input, ToolStatus::Unknown)),
-            HistoryBody::Notice { text } => Body::Notice(text),
-            // Not shown yet.
-            HistoryBody::Thought { .. } | HistoryBody::Task { .. } => {
-                return Slot { id, entry: None };
+            } => {
+                let status = ToolStatus::Unknown;
+                Body::Tool(self.call(tool_use_id, name, input, status, timestamp_ms))
             }
-            HistoryBody::ToolResult { .. } => unreachable!("handled above"),
+            HistoryBody::Thought { duration_ms } => Body::Thought(ArcRwSignal::new(duration_ms)),
+            HistoryBody::Notice { text } => Body::Notice(text),
+            HistoryBody::ToolResult { .. } | HistoryBody::Task { .. } => {
+                unreachable!("handled above")
+            }
         };
         let entry = self.entry(timestamp_ms, body);
         Slot {
@@ -391,41 +689,57 @@ impl Timeline {
         }))
     }
 
-    fn call(&mut self, id: String, name: String, input: Value, status: ToolStatus) -> ToolCall {
-        let status = self
-            .orphans
-            .remove(&id)
-            .map_or(status, ToolStatus::Finished);
+    fn call(
+        &mut self,
+        id: String,
+        name: String,
+        input: Value,
+        status: ToolStatus,
+        started_ms: Option<u64>,
+    ) -> ToolCall {
+        let (status, ended_ms) = match self.orphans.remove(&id) {
+            Some((outcome, at_ms)) => (ToolStatus::Finished(outcome), at_ms),
+            None => (status, None),
+        };
+        let task = self.tasks.iter().find(|task| task.info.key == id);
         let call = ToolCall {
             name,
             input: Arc::new(input),
             status: ArcRwSignal::new(status),
             steps: ArcRwSignal::new(Vec::new()),
+            task: ArcRwSignal::new(task.map(|task| task.info.clone())),
+            times: ArcRwSignal::new(Times {
+                started_ms,
+                ended_ms,
+            }),
         };
         self.tools.insert(id, call.clone());
         call
     }
 
-    fn settle(&mut self, id: String, outcome: Outcome) {
+    fn settle(&mut self, id: String, outcome: Outcome, at_ms: Option<u64>) {
         match self.tools.get(&id) {
             Some(call) => {
                 if !matches!(call.status.get_untracked(), ToolStatus::Finished(_)) {
                     call.status.set(ToolStatus::Finished(Arc::new(outcome)));
                 }
+                if at_ms.is_some() && call.times.with_untracked(|times| times.ended_ms != at_ms) {
+                    call.times.update(|times| times.ended_ms = at_ms);
+                }
             }
             None => {
-                self.orphans.insert(id, Arc::new(outcome));
+                self.orphans.insert(id, (Arc::new(outcome), at_ms));
             }
         }
     }
 
-    fn apply(&mut self, frame: ChatFrame, changes: &mut Changes) {
+    fn apply(&mut self, frame: ChatFrame, now_ms: Option<u64>, changes: &mut Changes) {
         let ChatFrame { run_id, seq, event } = frame;
         if run_id == 0 {
             match event {
                 ChatEvent::Status { state } => match state {
                     RunState::Running => self.running = true,
-                    RunState::Idle => self.stop(),
+                    RunState::Idle => self.stop(changes),
                 },
                 ChatEvent::Error { message } => changes.rejections.push(message),
                 ChatEvent::UsageUpdate { usage } => changes.usage = Some(usage),
@@ -451,7 +765,7 @@ impl Timeline {
             } => self.running = true,
             ChatEvent::Status {
                 state: RunState::Idle,
-            } => self.stop(),
+            } => self.stop(changes),
             ChatEvent::UserMessage { text } => {
                 self.push(run_id, Body::User { text, images: 0 }, changes)
             }
@@ -488,7 +802,7 @@ impl Timeline {
                     self.step_owner.insert(id, owner);
                 } else if !self.tools.contains_key(&id) {
                     self.close_text();
-                    let call = self.call(id, name, input, ToolStatus::Running);
+                    let call = self.call(id, name, input, ToolStatus::Running, now_ms);
                     self.push(run_id, Body::Tool(call), changes);
                 }
             }
@@ -506,22 +820,35 @@ impl Timeline {
                         }
                     });
                 } else {
-                    self.settle(
-                        tool_use_id,
-                        Outcome {
-                            content,
-                            is_error,
-                            truncated,
-                        },
-                    );
+                    let outcome = Outcome::new(content, is_error, truncated);
+                    self.settle(tool_use_id, outcome, now_ms);
                 }
             }
+            ChatEvent::Model { model } => self.set_model(model, Some(run_id), changes),
+            ChatEvent::Context { context } => {
+                // Sent once a request has been answered.
+                if let Some((model, Some(run))) = &self.model
+                    && *run == run_id
+                {
+                    self.set_replied(model.clone(), Some(run_id), changes);
+                }
+                self.set_context(context, Some(run_id), changes);
+            }
+            ChatEvent::Thought { duration_ms } => {
+                self.close_text();
+                let thought = Body::Thought(ArcRwSignal::new(duration_ms));
+                self.push(run_id, thought, changes);
+            }
+            ChatEvent::Task { task } => {
+                // Frames arrive in order, so this is the current state.
+                let at = self.tasks.iter().position(|t| t.info.key == task.key);
+                let info = match at {
+                    Some(at) => fill_in(task, &self.tasks[at].info),
+                    None => task,
+                };
+                changes.tasks |= self.put_task(at, info, Some(run_id));
+            }
             ChatEvent::UsageUpdate { usage } => changes.usage = Some(usage),
-            // Not shown yet.
-            ChatEvent::Model { .. }
-            | ChatEvent::Context { .. }
-            | ChatEvent::Thought { .. }
-            | ChatEvent::Task { .. } => {}
             ChatEvent::Notice { text } => self.push(run_id, Body::Notice(text), changes),
             ChatEvent::Error { message } => {
                 self.close_text();
@@ -532,7 +859,7 @@ impl Timeline {
                 aborted,
                 duration_ms,
             } => {
-                self.settle_run();
+                self.settle_run(changes);
                 if is_error || aborted {
                     self.cut_short = Some(CutShort {
                         run: run_id,
@@ -560,17 +887,27 @@ impl Timeline {
         }
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, changes: &mut Changes) {
         self.running = false;
-        self.settle_run();
+        self.settle_run(changes);
     }
 
     /// No more output is coming: nothing may keep looking busy.
-    fn settle_run(&mut self) {
+    fn settle_run(&mut self, changes: &mut Changes) {
         self.close_text();
         for call in self.tools.values() {
             if matches!(call.status.get_untracked(), ToolStatus::Running) {
                 call.status.set(ToolStatus::Unknown);
+            }
+        }
+        // The daemon reports how they ended; this is for when that did not arrive.
+        for at in 0..self.tasks.len() {
+            let Task { info, run } = &self.tasks[at];
+            if run.is_some() && info.state == TaskState::Running {
+                let (mut info, run) = (info.clone(), *run);
+                info.state = TaskState::Unknown;
+                info.activity = None;
+                changes.tasks |= self.put_task(Some(at), info, run);
             }
         }
     }
@@ -703,6 +1040,7 @@ mod tests {
                 ToolStatus::Unknown => "T:?".into(),
                 ToolStatus::Finished(o) => format!("T:{}", o.content),
             },
+            Body::Thought(ms) => format!("H:{}", ms.get_untracked()),
             Body::Notice(n) => format!("N:{n}"),
             Body::Error(e) => format!("E:{e}"),
         };
@@ -713,13 +1051,13 @@ mod tests {
     }
     fn feed(t: &mut Timeline, run: u64, events: Vec<ChatEvent>) {
         for (seq, event) in events.into_iter().enumerate() {
-            t.receive(frame(run, seq as u64 + 1, event));
+            t.receive(frame(run, seq as u64 + 1, event), None);
         }
     }
     fn idle_with(items: Vec<HistoryItem>) -> Timeline {
         let mut t = Timeline::default();
         t.connected();
-        t.receive(frame(0, 0, status(RunState::Idle)));
+        t.receive(frame(0, 0, status(RunState::Idle)), None);
         t.merge_tail(page(items, None, None));
         t
     }
@@ -750,7 +1088,7 @@ mod tests {
             Some(4),
         ));
         assert_eq!(show(&t), "U:old A:old answer U:new A:hel~");
-        t.receive(frame(5, 4, delta("lo")));
+        t.receive(frame(5, 4, delta("lo")), None);
         assert_eq!(show(&t), "U:old A:old answer U:new A:hello~");
         assert!(t.running());
     }
@@ -762,7 +1100,7 @@ mod tests {
         feed(&mut t, 4, vec![status(RunState::Running), prompt("q")]);
         t.merge_tail(page(vec![user("q"), said("a", "x")], None, Some(4)));
         assert!(!t.running());
-        t.receive(frame(4, 3, delta("x")));
+        t.receive(frame(4, 3, delta("x")), None);
         assert_eq!(show(&t), "U:q A:x");
     }
 
@@ -780,11 +1118,11 @@ mod tests {
         feed(&mut t, 7, events());
         t.connected();
         feed(&mut t, 7, events());
-        t.receive(frame(7, 5, delta("two")));
+        t.receive(frame(7, 5, delta("two")), None);
         t.merge_tail(page(vec![user("a")], None, Some(6)));
         assert_eq!(show(&t), "U:a U:q A:one two~");
-        t.receive(frame(7, 5, delta("two")));
-        t.receive(frame(6, 99, delta("late")));
+        t.receive(frame(7, 5, delta("two")), None);
+        t.receive(frame(6, 99, delta("late")), None);
         assert_eq!(show(&t), "U:a U:q A:one two~");
     }
 
@@ -797,7 +1135,7 @@ mod tests {
             vec![status(RunState::Running), prompt("q"), delta("par")],
         );
         t.connected();
-        t.receive(frame(0, 0, status(RunState::Idle)));
+        t.receive(frame(0, 0, status(RunState::Idle)), None);
         let changes = t.merge_tail(page(
             vec![user("a"), user("q"), said("x", "partial")],
             None,
@@ -823,7 +1161,7 @@ mod tests {
             ],
         );
         t.connected();
-        t.receive(frame(0, 0, status(RunState::Idle)));
+        t.receive(frame(0, 0, status(RunState::Idle)), None);
         t.merge_tail(page(vec![user("q"), said("x", "hi")], None, None));
         assert_eq!(show(&t), "U:q A:hi");
     }
@@ -884,13 +1222,16 @@ mod tests {
     fn run_zero_always_applies() {
         let mut t = idle_with(vec![]);
         feed(&mut t, 7, vec![status(RunState::Running), prompt("q")]);
-        let changes = t.receive(frame(
-            0,
-            0,
-            ChatEvent::Error {
-                message: "busy".into(),
-            },
-        ));
+        let changes = t.receive(
+            frame(
+                0,
+                0,
+                ChatEvent::Error {
+                    message: "busy".into(),
+                },
+            ),
+            None,
+        );
         assert_eq!(changes.rejections, ["busy"]);
         assert!(!changes.structure && t.running());
     }
@@ -967,15 +1308,18 @@ mod tests {
             vec![status(RunState::Running), tool("t1", None), delta("x")],
         );
         assert_eq!(show(&t), "T:run A:x~");
-        let changes = t.receive(frame(
-            7,
-            9,
-            ChatEvent::Done {
-                is_error: false,
-                aborted: true,
-                duration_ms: 1,
-            },
-        ));
+        let changes = t.receive(
+            frame(
+                7,
+                9,
+                ChatEvent::Done {
+                    is_error: false,
+                    aborted: true,
+                    duration_ms: 1,
+                },
+            ),
+            None,
+        );
         assert!(changes.finished.unwrap().aborted);
         assert_eq!(show(&t), "T:? A:x");
     }
@@ -1002,8 +1346,8 @@ mod tests {
     #[test]
     fn deltas_do_not_change_the_structure() {
         let mut t = idle_with(vec![]);
-        assert!(t.receive(frame(7, 1, delta("a"))).structure);
-        assert_eq!(t.receive(frame(7, 2, delta("b"))), Changes::default());
+        assert!(t.receive(frame(7, 1, delta("a")), None).structure);
+        assert_eq!(t.receive(frame(7, 2, delta("b")), None), Changes::default());
     }
 
     #[test]
@@ -1039,11 +1383,10 @@ mod tests {
         t.connected();
         t.merge_tail(page(vec![returned("r", "t1"), user("b")], Some(100), None));
         assert_eq!(show(&t), "U:b");
-        assert_eq!(t.prepend(50, page(vec![user("x")], None, None)), None);
-        assert_eq!(
-            t.prepend(100, page(vec![user("a"), used("u", "t1")], Some(40), None)),
-            Some(2)
-        );
+        let changes = t.prepend(50, page(vec![user("x")], None, None));
+        assert_eq!(changes, Changes::default());
+        let changes = t.prepend(100, page(vec![user("a"), used("u", "t1")], Some(40), None));
+        assert!(changes.structure);
         assert_eq!(show(&t), "U:a T:disk U:b");
         assert_eq!(t.prev_cursor(), Some(40));
     }
@@ -1107,5 +1450,300 @@ mod tests {
         ));
         assert_eq!(show(&t), shown);
         assert_eq!(t.entries().iter().map(|e| e.key).collect::<Vec<_>>(), keys);
+    }
+
+    fn task(key: &str, state: TaskState, start: Option<u64>, end: Option<u64>) -> TaskInfo {
+        TaskInfo {
+            key: key.into(),
+            kind: protocol::TaskKind::Agent,
+            title: key.into(),
+            agent_type: None,
+            model: None,
+            state,
+            background: false,
+            activity: None,
+            tool_count: 0,
+            started_at_ms: start,
+            ended_at_ms: end,
+        }
+    }
+    fn reports(id: &str, task: TaskInfo) -> HistoryItem {
+        item(id, HistoryBody::Task { task })
+    }
+    fn task_frame(task: TaskInfo) -> ChatEvent {
+        ChatEvent::Task { task }
+    }
+    fn tasks(t: &Timeline) -> Vec<(String, TaskState)> {
+        t.tasks().into_iter().map(|t| (t.key, t.state)).collect()
+    }
+    fn call_of(t: &Timeline, at: usize) -> ToolCall {
+        match &t.entries()[at].body {
+            Body::Tool(call) => call.clone(),
+            _ => panic!("no tool"),
+        }
+    }
+    use TaskState::{Completed, Running, Stopped, Unknown};
+
+    #[test]
+    fn tasks_show_in_the_row_that_started_them_and_in_order() {
+        let mut t = idle_with(vec![]);
+        let frames = vec![
+            // Either may come first.
+            task_frame(task("b", Running, Some(20), None)),
+            tool("b", None),
+            tool("a", None),
+            task_frame(task("a", Running, Some(10), None)),
+        ];
+        feed(&mut t, 7, frames);
+        assert_eq!(tasks(&t), [("a".into(), Running), ("b".into(), Running)]);
+        for (at, key) in [(0, "b"), (1, "a")] {
+            let shown = call_of(&t, at).task.get_untracked().unwrap();
+            assert_eq!(shown.key, key);
+        }
+        let end = task("b", Completed, None, Some(50));
+        let changes = t.receive(frame(7, 9, task_frame(end.clone())), None);
+        assert!(changes.tasks && !changes.structure);
+        let shown = call_of(&t, 0).task.get_untracked().unwrap();
+        assert_eq!(
+            (shown.state, shown.started_at_ms, shown.ended_at_ms),
+            (Completed, Some(20), Some(50))
+        );
+        let again = t.receive(frame(7, 10, task_frame(end)), None);
+        assert!(!again.tasks, "nothing new");
+    }
+
+    #[test]
+    fn a_finished_task_never_runs_again_from_an_older_report() {
+        // The end is on the newer page, the start on the older one.
+        let mut t = Timeline::default();
+        t.connected();
+        let end = reports("e", task("a", Completed, None, Some(50)));
+        t.merge_tail(page(vec![end.clone()], Some(100), None));
+        let start = reports("s", task("a", Running, Some(10), None));
+        assert!(
+            t.prepend(100, page(vec![used("u", "a"), start], None, None))
+                .tasks
+        );
+        assert_eq!(tasks(&t), [("a".into(), Completed)]);
+        let shown = call_of(&t, 0).task.get_untracked().unwrap();
+        assert_eq!(
+            (shown.started_at_ms, shown.ended_at_ms),
+            (Some(10), Some(50))
+        );
+
+        // A page that was read before the task ended arrives after the frame.
+        let mut t = idle_with(vec![]);
+        let live = [Running, Completed].map(|s| task_frame(task("a", s, Some(10), Some(50))));
+        feed(&mut t, 7, live.to_vec());
+        let stale = reports("s", task("a", Running, Some(10), None));
+        t.merge_tail(page(vec![stale.clone()], None, Some(6)));
+        assert_eq!(tasks(&t), [("a".into(), Completed)]);
+        t.merge_tail(page(vec![stale], None, Some(7)));
+        assert_eq!(tasks(&t), [("a".into(), Completed)]);
+    }
+
+    #[test]
+    fn a_task_that_was_started_again_runs() {
+        let mut t = idle_with(vec![reports("e", task("a", Completed, Some(10), Some(50)))]);
+        let again = reports("s", task("a", Running, Some(60), None));
+        t.merge_tail(page(vec![again], None, None));
+        assert_eq!(tasks(&t), [("a".into(), Running)]);
+        assert_eq!(t.tasks()[0].started_at_ms, Some(60));
+    }
+
+    #[test]
+    fn tasks_do_not_outlive_their_run() {
+        let mut t = idle_with(vec![]);
+        let running = task_frame(task("a", Running, Some(10), None));
+        feed(&mut t, 7, vec![status(RunState::Running), running]);
+        let changes = t.receive(frame(7, 9, DONE), None);
+        assert!(changes.tasks);
+        assert_eq!(tasks(&t), [("a".into(), Unknown)]);
+        // The transcript knows better.
+        let end = reports("e", task("a", Stopped, Some(10), Some(30)));
+        assert!(t.merge_tail(page(vec![end], None, Some(7))).tasks);
+        assert_eq!(tasks(&t), [("a".into(), Stopped)]);
+    }
+
+    fn thought(id: &str, duration_ms: u64) -> HistoryItem {
+        item(id, HistoryBody::Thought { duration_ms })
+    }
+    fn thinks(duration_ms: u64) -> ChatEvent {
+        ChatEvent::Thought { duration_ms }
+    }
+
+    #[test]
+    fn thoughts_move_to_history_once_and_in_order() {
+        let mut t = idle_with(vec![]);
+        feed(
+            &mut t,
+            7,
+            vec![
+                prompt("q"),
+                thinks(1_000),
+                delta("hi"),
+                thinks(2_000),
+                tool("t1", None),
+                DONE,
+            ],
+        );
+        let before = keys(&t);
+        assert_eq!(show(&t), "U:q H:1000 A:hi H:2000 T:?");
+        t.merge_tail(page(
+            vec![
+                user("q"),
+                thought("a", 1_010),
+                said("b", "hi"),
+                thought("c", 1_990),
+                used("d", "t1"),
+            ],
+            None,
+            Some(7),
+        ));
+        assert_eq!(show(&t), "U:q H:1010 A:hi H:1990 T:?");
+        assert_eq!(keys(&t), before);
+    }
+
+    #[test]
+    fn thoughts_the_transcript_lacks_do_not_shift_the_others() {
+        let stopped = ChatEvent::Done {
+            is_error: false,
+            aborted: true,
+            duration_ms: 1,
+        };
+        let mut t = idle_with(vec![]);
+        feed(
+            &mut t,
+            7,
+            vec![
+                prompt("q"),
+                thinks(1),
+                delta("a"),
+                thinks(2),
+                tool("t1", None),
+                thinks(3),
+                stopped,
+            ],
+        );
+        let before = keys(&t);
+        let recorded = vec![user("q"), said("b", "a"), thought("c", 2), used("d", "t1")];
+        t.merge_tail(page(recorded, None, Some(7)));
+        assert_eq!(show(&t), "U:q A:a H:2 T:? H:3");
+        assert_eq!(
+            keys(&t),
+            [before[0], before[2], before[3], before[4], before[5]]
+        );
+    }
+
+    fn filled(used_tokens: u64, window_tokens: Option<u64>) -> ContextUsage {
+        ContextUsage {
+            used_tokens,
+            window_tokens,
+        }
+    }
+
+    #[test]
+    fn context_and_model_come_from_the_newest_source() {
+        let with = |model: &str, context, completed| HistoryPage {
+            model: Some(model.into()),
+            context: Some(context),
+            ..page(vec![], Some(100), completed)
+        };
+        let mut t = Timeline::default();
+        t.connected();
+        let changes = t.merge_tail(with("opus", filled(10, Some(200)), Some(6)));
+        assert!(changes.context && changes.replied);
+        // An older page says nothing about now.
+        let changes = t.prepend(100, with("haiku", filled(5, Some(9)), None));
+        assert!(!changes.context && !changes.replied);
+        assert_eq!(t.context(), Some(filled(10, Some(200))));
+
+        // The size of the window is only repeated at the end of a run.
+        let context = |context| ChatEvent::Context { context };
+        assert!(
+            t.receive(frame(7, 1, context(filled(20, None))), None)
+                .context
+        );
+        assert_eq!(t.context(), Some(filled(20, Some(200))));
+        assert!(
+            !t.receive(frame(7, 2, context(filled(20, None))), None)
+                .context
+        );
+        // A page from before that run is out of date.
+        assert!(
+            !t.merge_tail(with("opus", filled(10, None), Some(6)))
+                .context
+        );
+        assert_eq!(t.context(), Some(filled(20, Some(200))));
+
+        // Another model has another window.
+        let model = ChatEvent::Model {
+            model: "sonnet".into(),
+        };
+        let changes = t.receive(frame(7, 3, model), None);
+        assert!(changes.context);
+        assert_eq!(t.context(), Some(filled(20, None)));
+        // It has not answered yet.
+        assert!(!changes.replied);
+        assert_eq!(t.replied().as_deref(), Some("opus"));
+        t.merge_tail(with("opus", filled(10, None), Some(6)));
+        let changes = t.receive(frame(7, 4, context(filled(25, None))), None);
+        assert!(changes.replied);
+        assert_eq!(t.replied().as_deref(), Some("sonnet"));
+        t.merge_tail(with("opus", filled(10, None), Some(6)));
+        assert_eq!(t.replied().as_deref(), Some("sonnet"));
+        t.merge_tail(with("sonnet", filled(30, Some(1_000)), Some(7)));
+        assert_eq!(t.context(), Some(filled(30, Some(1_000))));
+        // A page without a reply in it, such as after a very long result.
+        t.merge_tail(page(vec![], None, Some(7)));
+        assert_eq!(t.context(), Some(filled(30, Some(1_000))));
+    }
+
+    #[test]
+    fn calls_know_their_state_lines_and_times() {
+        let mut t = idle_with(vec![]);
+        t.receive(frame(7, 1, tool("t1", None)), Some(1_000));
+        let call = call_of(&t, 0);
+        let facts = |call: &ToolCall| untrack(|| (call.state(), call.output_lines()));
+        let took = |call: &ToolCall| untrack(|| call.elapsed(|| 5_000));
+        assert_eq!(facts(&call), (ToolState::Running, None));
+        assert_eq!(took(&call), Some(4_000));
+        let returned_at = ChatEvent::ToolResult {
+            tool_use_id: "t1".into(),
+            content: "a\n\nb\n\n".into(),
+            is_error: true,
+            truncated: false,
+            parent_tool_use_id: None,
+        };
+        t.receive(frame(7, 2, returned_at), Some(3_000));
+        assert_eq!(facts(&call), (ToolState::Error, Some(3)));
+        assert_eq!(took(&call), Some(2_000));
+
+        // The transcript has its own times, and the row stays the same.
+        let at = |ms, item| HistoryItem {
+            timestamp_ms: Some(ms),
+            ..item
+        };
+        t.receive(frame(7, 3, DONE), Some(3_000));
+        t.merge_tail(page(
+            vec![at(900, used("u", "t1")), at(2_950, returned("r", "t1"))],
+            None,
+            Some(7),
+        ));
+        assert_eq!(took(&call), Some(2_050));
+        assert_eq!(facts(&call), (ToolState::Error, Some(3)));
+
+        // Replayed frames do not tell when it was.
+        t.connected();
+        t.receive(frame(8, 1, tool("t2", None)), Some(9_000));
+        t.release();
+        let call = call_of(&t, 1);
+        assert_eq!((facts(&call).0, took(&call)), (ToolState::Running, None));
+        t.receive(frame(8, 2, result("t2")), Some(9_500));
+        assert_eq!(took(&call), None);
+        // Nor does a call without a result ever end.
+        let t = idle_with(vec![at(5, used("u", "t3"))]);
+        let call = call_of(&t, 0);
+        assert_eq!((facts(&call).0, took(&call)), (ToolState::Unknown, None));
     }
 }

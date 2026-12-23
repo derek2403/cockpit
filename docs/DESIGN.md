@@ -100,6 +100,10 @@ the `.key` files next to them: they are secrets.
 - **Cloud mode transport**: an https page cannot call `http://100.x.y.z` (mixed content), so
   the daemon stays on loopback and `tailscale serve` provides https/wss at
   `https://<mac>.<tailnet>.ts.net`. The UI keeps a configurable daemon URL.
+- **Model, effort and plan mode** go with each prompt. `/api/options` offers aliases, which
+  the installed CLI resolves, so the UI never guesses a version from one. It names the model
+  that wrote the last reply. A run names its model before it has answered, so the UI waits
+  for the first context report, or for the transcript.
 - **Chime**: the UI rings only on `run_finished` from `/ws/events`, which the daemon sends
   once per run and never replays. Chat frames are replayed, so they must not ring.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.

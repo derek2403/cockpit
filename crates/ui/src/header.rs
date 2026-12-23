@@ -1,32 +1,22 @@
-//! The top bar: usage limits, connection state and global actions.
+//! The top bar: the chat on screen, compact limits and what opens beside the chat.
 
 use leptos::prelude::*;
-use protocol::UsageWindow;
 
-use crate::chime;
-use crate::format::{self, Level};
 use crate::icons::{Glyph, Icon};
+use crate::panel::{CompactLimits, use_side};
+use crate::picker::ChatBar;
 use crate::state::{Connection, Drawer, use_deck};
 
 #[component]
-pub fn Header(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
+pub fn Header() -> impl IntoView {
     let deck = use_deck();
-    let window = move |weekly: bool| {
-        Signal::derive(move || {
-            deck.usage.with(|u| {
-                if weekly {
-                    u.seven_day.clone()
-                } else {
-                    u.five_hour.clone()
-                }
-            })
-        })
-    };
+    let side = use_side();
     let connection = move || match deck.connection.get() {
         Connection::Online => ("connection is-online", "Mac online"),
         Connection::Connecting => ("connection", "Connecting"),
         Connection::Offline => ("connection is-offline", "Mac offline"),
     };
+    let has_folder = Memo::new(move |_| deck.route.with(|route| route.folder.is_some()));
 
     view! {
         <header class="topbar">
@@ -40,14 +30,18 @@ pub fn Header(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
             >
                 <Icon glyph=Glyph::Menu />
             </button>
-            <h1 class="wordmark">"Claude Deck"</h1>
-            <div class="meters" role="group" aria-label="Usage limits">
-                <MeterView name="5-hour limit" short="5h" window=window(false) />
-                <MeterView name="Weekly limit" short="Week" window=window(true) />
+            <div class="brand">
+                <h1 class="wordmark">"cockpit"</h1>
+                <p class=move || connection().0 role="status" title=move || connection().1>
+                    <i aria-hidden="true"></i><span class="conn-text">{move || connection().1}</span>
+                </p>
             </div>
-            <p class=move || connection().0 role="status" title=move || connection().1>
-                <i aria-hidden="true"></i><span class="conn-text">{move || connection().1}</span>
-            </p>
+            <Show when=move || has_folder.get() fallback=|| view! { <span class="spacer"></span> }>
+                <ChatBar />
+            </Show>
+            <Show when=move || !side.is_open()>
+                <CompactLimits />
+            </Show>
             <button
                 type="button"
                 class="icon-button"
@@ -62,53 +56,14 @@ pub fn Header(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
             <button
                 type="button"
                 class="icon-button"
-                aria-label="Sound when Claude finishes"
-                title=move || format!("Sound when Claude finishes: {}", if deck.chime.get() { "on" } else { "off" })
-                aria-pressed=move || deck.chime.get().to_string()
-                on:click=move |_| chime::toggle(deck)
+                aria-label="Session panel"
+                title="Model, context, limits and subagents"
+                aria-expanded=move || side.is_open().to_string()
+                aria-controls="side"
+                on:click=move |_| side.toggle()
             >
-                {move || view! { <Icon glyph=if deck.chime.get() { Glyph::Bell } else { Glyph::BellOff } /> }}
-            </button>
-            <button
-                type="button"
-                class="icon-button"
-                aria-label="Connection settings"
-                title="Connection settings"
-                on:click=move |_| on_settings.run(())
-            >
-                <Icon glyph=Glyph::Settings />
+                <Icon glyph=Glyph::Panel />
             </button>
         </header>
-    }
-}
-
-#[component]
-fn MeterView(
-    name: &'static str,
-    short: &'static str,
-    window: Signal<Option<UsageWindow>>,
-) -> impl IntoView {
-    let deck = use_deck();
-    let meter =
-        Memo::new(move |_| window.with(|w| format::meter(name, w.as_ref(), deck.now.get())));
-    let known = move || meter.with(|m| m.level != Level::Unknown);
-    view! {
-        <div
-            class=move || meter.with(|m| m.level.class())
-            role="meter"
-            aria-label=name
-            aria-valuemin="0"
-            aria-valuemax="100"
-            aria-valuenow=move || known().then(|| meter.with(|m| m.fill))
-            aria-valuetext=move || meter.with(|m| m.title.clone())
-            title=move || meter.with(|m| m.title.clone())
-        >
-            <span class="meter-name"><span class="is-long">{name}</span><span class="is-short">{short}</span></span>
-            <span class="meter-value">{move || meter.with(|m| m.value.clone())}</span>
-            <span class="meter-reset">{move || meter.with(|m| {
-                (!m.reset.is_empty()).then(|| view! { <span class="is-long">"resets in "</span>{m.reset.clone()} })
-            })}</span>
-            <span class="meter-bar"><i style:width=move || meter.with(|m| format!("{}%", m.fill))></i></span>
-        </div>
     }
 }

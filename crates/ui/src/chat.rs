@@ -6,16 +6,19 @@ use std::rc::Rc;
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{ChatCommand, ChatFrame, HistoryPage, SessionSummary};
+use protocol::{
+    ChatCommand, ChatFrame, ContextUsage, HistoryPage, RunOptions, SessionSummary, TaskInfo,
+};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::Element;
 
 use crate::api::{self, Failure, Link, LinkEvent};
 use crate::composer::Composer;
-use crate::dom::{copy_text, is_hidden, on_resize, on_wake, sleep};
+use crate::dom::{copy_text, is_hidden, now_ms, on_resize, on_wake, sleep};
 use crate::entry::EntryView;
 use crate::icons::{Glyph, Icon};
+use crate::settings::choices;
 use crate::state::{Connection, Deck, use_deck};
 use crate::timeline::{Changes, Entry, Finished, Timeline};
 
@@ -50,7 +53,15 @@ pub struct Chat {
     deck: Deck,
     session: StoredValue<String>,
     folder: StoredValue<String>,
+    /// The run options last loaded or saved. Anything else was chosen by the user.
+    known_choice: StoredValue<RunOptions>,
     pub entries: RwSignal<Vec<Entry>>,
+    /// Subagents, workflows and background commands, in the order they started.
+    pub tasks: RwSignal<Vec<TaskInfo>>,
+    /// The model that wrote the last reply; none before the first.
+    pub replied: RwSignal<Option<String>>,
+    /// How full the context window is, once known.
+    pub context: RwSignal<Option<ContextUsage>>,
     pub phase: RwSignal<Phase>,
     pub older: RwSignal<Older>,
     pub connected: RwSignal<bool>,
@@ -97,7 +108,11 @@ impl Chat {
             deck,
             session: StoredValue::new(session),
             folder: StoredValue::new(folder),
+            known_choice: StoredValue::default(),
             entries: RwSignal::default(),
+            tasks: RwSignal::default(),
+            replied: RwSignal::new(None),
+            context: RwSignal::new(None),
             phase: RwSignal::new(Phase::Loading),
             older: RwSignal::new(Older::None),
             connected: RwSignal::new(false),
@@ -294,6 +309,10 @@ impl Chat {
         };
         self.keep_position();
         self.feed(|timeline| timeline.merge_tail(page));
+        if self.phase.get_untracked() != Phase::Ready && self.entries.with_untracked(Vec::is_empty)
+        {
+            self.start_from_last_choice();
+        }
         self.phase.set(Phase::Ready);
         self.update_older();
         let lost = self.with(|inner| {
@@ -306,6 +325,48 @@ impl Chat {
                     .into(),
             ));
         }
+    }
+
+    // How to run prompts. A chat keeps its own choice; without one it follows the user's
+    // Claude settings, except that a new chat starts from what was used last.
+
+    fn follow_choice(self) {
+        let session = self.session.get_value();
+        self.show_choice(choices::of(&session).unwrap_or_default());
+        Effect::new(move || {
+            let mut choice = self.deck.choice.get();
+            if let Some(options) = self.deck.options.get() {
+                let offered = choices::offered(choice.clone(), &options);
+                if offered != choice {
+                    self.deck.choice.set(offered.clone());
+                    choice = offered;
+                }
+            }
+            if self.known_choice.with_value(|known| *known != choice) {
+                choices::save(&session, &choice);
+                self.known_choice.set_value(choice);
+            }
+        });
+    }
+
+    fn start_from_last_choice(self) {
+        let chosen = self
+            .known_choice
+            .with_value(|known| *known != self.deck.choice.get_untracked());
+        if !chosen
+            && self
+                .session
+                .with_value(|session| choices::of(session))
+                .is_none()
+            && let Some(last) = choices::last()
+        {
+            self.show_choice(last);
+        }
+    }
+
+    fn show_choice(self, choice: RunOptions) {
+        self.known_choice.set_value(choice.clone());
+        self.deck.choice.set(choice);
     }
 
     fn update_older(self) {
@@ -332,12 +393,7 @@ impl Chat {
             match result {
                 Ok(page) => {
                     self.keep_position();
-                    if let Some(entries) = self.with(|inner| {
-                        inner.timeline.prepend(cursor, page);
-                        inner.timeline.entries()
-                    }) {
-                        self.entries.set(entries);
-                    }
+                    self.feed(|timeline| timeline.prepend(cursor, page));
                     self.update_older();
                 }
                 Err(failure) => {
@@ -376,9 +432,13 @@ impl Chat {
         if let Some(queue) = queue.filter(|queue| !queue.is_empty()) {
             self.feed(|timeline| {
                 let mut all = Changes::default();
+                let now = Some(now_ms());
                 for frame in queue {
-                    let changes = timeline.receive(frame);
+                    let changes = timeline.receive(frame, now);
                     all.structure |= changes.structure;
+                    all.tasks |= changes.tasks;
+                    all.replied |= changes.replied;
+                    all.context |= changes.context;
                     all.prompts.extend(changes.prompts);
                     all.rejections.extend(changes.rejections);
                     all.finished = changes.finished.or(all.finished);
@@ -390,15 +450,35 @@ impl Chat {
     }
 
     fn feed(self, f: impl FnOnce(&mut Timeline) -> Changes) {
-        let Some((changes, entries, running)) = self.with(|inner| {
-            let changes = f(&mut inner.timeline);
-            let entries = changes.structure.then(|| inner.timeline.entries());
-            (changes, entries, inner.timeline.running())
+        let Some((changes, entries, tasks, replied, context, running)) = self.with(|inner| {
+            let timeline = &mut inner.timeline;
+            let changes = f(timeline);
+            let entries = changes.structure.then(|| timeline.entries());
+            let tasks = changes.tasks.then(|| timeline.tasks());
+            let replied = changes.replied.then(|| timeline.replied());
+            let context = changes.context.then(|| timeline.context());
+            (
+                changes,
+                entries,
+                tasks,
+                replied,
+                context,
+                timeline.running(),
+            )
         }) else {
             return;
         };
         if let Some(entries) = entries {
             self.entries.set(entries);
+        }
+        if let Some(tasks) = tasks {
+            self.tasks.set(tasks);
+        }
+        if let Some(replied) = replied {
+            self.replied.set(replied);
+        }
+        if let Some(context) = context {
+            self.context.set(context);
         }
         if let Some(usage) = changes.usage.clone() {
             self.deck.usage.set(usage);
@@ -449,11 +529,11 @@ impl Chat {
     }
 
     pub fn send(self, text: String) {
-        let folder = self.folder.get_value();
+        let options = self.deck.choice.get_untracked();
         let command = ChatCommand::Prompt {
-            folder,
+            folder: self.folder.get_value(),
             text: text.clone(),
-            options: Default::default(),
+            options: options.clone(),
         };
         self.rejected.set(None);
         if !self.send_command(&command) {
@@ -461,6 +541,8 @@ impl Chat {
                 .set(Some("Not connected to the Mac daemon.".into()));
             return;
         }
+        self.session
+            .with_value(|session| choices::used(session, &options));
         self.sending.set(true);
         self.with(|inner| {
             inner.pending = Some(text.clone());
@@ -637,6 +719,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
             }
         });
     });
+    chat.follow_choice();
     chat.start();
 
     Effect::new(move || {

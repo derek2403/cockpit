@@ -8,6 +8,58 @@ use crate::dom::storage;
 const BASE_KEY: &str = "deck.base";
 const TOKEN_KEY: &str = "deck.token";
 
+/// How each chat runs its prompts, in `localStorage`.
+pub mod choices {
+    use protocol::{PromptOptions, RunOptions};
+
+    use crate::dom::storage;
+
+    /// What the last prompt was sent with, in any chat.
+    const LAST_KEY: &str = "deck.options";
+
+    fn key(session: &str) -> String {
+        format!("{LAST_KEY}.{session}")
+    }
+
+    fn read(key: &str) -> Option<RunOptions> {
+        serde_json::from_str(&storage::get(key)?).ok()
+    }
+
+    fn write(key: &str, options: &RunOptions) {
+        if let Ok(json) = serde_json::to_string(options) {
+            storage::set(key, &json);
+        }
+    }
+
+    /// Without what the daemon does not offer, or no longer: the page could not show it.
+    pub fn offered(mut choice: RunOptions, options: &PromptOptions) -> RunOptions {
+        choice
+            .model
+            .take_if(|model| options.models.iter().all(|m| m.value != *model));
+        choice
+            .effort
+            .take_if(|effort| !options.efforts.contains(effort));
+        choice
+    }
+
+    pub fn of(session: &str) -> Option<RunOptions> {
+        read(&key(session))
+    }
+
+    pub fn last() -> Option<RunOptions> {
+        read(LAST_KEY)
+    }
+
+    pub fn save(session: &str, options: &RunOptions) {
+        write(&key(session), options);
+    }
+
+    pub fn used(session: &str, options: &RunOptions) {
+        save(session, options);
+        write(LAST_KEY, options);
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Settings {
     /// Origin of the daemon without a trailing slash; empty for the page's own origin.
@@ -145,6 +197,39 @@ pub fn is_mixed_content(page_origin: &str, base: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choices_that_are_not_offered_are_dropped() {
+        use protocol::{ModelOption, PromptOptions, RunOptions};
+        let options = PromptOptions {
+            models: vec![ModelOption {
+                value: "opus".into(),
+                label: "Opus".into(),
+            }],
+            efforts: vec!["low".into()],
+            default_model: None,
+            default_effort: None,
+        };
+        let choice = |model: Option<&str>, effort: Option<&str>| RunOptions {
+            model: model.map(Into::into),
+            effort: effort.map(Into::into),
+            plan: true,
+        };
+        for (chosen, kept) in [
+            (choice(None, None), choice(None, None)),
+            (
+                choice(Some("opus"), Some("low")),
+                choice(Some("opus"), Some("low")),
+            ),
+            (choice(Some("gone"), Some("low")), choice(None, Some("low"))),
+            (
+                choice(Some("opus"), Some("max")),
+                choice(Some("opus"), None),
+            ),
+        ] {
+            assert_eq!(choices::offered(chosen, &options), kept);
+        }
+    }
 
     #[test]
     fn bases() {

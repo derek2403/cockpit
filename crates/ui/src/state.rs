@@ -4,7 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use leptos::prelude::*;
-use protocol::{DashboardEvent, FolderInfo, SessionSummary, UsageSnapshot};
+use protocol::{
+    DashboardEvent, FolderInfo, PromptOptions, RunOptions, SessionSummary, UsageSnapshot,
+};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure, Link, LinkEvent};
@@ -66,9 +68,16 @@ pub struct Deck {
     pub folders: RwSignal<Remote<Vec<FolderInfo>>>,
     /// Sessions of the selected folder, newest first.
     pub sessions: RwSignal<Remote<Vec<SessionSummary>>>,
+    /// What the prompt box can offer; `None` with a daemon that offers no choice.
+    pub options: RwSignal<Option<PromptOptions>>,
+    /// How the chat on screen runs its prompts. The chat remembers what is set here.
+    pub choice: RwSignal<RunOptions>,
     /// The current time, updated every second while the page is visible.
     pub now: RwSignal<u64>,
     pub sidebar_open: RwSignal<bool>,
+    /// The side panel with the run options, context and tasks. Remembered on wide
+    /// screens; on others it covers the chat and always starts closed.
+    pub panel_open: RwSignal<bool>,
     pub drawer: RwSignal<Drawer>,
     /// Whether finished runs make a sound on this device.
     pub chime: RwSignal<bool>,
@@ -184,6 +193,27 @@ fn landing(sessions: &[SessionSummary], drafts: Vec<String>) -> Option<String> {
     unsent.or_else(|| sessions.first().map(|s| s.session_id.clone()))
 }
 
+mod panel {
+    use crate::dom::{media, storage};
+
+    const KEY: &str = "deck.panel";
+
+    /// Has room for the panel beside the chat. The stylesheet has the same limit.
+    fn is_wide() -> bool {
+        media("(min-width: 1101px)")
+    }
+
+    pub fn at_start() -> bool {
+        is_wide() && storage::get(KEY).as_deref() != Some("closed")
+    }
+
+    pub fn remember(open: bool) {
+        if is_wide() {
+            storage::set(KEY, if open { "open" } else { "closed" });
+        }
+    }
+}
+
 impl Deck {
     pub fn new(gate: RwSignal<Gate>, settings: Settings) -> Self {
         let drawer = crate::terminal::drawer_at_start(&settings);
@@ -195,8 +225,11 @@ impl Deck {
             usage: RwSignal::default(),
             folders: RwSignal::default(),
             sessions: RwSignal::default(),
+            options: RwSignal::new(None),
+            choice: RwSignal::default(),
             now: RwSignal::new(now_ms()),
             sidebar_open: RwSignal::new(false),
+            panel_open: RwSignal::new(panel::at_start()),
             drawer: RwSignal::new(drawer),
             chime: RwSignal::new(chime::is_on()),
             unseen: RwSignal::new(0),
@@ -212,6 +245,13 @@ impl Deck {
     pub fn start(self) {
         self.refresh_folders();
         chime::watch(self);
+        Effect::new(move |before: Option<bool>| {
+            let open = self.panel_open.get();
+            if before.is_some_and(|before| before != open) {
+                panel::remember(open);
+            }
+            open
+        });
 
         let settings = self.settings.get_value();
         let link = Link::open(&settings, "/ws/events", true, move |_, event| {
@@ -316,6 +356,7 @@ impl Deck {
                     self.connection.set(Connection::Online);
                     self.usage.set(usage);
                     self.refresh_all();
+                    self.load_options();
                 }
                 Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
                 Ok(DashboardEvent::FoldersChanged) => {
@@ -350,6 +391,24 @@ impl Deck {
                 Err(_) => {}
             },
         }
+    }
+
+    fn load_options(self) {
+        spawn_local(async move {
+            let Some(settings) = self.settings.try_get_value() else {
+                return;
+            };
+            match api::options(&settings).await {
+                Ok(options) => {
+                    self.options.try_set(Some(options));
+                }
+                Err(Failure::NotFound) => {
+                    self.options.try_set(None);
+                }
+                // What was offered before most likely still holds.
+                Err(failure) => self.check(&failure),
+            }
+        });
     }
 
     fn refresh_all(self) {

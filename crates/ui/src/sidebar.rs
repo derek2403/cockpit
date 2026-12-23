@@ -3,12 +3,13 @@
 use leptos::prelude::*;
 use protocol::FolderInfo;
 
+use crate::chime;
 use crate::format::{age, age_words, plural};
 use crate::icons::{Glyph, Icon};
 use crate::state::{Remote, use_deck};
 
 #[component]
-pub fn Sidebar() -> impl IntoView {
+pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
     let deck = use_deck();
     let filter = RwSignal::new(String::new());
     let names = Memo::new(move |_| {
@@ -60,6 +61,23 @@ pub fn Sidebar() -> impl IntoView {
                 </For>
             </ul>
             {move || message().map(|text| view! { <p class="sidebar-note">{text}</p> })}
+            <div class="sidebar-foot">
+                <button
+                    type="button"
+                    class="foot-button"
+                    aria-label="Sound when Claude finishes"
+                    title=move || format!("Sound when Claude finishes: {}", if deck.chime.get() { "on" } else { "off" })
+                    aria-pressed=move || deck.chime.get().to_string()
+                    on:click=move |_| chime::toggle(deck)
+                >
+                    {move || view! { <Icon glyph=if deck.chime.get() { Glyph::Bell } else { Glyph::BellOff } /> }}
+                    <span>{move || if deck.chime.get() { "Sound on" } else { "Sound off" }}</span>
+                </button>
+                <button type="button" class="foot-button" aria-label="Connection settings" title="Connection settings" on:click=move |_| on_settings.run(())>
+                    <Icon glyph=Glyph::Settings />
+                    <span>"Connection"</span>
+                </button>
+            </div>
         </nav>
     }
 }
@@ -95,19 +113,17 @@ fn FolderRow(name: String) -> impl IntoView {
             <button type="button" class="folder" aria-current=move || selected.get().then_some("true") on:click=open>
                 <span class="folder-name">{name}</span>
                 <Show when=running>
-                    <i class="running-dot" title="Claude is running here"></i>
+                    <i class="dot is-running" title="Claude is running here"></i>
                     <span class="visually-hidden">"running"</span>
                 </Show>
                 <span class="folder-age" title=move || last().map(|at| format!("Last used {}", age_words(deck.now.get(), at)))>
                     {move || last().map(|at| age(deck.now.get(), at))}
                 </span>
                 <span class="folder-meta">
-                    {move || branch().map(|branch| view! {
-                        <span class="branch"><Icon glyph=Glyph::Branch /><span>{branch}</span></span>
-                    })}
-                </span>
-                <span class="folder-count">
-                    {move || match count() { 0 => "no chats".into(), n => plural(n, "chat") }}
+                    {move || branch().map(|branch| view! { <span class="branch">{branch}</span> })}
+                    <span class="folder-count">
+                        {move || match count() { 0 => "no chats".into(), n => plural(n, "chat") }}
+                    </span>
                 </span>
             </button>
         </li>

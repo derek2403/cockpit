@@ -1,4 +1,4 @@
-//! The bar above the chat: folder, session picker and new chat.
+//! The chat on screen in the top bar: folder, session picker and new chat.
 
 use leptos::ev;
 use leptos::html;
@@ -7,68 +7,12 @@ use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, Node};
 
 use crate::composer::drafts;
-use crate::dom::{copy_text, listen, sleep};
+use crate::dom::listen;
 use crate::format::{age, plural};
 use crate::icons::{Glyph, Icon};
 use crate::state::{unsent, use_deck};
 
 const UNTITLED: &str = "New chat";
-
-/// Continues a chat in a terminal. The CLI leaves chats started here out of its own
-/// list, so the id is needed.
-fn cli_command(folder_path: &str, session: &str) -> String {
-    let path = folder_path.replace('\'', r"'\''");
-    format!("cd '{path}' && claude --resume {session}")
-}
-
-/// Shown once the chat exists on disk; before that there is nothing to resume.
-#[component]
-fn CopyCommand() -> impl IntoView {
-    let deck = use_deck();
-    let copied = RwSignal::new(None::<bool>);
-    let command = Memo::new(move |_| {
-        let route = deck.route.get();
-        let session = route.session?;
-        let saved = deck.sessions.with(|sessions| {
-            let list = sessions.value.as_ref()?;
-            list.iter().any(|s| s.session_id == session).then_some(())
-        });
-        saved?;
-        Some(cli_command(&deck.folder_path(&route.folder?)?, &session))
-    });
-    let label = move || match copied.get() {
-        None => "Copy CLI command",
-        Some(true) => "Copied",
-        Some(false) => "Copy failed",
-    };
-    let copy = move |_| {
-        let Some(command) = command.get_untracked() else {
-            return;
-        };
-        copy_text(command, move |done| {
-            copied.try_set(Some(done));
-            wasm_bindgen_futures::spawn_local(async move {
-                sleep(1_500).await;
-                copied.try_set(None);
-            });
-        });
-    };
-    view! {
-        <Show when=move || command.with(Option::is_some)>
-            <button
-                type="button"
-                class="button copy-command"
-                title="Copy the command that continues this chat in a terminal"
-                on:click=copy
-            >
-                {move || view! {
-                    <Icon glyph=if copied.get() == Some(true) { Glyph::Check } else { Glyph::Copy } />
-                }}
-                <span aria-live="polite">{label}</span>
-            </button>
-        </Show>
-    }
-}
 
 #[component]
 pub fn ChatBar() -> impl IntoView {
@@ -98,7 +42,7 @@ pub fn ChatBar() -> impl IntoView {
     Effect::new(move || {
         let folder = folder();
         deck.title.set(if folder.is_empty() {
-            "Claude Deck".to_owned()
+            "cockpit".to_owned()
         } else {
             format!("{} \u{b7} {folder}", title.get())
         });
@@ -213,7 +157,7 @@ pub fn ChatBar() -> impl IntoView {
                         <span class="session-title">{session.title}</span>
                         <span class="session-meta">
                             {session.running.then(|| view! {
-                                <span class="tag is-running"><i class="running-dot"></i>"Running"</span>
+                                <span class="tag is-running"><i class="dot is-running"></i>"Running"</span>
                             })}
                             {session.open_elsewhere.then(|| view! { <span class="tag">"Open elsewhere"</span> })}
                             <span>{move || age(deck.now.get(), session.updated_at_ms)}</span>
@@ -229,6 +173,7 @@ pub fn ChatBar() -> impl IntoView {
     view! {
         <div class="chatbar" node_ref=root on:keydown=on_keydown>
             <span class="chatbar-folder">{folder}</span>
+            <span class="chatbar-slash" aria-hidden="true">"/"</span>
             <button
                 type="button"
                 class="picker-button"
@@ -247,7 +192,6 @@ pub fn ChatBar() -> impl IntoView {
                 <Icon glyph=Glyph::Chevron />
             </button>
             <span class="spacer"></span>
-            <CopyCommand />
             <button type="button" class="button new-chat" title="New chat" on:click=move |_| deck.new_chat()>
                 <Icon glyph=Glyph::Plus /><span>"New chat"</span>
             </button>
@@ -255,21 +199,16 @@ pub fn ChatBar() -> impl IntoView {
                 <div class="picker" node_ref=panel role="group" aria-label="Chats in this folder">{list}</div>
             </Show>
         </div>
-        <Show when=move || deck.sessions.with(|s| s.value.is_some() && s.error.is_some())>
-            <p class="bar-error" role="alert">{move || deck.sessions.with(|s| s.error.clone())}</p>
-        </Show>
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn command_survives_the_shell() {
-        assert_eq!(
-            cli_command("/a/it's $HOME", "7f-1"),
-            r"cd '/a/it'\''s $HOME' && claude --resume 7f-1"
-        );
+/// Above the chat, when its list is out of date.
+#[component]
+pub fn SessionsError() -> impl IntoView {
+    let deck = use_deck();
+    view! {
+        <Show when=move || deck.sessions.with(|s| s.value.is_some() && s.error.is_some())>
+            <p class="bar-error" role="alert">{move || deck.sessions.with(|s| s.error.clone())}</p>
+        </Show>
     }
 }

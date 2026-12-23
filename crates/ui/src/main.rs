@@ -2,10 +2,12 @@
 
 mod api;
 mod app;
+mod blocks;
 mod chat;
 mod chime;
 mod composer;
 mod connect;
+mod copy;
 mod dom;
 mod entry;
 mod format;
@@ -13,11 +15,13 @@ mod header;
 mod highlight;
 mod icons;
 mod markdown;
+mod panel;
 mod picker;
 mod route;
 mod settings;
 mod sidebar;
 mod state;
+mod tasks;
 mod terminal;
 mod timeline;
 mod tools;

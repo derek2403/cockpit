@@ -7,7 +7,8 @@ use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
 use crate::dom::{fragment, is_hidden, listen, media, now_ms, set_fragment, sleep, storage};
 use crate::header::Header;
-use crate::picker::ChatBar;
+use crate::panel::{Side, SidePanel};
+use crate::picker::SessionsError;
 use crate::route::{Route, token_from};
 use crate::settings::{Settings, check_token};
 use crate::sidebar::Sidebar;
@@ -174,6 +175,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     let deck = Deck::new(gate, Settings::load());
     provide_context(deck);
     deck.start();
+    let side = Side::new(deck);
+    provide_context(side);
 
     listen(&window(), "popstate", move |_| {
         let route = Route::parse(&fragment());
@@ -191,6 +194,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             deck.toggle_drawer();
         } else if event.key() == "Escape" && deck.sidebar_open.get_untracked() {
             deck.sidebar_open.set(false);
+        } else if event.key() == "Escape" && untrack(|| side.is_covering()) {
+            side.close();
         }
     });
     wasm_bindgen_futures::spawn_local(async move {
@@ -212,7 +217,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     if narrow.get_untracked() && deck.route.with_untracked(|route| route.folder.is_none()) {
         deck.sidebar_open.set(true);
     }
-    let covered = move || narrow.get() && deck.sidebar_open.get();
+    let behind_sidebar = move || narrow.get() && deck.sidebar_open.get();
+    let covered = move || behind_sidebar() || side.is_covering();
 
     let settings_open = RwSignal::new(false);
     let session = Memo::new(move |_| {
@@ -230,10 +236,10 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     };
 
     view! {
-        <div class="app" class:has-sidebar=move || deck.sidebar_open.get()>
-            <Header on_settings=move |()| settings_open.set(true) />
+        <div class="app" class:has-sidebar=move || deck.sidebar_open.get() class:has-side=move || side.is_open()>
+            <Header />
             <div class="body">
-                <Sidebar />
+                <Sidebar on_settings=move |()| settings_open.set(true) />
                 <div class="scrim" on:click=move |_| deck.sidebar_open.set(false)></div>
                 <main class="stage" inert=covered>
                     <Show
@@ -256,7 +262,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                             </div>
                         }
                     >
-                        <ChatBar />
+                        <SessionsError />
                         {move || match session.get() {
                             Some((folder, session)) => view! { <ChatView folder=folder session=session /> }.into_any(),
                             None => view! {
@@ -274,6 +280,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                         <TerminalDrawer />
                     </Show>
                 </main>
+                <div class="scrim side-scrim" on:click=move |_| side.close()></div>
+                <SidePanel />
             </div>
             <SettingsDialog open=settings_open on_change=on_change />
         </div>

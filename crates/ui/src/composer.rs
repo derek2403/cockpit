@@ -5,8 +5,12 @@ use leptos::html;
 use leptos::prelude::*;
 
 use crate::chat::{Chat, Phase};
-use crate::format::duration;
+use crate::dom::{now_ms, storage};
+use crate::format::{duration, elapsed};
 use crate::icons::{Glyph, Icon};
+use crate::panel::{next_run, use_side};
+use crate::state::use_deck;
+use crate::tasks::headline;
 
 /// Drafts live in `localStorage`, one per session. A chat that has not been sent is not
 /// on the Mac, so each folder also remembers which of its sessions have a draft.
@@ -58,6 +62,28 @@ pub mod drafts {
     }
 }
 
+/// When the run on screen began. Kept in `localStorage`, as iPadOS often discards the page
+/// during a long run; the daemon does not say how long one has been going.
+fn run_clock(chat: Chat, session: &str) -> RwSignal<Option<u64>> {
+    let key = format!("deck.run.{session}");
+    let started = RwSignal::new(storage::get(&key).and_then(|at| at.parse().ok()));
+    let store = move |at: Option<u64>| {
+        storage::set(&key, &at.map(|at| at.to_string()).unwrap_or_default());
+        started.set(at);
+    };
+    Effect::new(move |seen: Option<u32>| {
+        let accepted = chat.accepted.get();
+        let over = !chat.running.get() && chat.phase.get() == Phase::Ready && chat.connected.get();
+        if seen.is_some_and(|seen| seen != accepted) {
+            store(Some(now_ms()));
+        } else if over && started.with_untracked(Option::is_some) {
+            store(None);
+        }
+        accepted
+    });
+    started
+}
+
 #[component]
 pub fn Composer(
     chat: Chat,
@@ -66,6 +92,18 @@ pub fn Composer(
     elsewhere: Signal<bool>,
     online: Signal<bool>,
 ) -> impl IntoView {
+    let deck = use_deck();
+    let side = use_side();
+    side.chat.set(Some(chat));
+    on_cleanup(move || {
+        // The next chat may be there already.
+        let _ = side.chat.try_update(|shown| {
+            if shown.is_some_and(|shown| shown.entries == chat.entries) {
+                *shown = None;
+            }
+        });
+    });
+    let started = run_clock(chat, &session);
     let draft = RwSignal::new(drafts::get(&session));
     let place = StoredValue::new((folder, session));
     let field = NodeRef::<html::Textarea>::new();
@@ -132,7 +170,10 @@ pub fn Composer(
         } else if chat.stopping.get() {
             "Stopping\u{2026}".into()
         } else if chat.running.get() {
-            "Claude is working\u{2026}".into()
+            let time = started.get().map(|at| deck.now.get().saturating_sub(at));
+            time.map_or("Working".into(), |time| {
+                format!("Working, {}", elapsed(time))
+            })
         } else if chat.sending.get() {
             "Sending\u{2026}".into()
         } else {
@@ -147,6 +188,17 @@ pub fn Composer(
         }
     };
 
+    // For screen readers, without the seconds that would be read out one by one.
+    let announced = Memo::new(move |_| {
+        let status = status();
+        match status.split_once(", ") {
+            Some((words, _)) => words.to_owned(),
+            None => status,
+        }
+    });
+    let tasks = Memo::new(move |_| chat.tasks.with(|tasks| headline(tasks)));
+    let next = Memo::new(move |_| next_run(deck));
+
     view! {
         <form class="composer" aria-label="Message" on:submit=move |event| { event.prevent_default(); submit() }>
             <Show when=move || chat.rejected.with(Option::is_some)>
@@ -158,18 +210,36 @@ pub fn Composer(
                     </button>
                 </div>
             </Show>
+            // Always there, so that nothing moves when work starts and ends.
+            <div class="activity">
+                <Show when=move || chat.running.get() && connected()>
+                    <i class="dot is-running" aria-hidden="true"></i>
+                </Show>
+                <span class="time" aria-hidden="true">{status}</span>
+                <span class="visually-hidden" role="status">{announced}</span>
+                <Show when=move || tasks.with(|text| !text.is_empty())>
+                    <button type="button" class="more running-tasks" title="Show them in the panel" on:click=move |_| side.show_tasks()>
+                        {tasks}
+                        <Icon glyph=Glyph::Chevron />
+                    </button>
+                </Show>
+            </div>
             <Show when=blocked>
                 <p class="elsewhere" id="elsewhere">
                     "This session is open in another Claude Code window. Close it there to continue here, or start a new chat."
                 </p>
             </Show>
-            <div class="composer-box" class:is-blocked=blocked>
+            <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
                 <textarea
                     node_ref=field
                     rows="1"
                     aria-label="Message to Claude"
                     aria-describedby=move || blocked().then_some("elsewhere")
-                    placeholder=move || if blocked() { "Open elsewhere" } else { "Ask Claude Code\u{2026}" }
+                    placeholder=move || match (blocked(), next.with(|next| next.2)) {
+                        (true, _) => "Open elsewhere",
+                        (_, true) => "Describe what to plan\u{2026}",
+                        _ => "Ask Claude Code\u{2026}",
+                    }
                     enterkeyhint="send"
                     prop:value=draft
                     disabled=blocked
@@ -177,24 +247,39 @@ pub fn Composer(
                     on:input=move |event| write(event_target_value(&event))
                     on:keydown=on_keydown
                 ></textarea>
-                <button
-                    type="button"
-                    class="send"
-                    class:is-stop=move || chat.running.get()
-                    aria-label=move || if chat.running.get() { "Stop" } else { "Send" }
-                    title=move || if chat.running.get() { "Stop" } else { "Send" }
-                    disabled=move || if chat.running.get() { chat.stopping.get() || !connected() } else { !can_send() }
-                    on:click=on_button
-                >
-                    {move || {
-                        let glyph = if chat.running.get() { Glyph::Stop } else { Glyph::Send };
-                        view! { <Icon glyph=glyph /> }
-                    }}
-                </button>
-            </div>
-            <div class="composer-foot">
-                <span role="status">{status}</span>
-                <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
+                <div class="composer-foot">
+                    <button
+                        type="button"
+                        class="run-options"
+                        title="Model, effort and plan mode"
+                        aria-controls="side"
+                        aria-expanded=move || side.is_open().to_string()
+                        on:click=move |_| side.toggle()
+                    >
+                        <Icon glyph=Glyph::Settings />
+                        <span class="visually-hidden">"Model: "</span>
+                        <span class="run-model">{move || next.with(|next| next.0.clone())}</span>
+                        {move || next.with(|next| next.1.clone()).map(|effort| view! {
+                            <span class="run-extra"><span class="visually-hidden">"Effort: "</span>{effort}</span>
+                        })}
+                        {move || next.with(|next| next.2).then(|| view! { <span class="run-plan">"Plan mode"</span> })}
+                    </button>
+                    <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
+                    <button
+                        type="button"
+                        class="send"
+                        class:is-stop=move || chat.running.get()
+                        aria-label=move || if chat.running.get() { "Stop" } else { "Send" }
+                        title=move || if chat.running.get() { "Stop" } else { "Send" }
+                        disabled=move || if chat.running.get() { chat.stopping.get() || !connected() } else { !can_send() }
+                        on:click=on_button
+                    >
+                        {move || {
+                            let glyph = if chat.running.get() { Glyph::Stop } else { Glyph::Send };
+                            view! { <Icon glyph=glyph /> }
+                        }}
+                    </button>
+                </div>
             </div>
         </form>
     }

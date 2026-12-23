@@ -42,7 +42,6 @@ impl Token {
 
 /// Splits code into tokens whose texts add up to exactly the input. `lang` is the name in
 /// a Markdown fence or a file extension.
-#[cfg(test)]
 pub fn highlight(lang: &str, code: &str) -> Vec<(Token, String)> {
     spans(lang, code)
         .into_iter()

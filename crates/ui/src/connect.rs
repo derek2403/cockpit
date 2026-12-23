@@ -21,7 +21,7 @@ pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) ->
     view! {
         <main class="connect">
             <div class="connect-card">
-                <h1>"Claude Deck"</h1>
+                <h1>"cockpit"</h1>
                 {if gate == Gate::Rejected {
                     view! {
                         <div class="error-box" role="alert">

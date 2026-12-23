@@ -4,7 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use leptos::prelude::window;
-use protocol::{ApiError, HistoryPage, NewSession, SessionSummary, UsageSnapshot};
+use protocol::{
+    ApiError, FolderInfo, HistoryPage, NewSession, PromptOptions, SessionSummary, UsageSnapshot,
+};
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -93,7 +95,7 @@ async fn request_within<T: DeserializeOwned>(
     }
 }
 
-pub async fn folders(settings: &Settings) -> Result<Vec<protocol::FolderInfo>, Failure> {
+pub async fn folders(settings: &Settings) -> Result<Vec<FolderInfo>, Failure> {
     request(settings, "GET", "/api/folders").await
 }
 
@@ -107,6 +109,11 @@ pub async fn is_reachable(settings: &Settings) -> bool {
 
 pub async fn usage(settings: &Settings) -> Result<UsageSnapshot, Failure> {
     request(settings, "GET", "/api/usage").await
+}
+
+/// Daemons that predate the choice of a model answer with [`Failure::NotFound`].
+pub async fn options(settings: &Settings) -> Result<PromptOptions, Failure> {
+    request(settings, "GET", "/api/options").await
 }
 
 pub async fn sessions(settings: &Settings, folder: &str) -> Result<Vec<SessionSummary>, Failure> {

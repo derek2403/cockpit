@@ -54,6 +54,77 @@ pub fn duration(ms: u64) -> String {
     }
 }
 
+/// How long something has been running, in whole seconds so that it can tick.
+pub fn elapsed(ms: u64) -> String {
+    match ms {
+        ms if ms < MINUTE => format!("{}s", ms / SECOND),
+        ms if ms < HOUR => format!("{}m {:02}s", ms / MINUTE, ms % MINUTE / SECOND),
+        ms => format!("{}h {:02}m", ms / HOUR, ms % HOUR / MINUTE),
+    }
+}
+
+/// `claude-opus-5-6` as `Opus 5.6`, and an alias such as `opus` as `Opus`. Names that
+/// are not Claude's stay as they are.
+pub fn model_label(id: &str) -> String {
+    let (name, large) = match id.strip_suffix("[1m]") {
+        Some(name) => (name, " (1M)"),
+        None => (id, ""),
+    };
+    // Cloud providers put a region and vendor in front, and a revision behind.
+    let model = match name.find("claude-") {
+        Some(at) => &name[at + "claude-".len()..],
+        None if name.chars().all(|c| c.is_ascii_alphabetic()) => name,
+        None => return id.to_owned(),
+    };
+    let model = model.split(['@', ':']).next().unwrap_or("");
+    let (mut words, mut version) = (Vec::new(), Vec::new());
+    for part in model.split('-').filter(|part| !part.is_empty()) {
+        if part.bytes().all(|b| b.is_ascii_digit()) {
+            // Longer numbers are release dates.
+            if part.len() < 4 {
+                version.push(part);
+            }
+        } else if part != "latest" && part != "v1" && part != "v2" {
+            words.push(part);
+        }
+    }
+    let Some((family, rest)) = words.split_first() else {
+        return id.to_owned();
+    };
+    let mut label: String = family
+        .chars()
+        .take(1)
+        .flat_map(char::to_uppercase)
+        .collect();
+    label.extend(family.chars().skip(1));
+    if !version.is_empty() {
+        label += " ";
+        label += &version.join(".");
+    }
+    for word in rest {
+        label += " ";
+        label += word;
+    }
+    label + large
+}
+
+/// Token counts such as `950`, `84k` or `1.2M`.
+pub fn tokens(count: u64) -> String {
+    // Rounded first, so that 999,600 is `1M` and not `1000k`.
+    let thousands = (count + 500) / 1_000;
+    match count {
+        0..1_000 => count.to_string(),
+        _ if thousands < 1_000 => format!("{thousands}k"),
+        _ => {
+            let tenths = (count + 50_000) / 100_000;
+            match tenths % 10 {
+                0 => format!("{}M", tenths / 10),
+                tenth => format!("{}.{tenth}M", tenths / 10),
+            }
+        }
+    }
+}
+
 pub fn plural(count: u32, noun: &str) -> String {
     if count == 1 {
         format!("1 {noun}")
@@ -72,18 +143,6 @@ pub enum Level {
     Critical,
     /// The window has rolled over since the last report.
     Reset,
-}
-
-impl Level {
-    pub fn class(self) -> &'static str {
-        match self {
-            Level::Unknown => "meter is-unknown",
-            Level::Normal => "meter",
-            Level::High => "meter is-high",
-            Level::Critical => "meter is-critical",
-            Level::Reset => "meter is-reset",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -200,6 +259,57 @@ mod tests {
         assert_eq!(duration(42_000), "42s");
         assert_eq!(duration(125_000), "2m 05s");
         assert_eq!(duration(HOUR + MINUTE), "1h 01m");
+    }
+
+    #[test]
+    fn elapsed_times() {
+        assert_eq!(elapsed(0), "0s");
+        assert_eq!(elapsed(8_999), "8s");
+        assert_eq!(elapsed(125_000), "2m 05s");
+        assert_eq!(elapsed(HOUR + 12 * MINUTE), "1h 12m");
+        assert_eq!(elapsed(26 * HOUR), "26h 00m");
+    }
+
+    #[test]
+    fn token_counts() {
+        for (count, text) in [
+            (0, "0"),
+            (950, "950"),
+            (999, "999"),
+            (1_000, "1k"),
+            (84_321, "84k"),
+            (200_000, "200k"),
+            (999_499, "999k"),
+            (999_600, "1M"),
+            (1_000_000, "1M"),
+            (1_234_567, "1.2M"),
+        ] {
+            assert_eq!(tokens(count), text);
+        }
+    }
+
+    #[test]
+    fn model_labels() {
+        for (id, label) in [
+            ("claude-opus-5-6", "Opus 5.6"),
+            ("claude-haiku-5-5-20260101", "Haiku 5.5"),
+            ("claude-fable-5", "Fable 5"),
+            ("claude-3-5-sonnet-20241022", "Sonnet 3.5"),
+            ("claude-3-5-sonnet-latest", "Sonnet 3.5"),
+            ("claude-opus-5-6[1m]", "Opus 5.6 (1M)"),
+            ("us.anthropic.claude-opus-5-6-20260101-v1:0", "Opus 5.6"),
+            ("claude-opus-5@20260101", "Opus 5"),
+            ("claude-opus-5-6-preview", "Opus 5.6 preview"),
+            ("opus", "Opus"),
+            ("sonnet[1m]", "Sonnet (1M)"),
+            ("default", "Default"),
+            ("<synthetic>", "<synthetic>"),
+            ("glm-4.6", "glm-4.6"),
+            ("claude-", "claude-"),
+            ("", ""),
+        ] {
+            assert_eq!(model_label(id), label, "{id}");
+        }
     }
 
     #[test]

@@ -1,0 +1,673 @@
+//! The side panel: how prompts run, how full things are, and what is running.
+//!
+//! Beside the chat on wide screens, over it from the right on smaller ones, and from
+//! below on phones. The stylesheet decides which.
+
+use leptos::html;
+use leptos::prelude::*;
+use protocol::{ContextUsage, SessionSummary, TaskInfo, UsageWindow};
+
+use crate::chat::Chat;
+use crate::copy::{Copier, CopyIcon};
+use crate::dom::{listen, media};
+use crate::format::{self, Level, model_label, tokens};
+use crate::icons::{Glyph, Icon};
+use crate::state::{Deck, use_deck};
+use crate::tasks::{TaskRow, listed};
+
+/// Where the panel covers the chat instead of standing beside it.
+const COVERS: &str = "(max-width: 1100px)";
+const RECENT: usize = 4;
+
+/// What the panel shares with the header and the prompt box.
+#[derive(Clone, Copy)]
+pub struct Side {
+    deck: Deck,
+    /// The chat on screen, set by its prompt box.
+    pub chat: RwSignal<Option<Chat>>,
+    covers: RwSignal<bool>,
+    /// Counts requests to show the tasks.
+    tasks_wanted: RwSignal<u32>,
+}
+
+impl Side {
+    pub fn new(deck: Deck) -> Self {
+        let side = Self {
+            deck,
+            chat: RwSignal::new(None),
+            covers: RwSignal::new(media(COVERS)),
+            tasks_wanted: RwSignal::new(0),
+        };
+        // It must not suddenly cover the chat when the window gets smaller.
+        let beside = StoredValue::new(false);
+        if let Ok(Some(query)) = window().match_media(COVERS) {
+            listen(&query, "change", move |_| {
+                let covers = media(COVERS);
+                side.covers.set(covers);
+                if covers {
+                    beside.set_value(deck.panel_open.get_untracked());
+                    deck.panel_open.set(false);
+                } else if beside.get_value() {
+                    deck.panel_open.set(true);
+                }
+            });
+        }
+        side
+    }
+
+    pub fn is_open(self) -> bool {
+        self.deck.panel_open.get()
+    }
+
+    /// Whether it lies over the page, which then cannot be used.
+    pub fn is_covering(self) -> bool {
+        self.is_open() && self.covers.get()
+    }
+
+    pub fn toggle(self) {
+        self.deck.sidebar_open.set(false);
+        self.deck.panel_open.update(|open| *open = !*open);
+    }
+
+    pub fn close(self) {
+        self.deck.panel_open.set(false);
+    }
+
+    pub fn show_tasks(self) {
+        self.deck.panel_open.set(true);
+        self.tasks_wanted.update(|n| *n += 1);
+    }
+
+    /// Reads from the chat on screen. It may be gone while its last effects still run.
+    fn read<T>(self, f: impl FnOnce(Chat) -> Option<T>) -> Option<T> {
+        self.chat.get().and_then(f)
+    }
+}
+
+pub fn use_side() -> Side {
+    expect_context()
+}
+
+fn summary(deck: Deck) -> Option<SessionSummary> {
+    let session = deck.route.with(|route| route.session.clone())?;
+    deck.sessions.with(|sessions| {
+        let list = sessions.value.as_ref()?;
+        list.iter().find(|s| s.session_id == session).cloned()
+    })
+}
+
+/// The model and mode of the next prompt, such as `Opus 5.6`, `High` and plan mode.
+pub fn next_run(deck: Deck) -> (String, Option<String>, bool) {
+    let choice = deck.choice.get();
+    let options = deck.options.get();
+    let label = |value: &str| {
+        let models = options.iter().flat_map(|options| &options.models);
+        let known = models.into_iter().find(|model| model.value == value);
+        known.map_or_else(|| model_label(value), |model| model.label.clone())
+    };
+    let default = options.as_ref().and_then(|o| o.default_model.clone());
+    let model = match (choice.model, default) {
+        (Some(model), _) | (None, Some(model)) => label(&model),
+        // Not the model that replied last: that one may have been chosen here.
+        (None, None) => "Default model".into(),
+    };
+    (
+        model,
+        choice.effort.as_deref().map(effort_label),
+        choice.plan,
+    )
+}
+
+fn effort_label(effort: &str) -> String {
+    if effort == "xhigh" {
+        return "Extra high".into();
+    }
+    let mut chars = effort.chars();
+    let first = chars.next().map(|c| c.to_ascii_uppercase());
+    first.into_iter().chain(chars).collect()
+}
+
+#[component]
+pub fn SidePanel() -> impl IntoView {
+    let deck = use_deck();
+    let side = use_side();
+    let root = NodeRef::<html::Aside>::new();
+    let scroller = NodeRef::<html::Div>::new();
+    let close = NodeRef::<html::Button>::new();
+    let tasks = NodeRef::<html::Section>::new();
+
+    // A panel over the page takes the focus, and gives it back.
+    let before = StoredValue::new_local(None::<web_sys::HtmlElement>);
+    Effect::new(move |was: Option<bool>| {
+        use wasm_bindgen::JsCast;
+        let covering = side.is_covering();
+        if covering && was != Some(true) {
+            let focused = document().active_element();
+            before.set_value(focused.and_then(|e| e.dyn_into().ok()));
+            if let Some(close) = close.get_untracked() {
+                let _ = close.focus();
+            }
+        } else if !covering && was == Some(true) {
+            if let Some(element) = before.get_value() {
+                let _ = element.focus();
+            }
+            before.set_value(None);
+        }
+        covering
+    });
+    Effect::new(move |seen: Option<u32>| {
+        let wanted = side.tasks_wanted.get();
+        if seen.is_some_and(|seen| seen != wanted) {
+            request_animation_frame(move || {
+                if let (Some(scroller), Some(tasks)) =
+                    (scroller.get_untracked(), tasks.get_untracked())
+                {
+                    scroller.set_scroll_top(tasks.offset_top() - 12);
+                }
+            });
+        }
+        wanted
+    });
+
+    let five_hour = Signal::derive(move || deck.usage.with(|usage| usage.five_hour.clone()));
+    let weekly = Signal::derive(move || deck.usage.with(|usage| usage.seven_day.clone()));
+    let has_chat = move || side.chat.with(Option::is_some);
+
+    view! {
+        <aside class="side" id="side" aria-label="Session" node_ref=root inert=move || !side.is_open()>
+            <div class="side-head">
+                <h2>"Session"</h2>
+                <button type="button" class="icon-button" aria-label="Close panel" title="Close panel" node_ref=close on:click=move |_| side.close()>
+                    <Icon glyph=Glyph::Close />
+                </button>
+            </div>
+            <div class="side-body" node_ref=scroller>
+                <Show when=has_chat>
+                    <RunSettings />
+                    <Context />
+                </Show>
+                <section class="group" aria-label="Usage limits">
+                    <h3>"Usage limits"</h3>
+                    <Limit name="5-hour limit" short="5 hours" window=five_hour />
+                    <Limit name="Weekly limit" short="Week" window=weekly />
+                </section>
+                <Show when=has_chat>
+                    <section class="group" aria-label="Subagents and background tasks" node_ref=tasks>
+                        <Tasks />
+                    </section>
+                    <Details />
+                </Show>
+            </div>
+        </aside>
+    }
+}
+
+/// Model, effort and plan mode for the next prompt.
+#[component]
+fn RunSettings() -> impl IntoView {
+    let deck = use_deck();
+    let side = use_side();
+    let choice = deck.choice;
+    let model = Signal::derive(move || choice.with(|choice| choice.model.clone()));
+    let effort = Signal::derive(move || choice.with(|choice| choice.effort.clone()));
+    let running = move || side.read(|chat| chat.running.try_get()) == Some(true);
+    let models = Memo::new(move |_| {
+        deck.options.with(|options| {
+            let models = options.iter().flat_map(|options| &options.models);
+            let models = models.map(|model| (Some(model.value.clone()), model.label.clone()));
+            with_default(models)
+        })
+    });
+    let efforts = Memo::new(move |_| {
+        deck.options.with(|options| {
+            let efforts = options.iter().flat_map(|options| &options.efforts);
+            with_default(efforts.map(|effort| (Some(effort.clone()), effort_label(effort))))
+        })
+    });
+    let default_model = move || {
+        deck.options.with(|options| {
+            let options = options.as_ref()?;
+            let value = options.default_model.as_deref()?;
+            let known = options.models.iter().find(|model| model.value == value);
+            Some(known.map_or_else(|| model_label(value), |model| model.label.clone()))
+        })
+    };
+    let default_effort = move || {
+        deck.options.with(|options| {
+            options
+                .as_ref()?
+                .default_effort
+                .as_deref()
+                .map(effort_label)
+        })
+    };
+    let plan = move || choice.with(|choice| choice.plan);
+    let replied = Memo::new(move |_| side.read(|chat| chat.replied.try_get().flatten()));
+    view! {
+        <Show when=move || deck.options.with(Option::is_some)>
+            <section class="group" aria-label="Next prompt">
+                <h3>"Model" <DefaultNote label=Signal::derive(default_model) /></h3>
+                <Choices name="Model" offers=models current=model
+                    choose=move |value| choice.update(|choice| choice.model = value) />
+                {move || replied.get().map(|model| view! {
+                    <p class="group-note last-reply" title=model.clone()>"Last reply: " {reply_label(&model)}</p>
+                })}
+                <Show when=move || efforts.with(|efforts| !efforts.is_empty())>
+                    <h3>"Effort" <DefaultNote label=Signal::derive(default_effort) /></h3>
+                    <Choices name="Effort" offers=efforts current=effort
+                        choose=move |value| choice.update(|choice| choice.effort = value) />
+                </Show>
+                <button
+                    type="button"
+                    class="switch-row"
+                    role="switch"
+                    aria-checked=move || plan().to_string()
+                    on:click=move |_| choice.update(|choice| choice.plan = !choice.plan)
+                >
+                    <span class="switch-text">
+                        <b>"Plan mode"</b>
+                        <span>"Plans only, changes nothing"</span>
+                    </span>
+                    <i class="switch" aria-hidden="true"></i>
+                </button>
+                <Show when=running>
+                    <p class="group-note">"Changes apply from your next prompt."</p>
+                </Show>
+            </section>
+        </Show>
+    }
+}
+
+/// What to run with, and its label. `None` follows the user's Claude settings.
+type Offer = (Option<String>, String);
+
+fn with_default(offers: impl Iterator<Item = Offer>) -> Vec<Offer> {
+    let mut offers: Vec<_> = offers.collect();
+    if !offers.is_empty() {
+        offers.insert(0, (None, "Default".into()));
+    }
+    offers
+}
+
+/// Which model an alias stood for is known only from a reply. The size of the window is
+/// not in the transcript, and shown further down.
+fn reply_label(model: &str) -> String {
+    model_label(model.trim_end_matches("[1m]"))
+}
+
+/// What the default stands for.
+#[component]
+fn DefaultNote(label: Signal<Option<String>>) -> impl IntoView {
+    view! {
+        <span class="count">
+            {move || label.get().map_or("Default: as in Claude Code".to_owned(), |label| format!("Default: {label}"))}
+        </span>
+    }
+}
+
+/// All choices at once. Arrow keys move between them, as with radio buttons.
+#[component]
+fn Choices(
+    name: &'static str,
+    offers: Memo<Vec<Offer>>,
+    current: Signal<Option<String>>,
+    #[prop(into)] choose: Callback<Option<String>>,
+) -> impl IntoView {
+    let root = NodeRef::<html::Div>::new();
+    let on_keydown = move |event: leptos::ev::KeyboardEvent| {
+        let step = match event.key().as_str() {
+            "ArrowRight" | "ArrowDown" => 1,
+            "ArrowLeft" | "ArrowUp" => -1,
+            _ => return,
+        };
+        event.prevent_default();
+        let next = offers.with_untracked(|offers| {
+            let count = offers.len() as i32;
+            let current = current.get_untracked();
+            let at = offers.iter().position(|offer| offer.0 == current);
+            let next = (at.unwrap_or(0) as i32 + step).rem_euclid(count.max(1));
+            offers.get(next as usize).map(|offer| offer.0.clone())
+        });
+        if let Some(next) = next {
+            choose.run(next);
+            request_animation_frame(move || {
+                use wasm_bindgen::JsCast;
+                let checked = root
+                    .get_untracked()
+                    .and_then(|root| root.query_selector("[aria-checked=true]").ok().flatten())
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+                if let Some(checked) = checked {
+                    let _ = checked.focus();
+                }
+            });
+        }
+    };
+    let items = move || {
+        let offers = offers.get();
+        // A choice that is no longer on offer leaves the first one reachable by keyboard.
+        let known = Memo::new({
+            let offers = offers.clone();
+            move |_| current.with(|current| offers.iter().any(|offer| offer.0 == *current))
+        });
+        let items = offers.into_iter().enumerate().map(|(at, (value, label))| {
+            let checked = {
+                let value = value.clone();
+                Memo::new(move |_| current.with(|current| *current == value))
+            };
+            let first = at == 0;
+            view! {
+                <button
+                    type="button"
+                    role="radio"
+                    class="choice"
+                    aria-checked=move || checked.get().to_string()
+                    tabindex=move || if checked.get() || (first && !known.get()) { "0" } else { "-1" }
+                    on:click=move |_| choose.run(value.clone())
+                >
+                    <span>{label}</span>
+                </button>
+            }
+        });
+        items.collect_view()
+    };
+    let layout = move || {
+        offers.with(|offers| {
+            let longest = offers.iter().map(|offer| offer.1.chars().count()).max();
+            match (offers.len(), longest) {
+                (..=5, Some(..=7)) => "choices is-row",
+                (_, Some(..=12)) => "choices",
+                _ => "choices is-pairs",
+            }
+        })
+    };
+    view! {
+        <div class=layout role="radiogroup" aria-label=name node_ref=root on:keydown=on_keydown>{items}</div>
+    }
+}
+
+/// `84k of 1M` and how full that is, if the size is known.
+fn fullness(usage: ContextUsage) -> (String, Option<u32>) {
+    match usage.window_tokens.filter(|size| *size > 0) {
+        Some(size) => {
+            let percent = (usage.used_tokens as f64 * 100.0 / size as f64).round() as u32;
+            let text = format!("{} of {}", tokens(usage.used_tokens), tokens(size));
+            (text, Some(percent.min(100)))
+        }
+        None => (format!("{} tokens", tokens(usage.used_tokens)), None),
+    }
+}
+
+#[component]
+fn Context() -> impl IntoView {
+    let side = use_side();
+    let usage = Memo::new(move |_| {
+        side.read(|chat| chat.context.try_get().flatten())
+            .map(fullness)
+    });
+    let percent = move || usage.with(|usage| usage.as_ref().and_then(|usage| usage.1));
+    let level = move || match percent() {
+        Some(95..) => "gauge is-critical",
+        Some(80..) => "gauge is-high",
+        _ => "gauge",
+    };
+    view! {
+        <section class="group" aria-label="Context window">
+            <h3>"Context window"</h3>
+            {move || match usage.get() {
+                None => view! { <p class="group-note">"Known after the first reply"</p> }.into_any(),
+                Some((text, None)) => view! { <p class="gauge-line"><span>{text}</span></p> }.into_any(),
+                Some((text, Some(percent))) => view! {
+                    <div class=level role="meter" aria-label="Context window" aria-valuemin="0" aria-valuemax="100" aria-valuenow=percent aria-valuetext=format!("{text} tokens")>
+                        <p class="gauge-line"><span>{text.clone()}</span><b>{percent}"%"</b></p>
+                        <span class="gauge-bar"><i style:width=format!("{percent}%")></i></span>
+                    </div>
+                }.into_any(),
+            }}
+        </section>
+    }
+}
+
+fn level_class(level: Level) -> &'static str {
+    match level {
+        Level::Normal => "gauge",
+        Level::High => "gauge is-high",
+        Level::Critical => "gauge is-critical",
+        Level::Unknown | Level::Reset => "gauge is-unknown",
+    }
+}
+
+#[component]
+fn Limit(
+    name: &'static str,
+    short: &'static str,
+    window: Signal<Option<UsageWindow>>,
+) -> impl IntoView {
+    let deck = use_deck();
+    let meter =
+        Memo::new(move |_| window.with(|w| format::meter(name, w.as_ref(), deck.now.get())));
+    let known = move || meter.with(|m| m.level != Level::Unknown);
+    let reset = move || {
+        meter.with(|m| match (m.level, m.reset.is_empty()) {
+            (Level::Unknown, _) => "known after the next reply".to_owned(),
+            (_, true) => String::new(),
+            _ => format!("resets in {}", m.reset),
+        })
+    };
+    view! {
+        <div
+            class=move || meter.with(|m| level_class(m.level))
+            role="meter"
+            aria-label=name
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow=move || known().then(|| meter.with(|m| m.fill))
+            aria-valuetext=move || meter.with(|m| m.title.clone())
+        >
+            <p class="gauge-line">
+                <span>{short}</span>
+                <span class="gauge-reset">{reset}</span>
+                <b>{move || meter.with(|m| m.value.clone())}</b>
+            </p>
+            <span class="gauge-bar"><i style:width=move || meter.with(|m| format!("{}%", m.fill))></i></span>
+        </div>
+    }
+}
+
+/// The limits as bare figures, for the header while the panel is closed.
+#[component]
+pub fn CompactLimits() -> impl IntoView {
+    let deck = use_deck();
+    let figure = move |name: &'static str, short: &'static str, weekly: bool| {
+        let meter = Memo::new(move |_| {
+            deck.usage.with(|usage| {
+                let window = if weekly {
+                    &usage.seven_day
+                } else {
+                    &usage.five_hour
+                };
+                format::meter(name, window.as_ref(), deck.now.get())
+            })
+        });
+        view! {
+            <span
+                class=move || meter.with(|m| level_class(m.level).replace("gauge", "figure"))
+                role="meter"
+                aria-label=name
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow=move || meter.with(|m| (m.level != Level::Unknown).then_some(m.fill))
+                aria-valuetext=move || meter.with(|m| m.title.clone())
+                title=move || meter.with(|m| m.title.clone())
+            >
+                {short} " " <b>{move || meter.with(|m| m.value.clone())}</b>
+            </span>
+        }
+    };
+    view! {
+        <div class="meters" role="group" aria-label="Usage limits">
+            {figure("5-hour limit", "5h", false)}
+            {figure("Weekly limit", "Week", true)}
+        </div>
+    }
+}
+
+#[component]
+fn Tasks() -> impl IntoView {
+    let side = use_side();
+    let all = RwSignal::new(false);
+    let tasks = Memo::new(move |_| {
+        side.read(|chat| chat.tasks.try_with(|tasks| listed(tasks)))
+            .unwrap_or_default()
+    });
+    let rows = Memo::new(move |_| {
+        tasks.with(|(running, ended)| {
+            let recent = if all.get() { ended.len() } else { RECENT };
+            let ended = ended.iter().take(recent);
+            running.iter().chain(ended).cloned().collect::<Vec<_>>()
+        })
+    });
+    let keys = move || rows.with(|rows| rows.iter().map(|t| t.key.clone()).collect::<Vec<_>>());
+    let running = move || tasks.with(|(running, _)| running.len());
+    let hidden = move || tasks.with(|(_, ended)| ended.len().saturating_sub(RECENT));
+    view! {
+        <h3>
+            "Subagents"
+            {move || (running() > 0).then(|| view! { <span class="count">{running} " running"</span> })}
+        </h3>
+        <Show when=move || rows.with(Vec::is_empty)>
+            <p class="group-note">"None in this chat"</p>
+        </Show>
+        <ul class="tasks">
+            <For each=keys key=String::clone let:key>
+                {
+                    let task = Memo::new(move |last: Option<&Option<TaskInfo>>| {
+                        let found = rows.with(|rows| rows.iter().find(|t| t.key == key).cloned());
+                        found.or_else(|| last.cloned().flatten())
+                    });
+                    task.get_untracked().map(|first| view! {
+                        <TaskRow task=Signal::derive(move || task.get().unwrap_or_else(|| first.clone())) />
+                    })
+                }
+            </For>
+        </ul>
+        <Show when=move || hidden() != 0>
+            <button type="button" class="more" aria-expanded=move || all.get().to_string() on:click=move |_| all.update(|all| *all = !*all)>
+                {move || if all.get() { "Show fewer".to_owned() } else { format!("Show {} more", hidden()) }}
+                <Icon glyph=Glyph::Chevron />
+            </button>
+        </Show>
+    }
+}
+
+/// Continues a chat in a terminal. The CLI leaves chats started here out of its own
+/// list, so the id is needed.
+fn cli_command(folder_path: &str, session: &str) -> String {
+    let path = folder_path.replace('\'', r"'\''");
+    format!("cd '{path}' && claude --resume {session}")
+}
+
+/// The user's home folder as `~`.
+fn tidy_path(path: &str) -> String {
+    let mut parts = path.splitn(4, '/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(""), Some("Users" | "home"), Some(_), Some(rest)) => format!("~/{rest}"),
+        _ => path.to_owned(),
+    }
+}
+
+#[component]
+fn Details() -> impl IntoView {
+    let deck = use_deck();
+    let folder = Memo::new(move |_| {
+        let name = deck.route.with(|route| route.folder.clone())?;
+        deck.folders.with(|folders| {
+            let list = folders.value.as_ref()?;
+            list.iter().find(|folder| folder.name == name).cloned()
+        })
+    });
+    let summary = Memo::new(move |_| summary(deck));
+    let path = move || folder.with(|f| f.as_ref().map(|f| f.path.clone()));
+    let branch = move || folder.with(|f| f.as_ref()?.git_branch.clone());
+    view! {
+        <section class="group" aria-label="This chat">
+            <h3>"This chat"</h3>
+            <dl class="facts">
+                {move || path().map(|path| view! { <dt>"Folder"</dt><dd title=path.clone()>{tidy_path(&path)}</dd> })}
+                {move || branch().map(|branch| view! { <dt>"Branch"</dt><dd title=branch.clone()>{branch.clone()}</dd> })}
+                <dt>"Messages"</dt>
+                <dd>{move || summary.with(|s| s.as_ref().map_or(0, |s| s.message_count))}</dd>
+            </dl>
+            <CopyCommand />
+        </section>
+    }
+}
+
+/// Shown once the chat exists on disk; before that there is nothing to resume.
+#[component]
+fn CopyCommand() -> impl IntoView {
+    let deck = use_deck();
+    let copier = Copier::new();
+    let command = Memo::new(move |_| {
+        let session = summary(deck)?.session_id;
+        let folder = deck.route.with(|route| route.folder.clone())?;
+        Some(cli_command(&deck.folder_path(&folder)?, &session))
+    });
+    let label = move || match copier.result() {
+        None => "Copy CLI command",
+        Some(true) => "Copied",
+        Some(false) => "Copy failed",
+    };
+    let copy = move |_| {
+        if let Some(command) = command.get_untracked() {
+            copier.copy(command);
+        }
+    };
+    view! {
+        <Show when=move || command.with(Option::is_some)>
+            <button
+                type="button"
+                class="button copy-command"
+                title="Copy the command that continues this chat in a terminal"
+                on:click=copy
+            >
+                <CopyIcon copier=copier />
+                <span aria-live="polite">{label}</span>
+            </button>
+        </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_survives_the_shell() {
+        assert_eq!(
+            cli_command("/a/it's $HOME", "7f-1"),
+            r"cd '/a/it'\''s $HOME' && claude --resume 7f-1"
+        );
+    }
+
+    #[test]
+    fn context_in_words() {
+        let usage = |used_tokens, window_tokens| ContextUsage {
+            used_tokens,
+            window_tokens,
+        };
+        let known = fullness(usage(84_000, Some(1_000_000)));
+        assert_eq!(known, ("84k of 1M".into(), Some(8)));
+        let unknown = fullness(usage(84_000, None));
+        assert_eq!(unknown, ("84k tokens".into(), None));
+        assert_eq!(fullness(usage(300_000, Some(200_000))).1, Some(100));
+    }
+
+    #[test]
+    fn paths_and_efforts() {
+        assert_eq!(tidy_path("/Users/ann/dev/app"), "~/dev/app");
+        assert_eq!(tidy_path("/srv/app"), "/srv/app");
+        assert_eq!(effort_label("high"), "High");
+        assert_eq!(effort_label("xhigh"), "Extra high");
+        assert_eq!(reply_label("claude-opus-5-6[1m]"), "Opus 5.6");
+    }
+}

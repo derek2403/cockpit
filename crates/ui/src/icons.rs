@@ -4,19 +4,19 @@ use leptos::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Glyph {
+    Agent,
     Alert,
     ArrowDown,
     Bell,
     BellOff,
-    Branch,
     Check,
     Chevron,
     Close,
     Copy,
     Cross,
-    Dash,
     Menu,
     Minus,
+    Panel,
     Plus,
     Restart,
     Search,
@@ -29,6 +29,9 @@ pub enum Glyph {
 impl Glyph {
     fn path(self) -> &'static str {
         match self {
+            Glyph::Agent => {
+                "M4 5.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 15a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM4 5.5v6a2 2 0 0 0 2 2h4.5M4 8h6.5"
+            }
             Glyph::Alert => "M8 2.5 14 13H2L8 2.5ZM8 6.5v3M8 11.2v.1",
             Glyph::ArrowDown => "M8 3v10M4 9l4 4 4-4",
             Glyph::Bell => {
@@ -37,15 +40,13 @@ impl Glyph {
             Glyph::BellOff => {
                 "M5.5 3.6A3.5 3.5 0 0 1 11.5 6c0 1.3.2 2.2.5 2.9M4.5 6.5C4.4 9.3 3 10.1 3 11h7.5M6.7 13.3a1.5 1.5 0 0 0 2.6 0M2.5 2.5l11 11"
             }
-            Glyph::Branch => {
-                "M5 5.5v5M5 5.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM5 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM11 6.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM11 6.5c0 2.5-3 2-5.5 4"
-            }
             Glyph::Check => "m3.5 8.5 3 3 6-7",
             Glyph::Chevron => "m6 4 4 4-4 4",
             Glyph::Close | Glyph::Cross => "m4 4 8 8M12 4l-8 8",
             Glyph::Copy => "M6 6h7.5v7.5H6zM10 6V2.5H2.5V10H6",
-            Glyph::Dash | Glyph::Minus => "M4 8h8",
+            Glyph::Minus => "M4 8h8",
             Glyph::Menu => "M2.5 4.5h11M2.5 8h11M2.5 11.5h11",
+            Glyph::Panel => "M2.5 3h11v10h-11zM10 3v10",
             Glyph::Plus => "M8 3v10M3 8h10",
             Glyph::Restart => "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",
             Glyph::Search => "M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9ZM10.3 10.3l3.2 3.2",
