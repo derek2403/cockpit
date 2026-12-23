@@ -8,8 +8,21 @@
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#161a18" />
     <meta name="referrer" content="no-referrer" />
     <meta name="robots" content="noindex" />
+    <!-- Where the daemon is, if not at the page's own address. deploy/server/publish.sh fills it in. -->
+    <meta name="cockpit-daemon" content="" />
+    <meta name="application-name" content="cockpit" />
+    <meta name="apple-mobile-web-app-title" content="cockpit" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <!-- The only style whose text stays readable on both the light and the dark bar. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <title>Claude Deck</title>
     <link data-trunk rel="icon" type="image/svg+xml" href="assets/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <!-- Without credentials the request would stop at the Cloudflare Access login. -->
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <link data-trunk rel="copy-file" href="assets/manifest.webmanifest" />
+    <link data-trunk rel="copy-dir" href="assets/icons" />
     <link data-trunk rel="css" href="vendor/xterm.css" />
     <link data-trunk rel="css" href="assets/app.css" />
     <link data-trunk rel="copy-dir" href="vendor" />

@@ -9,7 +9,7 @@ use crate::dom::{fragment, is_hidden, listen, media, now_ms, set_fragment, sleep
 use crate::header::Header;
 use crate::picker::ChatBar;
 use crate::route::{Route, token_from};
-use crate::settings::Settings;
+use crate::settings::{Settings, check_token};
 use crate::sidebar::Sidebar;
 use crate::state::{Connection, Deck, Drawer, Gate};
 use crate::terminal::{TerminalDrawer, is_toggle};
@@ -22,6 +22,9 @@ fn take_token() -> bool {
         return false;
     };
     set_fragment("#/", true);
+    if check_token(&token).is_err() {
+        return false;
+    }
     Settings {
         token,
         ..Settings::load()
@@ -59,6 +62,13 @@ pub fn App() -> impl IntoView {
     }
 }
 
+/// Height of the visible part of the page while an on-screen keyboard covers the rest.
+/// Zooming in shrinks the visual viewport as well, which `scale` undoes.
+fn height_above_keyboard(layout: f64, visible: f64, scale: f64) -> Option<f64> {
+    let visible = visible * scale;
+    (layout - visible > 120.0).then_some(visible)
+}
+
 /// iOS lays the page out behind the on-screen keyboard. Shrinking the page to the
 /// visible part keeps the composer and the terminal above it.
 fn fit_to_keyboard() {
@@ -72,15 +82,19 @@ fn fit_to_keyboard() {
                 return;
             };
             let root: web_sys::HtmlElement = root.unchecked_into();
-            let covered = f64::from(root.client_height()) - viewport.height();
-            let keyboard = covered > 120.0 && (viewport.scale() - 1.0).abs() < 0.01;
+            let scale = viewport.scale();
+            let height =
+                height_above_keyboard(root.client_height().into(), viewport.height(), scale);
             let _ = root
                 .class_list()
-                .toggle_with_force("has-keyboard", keyboard);
+                .toggle_with_force("has-keyboard", height.is_some());
             let style = web_sys::HtmlElement::style(&root);
-            if keyboard {
-                let _ = style.set_property("--page-height", &format!("{}px", viewport.height()));
-                window().scroll_to_with_x_and_y(0.0, 0.0);
+            if let Some(height) = height {
+                let _ = style.set_property("--page-height", &format!("{height}px"));
+                // Somebody who zoomed in is panning around; leave that alone.
+                if scale < 1.01 {
+                    window().scroll_to_with_x_and_y(0.0, 0.0);
+                }
             } else {
                 let _ = style.remove_property("--page-height");
             }
@@ -198,5 +212,21 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             </div>
             <SettingsDialog open=settings_open on_change=on_change />
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_height() {
+        assert_eq!(height_above_keyboard(746.0, 746.0, 1.0), None);
+        // The bar above a hardware keyboard is no keyboard.
+        assert_eq!(height_above_keyboard(746.0, 691.0, 1.0), None);
+        assert_eq!(height_above_keyboard(746.0, 326.0, 1.0), Some(326.0));
+        // Zoomed in, without and with a keyboard.
+        assert_eq!(height_above_keyboard(746.0, 373.0, 2.0), None);
+        assert_eq!(height_above_keyboard(746.0, 163.0, 2.0), Some(326.0));
     }
 }

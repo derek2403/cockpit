@@ -284,7 +284,7 @@ button:disabled {
 
 .app {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   height: 100%;
 }
 
@@ -420,7 +420,7 @@ button:disabled {
 
 .body {
   display: grid;
-  grid-template-columns: 264px minmax(0, 1fr);
+  grid-template-columns: calc(264px + var(--left)) minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -715,6 +715,7 @@ button:disabled {
   flex: 1 1 0;
   flex-direction: column;
   min-height: 0;
+  padding-right: var(--right);
 }
 
 .view {
@@ -1455,7 +1456,7 @@ kbd {
 
 .screen {
   position: absolute;
-  inset: 7px 4px 4px 12px;
+  inset: 7px calc(4px + var(--right)) 4px 12px;
 }
 
 .screen .xterm {
@@ -1487,7 +1488,7 @@ kbd {
   display: none;
   flex: none;
   gap: 4px;
-  padding: 5px calc(6px + var(--right)) calc(5px + var(--bottom)) calc(6px + var(--left));
+  padding: 5px calc(6px + var(--right)) calc(5px + var(--bottom)) 6px;
   border-top: 1px solid var(--line);
   background: var(--bar);
 }
@@ -1563,6 +1564,23 @@ kbd {
   min-height: 38px;
 }
 
+.connect-mac {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.connect-mac p {
+  display: grid;
+  min-width: 0;
+}
+
+.connect-mac strong {
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
 .note {
   display: grid;
   gap: 6px;
@@ -1622,7 +1640,6 @@ kbd {
 
 @media (max-width: 800px) {
   :root {
-    --control: 44px;
     --gutter: 14px;
   }
 
@@ -1658,8 +1675,7 @@ kbd {
     font-size: var(--size-label);
   }
 
-  .meter .is-long,
-  .connection span {
+  .meter .is-long {
     display: none;
   }
 
@@ -1671,13 +1687,28 @@ kbd {
     margin: 0 6px;
   }
 
+  /* The dot says enough while all is well. Screen readers always get the words. */
+  .connection:not(.is-offline) .conn-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
   .connection i {
+    flex: none;
     width: 9px;
     height: 9px;
   }
 
   .body {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* No sidebar column between the page and the edge of the screen. */
+  .stage {
+    padding-left: var(--left);
   }
 
   .sidebar {
@@ -1709,16 +1740,7 @@ kbd {
     background: rgb(10 16 13 / 45%);
   }
 
-  .folder {
-    min-height: 52px;
-  }
-
-  .session {
-    min-height: 56px;
-  }
-
   .chatbar {
-    min-height: 48px;
     padding-right: calc(4px + var(--right));
   }
 
@@ -1744,9 +1766,41 @@ kbd {
     max-height: 64dvh;
   }
 
+  .tool-body {
+    margin-left: 0;
+  }
+}
+
+/* Limits are out of date while the Mac is offline, so the words come first. */
+@media (max-width: 440px) {
+  .topbar:has(.is-offline) .meters {
+    visibility: hidden;
+  }
+}
+
+/* Touch sizes, on narrow windows and on any device used with a finger */
+
+@media (max-width: 800px), (pointer: coarse) {
+  :root {
+    --control: 44px;
+  }
+
+  .folder {
+    min-height: 52px;
+  }
+
+  .session {
+    min-height: 56px;
+  }
+
+  .chatbar {
+    min-height: 48px;
+  }
+
   /* iOS zooms into any field with smaller text. */
   input,
-  .composer textarea {
+  .composer textarea,
+  .screen .xterm-helper-textarea {
     font-size: 1rem;
   }
 
@@ -1778,7 +1832,17 @@ kbd {
     margin: 0;
     border: 5px solid transparent;
     border-radius: 12px;
+  }
+
+  .send,
+  .send:disabled,
+  .send.is-stop {
     background-clip: padding-box;
+  }
+
+  /* A frame this tall would touch both edges of the bar. */
+  .new-chat {
+    border-color: transparent;
   }
 
   .composer-foot:not(:has([role="status"]:not(:empty))) {
@@ -1791,10 +1855,6 @@ kbd {
 
   .tool {
     margin-bottom: 0;
-  }
-
-  .tool-body {
-    margin-left: 0;
   }
 
   .copy {
@@ -1853,17 +1913,6 @@ kbd {
     border-radius: 2px;
     background: var(--line-strong);
   }
-
-  /* With the keyboard up there is room for either the chat or the terminal. */
-  .has-keyboard .stage:has(.drawer:focus-within) > :not(.drawer) {
-    display: none;
-  }
-
-  .has-keyboard .drawer:focus-within {
-    flex: 1;
-    height: auto !important;
-    max-height: none;
-  }
 }
 
 @media (pointer: coarse) {
@@ -1877,6 +1926,32 @@ kbd {
   }
 
   .hint {
+    display: none;
+  }
+}
+
+/* With the keyboard up there is room for either the chat or the terminal. */
+@media (pointer: coarse), (max-height: 500px) {
+  .has-keyboard .stage:has(.drawer:focus-within) > :not(.drawer),
+  .has-keyboard .stage:has(.chat:focus-within) > .drawer {
+    display: none;
+  }
+
+  .has-keyboard .drawer:focus-within {
+    flex: 1;
+    height: auto !important;
+    min-height: 0;
+    max-height: none;
+  }
+}
+
+/* On a phone held sideways it does not even leave room for the top bar. */
+@media (max-height: 500px) {
+  .has-keyboard .app:has(.stage:focus-within) {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .has-keyboard .app:has(.stage:focus-within) .topbar {
     display: none;
   }
 }

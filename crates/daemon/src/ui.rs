@@ -105,7 +105,7 @@ fn csp(hashes: &str, host: Option<&str>) -> String {
         .unwrap_or_default();
     format!(
         "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'{hashes}; \
-         style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'{sockets}; \
+         style-src 'self' 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'{sockets}; \
          object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
 }
@@ -214,6 +214,10 @@ import x;</SCRIPT><script></script><script data-src="y">two</script>"#;
             "ui-deadbeef.js",
             "index.html",
             "accessibility-facade.js",
+            "manifest.webmanifest",
+            "apple-touch-icon.png",
+            "icon-192.png",
+            "icon-maskable-512.png",
         ] {
             assert!(!has_content_hash(plain), "{plain}");
         }

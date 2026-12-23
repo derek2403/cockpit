@@ -31,11 +31,19 @@ impl Route {
     }
 }
 
-/// The token in a `#token=...` sign-in link.
+/// The token in a sign-in link such as `#token=...`, wherever it stands in the fragment;
+/// empty if the link has a token field without a value. A route never matches, because
+/// [`encode`] escapes the `=`.
 pub fn token_from(fragment: &str) -> Option<String> {
-    let token = fragment.strip_prefix("#token=")?;
-    let token = decode(token.split('&').next().unwrap_or(""));
-    Some(token.trim().to_owned()).filter(|t| !t.is_empty())
+    let mut tokens = fragment
+        .split(['#', '/', '?', '&', ';'])
+        .filter_map(|field| field.strip_prefix("token="))
+        .map(|token| decode(token).trim().to_owned());
+    let first = tokens.next()?;
+    if first.is_empty() {
+        return Some(tokens.find(|token| !token.is_empty()).unwrap_or_default());
+    }
+    Some(first)
 }
 
 /// Percent-encodes one path or query component.
@@ -108,7 +116,27 @@ mod tests {
     fn tokens() {
         assert_eq!(token_from("#token=abc%2D1").as_deref(), Some("abc-1"));
         assert_eq!(token_from("#token=abc&x=1").as_deref(), Some("abc"));
-        assert_eq!(token_from("#token="), None);
-        assert_eq!(token_from("#/token=abc"), None);
+        for link in [
+            "#/token=abc",
+            "#?token=abc",
+            "#x=1&token=abc",
+            "#daemon=https%3A%2F%2Fmac.ts.net&token=abc",
+            "#/app/1-2?token=abc",
+            "#/app/1-2&token=abc&x=1",
+            "#token=&token=abc",
+            "#token=%20abc%20",
+        ] {
+            assert_eq!(token_from(link).as_deref(), Some("abc"), "{link}");
+        }
+        // Present but empty: nothing to save, still something to strip.
+        assert_eq!(token_from("#x=1&token=").as_deref(), Some(""));
+        for other in ["", "#/", "#/app/1-2", "#mytoken=abc", "#token"] {
+            assert_eq!(token_from(other), None, "{other}");
+        }
+        let route = Route {
+            folder: Some("token=abc".into()),
+            session: Some("token=abc".into()),
+        };
+        assert_eq!(token_from(&route.fragment()), None);
     }
 }

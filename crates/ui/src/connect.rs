@@ -7,7 +7,7 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api::{self, Failure};
 use crate::dom::page_origin;
 use crate::icons::{Glyph, Icon};
-use crate::settings::{Settings, check_token, is_mixed_content, parse_base};
+use crate::settings::{Settings, check_token, is_mixed_content, parse_base, published_base};
 use crate::state::{Gate, use_deck};
 
 #[component]
@@ -48,6 +48,23 @@ pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) ->
 #[component]
 fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
     let stored = Settings::load();
+    let published = published_base();
+    // With a known address only the token is asked for.
+    let known = stored.base.clone();
+    let editing = RwSignal::new(known.is_empty());
+    let address = NodeRef::<html::Input>::new();
+    Effect::new(move |was: Option<bool>| {
+        let editing = editing.get();
+        if let Some(address) = address.get().filter(|_| editing && was == Some(false)) {
+            let _ = address.focus();
+        }
+        editing
+    });
+    let placeholder = if published.is_empty() {
+        format!("{} (this page)", page_origin())
+    } else {
+        published.clone()
+    };
     let base = RwSignal::new(stored.base);
     let token = RwSignal::new(stored.token);
     let error = RwSignal::new(None::<String>);
@@ -61,6 +78,11 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
             return;
         }
         let parsed = parse_base(&base.get_untracked()).and_then(|base| {
+            let base = if base.is_empty() {
+                published.clone()
+            } else {
+                base
+            };
             let token = token.get_untracked().trim().to_owned();
             check_token(&token).map(|()| Settings { base, token })
         });
@@ -97,19 +119,37 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
 
     view! {
         <form class="connect-form" on:submit=move |event| { event.prevent_default(); submit() }>
-            <label>
-                <span>"Daemon address"</span>
-                <input
-                    type="text"
-                    inputmode="url"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    placeholder=format!("{} (this page)", page_origin())
-                    prop:value=base
-                    on:input=move |event| base.set(event_target_value(&event))
-                />
-            </label>
+            <Show
+                when=move || editing.get()
+                fallback=move || view! {
+                    <div class="connect-mac">
+                        <p>
+                            <span class="muted">"Your Mac"</span>
+                            <strong>{known.strip_prefix("https://").unwrap_or(&known).to_owned()}</strong>
+                        </p>
+                        <button type="button" class="button is-small" aria-label="Change the daemon address"
+                            on:click=move |_| editing.set(true)
+                        >
+                            "Change"
+                        </button>
+                    </div>
+                }
+            >
+                <label>
+                    <span>"Daemon address"</span>
+                    <input
+                        type="text"
+                        inputmode="url"
+                        autocomplete="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        placeholder=placeholder.clone()
+                        node_ref=address
+                        prop:value=base
+                        on:input=move |event| base.set(event_target_value(&event))
+                    />
+                </label>
+            </Show>
             <Show when=mixed>
                 <div class="note">
                     <p>"This page is served over https, so the browser blocks requests to a plain http address."</p>

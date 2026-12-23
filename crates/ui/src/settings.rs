@@ -1,5 +1,6 @@
 //! Where the daemon is and how to authenticate with it.
 
+use leptos::prelude::document;
 use protocol::{WS_BEARER_PREFIX, WS_PROTOCOL};
 
 use crate::dom::storage;
@@ -17,13 +18,15 @@ pub struct Settings {
 impl Settings {
     pub fn load() -> Self {
         Self {
-            base: storage::get(BASE_KEY).unwrap_or_default(),
+            base: storage::get(BASE_KEY).unwrap_or_else(published_base),
             token: storage::get(TOKEN_KEY).unwrap_or_default(),
         }
     }
 
     pub fn save(&self) {
-        storage::set(BASE_KEY, &self.base);
+        // The published address is not saved, so that publishing another one takes effect.
+        let own = Some(&self.base).filter(|base| **base != published_base());
+        storage::set(BASE_KEY, own.map_or("", String::as_str));
         storage::set(TOKEN_KEY, &self.token);
     }
 
@@ -55,6 +58,29 @@ impl Settings {
             format!("{WS_BEARER_PREFIX}{}", self.token),
         ]
     }
+}
+
+/// The daemon this page was published for; empty when the daemon serves the page itself.
+pub fn published_base() -> String {
+    document()
+        .query_selector("meta[name='cockpit-daemon']")
+        .ok()
+        .flatten()
+        .and_then(|meta| meta.get_attribute("content"))
+        .map(|content| check_published(&content))
+        .unwrap_or_default()
+}
+
+/// Ignores an address the token must not travel to: only https, or http to this device.
+fn check_published(content: &str) -> String {
+    Some(content)
+        .filter(|content| content.contains("://"))
+        .and_then(|content| parse_base(content).ok())
+        .filter(|base| {
+            base.strip_prefix("http://")
+                .is_none_or(|rest| is_loopback(host(rest)))
+        })
+        .unwrap_or_default()
 }
 
 /// Normalises what was typed into the address field. Empty means "same origin".
@@ -145,6 +171,25 @@ mod tests {
             "https://x#y",
         ] {
             assert!(parse_base(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn published_addresses() {
+        for (content, base) in [
+            ("", ""),
+            (" https://Mac.tail1.ts.net/ ", "https://mac.tail1.ts.net"),
+            ("http://127.0.0.1:4123", "http://127.0.0.1:4123"),
+            ("http://localhost:4123", "http://localhost:4123"),
+            ("http://[::1]:4123", "http://[::1]:4123"),
+            ("http://mac.tail1.ts.net", ""),
+            ("http://100.1.2.3:4123", ""),
+            ("http://127.evil.example", ""),
+            ("https://u:p@evil.example", ""),
+            ("javascript:alert(1)", ""),
+            ("mac.tail1.ts.net", ""),
+        ] {
+            assert_eq!(check_published(content), base, "{content}");
         }
     }
 
