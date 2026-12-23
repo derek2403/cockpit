@@ -14,6 +14,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::Element;
 
 use crate::api::{self, Failure, Link, LinkEvent};
+use crate::chunks::{Chunk, Chunks};
 use crate::composer::Composer;
 use crate::dom::{copy_text, is_hidden, now_ms, on_resize, on_wake, sleep};
 use crate::entry::EntryView;
@@ -23,7 +24,11 @@ use crate::state::{Connection, Deck, use_deck};
 use crate::timeline::{Changes, Entry, Finished, Timeline};
 
 const FIRST_FRAME_MS: u32 = 1_500;
+/// Marks groups of rows that the stylesheet lets the browser skip.
+const RESTING: &str = "data-resting";
 const REFRESH_GAP_MS: u32 = 700;
+/// How long new groups get to be laid out before they may rest.
+const REST_AFTER_MS: u32 = 250;
 const PROMPT_TIMEOUT_MS: u32 = 15_000;
 /// Longer than the daemon gives a stopped run to wind down.
 const STOP_TIMEOUT_MS: u32 = 8_000;
@@ -56,6 +61,8 @@ pub struct Chat {
     /// The run options last loaded or saved. Anything else was chosen by the user.
     known_choice: StoredValue<RunOptions>,
     pub entries: RwSignal<Vec<Entry>>,
+    /// The same entries, as they are rendered.
+    chunks: RwSignal<Vec<Chunk>>,
     /// Subagents, workflows and background commands, in the order they started.
     pub tasks: RwSignal<Vec<TaskInfo>>,
     /// The model that wrote the last reply; none before the first.
@@ -83,6 +90,7 @@ pub struct Chat {
 #[derive(Default)]
 struct Inner {
     timeline: Timeline,
+    chunks: Chunks,
     link: Option<Link>,
     queue: Vec<ChatFrame>,
     flush_scheduled: bool,
@@ -100,6 +108,8 @@ struct Inner {
     /// Follow new output.
     stick: bool,
     last_top: i32,
+    rest_scheduled: bool,
+    width: i32,
 }
 
 impl Chat {
@@ -110,6 +120,7 @@ impl Chat {
             folder: StoredValue::new(folder),
             known_choice: StoredValue::default(),
             entries: RwSignal::default(),
+            chunks: RwSignal::default(),
             tasks: RwSignal::default(),
             replied: RwSignal::new(None),
             context: RwSignal::new(None),
@@ -469,7 +480,12 @@ impl Chat {
             return;
         };
         if let Some(entries) = entries {
+            let chunks = self.with(|inner| inner.chunks.update(&entries));
             self.entries.set(entries);
+            if let Some(chunks) = chunks.flatten() {
+                self.chunks.set(chunks);
+            }
+            self.rest_groups();
         }
         if let Some(tasks) = tasks {
             self.tasks.set(tasks);
@@ -654,6 +670,48 @@ impl Chat {
         }
     }
 
+    /// Lets the browser skip groups out of view, which keeps long chats fast in Safari. Only
+    /// after they have been laid out once: it then knows their height, and nothing jumps.
+    fn rest_groups(self) {
+        if self.with(|inner| std::mem::replace(&mut inner.rest_scheduled, true)) != Some(false) {
+            return;
+        }
+        spawn_local(async move {
+            sleep(REST_AFTER_MS).await;
+            self.with(|inner| inner.rest_scheduled = false);
+            let Some(list) = self.list.try_get_untracked().flatten() else {
+                return;
+            };
+            // Nothing is laid out in a background tab.
+            if is_hidden() {
+                return;
+            }
+            let groups = list.children();
+            // The last one may be growing.
+            for group in (0..groups.length().saturating_sub(1)).filter_map(|i| groups.item(i)) {
+                if !group.has_attribute(RESTING) {
+                    let _ = group.set_attribute(RESTING, "");
+                }
+            }
+        });
+    }
+
+    /// Another width means other heights.
+    fn on_resize(self) {
+        if let Some(list) = self.list.get_untracked() {
+            let width = list.client_width();
+            let before = self.with(|inner| std::mem::replace(&mut inner.width, width));
+            if before.is_some_and(|before| before != 0 && before != width) {
+                let groups = list.children();
+                for group in (0..groups.length()).filter_map(|i| groups.item(i)) {
+                    let _ = group.remove_attribute(RESTING);
+                }
+                self.rest_groups();
+            }
+        }
+        self.settle_scroll();
+    }
+
     /// Call before changing entries above the view; restores the offset before paint.
     fn keep_position(self) {
         if self.with(|inner| inner.stick) != Some(false) {
@@ -665,11 +723,15 @@ impl Chat {
             return;
         };
         let top = scroller.get_bounding_client_rect().top();
-        let rows = list.children();
-        let anchor = (0..rows.length())
-            .filter_map(|i| rows.item(i))
-            .find(|row| row.get_bounding_client_rect().bottom() > top);
-        let Some(anchor) = anchor else { return };
+        let first_in_view = |parent: &Element| {
+            let children = parent.children();
+            (0..children.length())
+                .filter_map(|i| children.item(i))
+                .find(|child| child.get_bounding_client_rect().bottom() > top)
+        };
+        let Some(anchor) = first_in_view(&list).and_then(|chunk| first_in_view(&chunk)) else {
+            return;
+        };
         let before = anchor.get_bounding_client_rect().top();
         request_animation_frame(move || {
             if anchor.is_connected() {
@@ -724,7 +786,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
 
     Effect::new(move || {
         if let (Some(scroller), Some(list)) = (chat.scroller.get(), chat.list.get()) {
-            on_resize(&[&scroller, &list], move || chat.settle_scroll());
+            on_resize(&[&scroller, &list], move || chat.on_resize());
         }
     });
 
@@ -778,8 +840,16 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                             </div>
                         </Show>
                         <div class="entries" node_ref=chat.list on:click=on_copy_click>
-                            <For each=move || chat.entries.get() key=|entry| entry.key let:entry>
-                                <EntryView entry=entry />
+                            <For each=move || chat.chunks.get() key=|chunk| chunk.id let:chunk>
+                                <div
+                                    class="chunk"
+                                    class:is-led={let line = chunk.line.clone(); move || line.get().0}
+                                    class:is-followed=move || chunk.line.get().1
+                                >
+                                    <For each=move || chunk.rows.get() key=|entry| entry.key let:entry>
+                                        <EntryView entry=entry />
+                                    </For>
+                                </div>
                             </For>
                         </div>
                         <Show when=move || chat.running.get()>

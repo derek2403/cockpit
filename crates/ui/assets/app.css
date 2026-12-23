@@ -1238,11 +1238,24 @@ button:disabled {
 
 /* What the user wrote: a frame, which nothing else in the column has. */
 
+/* Groups of entries out of view are skipped, at the height they had: see
+   `Chat::rest_groups`. The padding leaves room for focus rings, as they are clipped. */
+.chunk {
+  display: flow-root;
+  margin: 0 -4px;
+  padding: 0 4px;
+  contain-intrinsic-size: auto 4000px;
+}
+
+.chunk[data-resting] {
+  content-visibility: auto;
+}
+
 .entry.is-user {
   margin: 24px 0 12px;
 }
 
-.entries > .entry:first-child {
+.chunk:first-child > .entry:first-child {
   margin-top: 0;
 }
 
@@ -1266,7 +1279,8 @@ button:disabled {
 }
 
 /* What Claude did: steps on a line. The first text line is centred at --dot. The line
-   runs from below the dot to 7px into the next step, which adds what is missing. */
+   runs from below the dot to the end of the step, and the next one leads it to its dot:
+   nothing may stick out of an entry, as resting groups are clipped. */
 
 .entry.is-step {
   --dot: 15px;
@@ -1281,11 +1295,12 @@ button:disabled {
   left: 0;
 }
 
-.entry.is-step:has(+ .is-step)::after {
+.entry.is-step:has(+ .is-step)::after,
+.chunk.is-followed > .entry:last-child::after {
   content: "";
   position: absolute;
   top: calc(var(--dot) + 8px);
-  bottom: -7px;
+  bottom: 0;
   left: 3.5px;
   width: 1px;
   background: var(--rail);
@@ -1964,13 +1979,14 @@ b.state-word {
   --dot: 24px;
 }
 
-.is-step + .is-step::before {
+.is-step + .is-step::before,
+.chunk.is-led > .entry:first-child::before {
   content: "";
   position: absolute;
-  top: 7px;
+  top: 0;
   left: 3.5px;
   width: 1px;
-  height: calc(var(--dot) - 15px);
+  height: calc(var(--dot) - 8px);
   background: var(--rail);
 }
 

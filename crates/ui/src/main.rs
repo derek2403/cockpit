@@ -5,6 +5,7 @@ mod app;
 mod blocks;
 mod chat;
 mod chime;
+mod chunks;
 mod composer;
 mod connect;
 mod copy;

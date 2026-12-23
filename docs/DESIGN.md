@@ -104,6 +104,9 @@ the `.key` files next to them: they are secrets.
   the installed CLI resolves, so the UI never guesses a version from one. It names the model
   that wrote the last reply. A run names its model before it has answered, so the UI waits
   for the first context report, or for the transcript.
+- **Long chats** are rendered in groups of about 50 entries (`chunks.rs`), as Safari lays out
+  thousands of siblings slowly. Groups out of view are skipped (`content-visibility`), but
+  only once their height is known. On every entry instead, it makes typing slow in Safari.
 - **Chime**: the UI rings only on `run_finished` from `/ws/events`, which the daemon sends
   once per run and never replays. Chat frames are replayed, so they must not ring.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.

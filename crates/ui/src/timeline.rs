@@ -24,6 +24,14 @@ pub struct EntryData {
     pub body: Body,
 }
 
+#[cfg(test)]
+impl Entry {
+    pub fn sample(key: u64, body: Body) -> Self {
+        let at_ms = None;
+        Self(Arc::new(EntryData { key, at_ms, body }))
+    }
+}
+
 impl Deref for Entry {
     type Target = EntryData;
     fn deref(&self) -> &EntryData {
