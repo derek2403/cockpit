@@ -6,7 +6,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use protocol::{About, Answer, Asker, Choice, MAX_PROMPT_BYTES, Question, QuestionOutcome};
+use protocol::{
+    About, Answer, Asker, Choice, Elsewhere, MAX_PROMPT_BYTES, Question, QuestionOutcome,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use uuid::Uuid;
@@ -46,10 +48,69 @@ impl Request {
     }
 }
 
+/// A call that waits for the user.
+pub struct Call {
+    pub session_id: Uuid,
+    pub folder: String,
+    pub tool_use_id: Option<String>,
+    pub agent: Option<Asker>,
+    pub elsewhere: Option<Elsewhere>,
+    pub name: String,
+    /// Exactly as Claude Code wrote it.
+    pub input: Box<RawValue>,
+    pub description: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// A question together with what an answer to it needs.
+pub struct Asked {
+    pub question: Question,
+    input: Box<RawValue>,
+}
+
+impl Asked {
+    /// `None` if the input cannot be read, so that nobody could tell what it is about.
+    pub fn new(call: Call) -> Option<Self> {
+        let shown = transcript::parse::<Value>(call.input.get().as_bytes()).ok()?;
+        Some(Self {
+            question: Question {
+                id: Uuid::new_v4().to_string(),
+                session_id: call.session_id.to_string(),
+                folder: call.folder,
+                asked_at_ms: now_ms(),
+                tool_use_id: call.tool_use_id,
+                agent: call.agent,
+                elsewhere: call.elsewhere,
+                about: about(call.name, shown, call.description, call.reason),
+            },
+            input: call.input,
+        })
+    }
+
+    /// What Claude Code gets to hear, if the answer fits the question.
+    pub fn settle(&self, answer: Answer) -> Result<(Reply, QuestionOutcome), String> {
+        match answer {
+            Answer::Allow { answers } => {
+                let updated_input = match &self.question.about {
+                    About::Choices { questions } => with_answers(&self.input, questions, answers)?,
+                    _ if answers.is_empty() => self.input.clone(),
+                    _ => return Err("This question can only be allowed or denied".into()),
+                };
+                Ok((Reply::Allow { updated_input }, QuestionOutcome::Allowed))
+            }
+            Answer::Deny { message } => {
+                let message = message.as_deref().map(str::trim).unwrap_or_default();
+                check_length(message.len())?;
+                let message = denial(&self.question.about, message);
+                Ok((Reply::Deny { message }, QuestionOutcome::Denied))
+            }
+        }
+    }
+}
+
 struct Open {
     request_id: String,
-    input: Box<RawValue>,
-    question: Question,
+    asked: Asked,
 }
 
 /// What an answer comes down to: the line for the CLI, and what to tell the clients.
@@ -94,46 +155,34 @@ impl Questions {
         let (Some(name), Some(input)) = (body.tool_name, body.input) else {
             return refuse("cockpit could not read this request");
         };
-        let Ok(shown) = transcript::parse::<Value>(input.get().as_bytes()) else {
-            return refuse("cockpit could not read this request");
-        };
         let said = |text: Option<Value>| {
             let text = text?.as_str()?.trim().to_owned();
             (!text.is_empty()).then_some(text)
         };
-        let question = Question {
-            id: Uuid::new_v4().to_string(),
-            session_id: session_id.to_string(),
+        let asked = Asked::new(Call {
+            session_id,
             folder: folder.to_owned(),
-            asked_at_ms: now_ms(),
             tool_use_id: body.tool_use_id,
             agent,
-            about: about(
-                name,
-                shown,
-                said(body.description),
-                said(body.decision_reason),
-            ),
-        };
-        self.open.push(Open {
-            request_id,
+            elsewhere: None,
+            name,
             input,
-            question: question.clone(),
+            description: said(body.description),
+            reason: said(body.decision_reason),
         });
+        let Some(asked) = asked else {
+            return refuse("cockpit could not read this request");
+        };
+        let question = asked.question.clone();
+        self.open.push(Open { request_id, asked });
         Ok(Some(question))
     }
 
     /// Closes the question if the answer fits it, so that there is never a second line.
     pub fn answer(&mut self, id: &str, answer: Answer) -> Result<Settled, String> {
-        let Some(at) = self.open.iter().position(|open| open.question.id == id) else {
-            return Err(match self.closed.get(id) {
-                Some(QuestionOutcome::Allowed) => "This has already been allowed".into(),
-                Some(QuestionOutcome::Denied) => "This has already been denied".into(),
-                Some(QuestionOutcome::Withdrawn) => {
-                    "Claude does not wait for this answer any more".into()
-                }
-                None => NOT_OPEN.into(),
-            });
+        let mut open = self.open.iter();
+        let Some(at) = open.position(|open| open.asked.question.id == id) else {
+            return Err(self.closed.get(id).map_or(NOT_OPEN, too_late).into());
         };
         let settled = settle(&self.open[at], answer)?;
         self.open.remove(at);
@@ -154,7 +203,7 @@ impl Questions {
     }
 
     fn withdrawn(&mut self, at: usize) -> String {
-        let id = self.open.remove(at).question.id;
+        let id = self.open.remove(at).asked.question.id;
         self.closed.insert(id.clone(), QuestionOutcome::Withdrawn);
         id
     }
@@ -162,6 +211,15 @@ impl Questions {
 
 /// For a question of a run that is over, or of none at all.
 pub const NOT_OPEN: &str = "There is no such question, or its run is over";
+
+/// Why an answer to a question that is closed does not count.
+pub fn too_late(outcome: &QuestionOutcome) -> &'static str {
+    match outcome {
+        QuestionOutcome::Allowed => "This has already been allowed",
+        QuestionOutcome::Denied => "This has already been denied",
+        QuestionOutcome::Withdrawn => "Claude does not wait for this answer any more",
+    }
+}
 
 fn about(name: String, input: Value, description: Option<String>, reason: Option<String>) -> About {
     if name == "AskUserQuestion"
@@ -217,23 +275,7 @@ pub fn summary(question: &Question) -> String {
 }
 
 fn settle(open: &Open, answer: Answer) -> Result<Settled, String> {
-    let (reply, outcome) = match answer {
-        Answer::Allow { answers } => {
-            let input = match &open.question.about {
-                About::Choices { questions } => with_answers(&open.input, questions, answers)?,
-                _ if answers.is_empty() => open.input.clone(),
-                _ => return Err("This question can only be allowed or denied".into()),
-            };
-            let updated_input = input;
-            (Reply::Allow { updated_input }, QuestionOutcome::Allowed)
-        }
-        Answer::Deny { message } => {
-            let message = message.as_deref().map(str::trim).unwrap_or_default();
-            check_length(message.len())?;
-            let message = denial(&open.question.about, message);
-            (Reply::Deny { message }, QuestionOutcome::Denied)
-        }
-    };
+    let (reply, outcome) = open.asked.settle(answer)?;
     let response = Response {
         kind: "control_response",
         response: Success {
@@ -321,9 +363,10 @@ struct Success<'a> {
     response: Reply,
 }
 
-#[derive(Serialize)]
+/// The decision in the form that Claude Code reads, from its input and from hooks alike.
+#[derive(Debug, Serialize)]
 #[serde(tag = "behavior", rename_all = "snake_case")]
-enum Reply {
+pub enum Reply {
     Allow {
         #[serde(rename = "updatedInput")]
         updated_input: Box<RawValue>,

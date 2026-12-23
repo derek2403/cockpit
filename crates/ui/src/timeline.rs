@@ -1364,6 +1364,7 @@ mod tests {
             asked_at_ms: 1,
             tool_use_id: None,
             agent: None,
+            elsewhere: None,
             about: protocol::About::Plan {
                 plan: String::new(),
             },

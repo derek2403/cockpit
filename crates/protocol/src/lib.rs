@@ -487,9 +487,8 @@ pub enum ChatCommand {
 
 // ---------------------------------------------------------------- questions
 
-/// Something that Claude goes on with only once the user has said so. It says nothing about
-/// where the session runs. A question stays open until it is answered or withdrawn, however
-/// long that takes; silence never means yes.
+/// Something that Claude goes on with only once the user has said so. A question stays open
+/// until it is answered or withdrawn, however long that takes; silence never means yes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Question {
     /// Given by the daemon, unique over all sessions.
@@ -503,7 +502,30 @@ pub struct Question {
     /// The subagent that asks; none if it is Claude itself.
     #[serde(default)]
     pub agent: Option<Asker>,
+    /// Set if the session is not one of the daemon's own runs.
+    #[serde(default)]
+    pub elsewhere: Option<Elsewhere>,
     pub about: About,
+}
+
+/// Where a session runs that somebody else has started. Claude Code still asks by itself
+/// there, so an answer from here is not the only one that counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Elsewhere {
+    pub place: Place,
+    /// The question is open there at the same time, and the first answer counts.
+    pub asks_too: bool,
+    /// How long it stays open here. After that Claude Code goes on as it would without the
+    /// daemon.
+    pub limit_secs: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// The panel of the extension for VS Code and its relatives.
+    Editor,
+    Terminal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -585,8 +607,8 @@ pub enum Answer {
 pub enum QuestionOutcome {
     Allowed,
     Denied,
-    /// No answer is wanted any more, for example because the run was stopped. Nothing was
-    /// allowed.
+    /// No answer is wanted any more, for example because the run was stopped or somebody has
+    /// answered where the session runs. Nothing was allowed from here.
     Withdrawn,
 }
 
