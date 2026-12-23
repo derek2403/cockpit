@@ -41,6 +41,13 @@
   margin-left: auto;
 }
 
+.ask-where {
+  flex: none;
+  margin-top: -6px;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
 /* Scrolls as a whole only where there is little room; the code has its own limit. */
 .ask-body {
   position: relative;

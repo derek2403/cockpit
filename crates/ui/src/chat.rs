@@ -678,7 +678,7 @@ impl Chat {
         let news = match outcome {
             QuestionOutcome::Allowed => "Allowed on another device",
             QuestionOutcome::Denied => "Denied on another device",
-            QuestionOutcome::Withdrawn => "Claude does not wait for that answer any more",
+            QuestionOutcome::Withdrawn => "That question is not open here any more",
         };
         self.note.set(Some(news.into()));
         spawn_local(async move {

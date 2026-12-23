@@ -328,7 +328,11 @@ pub fn Composer(
                 </p>
             </Show>
             <AttachmentTray images=images disabled=no_images />
-            <Show when=move || !untrusted.get() fallback=move || view! { <TrustPanel folder=name /> }>
+            <Show when=move || !untrusted.get() fallback=move || view! {
+                // A session elsewhere can ask all the same.
+                <Questions chat=chat />
+                <TrustPanel folder=name />
+            }>
                 <QuickPrompts
                     field=field
                     on_text=write

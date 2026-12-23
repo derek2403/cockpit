@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{About, Answer, Asker, Choice, Question};
+use protocol::{About, Answer, Asker, Choice, Elsewhere, Place, Question};
 use wasm_bindgen_futures::spawn_local;
 use web_sys::Element;
 
@@ -93,6 +93,27 @@ fn asker(agent: &Asker) -> String {
     }
 }
 
+/// Where else the question can be answered, and what happens without an answer.
+fn whereabouts(elsewhere: &Elsewhere) -> String {
+    let place = match elsewhere.place {
+        Place::Editor => "editor",
+        Place::Terminal => "terminal",
+    };
+    if elsewhere.asks_too {
+        return format!("Also open in the {place}. The first answer counts.");
+    }
+    let limit = match elsewhere.limit_secs {
+        secs if secs < 120 => plural(secs as u32, "second"),
+        secs => plural((secs / 60) as u32, "minute"),
+    };
+    match elsewhere.place {
+        Place::Editor => {
+            format!("The editor does not ask. Without an answer in {limit}, the answer is no.")
+        }
+        Place::Terminal => format!("Without an answer in {limit}, the terminal asks."),
+    }
+}
+
 /// What is chosen for one of Claude's questions, or written instead.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Pick {
@@ -150,7 +171,11 @@ fn fit(field: &web_sys::HtmlTextAreaElement) {
 #[component]
 fn Card(chat: Chat, question: Question) -> impl IntoView {
     let Question {
-        id, agent, about, ..
+        id,
+        agent,
+        elsewhere,
+        about,
+        ..
     } = question;
     let Words {
         title,
@@ -273,6 +298,7 @@ fn Card(chat: Chat, question: Question) -> impl IntoView {
                 {agent.as_ref().map(|agent| view! { <span class="ask-from">{asker(agent)}</span> })}
                 {move || count().map(|text| view! { <span class="ask-count">{text}</span> })}
             </div>
+            {elsewhere.as_ref().map(|elsewhere| view! { <p class="ask-where">{whereabouts(elsewhere)}</p> })}
             <div class="ask-body" node_ref=body on:click=on_copy_click>
                 {match about {
                     About::Tool { name, input, is_cut, description, reason } => view! {
@@ -482,6 +508,29 @@ mod tests {
         assert_eq!((all["One?"].as_str(), all["Many?"].as_str()), ("B", "A, D"));
         // A permission has no questions, so there is nothing to miss.
         assert_eq!(answers(&[], &[]), Some(BTreeMap::new()));
+    }
+
+    #[test]
+    fn where_else_it_is_asked() {
+        let of = |place, asks_too, limit_secs| {
+            whereabouts(&Elsewhere {
+                place,
+                asks_too,
+                limit_secs,
+            })
+        };
+        assert_eq!(
+            of(Place::Editor, true, 43_200),
+            "Also open in the editor. The first answer counts."
+        );
+        assert_eq!(
+            of(Place::Editor, false, 600),
+            "The editor does not ask. Without an answer in 10 minutes, the answer is no."
+        );
+        assert_eq!(
+            of(Place::Terminal, false, 20),
+            "Without an answer in 20 seconds, the terminal asks."
+        );
     }
 
     #[test]
