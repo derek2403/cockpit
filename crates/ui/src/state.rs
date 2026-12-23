@@ -400,7 +400,9 @@ impl Cockpit {
                 Ok(DashboardEvent::RunFinished {
                     is_error, aborted, ..
                 }) => chime::run_finished(self, is_error, aborted),
-                Ok(DashboardEvent::QuestionAsked { .. }) => chime::question_asked(self),
+                Ok(DashboardEvent::QuestionAsked { by_subagent, .. }) => {
+                    chime::question_asked(self, by_subagent)
+                }
                 // The lists follow with `FoldersChanged`.
                 Ok(DashboardEvent::QuestionClosed { .. }) => {}
                 Ok(DashboardEvent::Lagged) => {

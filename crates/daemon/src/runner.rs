@@ -902,6 +902,7 @@ impl Run {
                 self.flush();
                 let id = question.id.clone();
                 let summary = questions::summary(&question);
+                let by_subagent = question.agent.is_some();
                 let title = {
                     let mut state = lock(&self.session.state);
                     state.publish(ChatEvent::Question { question });
@@ -916,6 +917,7 @@ impl Run {
                     question_id: id,
                     title,
                     summary,
+                    by_subagent,
                 });
                 // For the marks in the folder and chat lists.
                 self.state.notify(DashboardEvent::FoldersChanged);

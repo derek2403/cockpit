@@ -2059,6 +2059,7 @@ async fn a_question_reaches_all_devices_and_has_one_answer() {
                 question_id: asked.id.clone(),
                 title: Some("ask".into()),
                 summary: "Bash: cd a; rm -rf b/*".into(),
+                by_subagent: false,
             },
             DashboardEvent::QuestionClosed {
                 folder,

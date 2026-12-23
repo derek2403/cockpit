@@ -174,9 +174,9 @@ pub fn run_finished(cockpit: Cockpit, is_error: bool, aborted: bool) {
     }
 }
 
-/// Claude cannot go on until somebody answers.
-pub fn question_asked(cockpit: Cockpit) {
-    if cockpit.chime.get_untracked() {
+/// Claude cannot go on until somebody answers. Subagents never make a sound.
+pub fn question_asked(cockpit: Cockpit, by_subagent: bool) {
+    if !by_subagent && cockpit.chime.get_untracked() {
         play(Tone::Finished);
     }
 }

@@ -858,6 +858,9 @@ pub enum DashboardEvent {
         title: Option<String>,
         /// What it is about, in one short line.
         summary: String,
+        /// A subagent asks, not Claude itself. Such a question makes no sound.
+        #[serde(default)]
+        by_subagent: bool,
     },
     /// Sent once for each [`Self::QuestionAsked`], when it is answered or withdrawn.
     QuestionClosed {

@@ -232,6 +232,7 @@ async fn hold(state: Shared, session: Uuid, event: Event, terms: Elsewhere) -> O
     };
     tracing::info!(%session, place = ?terms.place, "question asked elsewhere");
     let summary = questions::summary(&question);
+    let by_subagent = question.agent.is_some();
     let question_id = question.id.clone();
     let folder = question.folder.clone();
     let shared_session = state.runner.session(session);
@@ -242,6 +243,7 @@ async fn hold(state: Shared, session: Uuid, event: Event, terms: Elsewhere) -> O
         question_id,
         title,
         summary,
+        by_subagent,
     });
     // For the marks in the folder and chat lists.
     state.notify(DashboardEvent::FoldersChanged);
