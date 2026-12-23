@@ -400,9 +400,9 @@ impl Cockpit {
                 Ok(DashboardEvent::RunFinished {
                     is_error, aborted, ..
                 }) => chime::run_finished(self, is_error, aborted),
-                Ok(
-                    DashboardEvent::QuestionAsked { .. } | DashboardEvent::QuestionClosed { .. },
-                ) => {}
+                Ok(DashboardEvent::QuestionAsked { .. }) => chime::question_asked(self),
+                // The lists follow with `FoldersChanged`.
+                Ok(DashboardEvent::QuestionClosed { .. }) => {}
                 Ok(DashboardEvent::Lagged) => {
                     self.refresh_all();
                     self.chat.with_value(|chat| {
@@ -597,6 +597,15 @@ impl Cockpit {
         } else {
             self.tabs.open(self);
         }
+    }
+
+    /// Whether a chat waits for an answer in a folder that is not on screen. Tracks both.
+    pub fn waits_elsewhere(self) -> bool {
+        let shown = self.route.with(|route| route.folder.clone());
+        self.folders.with(|folders| {
+            let mut folders = folders.value.iter().flatten();
+            folders.any(|folder| folder.waiting && Some(&folder.name) != shown.as_ref())
+        })
     }
 
     pub fn folder_path(self, name: &str) -> Option<String> {

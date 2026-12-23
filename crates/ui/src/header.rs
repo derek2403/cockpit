@@ -27,7 +27,8 @@ pub fn Header() -> impl IntoView {
             <button
                 type="button"
                 class="icon-button menu-button"
-                aria-label="Folders"
+                class:has-question=move || cockpit.waits_elsewhere()
+                aria-label=move || if cockpit.waits_elsewhere() { "Folders, one waits for your answer" } else { "Folders" }
                 aria-expanded=move || cockpit.sidebar_open.get().to_string()
                 aria-controls="sidebar"
                 on:click=move |_| cockpit.sidebar_open.update(|open| *open = !*open)

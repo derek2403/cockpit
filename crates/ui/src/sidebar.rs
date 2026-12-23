@@ -90,8 +90,8 @@ pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 <button
                     type="button"
                     class="foot-button"
-                    aria-label="Sound when Claude finishes"
-                    title=move || format!("Sound when Claude finishes: {}", if cockpit.chime.get() { "on" } else { "off" })
+                    aria-label="Sound when Claude finishes or asks"
+                    title=move || format!("Sound when Claude finishes or asks: {}", if cockpit.chime.get() { "on" } else { "off" })
                     aria-pressed=move || cockpit.chime.get().to_string()
                     on:click=move |_| chime::toggle(cockpit)
                 >
@@ -137,12 +137,14 @@ fn FolderRow(name: String) -> impl IntoView {
         })
     };
     let missing = move || info.with(|f| f.as_ref().is_some_and(|f| f.missing));
-    let flag = move || info.with(|f| f.as_ref()?.flag);
+    // An earlier end is no news while Claude waits.
+    let flag = move || info.with(|f| f.as_ref().filter(|f| !f.waiting)?.flag);
     let close = {
         let name = name.clone();
         move |_| opener::close(cockpit, name.clone())
     };
-    let running = move || info.with(|f| f.as_ref().is_some_and(|f| f.running));
+    let waiting = move || info.with(|f| f.as_ref().is_some_and(|f| f.waiting));
+    let running = move || info.with(|f| f.as_ref().is_some_and(|f| f.running && !f.waiting));
     let branch = move || info.with(|f| f.as_ref()?.git_branch.clone());
     let count = move || info.with(|f| f.as_ref().map_or(0, |f| f.session_count));
     let last = move || info.with(|f| f.as_ref()?.last_activity_ms);
@@ -155,6 +157,9 @@ fn FolderRow(name: String) -> impl IntoView {
         <li class="folder-row" class:is-missing=missing>
             <button type="button" class="folder" title=move || info.with(|f| f.as_ref().map(|f| f.path.clone())) aria-current=move || selected.get().then_some("true") on:click=open>
                 <span class="folder-name">{shown}</span>
+                <Show when=waiting>
+                    <span class="needs-answer" title="Claude waits for your answer here">"Answer"</span>
+                </Show>
                 <RunMark running=Signal::derive(running) flag=Signal::derive(flag) />
                 <span class="folder-age" title=move || last().map(|at| format!("Last used {}", age_words(cockpit.now.get(), at)))>
                     {move || last().map(|at| age(cockpit.now.get(), at))}

@@ -236,7 +236,7 @@ fn SoundChoice() -> impl IntoView {
     view! {
         <div class="connect-form sound-choice">
             <label>
-                <span>"Sound when Claude finishes, on this device"</span>
+                <span>"Sound when Claude finishes or asks, on this device"</span>
                 <select on:change=move |event| chime::choose(&event_target_value(&event))>
                     {Sound::ALL.map(|sound| view! {
                         <option value=sound.name() selected=sound == chosen>{sound.name()}</option>

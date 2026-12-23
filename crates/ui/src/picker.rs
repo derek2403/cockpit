@@ -121,6 +121,14 @@ pub fn ChatBar() -> impl IntoView {
         }
     };
 
+    let others_wait = move || {
+        let current = cockpit.route.with(|route| route.session.clone());
+        cockpit.sessions.with(|sessions| {
+            let mut list = sessions.value.iter().flatten();
+            list.any(|s| s.waiting && Some(&s.session_id) != current.as_ref())
+        })
+    };
+
     let choose = move |session: String| {
         cockpit.navigate(folder(), Some(session), false);
         close(true);
@@ -172,7 +180,10 @@ pub fn ChatBar() -> impl IntoView {
                     >
                         <span class="session-title">{session.title}</span>
                         <span class="session-meta">
-                            {session.running.then(|| view! {
+                            {session.waiting.then(|| view! {
+                                <span class="needs-answer">"Waits for your answer"</span>
+                            })}
+                            {(session.running && !session.waiting).then(|| view! {
                                 <span class="tag is-marked"><Mascot />"Working"</span>
                             })}
                             {session.flag.filter(|_| !session.running).map(|flag| view! {
@@ -196,6 +207,7 @@ pub fn ChatBar() -> impl IntoView {
             <button
                 type="button"
                 class="picker-button"
+                class:has-question=others_wait
                 node_ref=trigger
                 aria-haspopup="true"
                 aria-expanded=move || open.get().to_string()
@@ -208,6 +220,9 @@ pub fn ChatBar() -> impl IntoView {
             >
                 <span class="visually-hidden">"Chat: "</span>
                 <span class="picker-title">{title}</span>
+                <Show when=others_wait>
+                    <span class="visually-hidden">"Another chat here waits for your answer"</span>
+                </Show>
                 <Icon glyph=Glyph::Chevron />
             </button>
             <span class="spacer"></span>

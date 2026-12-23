@@ -1,4 +1,4 @@
-//! The sound and tab title mark for finished runs.
+//! The sound for finished runs and for questions, and the marks in the tab title.
 
 use std::cell::RefCell;
 
@@ -135,11 +135,17 @@ pub fn preview() {
     play(Tone::Finished);
 }
 
-/// The tab title, with the number of runs that finished out of sight.
-fn marked(title: &str, unseen: u32) -> String {
-    match unseen {
+/// The tab title, with the number of runs that finished out of sight, and whether a chat
+/// waits for an answer.
+fn marked(title: &str, unseen: u32, waiting: bool) -> String {
+    let title = match unseen {
         0 => title.to_owned(),
         n => format!("({n}) {title}"),
+    };
+    if waiting {
+        format!("Answer needed \u{b7} {title}")
+    } else {
+        title
     }
 }
 
@@ -168,6 +174,13 @@ pub fn run_finished(cockpit: Cockpit, is_error: bool, aborted: bool) {
     }
 }
 
+/// Claude cannot go on until somebody answers.
+pub fn question_asked(cockpit: Cockpit) {
+    if cockpit.chime.get_untracked() {
+        play(Tone::Finished);
+    }
+}
+
 /// Keeps audio unlocked and the tab title current while the dashboard is shown.
 pub fn watch(cockpit: Cockpit) {
     // Not `pointerdown`: for touch, browsers only count the release as a gesture. Every
@@ -189,10 +202,16 @@ pub fn watch(cockpit: Cockpit) {
     });
     // Changed in another tab.
     listen(&window(), "storage", move |_| cockpit.chime.set(is_on()));
+    let waiting = Memo::new(move |_| {
+        cockpit.folders.with(|folders| {
+            let mut folders = folders.value.iter().flatten();
+            folders.any(|folder| folder.waiting)
+        })
+    });
     Effect::new(move || {
         let title = cockpit
             .title
-            .with(|title| marked(title, cockpit.unseen.get()));
+            .with(|title| marked(title, cockpit.unseen.get(), waiting.get()));
         document().set_title(&title);
     });
 }
@@ -306,8 +325,9 @@ mod tests {
 
     #[test]
     fn titles() {
-        assert_eq!(marked("Fix it \u{b7} app", 0), "Fix it \u{b7} app");
-        assert_eq!(marked("cockpit", 1), "(1) cockpit");
-        assert_eq!(marked("(1) odd", 12), "(12) (1) odd");
+        assert_eq!(marked("Fix it \u{b7} app", 0, false), "Fix it \u{b7} app");
+        assert_eq!(marked("cockpit", 1, false), "(1) cockpit");
+        assert_eq!(marked("(1) odd", 12, false), "(12) (1) odd");
+        assert_eq!(marked("a", 2, true), "Answer needed \u{b7} (2) a");
     }
 }
