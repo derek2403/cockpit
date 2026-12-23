@@ -1,5 +1,6 @@
 //! Reading Claude Code's `<uuid>.jsonl` transcripts, which can be huge.
 
+mod appended;
 mod history;
 mod json;
 mod lines;

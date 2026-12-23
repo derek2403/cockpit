@@ -4,23 +4,20 @@ use std::{
     collections::HashMap,
     fs::File,
     io,
-    os::unix::fs::{FileExt, MetadataExt},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::SystemTime,
+    sync::Mutex,
 };
 
 use serde::Deserialize;
 
 use super::{
+    appended::Files,
     lines::{self, LineClass},
     record::{Record, human_prompt},
 };
 use crate::state::lock;
 
 const TITLE_CHARS: usize = 120;
-/// Bytes before the scanned offset that must be unchanged for a file to count as appended.
-const TAIL: u64 = 64;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Summary {
@@ -30,11 +27,6 @@ pub struct Summary {
 
 #[derive(Default)]
 struct Scan {
-    inode: u64,
-    modified: Option<SystemTime>,
-    size: u64,
-    offset: u64,
-    tail: Vec<u8>,
     custom_title: Option<String>,
     ai_title: Option<String>,
     first_prompt: Option<String>,
@@ -42,44 +34,6 @@ struct Scan {
 }
 
 impl Scan {
-    fn is_continued_by(&self, file: &File, inode: u64, size: u64) -> io::Result<bool> {
-        if self.inode != inode || size <= self.size || self.offset < self.tail.len() as u64 {
-            return Ok(false);
-        }
-        Ok(read_tail(file, self.offset)? == self.tail)
-    }
-
-    fn update(&mut self, path: &Path) -> io::Result<()> {
-        let file = File::open(path)?;
-        let meta = file.metadata()?;
-        let (inode, size, modified) = (meta.ino(), meta.len(), meta.modified()?);
-        if self.inode == inode && self.size == size && self.modified == Some(modified) {
-            return Ok(());
-        }
-        if !self.is_continued_by(&file, inode, size)? {
-            *self = Self {
-                inode,
-                ..Self::default()
-            };
-        }
-        self.offset = lines::for_each(
-            &file,
-            self.offset,
-            size,
-            |class| class == LineClass::Candidate,
-            |line| {
-                if let Ok(record) = super::parse(line) {
-                    self.add(record);
-                }
-                true
-            },
-        )?;
-        self.tail = read_tail(&file, self.offset)?;
-        self.size = size;
-        self.modified = Some(modified);
-        Ok(())
-    }
-
     fn add(&mut self, record: Record) {
         match record.kind.as_str() {
             "ai-title" => self.ai_title = record.ai_title.or(self.ai_title.take()),
@@ -111,13 +65,6 @@ impl Scan {
     }
 }
 
-fn read_tail(file: &File, offset: u64) -> io::Result<Vec<u8>> {
-    let len = offset.min(TAIL);
-    let mut tail = vec![0; len as usize];
-    file.read_exact_at(&mut tail, offset - len)?;
-    Ok(tail)
-}
-
 /// The first non-blank line, shortened.
 pub fn title_from_prompt(prompt: &str) -> Option<String> {
     let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
@@ -130,7 +77,7 @@ pub fn title_from_prompt(prompt: &str) -> Option<String> {
 
 #[derive(Default)]
 pub struct TranscriptCache {
-    scans: Mutex<HashMap<PathBuf, Arc<Mutex<Scan>>>>,
+    scans: Files<Scan>,
     /// Inode and first working directory; the latter never changes once written.
     origins: Mutex<HashMap<PathBuf, (u64, PathBuf)>>,
 }
@@ -138,10 +85,18 @@ pub struct TranscriptCache {
 impl TranscriptCache {
     /// Blocking; reads only what is new since the last call.
     pub fn summary(&self, path: &Path) -> io::Result<Summary> {
-        let scan = Arc::clone(lock(&self.scans).entry(path.to_path_buf()).or_default());
+        let scan = self.scans.get(path);
         let mut scan = lock(&scan);
-        scan.update(path)?;
-        Ok(scan.summary())
+        scan.update(
+            path,
+            |class| class == LineClass::Candidate,
+            |scan, line| {
+                if let Ok(record) = super::parse(line) {
+                    scan.add(record);
+                }
+            },
+        )?;
+        Ok(scan.state.summary())
     }
 
     /// Whether the session in `path` was started in `folder`. True if it does not say.
@@ -167,7 +122,7 @@ impl TranscriptCache {
 
     /// Forgets files that are gone.
     pub fn prune(&self) {
-        lock(&self.scans).retain(|path, _| path.exists());
+        self.scans.prune();
         lock(&self.origins).retain(|path, _| path.exists());
     }
 }
@@ -271,7 +226,7 @@ mod tests {
 
         fs::remove_file(&path).unwrap();
         cache.prune();
-        assert!(lock(&cache.scans).is_empty());
+        assert!(cache.scans.is_empty());
     }
 
     #[test]
