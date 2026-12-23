@@ -7,7 +7,7 @@ use protocol::LiveMessage;
 use crate::ask::Questions;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::btw::{self, BtwButton};
-use crate::chat::{Chat, Phase};
+use crate::chat::{Aim, Chat, Phase, Wanted};
 use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
 use crate::keyrow::KeyRow;
@@ -77,24 +77,57 @@ fn put_back(unread: &[LiveMessage], draft: &str) -> String {
     parts.collect::<Vec<_>>().join("\n\n")
 }
 
-/// What Claude has not read yet.
+/// What Claude has not read yet, and what can still be done about it.
 #[component]
-fn Waiting(messages: RwSignal<Vec<LiveMessage>>) -> impl IntoView {
-    let row = |message: LiveMessage| {
-        let to = message.to.map(|_| message.to_title.unwrap_or_default());
+fn Waiting(chat: Chat) -> impl IntoView {
+    let messages = chat.waiting;
+    let row = move |message: LiveMessage| {
+        let id = StoredValue::new(message.id.clone());
+        let urgent = message.was.is_some();
+        let state = if urgent { "Sending now" } else { "Waiting" };
+        let to = message.to.as_ref().and(message.to_title.as_ref());
         let label = match to.filter(|title| !title.is_empty()) {
-            Some(title) => format!("Waiting, to {}: ", first_words(&title, 30)),
-            None => "Waiting: ".to_owned(),
+            Some(title) => format!("{state}, to {}: ", first_words(title, 30)),
+            None => format!("{state}: "),
         };
         let count = message.images.len() as u32;
         let images = (count > 0)
             .then(|| view! { <span class="muted">" + " {plural(count, "image")}</span> });
-        view! { <li title=message.text.clone()><span class="muted">{label}</span>{message.text.clone()}{images}</li> }
+        let text = message.text.clone();
+        let title = text.clone();
+        let rests = Memo::new(move |_| {
+            let is_wanted = |id: &String| chat.wanted.with(|wanted| wanted.contains_key(id));
+            !chat.connected.get() || id.with_value(is_wanted)
+        });
+        // What is being sent clears the box once it has arrived.
+        let edit_rests = move || rests.get() || chat.sending.get();
+        let change = move |wanted: Wanted| chat.change_waiting(id.get_value(), wanted);
+        view! {
+            <li class="waiting-row">
+                <span class="waiting-text" title=title><span class="muted">{label}</span>{text}{images}</span>
+                <Show when=move || chat.can_change.get()>
+                    <button type="button" class="icon-button" aria-label="Remove this message" title="Remove" disabled=rests on:click=move |_| change(Wanted::Remove)>
+                        <Icon glyph=Glyph::Trash />
+                    </button>
+                    {
+                        let message = message.clone();
+                        view! {
+                            <button type="button" class="icon-button" aria-label="Edit this message" title="Edit" disabled=edit_rests on:click=move |_| change(Wanted::Edit(message.clone()))>
+                                <Icon glyph=Glyph::Pencil />
+                            </button>
+                        }
+                    }
+                    <button type="button" class="icon-button" aria-label="Send this message now" title="Send now" disabled=move || urgent || rests.get() on:click=move |_| change(Wanted::SendNow)>
+                        <Icon glyph=Glyph::Send />
+                    </button>
+                </Show>
+            </li>
+        }
     };
     view! {
         <Show when=move || messages.with(|messages| !messages.is_empty())>
             <ul class="waiting" aria-label="Not read by Claude yet">
-                {move || messages.get().into_iter().map(row).collect_view()}
+                <For each=move || messages.get() key=|message| message.id.clone() children=row />
             </ul>
         </Show>
     }
@@ -148,6 +181,26 @@ pub fn Composer(
         }
         sent
     });
+    Effect::new(move || {
+        let back = chat.to_edit.get();
+        if back.is_empty() {
+            return;
+        }
+        chat.to_edit.set(Vec::new());
+        let to = back.iter().rev().find_map(|message| {
+            let key = message.to.clone()?;
+            let title = message.to_title.clone().unwrap_or_default();
+            Some(Aim { key, title })
+        });
+        if let Some(to) = to.filter(|to| untrack(|| chat.reaches(&to.key))) {
+            chat.aim.set(Some(to));
+        }
+        write(put_back(&back, &draft.get_untracked()));
+        images.put_back(back.into_iter().flat_map(|m| m.images).collect());
+        if let Some(field) = field.get_untracked() {
+            let _ = field.focus();
+        }
+    });
     let aimed_well = move || {
         chat.aim
             .with(|aim| aim.as_ref().is_none_or(|aim| chat.reaches(&aim.key)))
@@ -183,6 +236,7 @@ pub fn Composer(
             && !blocked()
             && !chat.sending.get()
             && !chat.stopping.get()
+            && !chat.is_fetching()
             && aimed_well()
             && chat.phase.get() != Phase::Loading
             && images.can_send(draft.with(|text| !text.trim().is_empty()))
@@ -337,7 +391,7 @@ pub fn Composer(
                     on_text=write
                     disabled=Signal::derive(move || blocked() || chat.sending.get())
                 />
-                <Waiting messages=chat.waiting />
+                <Waiting chat=chat />
                 <Questions chat=chat />
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
                     <div class="aim" role="status">
@@ -460,6 +514,7 @@ mod tests {
             images: vec![],
             to: None,
             to_title: None,
+            was: None,
         };
         let unread = [message("a"), message(""), message("b\n")];
         assert_eq!(put_back(&unread, " c"), "a\n\nb\n\n c");

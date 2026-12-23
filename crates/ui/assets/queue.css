@@ -1,0 +1,34 @@
+/* What Claude has not read yet, above the prompt box. */
+
+.waiting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  /* A bit of the next one shows that there are more. */
+  max-height: calc(3.5 * var(--control));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.waiting-row {
+  display: flex;
+  align-items: center;
+  min-height: var(--control);
+  padding-left: 14px;
+}
+
+.waiting-text {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  margin-right: 8px;
+  overflow: hidden;
+  font-size: var(--size-meta);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.waiting-row .icon-button:disabled {
+  opacity: 0.4;
+}

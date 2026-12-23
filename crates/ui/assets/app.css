@@ -2199,23 +2199,6 @@ b.state-word {
 }
 
 /* Said while Claude works, and not read by it yet. */
-.waiting {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  max-height: 104px;
-  overflow-y: auto;
-  gap: 4px;
-  padding: 0 14px;
-  font-size: var(--size-meta);
-  line-height: 16px;
-}
-
-.waiting li {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .composer-box {
   border: 1px solid var(--line-strong);
   border-radius: 10px;

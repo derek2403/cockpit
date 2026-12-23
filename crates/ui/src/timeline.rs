@@ -189,6 +189,11 @@ pub struct Changes {
     pub waiting: bool,
     /// Messages that the run ended without reading.
     pub unread: Vec<LiveMessage>,
+    /// The ids of messages that were taken back, and of those that Claude has read.
+    pub withdrawn: Vec<String>,
+    pub read: Vec<String>,
+    /// Messages that stay as they are: the id and why.
+    pub unchanged: Vec<(String, String)>,
     /// [`Timeline::questions`] differs from before.
     pub questions: bool,
     /// Questions that were on screen and are closed now. The end of a run is not reported.
@@ -345,6 +350,7 @@ pub struct Timeline {
     context: Option<(ContextUsage, Option<u64>)>,
     /// Messages that Claude has not read yet.
     waiting: Vec<LiveMessage>,
+    can_change: bool,
     /// What Claude waits for, the oldest first.
     questions: Vec<Question>,
     /// Ids of all messages seen so far, read or not.
@@ -382,6 +388,11 @@ impl Timeline {
         self.waiting.clone()
     }
 
+    /// Whether the daemon can take back what waits.
+    pub fn can_change(&self) -> bool {
+        self.can_change
+    }
+
     pub fn questions(&self) -> Vec<Question> {
         self.questions.clone()
     }
@@ -404,12 +415,16 @@ impl Timeline {
 
     /// Reports a message that was not known before.
     fn arrived(&mut self, message: &LiveMessage, changes: &mut Changes) {
-        if self.messages.insert(message.id.clone()) {
+        let is_new = self.messages.insert(message.id.clone());
+        // One that is to be read at once gets another id.
+        let known = message.was.as_ref();
+        if is_new && !known.is_some_and(|was| self.messages.contains(was)) {
             changes.messages.push(message.clone());
         }
     }
 
     fn read(&mut self, message: &LiveMessage, changes: &mut Changes) {
+        changes.read.push(message.id.clone());
         let before = self.waiting.len();
         self.waiting.retain(|waiting| waiting.id != message.id);
         changes.waiting |= self.waiting.len() != before;
@@ -881,6 +896,7 @@ impl Timeline {
                 },
                 ChatEvent::Error { message } => changes.rejections.push(message),
                 ChatEvent::AnswerRefused { id, message } => changes.refused.push((id, message)),
+                ChatEvent::ChangeRefused { id, message } => changes.unchanged.push((id, message)),
                 ChatEvent::Question { question } => self.asked(question, changes),
                 ChatEvent::QuestionClosed { id, outcome } => self.answered(id, outcome, changes),
                 ChatEvent::UsageUpdate { usage } => changes.usage = Some(usage),
@@ -896,7 +912,7 @@ impl Timeline {
             changes.prompts.push(signature(text, images));
         }
         match &event {
-            ChatEvent::Waiting { messages } => {
+            ChatEvent::Waiting { messages, .. } => {
                 for message in messages {
                     self.arrived(message, changes);
                 }
@@ -1012,10 +1028,21 @@ impl Timeline {
                 changes.tasks |= self.put_task(at, info, Some(run_id));
             }
             ChatEvent::UsageUpdate { usage } => changes.usage = Some(usage),
-            ChatEvent::Waiting { messages } => {
+            ChatEvent::Waiting {
+                messages,
+                can_change,
+            } => {
                 changes.waiting |= self.waiting != messages;
                 self.waiting = messages;
+                self.can_change = can_change;
             }
+            ChatEvent::Withdrawn { id } => {
+                let before = self.waiting.len();
+                self.waiting.retain(|waiting| waiting.id != id);
+                changes.waiting |= self.waiting.len() != before;
+                changes.withdrawn.push(id);
+            }
+            ChatEvent::ChangeRefused { .. } => {}
             ChatEvent::LiveMessage { message } => {
                 self.read(&message, changes);
                 let id = message.id.clone();
@@ -1269,11 +1296,13 @@ mod tests {
             images: vec![],
             to: None,
             to_title: None,
+            was: None,
         }
     }
     fn waiting(messages: &[LiveMessage]) -> ChatEvent {
         ChatEvent::Waiting {
             messages: messages.to_vec(),
+            can_change: true,
         }
     }
     fn read(message: &LiveMessage) -> ChatEvent {
@@ -1283,6 +1312,33 @@ mod tests {
     }
     fn ids(messages: &[LiveMessage]) -> Vec<&str> {
         messages.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn waiting_messages_can_change() {
+        let mut t = idle_with(vec![]);
+        feed(&mut t, 1, vec![status(RunState::Running), prompt("p")]);
+        let (a, b) = (message("m1", "a"), message("m2", "b"));
+        t.receive(frame(1, 3, waiting(&[a.clone(), b.clone()])), None);
+        assert!(t.can_change());
+        let id = "m1".to_owned();
+        let changes = t.receive(frame(1, 4, ChatEvent::Withdrawn { id }), None);
+        assert!(changes.waiting && changes.withdrawn == ["m1"]);
+        assert_eq!(ids(&t.waiting()), ["m2"]);
+        // To be read at once: the same message, so it did not arrive again.
+        let mut now = message("m3", "b");
+        now.was = Some("m2".into());
+        let changes = t.receive(frame(1, 5, waiting(std::slice::from_ref(&now))), None);
+        assert!(changes.waiting && changes.messages.is_empty());
+        let changes = t.receive(frame(1, 6, read(&now)), None);
+        assert_eq!(
+            (changes.read, t.waiting().len()),
+            (vec!["m3".to_owned()], 0)
+        );
+        let (id, message) = ("m1".to_owned(), "gone".to_owned());
+        let refused = ChatEvent::ChangeRefused { id, message };
+        let changes = t.receive(frame(0, 0, refused), None);
+        assert_eq!(changes.unchanged, [("m1".into(), "gone".into())]);
     }
 
     #[test]

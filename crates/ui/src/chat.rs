@@ -1,7 +1,7 @@
 //! One open session: its socket, history paging, scroll position and layout.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use leptos::ev;
@@ -39,6 +39,8 @@ const PROMPT_TIMEOUT_MS: u32 = 15_000;
 const REPLAY_MS: u32 = 5_000;
 /// Longer than the daemon gives a stopped run to wind down.
 const STOP_TIMEOUT_MS: u32 = 8_000;
+/// The CLI answers at once, also while a tool runs.
+const CHANGE_TIMEOUT_MS: u32 = 4_000;
 /// How long live output waits for the history that precedes it.
 const HISTORY_WAIT_MS: u32 = 4_000;
 const HIDDEN_FLUSH_MS: u32 = 250;
@@ -87,6 +89,14 @@ impl Pending {
     }
 }
 
+/// What the user has chosen for a message that Claude has not read yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wanted {
+    Edit(LiveMessage),
+    Remove,
+    SendNow,
+}
+
 #[derive(Clone, Copy)]
 pub struct Chat {
     cockpit: Cockpit,
@@ -122,6 +132,12 @@ pub struct Chat {
     pub delivered: RwSignal<u32>,
     /// Messages that Claude has not read yet.
     pub waiting: RwSignal<Vec<LiveMessage>>,
+    /// Whether the daemon can take back what waits.
+    pub can_change: RwSignal<bool>,
+    /// What this device wants of messages that wait, by id, until it is settled.
+    pub wanted: RwSignal<HashMap<String, Wanted>>,
+    /// Taken back to be edited; the composer puts it into the prompt box.
+    pub to_edit: RwSignal<Vec<LiveMessage>>,
     /// Sent from here but never read; the composer takes them back.
     pub unread: RwSignal<Vec<LiveMessage>>,
     /// What Claude waits for, the oldest first.
@@ -199,6 +215,9 @@ impl Chat {
             accepted: RwSignal::new(0),
             delivered: RwSignal::new(0),
             waiting: RwSignal::default(),
+            can_change: RwSignal::new(false),
+            wanted: RwSignal::default(),
+            to_edit: RwSignal::default(),
             unread: RwSignal::default(),
             questions: RwSignal::default(),
             refused: RwSignal::new(None),
@@ -559,6 +578,9 @@ impl Chat {
                     all.prompts.extend(changes.prompts);
                     all.messages.extend(changes.messages);
                     all.unread.extend(changes.unread);
+                    all.withdrawn.extend(changes.withdrawn);
+                    all.read.extend(changes.read);
+                    all.unchanged.extend(changes.unchanged);
                     all.rejections.extend(changes.rejections);
                     all.finished = changes.finished.or(all.finished);
                     all.usage = changes.usage.or(all.usage);
@@ -618,7 +640,10 @@ impl Chat {
         }
         if let Some(waiting) = waiting {
             self.waiting.set(waiting);
+            let can_change = self.with(|inner| inner.timeline.can_change());
+            self.can_change.set(can_change == Some(true));
         }
+        self.settle_wanted(&changes);
         if let Some(questions) = questions {
             self.questions.set(questions);
         }
@@ -759,10 +784,109 @@ impl Chat {
             return;
         }
         let sent = storage::get(&self.sent_key()).unwrap_or_default();
-        unread.retain(|message| sent.lines().any(|id| id == message.id));
+        unread.retain(|message| {
+            let is_it = |id| id == message.id || Some(id) == message.was.as_deref();
+            sent.lines().any(is_it)
+        });
         if !unread.is_empty() {
             self.unread.set(unread);
         }
+    }
+
+    // The queue. A message counts as taken back only once the daemon says so: until then
+    // Claude may read it, and it must not be sent twice.
+
+    pub fn change_waiting(self, id: String, wanted: Wanted) {
+        let command = match wanted {
+            Wanted::Edit(_) | Wanted::Remove => ChatCommand::Withdraw { id: id.clone() },
+            Wanted::SendNow => ChatCommand::SendNow { id: id.clone() },
+        };
+        if !self.send_command(&command) {
+            self.tell("Not connected to the Mac daemon.".into());
+            return;
+        }
+        self.wanted.update(|all| {
+            all.insert(id.clone(), wanted);
+        });
+        spawn_local(async move {
+            // Without a connection nothing can be known. The replay after it tells the rest.
+            loop {
+                sleep(CHANGE_TIMEOUT_MS).await;
+                match self.connected.try_get_untracked() {
+                    None => return,
+                    Some(true) => break,
+                    Some(false) => {}
+                }
+            }
+            sleep(CHANGE_TIMEOUT_MS).await;
+            let left = self.wanted.try_maybe_update(|all| {
+                let left = all.remove(&id);
+                (left.is_some(), left)
+            });
+            let Some(Some(wanted)) = left else { return };
+            let waits = |all: &Vec<LiveMessage>| all.iter().any(|message| message.id == id);
+            match wanted {
+                _ if self.waiting.with_untracked(waits) => {
+                    self.tell("That did not work. Try again.".into());
+                }
+                // The run is over and its answer was missed. Rather twice than lost.
+                Wanted::Edit(message) => {
+                    self.to_edit.update(|all| all.push(message));
+                    self.note
+                        .set(Some("Claude may have read this already".into()));
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn settle_wanted(self, changes: &Changes) {
+        if self.wanted.with_untracked(HashMap::is_empty) {
+            return;
+        }
+        let take = |id: &String| {
+            self.wanted.try_maybe_update(|all| {
+                let wanted = all.remove(id);
+                (wanted.is_some(), wanted)
+            })
+        };
+        for id in &changes.withdrawn {
+            if let Some(Some(Wanted::Edit(message))) = take(id) {
+                self.to_edit.update(|all| all.push(message));
+            }
+        }
+        for id in &changes.read {
+            if let Some(Some(Wanted::Edit(_) | Wanted::Remove)) = take(id) {
+                self.tell("Claude has read this already".into());
+            }
+        }
+        for (id, reason) in &changes.unchanged {
+            if let Some(Some(_)) = take(id) {
+                self.tell(reason.clone());
+            }
+        }
+        // One that is to be read at once has another id by now, and what the run left unread
+        // comes back by itself.
+        let gone = |id: &String| {
+            let is_it = |message: &LiveMessage| message.was.as_ref() == Some(id);
+            self.waiting.with_untracked(|all| all.iter().any(is_it))
+                || changes.unread.iter().any(|message| message.id == *id)
+        };
+        let settled = self.wanted.with_untracked(|all| {
+            all.keys()
+                .filter(|id| gone(id))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        for id in &settled {
+            take(id);
+        }
+    }
+
+    /// Whether a message is on its way back into the prompt box.
+    pub fn is_fetching(self) -> bool {
+        self.wanted
+            .with(|all| all.values().any(|wanted| matches!(wanted, Wanted::Edit(_))))
     }
 
     /// Whether Claude can pass something on to this subagent. Tracks the answer.
