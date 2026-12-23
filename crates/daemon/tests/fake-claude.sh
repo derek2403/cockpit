@@ -12,6 +12,8 @@ record() { mkdir -p "$dir"; printf '%s\n' "$1" >> "$log"; }
 delta() {
     printf '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"%s"}}}\n' "$1"
 }
+# A system line about task $2.
+task() { printf '{"type":"system","subtype":"task_%s","task_id":"%s",%s}\n' "$1" "$2" "$3"; }
 wait_for() { while [ ! -e "$HOME/$1" ]; do sleep 0.02; done; }
 
 if [ "$2" = --resume ] && [ ! -e "$log" ]; then
@@ -31,7 +33,33 @@ stubborn)
 esac
 
 record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$prompt\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
-echo '{"type":"system","subtype":"init"}'
+echo '{"type":"system","subtype":"init","model":"claude-test-1"}'
+if [ "$prompt" = tasks ] || [ "$prompt" = "tasks cut" ]; then
+    use='{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":3000,"output_tokens"'
+    echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1","model":"claude-test-1","content":[]}}}'
+    echo '{"type":"assistant","parent_tool_use_id":null,"thinking_duration_ms":2500,"message":{"id":"m1","model":"claude-test-1","usage":'"$use"':4},"content":[{"type":"thinking","thinking":"","signature":"abc"}]}}'
+    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"claude-test-1","usage":'"$use"':4},"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Count files","subagent_type":"Explore"}}]}}'
+    task started a1 '"tool_use_id":"t1","description":"Count files","subagent_type":"Explore","is_backgrounded":false,"task_type":"local_agent"'
+    task started b1 '"tool_use_id":"t2","description":"Build","is_backgrounded":true,"task_type":"local_bash"'
+    task started b2 '"tool_use_id":"t3","description":"Foreground","is_backgrounded":false,"task_type":"local_bash"'
+    echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","delta":{},"usage":'"$use"':700}}}'
+    awk 'BEGIN { for (i = 1; i <= 3000; i++)
+        printf "{\"type\":\"system\",\"subtype\":\"task_progress\",\"task_id\":\"a1\",\"description\":\"Step %d\",\"usage\":{\"tool_uses\":%d}}\n", i, i }'
+    echo '{"type":"assistant","parent_tool_use_id":"t1","message":{"id":"s1","model":"claude-small-1","usage":'"$use"':9},"content":[{"type":"tool_use","id":"t4","name":"Bash","input":{"command":"ls"}}]}}'
+    touch "$HOME/started"
+    wait_for go
+    [ "$prompt" = "tasks cut" ] && exit 0
+    task updated a1 '"patch":{"status":"completed","end_time":1798058356307}'
+    task notification a1 '"tool_use_id":"t1","status":"completed","summary":"A long report"'
+    echo '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"1 file"}]},"tool_use_result":{"status":"completed","agentType":"Explore","resolvedModel":"claude-small-1","totalDurationMs":60000,"totalToolUseCount":3001}}'
+    task updated b1 '"patch":{"status":"failed"}'
+    task notification b1 '"tool_use_id":"t2","status":"failed","summary":"exit 2"'
+    record '{"type":"assistant","timestamp":"2026-12-24T00:00:01.000Z","thinkingDurationMs":2500,"message":{"id":"m1","model":"claude-test-1","usage":'"$use"':4},"content":[{"type":"thinking","thinking":"","signature":"abc"}]}}'
+    record '{"type":"assistant","timestamp":"2026-12-24T00:00:02.000Z","message":{"id":"m1","model":"claude-test-1","usage":'"$use"':700},"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Count files","subagent_type":"Explore"}}]}}'
+    record '{"type":"user","timestamp":"2026-12-24T00:01:02.000Z","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"1 file"}]},"toolUseResult":{"status":"completed","agentType":"Explore","resolvedModel":"claude-small-1","totalDurationMs":60000,"totalToolUseCount":3001}}'
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"","modelUsage":{"claude-test-1":{"contextWindow":200000},"claude-small-1":{"contextWindow":100000}}}'
+    exit 0
+fi
 echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1","content":[]}}}'
 echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
 delta "Hel"

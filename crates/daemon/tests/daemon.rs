@@ -12,8 +12,9 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    ChatEvent, ChatFrame, DashboardEvent, FolderInfo, HistoryBody, HistoryPage, NewSession,
-    PromptOptions, RunState, SessionSummary, TerminalEvent, UsageSnapshot, WS_PROTOCOL,
+    ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo, HistoryBody, HistoryPage,
+    NewSession, PromptOptions, RunState, SessionSummary, TaskInfo, TaskKind, TaskState,
+    TerminalEvent, UsageSnapshot, WS_PROTOCOL,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -677,7 +678,13 @@ async fn a_run_streams_and_lands_in_history() {
             text: "-starts with a dash".into()
         }
     );
-    assert_eq!(frames[2].event, ChatEvent::TextStart);
+    assert_eq!(
+        frames[2].event,
+        ChatEvent::Model {
+            model: "claude-test-1".into()
+        }
+    );
+    assert_eq!(frames[3].event, ChatEvent::TextStart);
     assert_eq!(text_of(&frames), "Hello there");
     assert_eq!(done(&frames), (false, false));
     let count = |f: fn(&ChatEvent) -> bool| frames.iter().filter(|x| f(&x.event)).count();
@@ -811,6 +818,174 @@ async fn prompt_options_reach_the_cli() {
         "{got}"
     );
     assert!(!got.contains("--model") && !got.contains("--effort"));
+}
+
+/// The latest report on the task `key`.
+fn task<'a>(frames: &'a [ChatFrame], key: &str) -> &'a TaskInfo {
+    let task = frames.iter().rev().find_map(|f| match &f.event {
+        ChatEvent::Task { task } if task.key == key => Some(task),
+        _ => None,
+    });
+    task.unwrap()
+}
+
+fn contexts(frames: &[ChatFrame]) -> Vec<(u64, Option<u64>)> {
+    frames
+        .iter()
+        .filter_map(|f| match f.event {
+            ChatEvent::Context { context } => Some((context.used_tokens, context.window_tokens)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn tasks_are_followed_live_and_in_history() {
+    let home = prepare();
+    let deck = Deck::start_in(home);
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "tasks").await;
+    deck.wait_for_file("started").await;
+    // Held-back progress arrives although the CLI has gone quiet.
+    let mut frames = Vec::new();
+    loop {
+        frames.push(frame(&mut ws).await);
+        if matches!(&frames.last().unwrap().event,
+            ChatEvent::Task { task } if task.tool_count == 3000 && task.model.is_some())
+        {
+            break;
+        }
+    }
+    let running = task(&frames, "t1").clone();
+    assert_eq!(
+        (running.kind, running.state),
+        (TaskKind::Agent, TaskState::Running)
+    );
+    assert_eq!(running.activity.as_deref(), Some("Step 3000"));
+    assert_eq!(running.model.as_deref(), Some("claude-small-1"));
+    assert!(running.started_at_ms.is_some() && !running.background);
+    assert_eq!(contexts(&frames), [(3910, None)]);
+    let reports = |frames: &[ChatFrame]| {
+        frames
+            .iter()
+            .filter(|f| matches!(&f.event, ChatEvent::Task { task } if task.key == "t1"))
+            .count()
+    };
+    assert!(reports(&frames) < 20, "{}", reports(&frames));
+
+    // Who joins now gets each task once, in order and in its current state.
+    let mut late = deck.chat(ID).await;
+    let mut replayed = Vec::new();
+    while replayed.last() != frames.last() {
+        replayed.push(frame(&mut late).await);
+    }
+    assert_ordered(&replayed);
+    assert_eq!(reports(&replayed), 1);
+    assert!(replayed.iter().all(|f| frames.contains(f)));
+
+    fs::write(deck.path("go"), "").unwrap();
+    frames.extend(whole_run(&mut ws).await);
+    replayed.extend(whole_run(&mut late).await);
+    assert_ordered(&frames);
+    assert_ordered(&replayed);
+    assert_eq!(done(&frames), (false, false));
+    let agent = task(&frames, "t1");
+    assert_eq!(
+        (agent.state, agent.tool_count),
+        (TaskState::Completed, 3001)
+    );
+    assert_eq!(agent.ended_at_ms, Some(1_798_058_356_307));
+    assert_eq!(agent.activity, None);
+    let build = task(&frames, "t2");
+    assert_eq!(
+        (build.kind, build.state),
+        (TaskKind::Command, TaskState::Failed)
+    );
+    assert!(build.background);
+    let count = |event: &ChatEvent| frames.iter().filter(|f| f.event == *event).count();
+    assert_eq!(count(&ChatEvent::Thought { duration_ms: 2500 }), 1);
+    let notice = |text: &str| count(&ChatEvent::Notice { text: text.into() });
+    assert_eq!(notice("Background command \"Build\" failed"), 1);
+    assert_eq!(notice("A long report"), 0);
+    assert!(
+        !frames
+            .iter()
+            .any(|f| matches!(&f.event, ChatEvent::Task { task } if task.title == "Foreground"))
+    );
+    assert_eq!(contexts(&frames), [(3910, None), (3910, Some(200_000))]);
+
+    let page = deck.history(ID).await;
+    assert_eq!(page.model.as_deref(), Some("claude-test-1"));
+    let context = ContextUsage {
+        used_tokens: 3910,
+        window_tokens: Some(200_000),
+    };
+    assert_eq!(page.context, Some(context));
+    let bodies: Vec<&HistoryBody> = page.items.iter().map(|i| &i.body).collect();
+    assert!(bodies.contains(&&HistoryBody::Thought { duration_ms: 2500 }));
+    let tasks: Vec<&TaskInfo> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            HistoryBody::Task { task } => Some(task),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(
+        (tasks[1].key.as_str(), tasks[1].title.as_str()),
+        ("t1", "Count files")
+    );
+    assert_eq!(
+        (tasks[1].state, tasks[1].tool_count),
+        (TaskState::Completed, 3001)
+    );
+    let took = tasks[1].ended_at_ms.unwrap() - tasks[1].started_at_ms.unwrap();
+    assert_eq!(took, 60_000);
+
+    // The next daemon knows the size of the window from the start.
+    let saved = deck.path("state/windows.json");
+    eventually(|| saved.exists()).await;
+    let mode = fs::metadata(&saved).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let windows = fs::read(&saved).unwrap();
+    let home = prepare();
+    fs::create_dir(home.path().join("state")).unwrap();
+    fs::write(home.path().join("state/windows.json"), windows).unwrap();
+    fs::write(home.path().join("go"), "").unwrap();
+    let deck = Deck::start_in(home);
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "tasks").await;
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(contexts(&frames), [(3910, Some(200_000))]);
+}
+
+#[tokio::test]
+async fn tasks_do_not_outlive_their_process() {
+    let deck = Deck::start();
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    for (text, state) in [
+        ("tasks", TaskState::Stopped),
+        ("tasks cut", TaskState::Unknown),
+    ] {
+        let _ = fs::remove_file(deck.path("started"));
+        prompt(&mut ws, "app", text).await;
+        deck.wait_for_file("started").await;
+        if text == "tasks" {
+            send(&mut ws, json!({"type":"abort"})).await;
+        } else {
+            fs::write(deck.path("go"), "").unwrap();
+        }
+        let frames = whole_run(&mut ws).await;
+        done(&frames);
+        for key in ["t1", "t2"] {
+            let task = task(&frames, key);
+            assert_eq!(task.state, state, "{text} {key}");
+            assert!(task.ended_at_ms >= task.started_at_ms);
+        }
+    }
 }
 
 #[tokio::test]
@@ -983,8 +1158,10 @@ async fn slow_clients_do_not_block_a_run() {
     assert_eq!(done(&frames), (false, false));
     assert_ordered(&frames);
     assert!(matches!(frames[1].event, ChatEvent::UserMessage { .. }));
-    assert!(matches!(&frames[2].event, ChatEvent::Notice { text } if text.contains("left out")));
-    assert_eq!(frames[3].seq, frames[2].seq + 1);
+    // Only the latest model matters, so it is not cut.
+    assert!(matches!(frames[2].event, ChatEvent::Model { .. }));
+    assert!(matches!(&frames[3].event, ChatEvent::Notice { text } if text.contains("left out")));
+    assert_eq!(frames[4].seq, frames[3].seq + 1);
     assert!(
         frames.len() > 1000 && frames.len() < 3000,
         "{}",

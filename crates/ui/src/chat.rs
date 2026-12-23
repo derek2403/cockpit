@@ -280,6 +280,8 @@ impl Chat {
                 items: vec![],
                 prev_cursor: None,
                 completed_run_id: None,
+                model: None,
+                context: None,
             },
             Err(failure) => {
                 self.deck.check(&failure);

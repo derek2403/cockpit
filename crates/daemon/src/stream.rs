@@ -1,13 +1,20 @@
 //! Translates `claude --output-format stream-json` lines into chat events.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use protocol::ChatEvent;
 use serde::Deserialize;
+use tokio::time::Instant;
 
 use crate::{
-    transcript::{self, Block, Content, tag_body, trim_input, trim_output},
+    state::now_ms,
+    tasks::Tasks,
+    transcript::{
+        self, Block, Content, MIN_THOUGHT_MS, ToolUseResult, Usage, is_real_model, tag_body,
+        trim_input, trim_output,
+    },
     usage::RateLimitInfo,
+    windows::base_name,
 };
 
 #[derive(Debug)]
@@ -16,6 +23,13 @@ pub enum Output {
     Text(String),
     Event(ChatEvent),
     Limits(RateLimitInfo),
+    /// How much of its window the main thread fills, after a request to this model.
+    Context {
+        model: Option<String>,
+        used_tokens: u64,
+    },
+    /// Models and the size of their context windows. A later entry wins.
+    Windows(Vec<(String, u64)>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -32,12 +46,28 @@ struct Line {
     errors: Option<Vec<serde_json::Value>>,
     #[serde(rename = "isApiErrorMessage")]
     is_api_error: Option<bool>,
+    #[serde(rename = "modelUsage")]
+    model_usage: Option<HashMap<String, ModelUsage>>,
+    tool_use_result: Option<ToolUseResult>,
+    thinking_duration_ms: Option<u64>,
     // `system` lines
-    status: Option<String>,
-    summary: Option<String>,
+    model: Option<String>,
+    compact_metadata: Option<CompactMetadata>,
     content: Option<Content>,
     attempt: Option<u32>,
     max_retries: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelUsage {
+    context_window: Option<u64>,
+    canonical_model: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompactMetadata {
+    post_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -47,6 +77,8 @@ struct StreamEvent {
     message: Option<Message>,
     content_block: Option<Block>,
     delta: Option<Delta>,
+    /// Of `message_delta`, with the final counts.
+    usage: Option<Usage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,7 +91,9 @@ struct Delta {
 #[derive(Debug, Deserialize)]
 struct Message {
     id: Option<String>,
+    model: Option<String>,
     content: Option<Content>,
+    usage: Option<Usage>,
 }
 
 #[derive(Default)]
@@ -73,6 +107,11 @@ pub struct Translator {
     text_since_result: bool,
     shown_error: Option<String>,
     failed: bool,
+    model: Option<String>,
+    /// The latest message that is streamed, whose usage arrives at its end.
+    metered: Option<String>,
+    used_tokens: Option<u64>,
+    tasks: Tasks,
 }
 
 impl Translator {
@@ -81,9 +120,24 @@ impl Translator {
         self.failed
     }
 
+    /// When [`Self::due_tasks`] has something next.
+    pub fn next_task_due(&self) -> Option<Instant> {
+        self.tasks.next_due()
+    }
+
+    /// Task progress that was held back to limit its rate.
+    pub fn due_tasks(&mut self) -> Vec<ChatEvent> {
+        self.tasks.due(Instant::now())
+    }
+
+    /// The last word on tasks that the end of the process has cut off.
+    pub fn finish_tasks(&mut self, aborted: bool) -> Vec<ChatEvent> {
+        self.tasks.finish(aborted, now_ms(), Instant::now())
+    }
+
     /// Lines that are not JSON, or of an unknown type, give nothing.
-    pub fn line(&mut self, line: &[u8]) -> Vec<Output> {
-        let Ok(line) = transcript::parse::<Line>(line) else {
+    pub fn line(&mut self, raw: &[u8]) -> Vec<Output> {
+        let Ok(line) = transcript::parse::<Line>(raw) else {
             return Vec::new();
         };
         match line.kind.as_str() {
@@ -91,17 +145,14 @@ impl Translator {
                 line.event.map(|e| self.stream_event(e)).unwrap_or_default()
             }
             "assistant" => self.assistant(line),
-            "user" => tool_results(line),
+            "user" => self.tool_results(line),
             "result" => self.result(line),
             "rate_limit_event" => line
                 .rate_limit_info
                 .map(Output::Limits)
                 .into_iter()
                 .collect(),
-            "system" => system_notice(line)
-                .map(|text| Output::Event(ChatEvent::Notice { text }))
-                .into_iter()
-                .collect(),
+            "system" => self.system(line, raw),
             _ => Vec::new(),
         }
     }
@@ -109,9 +160,16 @@ impl Translator {
     fn stream_event(&mut self, event: StreamEvent) -> Vec<Output> {
         match event.kind.as_str() {
             "message_start" => {
-                self.current_message = event.message.and_then(|m| m.id);
                 self.block_open = false;
+                let Some(message) = event.message else {
+                    self.current_message = None;
+                    return Vec::new();
+                };
+                self.metered.clone_from(&message.id);
+                self.current_message = message.id;
+                return self.answered_by(message.model).into_iter().collect();
             }
+            "message_delta" => return self.context(event.usage).into_iter().collect(),
             "message_stop" => self.current_message = None,
             "content_block_start" => {
                 self.block_open = false;
@@ -157,20 +215,66 @@ impl Translator {
         out
     }
 
+    /// Notes the model of the main thread; an event if that is news.
+    fn answered_by(&mut self, model: Option<String>) -> Option<Output> {
+        let model = model.filter(|m| is_real_model(m))?;
+        // Messages leave out the variant that the start of the run names.
+        if self.model.as_deref().map(base_name) == Some(base_name(&model)) {
+            return None;
+        }
+        self.model = Some(model.clone());
+        Some(Output::Event(ChatEvent::Model { model }))
+    }
+
+    fn context(&mut self, usage: Option<Usage>) -> Option<Output> {
+        self.uses(usage?.context()?)
+    }
+
+    fn uses(&mut self, used_tokens: u64) -> Option<Output> {
+        if self.used_tokens.replace(used_tokens) == Some(used_tokens) {
+            return None;
+        }
+        Some(Output::Context {
+            model: self.model.clone(),
+            used_tokens,
+        })
+    }
+
     fn assistant(&mut self, line: Line) -> Vec<Output> {
         let Some(message) = line.message else {
             return Vec::new();
         };
+        let mut out = Vec::new();
+        if let Some(parent) = &line.parent_tool_use_id {
+            if let Some(model) = message.model.filter(|m| is_real_model(m)) {
+                self.tasks.model_used(parent, &model);
+            }
+        } else {
+            out.extend(self.answered_by(message.model));
+            // The counts here are early ones, so only messages without a stream use them.
+            if message.id.is_none() || message.id != self.metered {
+                out.extend(self.context(message.usage));
+            }
+        }
         let blocks = match message.content {
             Some(Content::Blocks(blocks)) => blocks,
-            Some(Content::Text(_)) | None => return Vec::new(),
+            Some(Content::Text(_)) | None => return out,
         };
+        let mut thought = line
+            .thinking_duration_ms
+            .filter(|&ms| ms >= MIN_THOUGHT_MS && line.parent_tool_use_id.is_none());
         let has_text = blocks.iter().any(|b| b.kind == "text");
         let already_streamed = message.id.is_some_and(|id| self.streamed.contains(&id))
             || (has_text && std::mem::take(&mut self.streamed_unnamed));
-        let mut out = Vec::new();
         for block in blocks {
             match block.kind.as_str() {
+                "thinking" => {
+                    out.extend(
+                        thought
+                            .take()
+                            .map(|duration_ms| Output::Event(ChatEvent::Thought { duration_ms })),
+                    );
+                }
                 "text" if line.parent_tool_use_id.is_none() && !already_streamed => {
                     let Some(text) = block.text.filter(|t| !t.trim().is_empty()) else {
                         continue;
@@ -186,10 +290,13 @@ impl Translator {
                 }
                 "tool_use" => {
                     let Some(id) = block.id else { continue };
+                    let name = block.name.unwrap_or_default();
                     self.block_open &= line.parent_tool_use_id.is_some();
+                    self.tasks
+                        .tool_used(&id, &name, line.parent_tool_use_id.as_deref());
                     out.push(Output::Event(ChatEvent::ToolUse {
                         id,
-                        name: block.name.unwrap_or_default(),
+                        name,
                         input: trim_input(block.input.unwrap_or_default()),
                         parent_tool_use_id: line.parent_tool_use_id.clone(),
                     }));
@@ -200,7 +307,30 @@ impl Translator {
         out
     }
 
-    fn result(&mut self, line: Line) -> Vec<Output> {
+    fn result(&mut self, mut line: Line) -> Vec<Output> {
+        let mut out = Vec::new();
+        out.extend(self.windows(line.model_usage.take()));
+        out.extend(self.outcome(line));
+        out
+    }
+
+    fn windows(&self, usage: Option<HashMap<String, ModelUsage>>) -> Option<Output> {
+        let mut usage: Vec<_> = usage?.into_iter().collect();
+        // With two variants of one model, the one of the main thread counts.
+        usage.sort_by_key(|(name, _)| (Some(name) == self.model.as_ref(), name.clone()));
+        let windows: Vec<_> = usage
+            .into_iter()
+            .filter_map(|(name, usage)| {
+                let tokens = usage.context_window.filter(|&tokens| tokens > 0)?;
+                Some([Some(name), usage.canonical_model].map(|name| Some((name?, tokens))))
+            })
+            .flatten()
+            .flatten()
+            .collect();
+        (!windows.is_empty()).then_some(Output::Windows(windows))
+    }
+
+    fn outcome(&mut self, line: Line) -> Vec<Output> {
         self.failed = line.is_error == Some(true);
         self.block_open = false;
         let had_text = std::mem::take(&mut self.text_since_result);
@@ -249,31 +379,58 @@ impl Translator {
         Output::Event(ChatEvent::Error { message })
     }
 
-    /// Whether the user has been told about a failure.
-    pub fn has_shown_error(&self) -> bool {
-        self.shown_error.is_some()
-    }
-}
-
-fn tool_results(line: Line) -> Vec<Output> {
-    let Some(Content::Blocks(blocks)) = line.message.and_then(|m| m.content) else {
-        return Vec::new();
-    };
-    blocks
-        .into_iter()
-        .filter(|b| b.kind == "tool_result")
-        .filter_map(|block| {
+    fn tool_results(&mut self, line: Line) -> Vec<Output> {
+        let Some(Content::Blocks(blocks)) = line.message.and_then(|m| m.content) else {
+            return Vec::new();
+        };
+        let mut report = line.tool_use_result;
+        let mut out = Vec::new();
+        for block in blocks.into_iter().filter(|b| b.kind == "tool_result") {
+            let Some(tool_use_id) = block.tool_use_id else {
+                continue;
+            };
             let (content, truncated) =
                 trim_output(block.content.map(Content::into_text).unwrap_or_default());
-            Some(Output::Event(ChatEvent::ToolResult {
-                tool_use_id: block.tool_use_id?,
+            let task = report.take().and_then(|report| {
+                self.tasks
+                    .result(&tool_use_id, report, now_ms(), Instant::now())
+            });
+            out.push(Output::Event(ChatEvent::ToolResult {
+                tool_use_id,
                 content,
                 is_error: block.is_error == Some(true),
                 truncated,
                 parent_tool_use_id: line.parent_tool_use_id.clone(),
-            }))
-        })
-        .collect()
+            }));
+            out.extend(task.map(Output::Event));
+        }
+        out
+    }
+
+    fn system(&mut self, line: Line, raw: &[u8]) -> Vec<Output> {
+        let subtype = line.subtype.as_deref().unwrap_or_default();
+        if subtype.starts_with("task_") {
+            let events = transcript::parse(raw)
+                .map(|report| self.tasks.report(report, now_ms(), Instant::now()));
+            return events
+                .unwrap_or_default()
+                .into_iter()
+                .map(Output::Event)
+                .collect();
+        }
+        if subtype == "init" {
+            return self.answered_by(line.model).into_iter().collect();
+        }
+        let compacted = line.compact_metadata.as_ref().and_then(|c| c.post_tokens);
+        let notice = system_notice(line).map(|text| Output::Event(ChatEvent::Notice { text }));
+        let context = compacted.and_then(|tokens| self.uses(tokens));
+        notice.into_iter().chain(context).collect()
+    }
+
+    /// Whether the user has been told about a failure.
+    pub fn has_shown_error(&self) -> bool {
+        self.shown_error.is_some()
+    }
 }
 
 fn system_notice(line: Line) -> Option<String> {
@@ -283,10 +440,6 @@ fn system_notice(line: Line) -> Option<String> {
             (Some(n), Some(max)) => format!("API error, retrying ({n} of {max})"),
             _ => "API error, retrying".to_owned(),
         }),
-        "task_notification" => line
-            .summary
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| line.status.map(|s| format!("Background task {s}"))),
         "local_command_output" => {
             let text = line.content?.into_text();
             let text = tag_body(&text, "local-command-stdout")
@@ -330,8 +483,16 @@ mod tests {
                     Output::Event(ChatEvent::ToolResult { content, .. }) => {
                         out += &format!("<R {content}>")
                     }
+                    Output::Event(ChatEvent::Model { model }) => out += &format!("<M {model}>"),
+                    Output::Event(ChatEvent::Task { task }) => {
+                        out += &format!("<{} {:?} {}>", task.key, task.state, task.tool_count);
+                    }
                     Output::Event(other) => out += &format!("<{other:?}>"),
                     Output::Limits(_) => out += "<L>",
+                    Output::Context { model, used_tokens } => {
+                        out += &format!("<C {} {used_tokens}>", model.unwrap_or_default());
+                    }
+                    Output::Windows(windows) => out += &format!("<W {windows:?}>"),
                 }
             }
         }
@@ -409,6 +570,97 @@ mod tests {
                 ),
             ]),
             "<T Read^>"
+        );
+    }
+
+    #[test]
+    fn model_and_context_of_the_main_thread() {
+        let usage = |output: u64| {
+            json!({"input_tokens":1,"cache_read_input_tokens":10,
+                "cache_creation_input_tokens":100,"output_tokens":output})
+        };
+        let answer = |id: &str, model: &str, parent: Option<&str>| {
+            let mut line = assistant(id, json!({"type":"thinking","signature":"x"}), parent);
+            line["message"]["model"] = model.into();
+            line["message"]["usage"] = usage(4);
+            line["thinking_duration_ms"] = 1500.into();
+            line
+        };
+        let mut short = answer("m1", "big", None);
+        short["thinking_duration_ms"] = 999.into();
+        assert_eq!(
+            run(&[
+                json!({"type":"system","subtype":"init","model":"big[1m]"}),
+                event(
+                    json!({"type":"message_start","message":{"id":"m1","model":"big","usage":usage(4)}})
+                ),
+                answer("m1", "big", None),
+                short,
+                answer("s1", "small", Some("p")),
+                event(
+                    json!({"type":"message_delta","delta":{"stop_reason":"x"},"usage":usage(1000)})
+                ),
+                event(json!({"type":"message_stop"})),
+                answer("m1", "big", None),
+                answer("m2", "other", None),
+                answer("e", "<synthetic>", None),
+                json!({"type":"system","subtype":"compact_boundary","compact_metadata":{"post_tokens":7}}),
+                json!({"type":"result","is_error":false,"result":"","modelUsage":{
+                    "other":{"contextWindow":200,"canonicalModel":"canon"},"none":{}}}),
+            ]),
+            "<M big[1m]><Thought { duration_ms: 1500 }><C big[1m] 1111>\
+             <Thought { duration_ms: 1500 }><M other><C other 115><Thought { duration_ms: 1500 }>\
+             <Thought { duration_ms: 1500 }><Notice { text: \"Conversation compacted\" }><C other 7>\
+             <W [(\"other\", 200), (\"canon\", 200)]>"
+        );
+    }
+
+    #[test]
+    fn a_subagent_from_start_to_end() {
+        let system = |subtype: &str, mut fields: Value| {
+            fields["type"] = "system".into();
+            fields["subtype"] = subtype.into();
+            fields["task_id"] = "a".into();
+            fields
+        };
+        assert_eq!(
+            run(&[
+                assistant(
+                    "m",
+                    json!({"type":"tool_use","id":"p","name":"Agent","input":{}}),
+                    None
+                ),
+                system(
+                    "task_started",
+                    json!({"tool_use_id":"p","description":"Look",
+                    "task_type":"local_agent","is_backgrounded":false})
+                ),
+                assistant(
+                    "s",
+                    json!({"type":"tool_use","id":"t","name":"Read","input":{}}),
+                    Some("p")
+                ),
+                system(
+                    "task_updated",
+                    json!({"patch":{"status":"completed","end_time":5}})
+                ),
+                system(
+                    "task_notification",
+                    json!({"status":"completed","summary":"report"})
+                ),
+                json!({"type":"user","message":{"content":[
+                    {"type":"tool_result","tool_use_id":"p","content":"ok"}]},
+                    "tool_use_result":{"status":"completed","totalDurationMs":9,
+                        "totalToolUseCount":2,"resolvedModel":"small","content":[{}]}}),
+            ]),
+            "<T Agent><p Running 0><T Read^><p Completed 1><R ok><p Completed 2>"
+        );
+        assert_eq!(
+            run(&[system(
+                "task_notification",
+                json!({"status":"stopped","summary":"Lost"})
+            )]),
+            "<Notice { text: \"Lost\" }>"
         );
     }
 

@@ -24,6 +24,7 @@ use crate::{
     trust::TrustStore,
     ui::ScriptHashes,
     usage::{RateLimitInfo, UsageStore},
+    windows::WindowStore,
 };
 
 pub type Shared = Arc<AppState>;
@@ -33,6 +34,7 @@ pub struct AppState {
     pub runner: Runner,
     pub terminals: Terminals,
     pub usage: UsageStore,
+    pub windows: WindowStore,
     pub settings: Settings,
     pub trust: TrustStore,
     pub guests: Guests,
@@ -52,6 +54,7 @@ impl AppState {
     pub fn new(config: Config) -> Self {
         Self {
             usage: UsageStore::load(&config.state_dir),
+            windows: WindowStore::load(&config.state_dir),
             settings: Settings::new(&config.claude_dir),
             trust: TrustStore::new(&config),
             guests: Guests::default(),
@@ -89,6 +92,18 @@ impl AppState {
         let state = Arc::clone(self);
         self.tasks.spawn_blocking(move || state.usage.persist());
         Some(usage)
+    }
+
+    /// Remembers how large the context windows of these models are.
+    pub fn learn_windows(self: &Arc<Self>, windows: &[(String, u64)]) {
+        let mut news = false;
+        for (model, tokens) in windows {
+            news |= self.windows.learn(model, *tokens);
+        }
+        if news {
+            let state = Arc::clone(self);
+            self.tasks.spawn_blocking(move || state.windows.persist());
+        }
     }
 }
 

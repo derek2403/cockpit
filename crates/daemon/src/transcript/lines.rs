@@ -15,6 +15,8 @@ pub enum LineClass {
     Bookkeeping,
     /// A user record that only carries tool output.
     ToolResult,
+    /// A message that reached Claude in the middle of a turn.
+    Queued,
     /// Needs parsing to tell.
     Candidate,
 }
@@ -52,7 +54,10 @@ fn classify_message(prefix: &[u8]) -> LineClass {
                 _ => LineClass::Candidate,
             }
         }
-        None if find(b"\"attachment\":{").is_some() => LineClass::Bookkeeping,
+        None if find(b"\"attachment\":{").is_some() => match find(b"\"queued_command\"") {
+            Some(_) => LineClass::Queued,
+            None => LineClass::Bookkeeping,
+        },
         None => LineClass::Candidate,
     }
 }
@@ -197,6 +202,10 @@ mod tests {
             (
                 r#"{"parentUuid":null,"isSidechain":false,"attachment":{"type":"user"}}"#,
                 Bookkeeping,
+            ),
+            (
+                r#"{"parentUuid":null,"attachment":{"type":"queued_command","prompt":"x"}}"#,
+                Queued,
             ),
             (
                 r#"{"parentUuid":"a","type":"user","message":{"role":"user","content":[{"tool_use_id":"t"}]}}"#,

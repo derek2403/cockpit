@@ -9,10 +9,14 @@ use serde::{
 };
 use serde_json::Value;
 
+use super::task::{self, ToolUseResult};
+
 /// Largest tool output or tool input passed on to clients.
 const MAX_TOOL_BYTES: usize = 20 << 10;
 const MAX_NOTICE_BYTES: usize = 2 << 10;
 const CUT_MARK: &str = "… [truncated]";
+/// Shorter thinking is not worth a line.
+pub const MIN_THOUGHT_MS: u64 = 1000;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,11 +38,53 @@ pub struct Record {
     pub error: Option<Value>,
     pub retry_attempt: Option<u32>,
     pub max_retries: Option<u32>,
+    pub thinking_duration_ms: Option<u64>,
+    pub tool_use_result: Option<ToolUseResult>,
+    pub compact_metadata: Option<CompactMetadata>,
+    pub attachment: Option<Attachment>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Message {
+    pub model: Option<String>,
     pub content: Option<Content>,
+    pub usage: Option<Usage>,
+}
+
+/// Token counts of one request.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub cache_read_input_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+impl Usage {
+    /// How much of the context window the request and its answer take up.
+    pub fn context(&self) -> Option<u64> {
+        let parts = [
+            self.input_tokens,
+            self.cache_read_input_tokens,
+            self.cache_creation_input_tokens,
+            self.output_tokens,
+        ];
+        Some(parts.into_iter().flatten().sum()).filter(|&sum| sum > 0)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactMetadata {
+    pub post_tokens: Option<u64>,
+}
+
+/// A message that reached Claude in the middle of a turn.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    command_mode: Option<String>,
+    prompt: Option<Content>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,6 +177,14 @@ impl Record {
             && self.is_compact_summary != Some(true)
     }
 
+    /// The model behind an assistant record of the main thread. Messages that the CLI makes
+    /// up itself have none.
+    pub fn main_model(&self) -> Option<&str> {
+        let model = self.message.as_ref()?.model.as_deref()?;
+        (self.kind == "assistant" && self.is_sidechain != Some(true) && is_real_model(model))
+            .then_some(model)
+    }
+
     fn take_content(&mut self) -> Option<Content> {
         self.message.take()?.content
     }
@@ -155,9 +209,10 @@ impl Record {
             Vec::new()
         } else {
             match self.kind.as_str() {
-                "user" => self.user_bodies(),
-                "assistant" => self.assistant_bodies(),
+                "user" => self.user_bodies(timestamp_ms),
+                "assistant" => self.assistant_bodies(timestamp_ms),
                 "system" => self.system_notice().into_iter().collect(),
+                "attachment" => self.queued_bodies(timestamp_ms),
                 _ => Vec::new(),
             }
         };
@@ -172,7 +227,11 @@ impl Record {
             .collect()
     }
 
-    fn assistant_bodies(&mut self) -> Vec<HistoryBody> {
+    fn assistant_bodies(&mut self, at: Option<u64>) -> Vec<HistoryBody> {
+        let thought = self
+            .thinking_duration_ms
+            .filter(|&ms| ms >= MIN_THOUGHT_MS)
+            .map(|duration_ms| HistoryBody::Thought { duration_ms });
         let is_error = self.is_api_error_message == Some(true);
         let text_body = |text: String| {
             (!text.trim().is_empty()).then(|| {
@@ -185,23 +244,48 @@ impl Record {
         };
         match self.take_content() {
             Some(Content::Text(text)) => text_body(text).into_iter().collect(),
-            Some(Content::Blocks(blocks)) => blocks
-                .into_iter()
-                .filter_map(|block| match block.kind.as_str() {
-                    "text" => text_body(block.text?),
-                    "tool_use" => Some(HistoryBody::ToolUse {
-                        tool_use_id: block.id?,
-                        name: block.name.unwrap_or_default(),
-                        input: trim_input(block.input.unwrap_or_default()),
-                    }),
-                    _ => None,
-                })
-                .collect(),
+            Some(Content::Blocks(blocks)) => {
+                let mut thought = thought;
+                let mut bodies = Vec::new();
+                for block in blocks {
+                    match (block.kind.as_str(), block.id) {
+                        ("text", _) => bodies.extend(block.text.and_then(text_body)),
+                        ("thinking", _) => bodies.extend(thought.take()),
+                        ("tool_use", Some(id)) => {
+                            let name = block.name.unwrap_or_default();
+                            let input = block.input.unwrap_or_default();
+                            let task = task::started(&id, &name, &input, at);
+                            bodies.push(HistoryBody::ToolUse {
+                                tool_use_id: id,
+                                name,
+                                input: trim_input(input),
+                            });
+                            bodies.extend(task.map(|task| HistoryBody::Task { task }));
+                        }
+                        _ => {}
+                    }
+                }
+                bodies
+            }
             None => Vec::new(),
         }
     }
 
-    fn user_bodies(&mut self) -> Vec<HistoryBody> {
+    /// What a queued message says about a task. Queued prompts are not shown.
+    fn queued_bodies(&mut self, at: Option<u64>) -> Vec<HistoryBody> {
+        let Some(attachment) = self.attachment.take() else {
+            return Vec::new();
+        };
+        if attachment.command_mode.as_deref() != Some("task-notification") {
+            return Vec::new();
+        }
+        let text = attachment.prompt.map(Content::into_text);
+        text.map(|text| task_bodies(&text, at))
+            .filter(|bodies| bodies.len() > 1)
+            .unwrap_or_default()
+    }
+
+    fn user_bodies(&mut self, at: Option<u64>) -> Vec<HistoryBody> {
         let origin = self.origin.take().and_then(|o| o.kind);
         let mut bodies = Vec::new();
         let mut texts = Vec::new();
@@ -220,12 +304,17 @@ impl Record {
                             let (content, truncated) = trim_output(
                                 block.content.map(Content::into_text).unwrap_or_default(),
                             );
+                            let task = self
+                                .tool_use_result
+                                .take()
+                                .and_then(|result| task::reported(&tool_use_id, &result, at));
                             bodies.push(HistoryBody::ToolResult {
                                 tool_use_id,
                                 content,
                                 is_error: block.is_error == Some(true),
                                 truncated,
                             });
+                            bodies.extend(task.map(|task| HistoryBody::Task { task }));
                         }
                         _ => {}
                     }
@@ -233,7 +322,7 @@ impl Record {
             }
             None => {}
         }
-        bodies.extend(user_text(&texts, image_count, origin.as_deref()));
+        bodies.extend(user_text(&texts, image_count, origin.as_deref(), at));
         bodies
     }
 
@@ -260,7 +349,12 @@ impl Record {
 
 /// Sorts the text of a user record into something a person typed, a notice about
 /// something injected on their behalf, or nothing worth showing.
-fn user_text(texts: &[String], image_count: u32, origin: Option<&str>) -> Option<HistoryBody> {
+fn user_text(
+    texts: &[String],
+    image_count: u32,
+    origin: Option<&str>,
+    at: Option<u64>,
+) -> Vec<HistoryBody> {
     let cleaned: Vec<String> = texts
         .iter()
         .map(|t| strip_wrappers(t))
@@ -268,27 +362,39 @@ fn user_text(texts: &[String], image_count: u32, origin: Option<&str>) -> Option
         .collect();
     let text = cleaned.join("\n");
     if text.is_empty() && image_count == 0 {
-        return None;
+        return Vec::new();
     }
     if origin == Some("task-notification") || text.starts_with("<task-notification>") {
-        let summary = tag_body(&text, "summary")
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        return Some(notice(
-            summary.unwrap_or("Background task update").to_owned(),
-        ));
+        return task_bodies(&text, at);
     }
-    match origin {
-        None | Some("human") => {}
-        Some(kind) => return Some(notice(format!("Message from {kind}: {text}"))),
-    }
-    if text.starts_with("[Request interrupted by user") {
-        return Some(notice("Interrupted".to_owned()));
-    }
-    if text.starts_with('<') && is_command_wrapper(&text) {
-        return command_text(&text);
-    }
-    Some(HistoryBody::User { text, image_count })
+    let body = match origin {
+        None | Some("human") => {
+            if text.starts_with("[Request interrupted by user") {
+                Some(notice("Interrupted".to_owned()))
+            } else if text.starts_with('<') && is_command_wrapper(&text) {
+                command_text(&text)
+            } else {
+                Some(HistoryBody::User { text, image_count })
+            }
+        }
+        Some(kind) => Some(notice(format!("Message from {kind}: {text}"))),
+    };
+    body.into_iter().collect()
+}
+
+/// A notice for a `<task-notification>`, followed by the task if it has ended.
+fn task_bodies(text: &str, at: Option<u64>) -> Vec<HistoryBody> {
+    let summary = tag_body(text, "summary")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let summary = notice(summary.unwrap_or("Background task update").to_owned());
+    let task = task::notified(text, at).map(|task| HistoryBody::Task { task });
+    std::iter::once(summary).chain(task).collect()
+}
+
+/// The CLI signs messages of its own, such as API errors, as `<synthetic>`.
+pub fn is_real_model(model: &str) -> bool {
+    !model.is_empty() && !model.starts_with('<')
 }
 
 fn is_command_wrapper(text: &str) -> bool {
@@ -496,6 +602,7 @@ fn parse_timestamp(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::TaskState;
     use serde_json::json;
 
     fn bodies(v: Value) -> Vec<HistoryBody> {
@@ -561,6 +668,19 @@ mod tests {
             user(json!(task), Some("task-notification")),
             notice_says("Build finished")
         );
+        let ended = task
+            .replace("done", "completed")
+            .replace("<summary>", "<tool-use-id>t</tool-use-id><summary>");
+        let queued = bodies(json!({"type":"attachment","attachment":{
+            "type":"queued_command","commandMode":"task-notification","prompt":ended}}));
+        assert_eq!(queued, user(json!(ended), Some("task-notification")));
+        assert!(matches!(&queued[..], [
+            HistoryBody::Notice { .. },
+            HistoryBody::Task { task },
+        ] if task.key == "t" && task.state == TaskState::Completed));
+        let prompt = json!({"type":"attachment","attachment":{
+            "type":"queued_command","commandMode":"prompt","prompt":"x"}});
+        assert_eq!(bodies(prompt), []);
         assert_eq!(
             user(json!("hello"), Some("peer")),
             notice_says("Message from peer: hello")
@@ -665,6 +785,18 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn only_long_thoughts_are_kept() {
+        let thought = |ms: u64| {
+            bodies(
+                json!({"type":"assistant","thinkingDurationMs":ms,"message":{"content":[
+                {"type":"thinking","thinking":"","signature":"x"}]}}),
+            )
+        };
+        assert_eq!(thought(999), []);
+        assert_eq!(thought(1000), [HistoryBody::Thought { duration_ms: 1000 }]);
     }
 
     #[test]

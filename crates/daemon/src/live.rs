@@ -30,6 +30,11 @@ impl LiveSession {
         Path::new(&self.cwd).starts_with(folder)
     }
 
+    /// Zero if the CLI has not said.
+    pub fn started_ms(&self) -> u64 {
+        self.started_at.unwrap_or(0)
+    }
+
     /// The file outlives a crash, and the pid may since have gone to another program,
     /// which then started later than the file says.
     fn is_alive(&self) -> bool {

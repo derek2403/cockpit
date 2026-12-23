@@ -14,6 +14,7 @@ pub mod server;
 pub mod sessions;
 pub mod state;
 pub mod stream;
+pub mod tasks;
 pub mod terminal;
 pub mod transcript;
 pub mod trust;

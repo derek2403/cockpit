@@ -369,6 +369,10 @@ impl Timeline {
                 input,
             } => Body::Tool(self.call(tool_use_id, name, input, ToolStatus::Unknown)),
             HistoryBody::Notice { text } => Body::Notice(text),
+            // Not shown yet.
+            HistoryBody::Thought { .. } | HistoryBody::Task { .. } => {
+                return Slot { id, entry: None };
+            }
             HistoryBody::ToolResult { .. } => unreachable!("handled above"),
         };
         let entry = self.entry(timestamp_ms, body);
@@ -513,6 +517,11 @@ impl Timeline {
                 }
             }
             ChatEvent::UsageUpdate { usage } => changes.usage = Some(usage),
+            // Not shown yet.
+            ChatEvent::Model { .. }
+            | ChatEvent::Context { .. }
+            | ChatEvent::Thought { .. }
+            | ChatEvent::Task { .. } => {}
             ChatEvent::Notice { text } => self.push(run_id, Body::Notice(text), changes),
             ChatEvent::Error { message } => {
                 self.close_text();
@@ -674,6 +683,8 @@ mod tests {
             items,
             prev_cursor,
             completed_run_id,
+            model: None,
+            context: None,
         }
     }
 

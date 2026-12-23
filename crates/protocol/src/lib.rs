@@ -81,6 +81,12 @@ pub struct HistoryPage {
     /// comes over the chat socket instead. Everything up to and including this run
     /// id *is* in `items`, so the UI drops chat frames with `run_id <=` this value.
     pub completed_run_id: Option<u64>,
+    /// The model that wrote the last assistant message in this page.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// How full the context was after the last main-thread message in this page.
+    #[serde(default)]
+    pub context: Option<ContextUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113,10 +119,69 @@ pub enum HistoryBody {
         is_error: bool,
         truncated: bool,
     },
+    /// Claude thought for this long before what follows. The thoughts are not shown.
+    Thought {
+        duration_ms: u64,
+    },
+    /// The latest known state of a task that this record reported on. Replaces an
+    /// earlier one with the same `key`.
+    Task {
+        task: TaskInfo,
+    },
     /// Compaction boundaries, API errors and similar.
     Notice {
         text: String,
     },
+}
+
+/// A subagent, workflow or background command started by Claude.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskInfo {
+    /// The id of the tool call that started it, or its own id if there was none.
+    pub key: String,
+    pub kind: TaskKind,
+    /// Short description given by Claude.
+    pub title: String,
+    /// Such as `general-purpose` or `Explore`.
+    pub agent_type: Option<String>,
+    pub model: Option<String>,
+    pub state: TaskState,
+    /// Claude carries on without waiting for it.
+    pub background: bool,
+    /// What it is doing now, while running.
+    pub activity: Option<String>,
+    pub tool_count: u32,
+    pub started_at_ms: Option<u64>,
+    pub ended_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Agent,
+    Workflow,
+    Command,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Running,
+    Completed,
+    Failed,
+    Stopped,
+    /// The transcript ends without a result, for example after a crash.
+    Unknown,
+}
+
+/// How much of the model's context window a chat fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    /// Input, cached input and output tokens of the last main-thread request.
+    pub used_tokens: u64,
+    /// `None` until a run with this model has reported its size.
+    pub window_tokens: Option<u64>,
 }
 
 // ---------------------------------------------------------------- run options
@@ -229,6 +294,21 @@ pub enum ChatEvent {
         is_error: bool,
         truncated: bool,
         parent_tool_use_id: Option<String>,
+    },
+    /// The model answering this run, once the CLI has said so.
+    Model {
+        model: String,
+    },
+    Context {
+        context: ContextUsage,
+    },
+    /// Claude finished thinking for this long.
+    Thought {
+        duration_ms: u64,
+    },
+    /// The full current state of a task; replaces an earlier one with the same `key`.
+    Task {
+        task: TaskInfo,
     },
     UsageUpdate {
         usage: UsageSnapshot,

@@ -13,7 +13,7 @@ use std::{
 };
 
 use axum::extract::ws::Utf8Bytes;
-use protocol::{ChatEvent, ChatFrame, DashboardEvent, RunOptions, RunState};
+use protocol::{ChatEvent, ChatFrame, ContextUsage, DashboardEvent, RunOptions, RunState};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -86,21 +86,40 @@ struct ActiveRun {
 }
 
 /// What a client needs to catch up on a run. Every frame is kept exactly as it was sent:
-/// merging frames would break clients that have already applied some of them.
+/// merging frames would break clients that have already applied some of them. Leaving out
+/// one that a later one replaces does not, as numbers may be skipped.
 #[derive(Default)]
 struct Replay {
     /// The `running` status and the prompt.
     head: Vec<Frame>,
     /// Stands in for frames that no longer fit.
-    gap: Option<Frame>,
+    gap: Option<(u64, Frame)>,
     tail: VecDeque<(u64, Frame)>,
     tail_bytes: usize,
+    /// Frames that only the last one of their kind counts of. They are few and small, and
+    /// they stay when the tail is cut.
+    latest: HashMap<String, (u64, Frame)>,
+}
+
+/// What a frame replaces: an earlier one with the same name.
+fn supersedes(event: &ChatEvent) -> Option<String> {
+    match event {
+        ChatEvent::Task { task } => Some(format!("task {}", task.key)),
+        ChatEvent::Model { .. } => Some("model".to_owned()),
+        ChatEvent::Context { .. } => Some("context".to_owned()),
+        ChatEvent::UsageUpdate { .. } => Some("usage".to_owned()),
+        _ => None,
+    }
 }
 
 impl Replay {
-    fn push(&mut self, run_id: u64, seq: u64, frame: Frame) {
+    fn push(&mut self, run_id: u64, seq: u64, frame: Frame, name: Option<String>) {
         if self.head.len() < 2 {
             self.head.push(frame);
+            return;
+        }
+        if let Some(name) = name {
+            self.latest.insert(name, (seq, frame));
             return;
         }
         self.tail_bytes += frame.len();
@@ -117,18 +136,20 @@ impl Replay {
             let text = "Earlier output of this run is left out here; it is in the history \
                         once the run ends."
                 .to_owned();
-            self.gap = Some(encode(run_id, seq, ChatEvent::Notice { text }));
+            self.gap = Some((seq, encode(run_id, seq, ChatEvent::Notice { text })));
         }
     }
 
     fn frames(&self) -> Vec<Frame> {
-        let tail = self.tail.iter().map(|(_, frame)| frame);
-        self.head
+        let mut rest: Vec<&(u64, Frame)> = self
+            .gap
             .iter()
-            .chain(&self.gap)
-            .chain(tail)
-            .cloned()
-            .collect()
+            .chain(&self.tail)
+            .chain(self.latest.values())
+            .collect();
+        rest.sort_by_key(|(seq, _)| *seq);
+        let rest = rest.into_iter().map(|(_, frame)| frame);
+        self.head.iter().chain(rest).cloned().collect()
     }
 }
 
@@ -284,8 +305,10 @@ impl SessionState {
     fn publish(&mut self, event: ChatEvent) {
         let Some(run) = &mut self.active else { return };
         run.last_seq += 1;
+        let name = supersedes(&event);
         let frame = encode(run.run_id, run.last_seq, event);
-        run.replay.push(run.run_id, run.last_seq, frame.clone());
+        run.replay
+            .push(run.run_id, run.last_seq, frame.clone(), name);
         if let Some(live) = &self.live {
             let _ = live.send(frame);
         }
@@ -352,6 +375,8 @@ pub async fn start(
         },
         pending: String::new(),
         last_flush: None,
+        translator: Translator::default(),
+        context: None,
     };
     state.notify_session(&run.folder, session.id);
     let command = command(
@@ -472,6 +497,9 @@ struct Run {
     /// Text not yet sent.
     pending: String,
     last_flush: Option<Instant>,
+    translator: Translator,
+    /// The model and the last sent use of its context window.
+    context: Option<(String, ContextUsage)>,
 }
 
 impl Run {
@@ -535,7 +563,6 @@ impl Run {
         let (sender, mut lines) = mpsc::channel(16);
         let reader = tokio::spawn(read_lines(stdout, sender));
 
-        let mut translator = Translator::default();
         let mut reading = true;
         let mut status = None;
         let mut deadline: Option<Instant> = None;
@@ -544,6 +571,7 @@ impl Run {
                 .last_flush
                 .filter(|_| !self.pending.is_empty())
                 .map(|last| last + TEXT_INTERVAL);
+            let tasks_at = self.translator.next_task_due();
             tokio::select! {
                 biased;
                 () = abort.cancelled(), if status.is_none() && !self.outcome.aborted => {
@@ -565,9 +593,14 @@ impl Run {
                     deadline = Some(Instant::now() + DRAIN);
                 }
                 () = at(flush_at) => self.flush(),
+                () = at(tasks_at) => {
+                    for event in self.translator.due_tasks() {
+                        self.emit(Output::Event(event));
+                    }
+                }
                 line = lines.recv(), if reading => match line {
                     Some(line) => {
-                        for output in translator.line(&line) {
+                        for output in self.translator.line(&line) {
                             self.emit(output);
                         }
                     }
@@ -581,8 +614,8 @@ impl Run {
             // Whatever the CLI left behind; the group is gone if there is nothing.
             signal(group, libc::SIGKILL);
         }
-        self.outcome.is_error = translator.failed();
-        if !status.success() && !self.outcome.aborted && !translator.has_shown_error() {
+        self.outcome.is_error = self.translator.failed();
+        if !status.success() && !self.outcome.aborted && !self.translator.has_shown_error() {
             let tail = timeout(Duration::from_secs(1), stderr).await;
             let tail = tail.ok().and_then(Result::ok).unwrap_or_default();
             let message = match tail.trim() {
@@ -617,7 +650,32 @@ impl Run {
                     self.publish(ChatEvent::UsageUpdate { usage });
                 }
             }
+            Output::Context { model, used_tokens } => {
+                let model = model.unwrap_or_default();
+                self.context(model, used_tokens);
+            }
+            Output::Windows(windows) => {
+                self.state.learn_windows(&windows);
+                if let Some((model, context)) = self.context.take() {
+                    let known = context.window_tokens;
+                    if self.state.windows.get(&model) == known {
+                        self.context = Some((model, context));
+                    } else {
+                        self.context(model, context.used_tokens);
+                    }
+                }
+            }
         }
+    }
+
+    fn context(&mut self, model: String, used_tokens: u64) {
+        let context = ContextUsage {
+            used_tokens,
+            window_tokens: self.state.windows.get(&model),
+        };
+        self.context = Some((model, context));
+        self.flush();
+        self.publish(ChatEvent::Context { context });
     }
 
     fn flush(&mut self) {
@@ -636,6 +694,9 @@ impl Run {
 impl Drop for Run {
     fn drop(&mut self) {
         self.flush();
+        for event in self.translator.finish_tasks(self.outcome.aborted) {
+            self.publish(event);
+        }
         let ended = {
             let mut state = lock(&self.session.state);
             state.publish(ChatEvent::Done {
@@ -709,6 +770,7 @@ async fn read_tail(mut stderr: impl AsyncRead + Unpin) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::{TaskInfo, TaskKind, TaskState};
 
     #[test]
     fn run_ids_strictly_increase() {
@@ -724,7 +786,7 @@ mod tests {
         let mut replay = Replay::default();
         for seq in 1..=2000 {
             let text = "x".repeat(10_000);
-            replay.push(9, seq, encode(9, seq, ChatEvent::TextDelta { text }));
+            replay.push(9, seq, encode(9, seq, ChatEvent::TextDelta { text }), None);
         }
         let frames = replay.frames();
         assert!(frames.iter().map(|f| f.len()).sum::<usize>() < REPLAY_BYTES + 50_000);
@@ -737,6 +799,70 @@ mod tests {
         assert!(matches!(parsed[2].event, ChatEvent::Notice { .. }));
         assert_eq!(parsed[3].seq, parsed[2].seq + 1);
         assert_eq!(parsed.last().unwrap().seq, 2000);
+    }
+
+    #[test]
+    fn replay_keeps_only_the_latest_of_each_task() {
+        let mut state = SessionState {
+            active: Some(ActiveRun {
+                run_id: 9,
+                folder: String::new(),
+                title: None,
+                started_ms: 0,
+                transcript: None,
+                transcript_len: 0,
+                process_group: None,
+                abort: CancellationToken::new(),
+                last_seq: 0,
+                replay: Replay::default(),
+            }),
+            live: None,
+        };
+        state.publish(ChatEvent::TextStart);
+        state.publish(ChatEvent::TextStart);
+        for i in 0..5000 {
+            for key in ["a", "b"] {
+                state.publish(ChatEvent::Task {
+                    task: TaskInfo {
+                        key: key.into(),
+                        kind: TaskKind::Agent,
+                        title: String::new(),
+                        agent_type: None,
+                        model: None,
+                        state: TaskState::Running,
+                        background: false,
+                        activity: None,
+                        tool_count: i,
+                        started_at_ms: None,
+                        ended_at_ms: None,
+                    },
+                });
+            }
+            let text = if i < 10 {
+                "x".repeat(2 << 20)
+            } else {
+                "y".into()
+            };
+            state.publish(ChatEvent::TextDelta { text });
+        }
+        let run = state.active.unwrap();
+        let frames: Vec<ChatFrame> = run
+            .replay
+            .frames()
+            .iter()
+            .map(|f| serde_json::from_str(f.as_str()).unwrap())
+            .collect();
+        assert!(frames.windows(2).all(|w| w[0].seq < w[1].seq));
+        assert_eq!(frames.last().unwrap().seq, run.last_seq);
+        let counts: Vec<u32> = frames
+            .iter()
+            .filter_map(|f| match &f.event {
+                ChatEvent::Task { task } => Some(task.tool_count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(counts, [4999, 4999]);
+        assert!(matches!(frames[2].event, ChatEvent::Notice { .. }));
     }
 
     #[test]

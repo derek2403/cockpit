@@ -14,8 +14,8 @@ use axum::{
     routing::{any, get, post},
 };
 use protocol::{
-    ApiError, DashboardEvent, FolderInfo, Health, HistoryPage, NewSession, PromptOptions,
-    SessionSummary, UsageSnapshot, WS_PROTOCOL,
+    ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, NewSession,
+    PromptOptions, SessionSummary, UsageSnapshot, WS_PROTOCOL,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tower_http::{
@@ -25,10 +25,10 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, chat, folders, sessions,
+    auth, chat, folders, live, sessions,
     state::Shared,
     terminal::{self, Target},
-    transcript::{self, HistoryError},
+    transcript::{self, HistoryError, Page},
     ui,
 };
 
@@ -208,9 +208,15 @@ async fn history(
         let bounds = state
             .runner
             .history_bounds(&state.config.projects_dir(), id);
-        let (items, prev_cursor) = match bounds.transcript {
-            Some(path) => {
-                transcript::page(&path, bounds.end, query.before, limit).map_err(|e| match e {
+        // A Claude process elsewhere may still be busy with what it has started.
+        let alive_since = live::list(&state.config.live_sessions_dir(), &[])
+            .iter()
+            .filter(|s| s.session_id == id.to_string())
+            .map(live::LiveSession::started_ms)
+            .min();
+        let page = match bounds.transcript {
+            Some(path) => transcript::page(&path, bounds.end, query.before, limit, alive_since)
+                .map_err(|e| match e {
                     HistoryError::BadCursor => {
                         bad_request("before is not a cursor of this session")
                     }
@@ -221,15 +227,20 @@ async fn history(
                             "the transcript cannot be read".into(),
                         )
                     }
-                })?
-            }
-            None => (Vec::new(), None),
+                })?,
+            None => Page::default(),
         };
+        let context = page.used_tokens.map(|used_tokens| ContextUsage {
+            used_tokens,
+            window_tokens: page.model.as_deref().and_then(|m| state.windows.get(m)),
+        });
         Ok(Json(HistoryPage {
             session_id: id.to_string(),
-            items,
-            prev_cursor,
+            items: page.items,
+            prev_cursor: page.prev_cursor,
             completed_run_id: Some(bounds.completed_run_id),
+            model: page.model,
+            context,
         }))
     })
     .await?
