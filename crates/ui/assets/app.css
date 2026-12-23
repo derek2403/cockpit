@@ -1104,6 +1104,7 @@ button:disabled {
 
 .tasks {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 
@@ -1145,6 +1146,7 @@ button:disabled {
 
 .workflow {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -1155,6 +1157,10 @@ button:disabled {
   color: var(--muted);
   font-size: var(--size-meta);
   line-height: 16px;
+}
+
+.workflow-head .time {
+  flex: none;
 }
 
 .workflow-title {
