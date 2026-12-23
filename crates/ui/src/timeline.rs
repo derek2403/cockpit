@@ -987,6 +987,8 @@ impl Timeline {
                     live.message = Some(id);
                 }
             }
+            // Not part of the conversation.
+            ChatEvent::Working { .. } => {}
             ChatEvent::Notice { text } => self.push(run_id, Body::Notice(text), changes),
             ChatEvent::Error { message } => {
                 self.close_text();

@@ -2,19 +2,19 @@
 
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo, HistoryBody, HistoryPage,
     LiveMessage, NewSession, PromptOptions, Prompts, RunState, SessionSummary, TaskInfo, TaskKind,
-    TaskState, TerminalEvent, UsageSnapshot, WS_PROTOCOL,
+    TaskState, TerminalEvent, UsageSnapshot, WS_PROTOCOL, WorkingTask,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -265,8 +265,18 @@ async fn next(ws: &mut Ws) -> Message {
     }
 }
 
-async fn frame(ws: &mut Ws) -> ChatFrame {
+async fn any_frame(ws: &mut Ws) -> ChatFrame {
     serde_json::from_str(next(ws).await.to_text().unwrap()).unwrap()
+}
+
+/// The next frame, leaving out what is at work, which comes at any time.
+async fn frame(ws: &mut Ws) -> ChatFrame {
+    loop {
+        let frame = any_frame(ws).await;
+        if !matches!(frame.event, ChatEvent::Working { .. }) {
+            return frame;
+        }
+    }
 }
 
 async fn send(ws: &mut Ws, value: Value) {
@@ -1237,6 +1247,201 @@ async fn tasks_are_followed_live_and_in_history() {
     prompt(&mut ws, "app", "tasks").await;
     let frames = whole_run(&mut ws).await;
     assert_eq!(contexts(&frames), [(3910, Some(200_000))]);
+}
+
+/// Waits until this is at work: tasks, each with its agents, as `w(One,Two) a`.
+async fn at_work(ws: &mut Ws, wanted: &str) -> Vec<WorkingTask> {
+    loop {
+        let frame = any_frame(ws).await;
+        let ChatEvent::Working { tasks } = frame.event else {
+            continue;
+        };
+        assert_eq!((frame.run_id, frame.seq), (0, 0));
+        let words = tasks.iter().map(|t| {
+            let agents: Vec<&str> = t.agents.iter().map(|a| a.title.as_str()).collect();
+            match agents[..] {
+                [] => t.task.key.clone(),
+                _ => format!("{}({})", t.task.key, agents.join(",")),
+            }
+        });
+        let words = words.collect::<Vec<_>>().join(" ");
+        if words == wanted {
+            return tasks;
+        }
+        println!("{words:?} is not yet {wanted:?}");
+    }
+}
+
+#[tokio::test]
+async fn work_of_our_run_is_reported_until_it_ends() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    at_work(&mut ws, "").await;
+    prompt(&mut ws, "app", "tasks").await;
+    // Not the command that Claude waits for.
+    let tasks = at_work(&mut ws, "t1 t2").await;
+    assert_eq!(tasks[0].task.kind, TaskKind::Agent);
+    assert_eq!(tasks[1].task.kind, TaskKind::Command);
+    let mut late = cockpit.chat(ID).await;
+    at_work(&mut late, "t1 t2").await;
+    fs::write(cockpit.path("go"), "").unwrap();
+    at_work(&mut ws, "").await;
+    at_work(&mut late, "").await;
+}
+
+/// The files of a session that another Claude process, here this one, has open.
+struct Elsewhere {
+    transcript: PathBuf,
+    process: PathBuf,
+    now: String,
+}
+
+impl Elsewhere {
+    fn new(cockpit: &Cockpit) -> Self {
+        let now = Command::new("date")
+            .args(["-u", "+%Y-%m-%dT%H:%M:%S.000Z"])
+            .output()
+            .unwrap();
+        let now = String::from_utf8(now.stdout).unwrap().trim().to_owned();
+        let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let process = json!({"pid": std::process::id(), "sessionId": ID, "cwd": "/x",
+            "status": "busy", "startedAt": ms.as_millis() as u64 - 5000});
+        let file = cockpit.path(&format!("cc/sessions/{}.json", std::process::id()));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, process.to_string()).unwrap();
+        Self {
+            transcript: cockpit.write_transcript("app", ID, &[cockpit.user("app", "hi")]),
+            process: file,
+            now,
+        }
+    }
+
+    fn append(&self, path: &Path, lines: &[Value]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        for line in lines {
+            writeln!(file, "{line}").unwrap();
+        }
+    }
+
+    /// Claude calls a tool, which starts something in the background.
+    fn launch(&self, key: &str, name: &str, at: &str, mut result: Value) {
+        result["status"] = "async_launched".into();
+        let input = json!({"description": key, "run_in_background": true});
+        let lines = [
+            json!({"type":"assistant","timestamp":at,"message":{"content":[
+                {"type":"tool_use","id":key,"name":name,"input":input}]}}),
+            json!({"type":"user","timestamp":at,"message":{"content":[
+                {"type":"tool_result","tool_use_id":key,"content":"ok"}]},"toolUseResult":result}),
+        ];
+        self.append(&self.transcript, &lines);
+    }
+
+    fn workflow(&self, key: &str, run: &str, at: &str) {
+        let result = json!({"taskType":"local_workflow","taskId":key,"runId":run,"summary":key});
+        self.launch(key, "Workflow", at, result);
+    }
+
+    fn end(&self, key: &str) {
+        let text = format!(
+            "<task-notification>\n<tool-use-id>{key}</tool-use-id>\n<status>completed</status>\n\
+             </task-notification>"
+        );
+        let line = json!({"type":"queue-operation","operation":"enqueue","content":text});
+        self.append(&self.transcript, &[line]);
+    }
+
+    fn file(&self, relative: &str) -> PathBuf {
+        self.transcript.with_extension("").join(relative)
+    }
+
+    fn journal(&self, run: &str, line: Value) {
+        let path = format!("subagents/workflows/{run}/journal.jsonl");
+        self.append(&self.file(&path), &[line]);
+    }
+
+    /// Returns the transcript of the agent.
+    fn agent(&self, run: &str, id: &str) -> PathBuf {
+        let path = self.file(&format!("subagents/workflows/{run}/agent-{id}.jsonl"));
+        let line = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"x",
+            "name":"Bash","input":{"command":"ls"}}]}});
+        self.append(&path, &[line]);
+        let meta = json!({"model":"claude-small-1","agentType":"workflow-subagent"});
+        fs::write(path.with_extension("meta.json"), meta.to_string()).unwrap();
+        self.journal(
+            run,
+            json!({"type":"started","agentId":id,"key":id,"label":id,"phase":"Build"}),
+        );
+        path
+    }
+
+    fn finish(&self, run: &str, start: u64) {
+        let end = json!({"status":"completed","startTime":start});
+        self.append(&self.file(&format!("workflows/{run}.json")), &[end]);
+    }
+}
+
+#[tokio::test]
+async fn work_of_other_processes_is_reported_as_a_whole() {
+    let cockpit = Cockpit::start();
+    let claude = Elsewhere::new(&cockpit);
+    // Of an earlier process, which nobody has told about the end.
+    claude.launch(
+        "lost",
+        "Agent",
+        "2026-01-01T00:00:00.000Z",
+        json!({"agentId":"l"}),
+    );
+    // Killed and then resumed: the agent of before has no result, and the file of the first
+    // end is still there.
+    claude.workflow("w0", "wf_1", "2026-01-01T00:00:00.000Z");
+    let killed = claude.agent("wf_1", "Killed");
+    let past = SystemTime::now() - Duration::from_secs(60);
+    let file = fs::File::options().append(true).open(killed).unwrap();
+    file.set_modified(past).unwrap();
+    claude.finish("wf_1", 1);
+    claude.workflow("w1", "wf_1", &claude.now);
+    claude.agent("wf_1", "One");
+    claude.agent("wf_1", "Two");
+    claude.workflow("w2", "wf_2", &claude.now);
+    claude.agent("wf_2", "Other");
+    claude.launch("a", "Agent", &claude.now, json!({"agentId":"a1"}));
+    claude.launch("b", "Bash", &claude.now, json!({"backgroundTaskId":"b1"}));
+    // More than a page of the history.
+    let talk = json!({"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}});
+    claude.append(&claude.transcript, &vec![talk; 400]);
+
+    let mut ws = cockpit.chat(ID).await;
+    let tasks = at_work(&mut ws, "w1(One,Two) w2(Other) a b").await;
+    let one = &tasks[0].agents[0];
+    assert_eq!(one.activity.as_deref(), Some("Bash ls"));
+    assert_eq!(one.agent_type.as_deref(), Some("Build"));
+    assert_eq!(one.model.as_deref(), Some("claude-small-1"));
+    assert!(one.started_at_ms.is_some());
+
+    // A line that cannot be read costs nothing but itself.
+    claude.journal("wf_1", json!("torn"));
+    claude.journal("wf_1", json!({"type":"result","agentId":"One","key":"One"}));
+    at_work(&mut ws, "w1(Two) w2(Other) a b").await;
+    claude.agent("wf_1", "Three");
+    at_work(&mut ws, "w1(Two,Three) w2(Other) a b").await;
+    // It gave up, which the journal does not say.
+    let error = json!({"type":"assistant","isApiErrorMessage":true,
+        "message":{"content":[{"type":"text","text":"API Error"}]}});
+    let two = claude.file("subagents/workflows/wf_1/agent-Two.jsonl");
+    claude.append(&two, &[error]);
+    at_work(&mut ws, "w1(Three) w2(Other) a b").await;
+    claude.finish("wf_2", u64::MAX >> 12);
+    at_work(&mut ws, "w1(Three) a b").await;
+    claude.end("a");
+    at_work(&mut ws, "w1(Three) b").await;
+    // The process is gone, and all it did with it.
+    fs::remove_file(&claude.process).unwrap();
+    at_work(&mut ws, "").await;
 }
 
 #[tokio::test]

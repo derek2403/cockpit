@@ -10,8 +10,8 @@ use crate::{
     state::now_ms,
     tasks::Tasks,
     transcript::{
-        self, Block, Content, MIN_THOUGHT_MS, ToolUseResult, Usage, is_real_model, tag_body,
-        trim_input, trim_output,
+        self, Block, Content, MIN_THOUGHT_MS, OpenTask, ToolUseResult, Usage, is_real_model,
+        tag_body, trim_input, trim_output,
     },
     usage::RateLimitInfo,
     windows::base_name,
@@ -169,6 +169,11 @@ impl Translator {
 
     pub fn tasks(&self) -> &Tasks {
         &self.tasks
+    }
+
+    /// The tasks that are running, if that may have changed since the last call.
+    pub fn changed_tasks(&mut self) -> Option<Vec<OpenTask>> {
+        self.tasks.changed()
     }
 
     /// When [`Self::due_tasks`] has something next.

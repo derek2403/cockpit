@@ -3,6 +3,7 @@
 use std::{fs, path::Path};
 
 use serde::Deserialize;
+use uuid::Uuid;
 
 /// How much later than its session file a process may appear to have started.
 const START_SLACK_MS: u64 = 10_000;
@@ -69,6 +70,16 @@ pub fn list(dir: &Path, own_groups: &[i32]) -> Vec<LiveSession> {
         .collect();
     live.sort_by_key(|s| s.pid);
     live
+}
+
+/// Since when a process has the session open, if one does.
+pub fn held_since(dir: &Path, session: Uuid, own_groups: &[i32]) -> Option<u64> {
+    let id = session.to_string();
+    list(dir, own_groups)
+        .iter()
+        .filter(|s| s.session_id == id)
+        .map(LiveSession::started_ms)
+        .min()
 }
 
 fn group_of(pid: i32) -> i32 {

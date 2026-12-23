@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{
     runner::{self, Frame, Session, encode},
     state::Shared,
+    working,
     ws::{Gone, Socket},
 };
 
@@ -20,6 +21,7 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
             return;
         }
     }
+    let mut working = working::follow(&state, &session);
     loop {
         let sent = tokio::select! {
             () = state.shutdown.cancelled() => {
@@ -33,6 +35,10 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
                 }
                 Err(RecvError::Closed) => return,
             },
+            Ok(()) = working.changed() => {
+                let tasks = working.borrow_and_update().clone().unwrap_or_default();
+                reply(&mut socket, ChatEvent::Working { tasks }).await
+            }
             message = socket.recv() => {
                 let Some(message) = message else { return };
                 let Message::Text(text) = message else { continue };

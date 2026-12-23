@@ -163,6 +163,17 @@ pub struct TaskInfo {
     pub ended_at_ms: Option<u64>,
 }
 
+/// Something that is at work right now, see [`ChatEvent::Working`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkingTask {
+    #[serde(flatten)]
+    pub task: TaskInfo,
+    /// The agents of a workflow that are at work. Their `agent_type` is the phase, if there
+    /// is one, and their `kind` is `other`, as messages cannot reach them.
+    #[serde(default)]
+    pub agents: Vec<TaskInfo>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskKind {
@@ -483,6 +494,12 @@ pub enum ChatEvent {
     /// The full current state of a task; replaces an earlier one with the same `key`.
     Task {
         task: TaskInfo,
+    },
+    /// All that is at work in the session now, whether a run of ours or another Claude
+    /// process has started it; replaces the earlier list. Sent soon after connecting and at
+    /// every change, always outside a run.
+    Working {
+        tasks: Vec<WorkingTask>,
     },
     UsageUpdate {
         usage: UsageSnapshot,

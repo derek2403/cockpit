@@ -20,7 +20,7 @@ use protocol::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::{broadcast, mpsc, oneshot},
+    sync::{broadcast, mpsc, oneshot, watch},
     time::{Instant, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -33,7 +33,7 @@ use crate::{
     options, prompts,
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
-    transcript::{self, IMAGE_TITLE, title_from_prompt},
+    transcript::{self, IMAGE_TITLE, OpenTask, title_from_prompt},
     uploads,
 };
 
@@ -74,6 +74,10 @@ pub struct Session {
     pub id: Uuid,
     /// Held while a prompt is being checked, so two cannot start together.
     starting: tokio::sync::Mutex<()>,
+    /// What the run has started and not ended; `None` without a run.
+    pub open_tasks: watch::Sender<Option<Vec<OpenTask>>>,
+    /// Marked as changed whenever the CLI has written files of this session.
+    pub files: watch::Sender<()>,
     state: Mutex<SessionState>,
 }
 
@@ -206,9 +210,24 @@ impl Runner {
             Arc::new(Session {
                 id,
                 starting: Default::default(),
+                open_tasks: Default::default(),
+                files: Default::default(),
                 state: Default::default(),
             })
         }))
+    }
+
+    /// Files of the session have changed.
+    pub fn touch(&self, id: Uuid) {
+        if let Some(session) = lock(&self.sessions).get(&id) {
+            session.files.send_replace(());
+        }
+    }
+
+    pub fn touch_all(&self) {
+        for session in lock(&self.sessions).values() {
+            session.files.send_replace(());
+        }
     }
 
     /// Clock-based, but always above every earlier id.
@@ -392,6 +411,7 @@ pub async fn start(
             images,
         });
     }
+    session.open_tasks.send_replace(Some(Vec::new()));
     let run = Run {
         state: Arc::clone(state),
         session: Arc::clone(session),
@@ -724,6 +744,9 @@ impl Run {
                 line = lines.recv(), if reading => match line {
                     Some(line) => {
                         self.read(&line);
+                        if let Some(open) = self.translator.changed_tasks() {
+                            self.session.open_tasks.send_replace(Some(open));
+                        }
                     }
                     None => reading = false,
                 },
@@ -921,6 +944,7 @@ impl Drop for Run {
             state.live.take_if(|live| live.receiver_count() == 0);
             ended
         };
+        self.session.open_tasks.send_replace(None);
         self.state.notify_session(&self.folder, self.session.id);
         if let Some(run) = ended {
             self.state.notify(DashboardEvent::RunFinished {

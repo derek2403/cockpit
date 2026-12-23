@@ -6,7 +6,7 @@ use protocol::{ChatEvent, TaskInfo, TaskKind, TaskState};
 use serde::Deserialize;
 use tokio::time::Instant;
 
-use crate::transcript::{ToolUseResult, end_state, short};
+use crate::transcript::{OpenTask, ToolUseResult, end_state, short};
 
 /// Progress of a task is sent at most this often. Starts and ends go out at once.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
@@ -54,6 +54,8 @@ struct Task {
     is_local_agent: bool,
     /// Started by another subagent.
     nested: bool,
+    /// Of a workflow, once known.
+    run_id: Option<String>,
     /// A command that Claude waits for is just a tool call, until it moves to the
     /// background.
     hidden: bool,
@@ -106,6 +108,7 @@ pub struct Tasks {
     tasks: Vec<Task>,
     /// Tool calls that watch something. The CLI runs them as shell commands.
     monitors: HashSet<String>,
+    has_news: bool,
 }
 
 impl Tasks {
@@ -114,6 +117,7 @@ impl Tasks {
         if report.ambient == Some(true) || report.skip_transcript == Some(true) {
             return Vec::new();
         }
+        self.has_news = true;
         if report.subtype == "task_started" {
             return self.started(report, now_ms, now).into_iter().collect();
         }
@@ -220,6 +224,7 @@ impl Tasks {
             id: report.task_id,
             is_local_agent: report.task_type.as_deref() == Some("local_agent"),
             nested: report.parent_task_id.is_some(),
+            run_id: None,
             hidden: kind == TaskKind::Command && !background,
             tools_seen: 0,
             sent: None,
@@ -262,6 +267,7 @@ impl Tasks {
         if let Some(task) = parent.and_then(|parent| self.of_call(parent)) {
             task.tools_seen += 1;
             task.info.tool_count = task.info.tool_count.max(task.tools_seen);
+            self.has_news = true;
         }
     }
 
@@ -271,6 +277,7 @@ impl Tasks {
             && task.info.model.as_deref() != Some(model)
         {
             task.info.model = Some(model.to_owned());
+            self.has_news = true;
         }
     }
 
@@ -282,15 +289,31 @@ impl Tasks {
         now_ms: u64,
         now: Instant,
     ) -> Option<ChatEvent> {
+        self.has_news = true;
         let task = self.of_call(tool_use_id)?;
         let count = result.total_tool_use_count.unwrap_or(0) as u32;
         task.info.tool_count = task.info.tool_count.max(count);
         if result.is_finished_agent() {
             task.end(TaskState::Completed, now_ms);
         }
+        task.run_id = result.run_id.or(task.run_id.take());
         task.info.agent_type = task.info.agent_type.take().or(result.agent_type);
         task.info.model = result.resolved_model.or(task.info.model.take());
         task.event(now)
+    }
+
+    /// The tasks that are running, if that may have changed since the last call.
+    pub fn changed(&mut self) -> Option<Vec<OpenTask>> {
+        std::mem::take(&mut self.has_news).then(|| {
+            let running = self.tasks.iter().filter(|t| t.is_running() && !t.hidden);
+            running
+                .map(|task| OpenTask {
+                    info: task.info.clone(),
+                    id: Some(task.id.clone()),
+                    run_id: task.run_id.clone(),
+                })
+                .collect()
+        })
     }
 
     /// When [`Self::due`] has something next.
@@ -403,6 +426,11 @@ mod tests {
             sent += c.report(i * 10, "task_progress", fields).len();
         }
         assert_eq!(sent, 2);
+        // Whoever shows what is at work reads the state itself, without the limit.
+        let open = c.tasks.changed().unwrap();
+        assert_eq!(open[0].info.tool_count, 100);
+        assert_eq!(open[0].id.as_deref(), Some("a"));
+        assert_eq!(c.tasks.changed(), None);
         assert_eq!(c.tasks.next_due(), None);
         c.report(1010, "task_progress", json!({"description":"Last"}));
         assert_eq!(
@@ -425,6 +453,7 @@ mod tests {
             (TaskState::Completed, Some(2520))
         );
         assert_eq!(task.activity, None);
+        assert_eq!(c.tasks.changed(), Some(Vec::new()));
         let told = json!({"status":"completed","summary":"The whole report"});
         assert!(c.report(1502, "task_notification", told).is_empty());
         assert!(

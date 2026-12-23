@@ -26,6 +26,7 @@ pub mod uploads;
 pub mod usage;
 pub mod watcher;
 pub mod windows;
+pub mod working;
 pub mod ws;
 
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};

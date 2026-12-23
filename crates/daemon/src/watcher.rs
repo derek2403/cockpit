@@ -10,10 +10,12 @@ use std::{
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use protocol::DashboardEvent;
 use tokio::sync::Notify;
+use uuid::Uuid;
 
 use crate::{
     config::Config,
     folders, live,
+    runner::Runner,
     state::{AppState, Shared, lock},
 };
 
@@ -49,6 +51,27 @@ impl Places {
             (&self.live, RecursiveMode::NonRecursive),
             (&self.root, RecursiveMode::NonRecursive),
         ]
+    }
+
+    /// The session that a file of the CLI belongs to: its transcript, or one beside it.
+    fn session_of(&self, path: &Path) -> Option<Uuid> {
+        let inside = path.strip_prefix(&self.projects).ok()?;
+        let name = Path::new(inside.components().nth(1)?.as_os_str());
+        folders::parse_session_id(name.file_stem()?.to_str()?)
+    }
+
+    /// Tells whoever watches a session that its files have changed.
+    fn pass_on(&self, event: &notify::Event, runner: &Runner) {
+        if matches!(event.kind, EventKind::Access(_)) {
+            return;
+        }
+        let is_live = |path: &PathBuf| path.parent() == Some(&self.live);
+        if event.need_rescan() || event.paths.iter().any(is_live) {
+            return runner.touch_all();
+        }
+        for id in event.paths.iter().filter_map(|path| self.session_of(path)) {
+            runner.touch(id);
+        }
     }
 
     fn sort(&self, event: &notify::Event, changes: &mut Changes) {
@@ -113,8 +136,10 @@ struct Watches {
 }
 
 impl Watches {
-    fn arm(&mut self, places: &Places) {
+    /// Returns whether one of the places is watched only from now on.
+    fn arm(&mut self, places: &Places) -> bool {
         let mut needed = HashSet::new();
+        let mut is_late = false;
         for (path, mode) in places.targets() {
             if self.armed.contains(path) {
                 continue;
@@ -135,6 +160,7 @@ impl Watches {
             }
             if path.exists() && self.watch(path, mode) {
                 self.armed.insert(path.to_path_buf());
+                is_late = true;
                 self.stand_ins.remove(path);
             }
         }
@@ -145,6 +171,7 @@ impl Watches {
         for path in stale {
             let _ = self.watcher.unwatch(&path);
         }
+        is_late
     }
 
     fn watch(&mut self, path: &Path, mode: RecursiveMode) -> bool {
@@ -163,8 +190,10 @@ pub async fn spawn(state: Shared) -> notify::Result<()> {
 
     let watcher = notify::recommended_watcher({
         let (places, changes, wake) = (places.clone(), changes.clone(), wake.clone());
+        let state = Arc::clone(&state);
         move |event: notify::Result<notify::Event>| match event {
             Ok(event) => {
+                places.pass_on(&event, &state.runner);
                 let mut changes = lock(&changes);
                 places.sort(&event, &mut changes);
                 if changes.any {
@@ -213,7 +242,10 @@ async fn refresh(
 ) -> notify::Result<(Watches, Option<Overview>)> {
     let (state, places) = (Arc::clone(state), Arc::clone(places));
     tokio::task::spawn_blocking(move || {
-        watches.arm(&places);
+        if watches.arm(&places) {
+            // What has been written there before went unnoticed.
+            state.runner.touch_all();
+        }
         if batch.lost {
             state.notify(DashboardEvent::Lagged);
         }
@@ -266,6 +298,16 @@ mod tests {
             (false, 0)
         );
         assert_eq!(sort("/c/projects/-x/memory.md".into()), (false, 0));
+        for (path, is_session) in [
+            (format!("/c/projects/-x/{id}.jsonl"), true),
+            (format!("/c/projects/-x/{id}/subagents/a.jsonl"), true),
+            (format!("/c/projects/-x/{id}"), true),
+            (format!("/c/projects/{id}"), false),
+            ("/c/projects/-x/memory.md".into(), false),
+        ] {
+            let found = places.session_of(Path::new(&path));
+            assert_eq!(found.is_some(), is_session, "{path}");
+        }
         assert_eq!(sort("/c/projects/-x".into()), (true, 0));
         assert_eq!(sort("/c/sessions/12.json".into()), (true, 0));
         assert_eq!(sort("/c/sessions/12.abc.key".into()), (false, 0));

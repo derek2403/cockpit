@@ -265,11 +265,7 @@ async fn history(
             .runner
             .history_bounds(&state.config.projects_dir(), id);
         // A Claude process elsewhere may still be busy with what it has started.
-        let alive_since = live::list(&state.config.live_sessions_dir(), &[])
-            .iter()
-            .filter(|s| s.session_id == id.to_string())
-            .map(live::LiveSession::started_ms)
-            .min();
+        let alive_since = live::held_since(&state.config.live_sessions_dir(), id, &[]);
         let page = match bounds.transcript {
             Some(path) => transcript::page(&path, bounds.end, query.before, limit, alive_since)
                 .map_err(|e| match e {
