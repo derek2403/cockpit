@@ -16,7 +16,7 @@ Options:
 
 Settings (environment variables win over the file):
   AGENT_AUTH_TOKEN        Required bearer token, 32 or more characters
-  WATCH_ROOT              Directory with the project folders [~/Developer]
+  WATCH_ROOT              Where choosing a folder to open begins [~/Developer]
   CLAUDE_DIR              Claude Code's data directory [~/.claude]
   BIND_ADDR               Comma-separated loopback or private ip:port [127.0.0.1:4123]
   ALLOWED_ORIGIN          Comma-separated origins of UIs hosted elsewhere

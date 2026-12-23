@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use leptos::prelude::window;
 use protocol::{
-    ApiError, FolderInfo, HistoryPage, NewSession, PromptOptions, Prompts, SavePrompts,
-    SessionSummary, SideAnswer, SideQuestion, TerminalInfo, UsageSnapshot,
+    ApiError, FolderInfo, HistoryPage, Listing, NewSession, OpenFolder, PromptOptions, Prompts,
+    SavePrompts, SessionSummary, SideAnswer, SideQuestion, TerminalInfo, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -122,6 +122,27 @@ async fn exchange_until<T: DeserializeOwned>(
 
 pub async fn folders(settings: &Settings) -> Result<Vec<FolderInfo>, Failure> {
     request(settings, "GET", "/api/folders").await
+}
+
+pub async fn open_folder(settings: &Settings, wanted: &OpenFolder) -> Result<FolderInfo, Failure> {
+    let json = serde_json::to_string(wanted).ok();
+    exchange(settings, "POST", "/api/folders", json, REQUEST_TIMEOUT_MS).await
+}
+
+/// Answers with the folders that are left.
+pub async fn close_folder(settings: &Settings, name: &str) -> Result<Vec<FolderInfo>, Failure> {
+    request(
+        settings,
+        "DELETE",
+        &format!("/api/folders/{}", encode(name)),
+    )
+    .await
+}
+
+/// Daemons that open all folders by themselves answer with [`Failure::NotFound`].
+pub async fn browse(settings: &Settings, path: Option<&str>) -> Result<Listing, Failure> {
+    let query = path.map_or(String::new(), |path| format!("?path={}", encode(path)));
+    request(settings, "GET", &format!("/api/browse{query}")).await
 }
 
 /// Whether the daemon can be reached now. Any answer counts: only silence says that

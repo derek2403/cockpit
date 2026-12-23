@@ -108,13 +108,23 @@ impl TrustStore {
         let Some(folder) = folder.to_str() else {
             return false;
         };
+        self.claude().contains(folder) || self.confirmed.contains(folder)
+    }
+
+    fn claude(&self) -> &Source {
         let has_legacy = fs::metadata(&self.claude_legacy.path).is_ok_and(|m| m.len() > 0);
-        let claude = if has_legacy {
+        if has_legacy {
             &self.claude_legacy
         } else {
             &self.claude
-        };
-        claude.contains(folder) || self.confirmed.contains(folder)
+        }
+    }
+
+    /// The paths that Claude Code has worked in, trusted or not. Blocking.
+    pub fn known_projects(&self) -> Vec<String> {
+        let raw = fs::read(&self.claude().path).unwrap_or_default();
+        let state = parse::<ClaudeState>(&raw);
+        state.map_or(Vec::new(), |state| state.projects.into_keys().collect())
     }
 
     /// Remembers that the user trusts `folder`, which must be canonical. Blocking.

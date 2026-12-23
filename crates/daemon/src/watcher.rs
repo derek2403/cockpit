@@ -1,7 +1,7 @@
 //! Turns file-system events into dashboard events, without any idle timer.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -33,7 +33,6 @@ struct Changes {
 struct Places {
     projects: PathBuf,
     live: PathBuf,
-    root: PathBuf,
 }
 
 impl Places {
@@ -41,16 +40,17 @@ impl Places {
         Self {
             projects: config.projects_dir(),
             live: config.live_sessions_dir(),
-            root: config.watch_root.clone(),
         }
     }
 
-    fn targets(&self) -> [(&Path, RecursiveMode); 3] {
-        [
-            (&self.projects, RecursiveMode::Recursive),
-            (&self.live, RecursiveMode::NonRecursive),
-            (&self.root, RecursiveMode::NonRecursive),
-        ]
+    /// What to watch. The parent of a folder tells when that folder goes or comes back.
+    fn targets(&self, folders: &[PathBuf]) -> HashMap<PathBuf, RecursiveMode> {
+        let parents = folders.iter().filter_map(|path| path.parent());
+        parents
+            .chain([self.live.as_path()])
+            .map(|path| (path.to_path_buf(), RecursiveMode::NonRecursive))
+            .chain([(self.projects.clone(), RecursiveMode::Recursive)])
+            .collect()
     }
 
     /// The session that a file of the CLI belongs to: its transcript, or one beside it.
@@ -74,7 +74,7 @@ impl Places {
         }
     }
 
-    fn sort(&self, event: &notify::Event, changes: &mut Changes) {
+    fn sort(&self, event: &notify::Event, folders: &[PathBuf], changes: &mut Changes) {
         if event.need_rescan() {
             changes.any = true;
             changes.lost = true;
@@ -94,12 +94,13 @@ impl Places {
                 }
             } else if path.parent() == Some(&self.live) {
                 changes.any |= path.extension().is_some_and(|e| e == "json");
-            } else if path.parent() == Some(&self.root) {
-                // Log files in there may be written to all the time.
-                changes.any |= !path.is_file();
             } else {
-                // From an ancestor that stands in for a directory yet to be created.
-                changes.any = true;
+                // Beside an open folder, or in an ancestor that stands in for a directory
+                // yet to be created. Only what leads to one of them matters.
+                changes.any |= folders
+                    .iter()
+                    .chain([&self.projects, &self.live])
+                    .any(|wanted| wanted.starts_with(path));
             }
         }
     }
@@ -108,7 +109,7 @@ impl Places {
 /// Everything `FoldersChanged` speaks for.
 #[derive(PartialEq)]
 struct Overview {
-    folders: Vec<(String, u32, bool, bool, Option<String>)>,
+    folders: Vec<(String, u32, [bool; 3], Option<String>)>,
     live: Vec<(i32, String, bool)>,
 }
 
@@ -117,7 +118,10 @@ impl Overview {
         Self {
             folders: folders::list(state)
                 .into_iter()
-                .map(|f| (f.name, f.session_count, f.running, f.trusted, f.git_branch))
+                .map(|f| {
+                    let marks = [f.running, f.trusted, f.missing];
+                    (f.name, f.session_count, marks, f.git_branch)
+                })
                 .collect(),
             live: live::list(&state.config.live_sessions_dir(), &state.process_groups())
                 .into_iter()
@@ -136,11 +140,19 @@ struct Watches {
 }
 
 impl Watches {
-    /// Returns whether one of the places is watched only from now on.
-    fn arm(&mut self, places: &Places) -> bool {
+    /// Returns whether anything changed. Events may then have been missed, as the watcher
+    /// starts anew for it.
+    fn arm(&mut self, targets: &HashMap<PathBuf, RecursiveMode>) -> bool {
+        let before = (self.armed.clone(), self.stand_ins.clone());
+        self.armed.retain(|path| {
+            let keep = targets.contains_key(path);
+            if !keep {
+                let _ = self.watcher.unwatch(path);
+            }
+            keep
+        });
         let mut needed = HashSet::new();
-        let mut is_late = false;
-        for (path, mode) in places.targets() {
+        for (path, &mode) in targets {
             if self.armed.contains(path) {
                 continue;
             }
@@ -160,7 +172,6 @@ impl Watches {
             }
             if path.exists() && self.watch(path, mode) {
                 self.armed.insert(path.to_path_buf());
-                is_late = true;
                 self.stand_ins.remove(path);
             }
         }
@@ -171,7 +182,7 @@ impl Watches {
         for path in stale {
             let _ = self.watcher.unwatch(&path);
         }
-        is_late
+        before != (self.armed.clone(), self.stand_ins.clone())
     }
 
     fn watch(&mut self, path: &Path, mode: RecursiveMode) -> bool {
@@ -194,8 +205,9 @@ pub async fn spawn(state: Shared) -> notify::Result<()> {
         move |event: notify::Result<notify::Event>| match event {
             Ok(event) => {
                 places.pass_on(&event, &state.runner);
+                let folders = state.opened.paths();
                 let mut changes = lock(&changes);
-                places.sort(&event, &mut changes);
+                places.sort(&event, &folders, &mut changes);
                 if changes.any {
                     wake.notify_one();
                 }
@@ -216,6 +228,7 @@ pub async fn spawn(state: Shared) -> notify::Result<()> {
             tokio::select! {
                 () = state.shutdown.cancelled() => return,
                 () = wake.notified() => {}
+                () = state.opened.changed.notified() => {}
             }
             tokio::time::sleep(DEBOUNCE).await;
             let batch = std::mem::take(&mut *lock(&changes));
@@ -242,11 +255,12 @@ async fn refresh(
 ) -> notify::Result<(Watches, Option<Overview>)> {
     let (state, places) = (Arc::clone(state), Arc::clone(places));
     tokio::task::spawn_blocking(move || {
-        if watches.arm(&places) {
+        let changed = watches.arm(&places.targets(&state.opened.paths()));
+        if changed {
             // What has been written there before went unnoticed.
             state.runner.touch_all();
         }
-        if batch.lost {
+        if batch.lost || changed && previous.is_some() {
             state.notify(DashboardEvent::Lagged);
         }
         for path in batch.transcripts {
@@ -276,19 +290,15 @@ mod tests {
 
     #[test]
     fn events_are_sorted() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("root");
-        std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join("build.log"), "x").unwrap();
+        let folders = ["/w/app".into(), "/w/in/deep".into()];
         let places = Places {
             projects: "/c/projects".into(),
             live: "/c/sessions".into(),
-            root: root.clone(),
         };
         let sort = |path: PathBuf| {
             let mut changes = Changes::default();
             let event = notify::Event::new(EventKind::Any).add_path(path);
-            places.sort(&event, &mut changes);
+            places.sort(&event, &folders, &mut changes);
             (changes.any, changes.transcripts.len())
         };
         let id = "2b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10";
@@ -311,7 +321,15 @@ mod tests {
         assert_eq!(sort("/c/projects/-x".into()), (true, 0));
         assert_eq!(sort("/c/sessions/12.json".into()), (true, 0));
         assert_eq!(sort("/c/sessions/12.abc.key".into()), (false, 0));
-        assert_eq!(sort(root.join("build.log")), (false, 0));
-        assert_eq!(sort(root.join("new-repo")), (true, 0));
+        for (path, matters) in [
+            ("/w/app", true),
+            ("/w/in", true),
+            ("/c", true),
+            ("/w/build.log", false),
+            ("/w/other", false),
+            ("/w/app/file", false),
+        ] {
+            assert_eq!(sort(path.into()), (matters, 0), "{path}");
+        }
     }
 }

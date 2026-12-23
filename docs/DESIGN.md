@@ -116,6 +116,18 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   recorded when the run started; the socket replays the rest. See `HistoryPage`.
 - **Open elsewhere**: sessions held by another live Claude process are flagged, and prompts
   to them are rejected by the daemon.
+- **Open folders** (`opened.rs`, `folders.json`): only folders the user has opened can be
+  used, for prompts, terminals, chats and history alike. Every name goes through
+  `OpenFolders::resolve`, and `permit` decides what can be opened: any directory below the
+  home directory except hidden ones and `~/Library`, after resolving symlinks. Both are
+  checked again at each use, so a folder replaced by a symlink stops working. The list is
+  empty at first, and all devices share it.
+  - *Names*, not paths, address a folder on the wire. A second folder called the same gets
+    its parent added. Closed folders keep their name, so an old link cannot lead to another
+    folder; for the same reason a name in `WATCH_ROOT` is not given to a folder elsewhere.
+  - *Closing* only takes a folder off the list. Runs and terminals in it go on.
+  - *Watching* covers the parents of the open folders. The watcher starts anew when these
+    change, which can drop events, so clients are then told to fetch everything (`Lagged`).
 - **Folder trust**: `claude -p` skips the CLI's workspace trust dialog, so a cloned repo's
   hooks would run on the first prompt. The daemon refuses prompts in a folder until Claude
   Code itself has recorded trust for that exact path (`.claude.json`, only ever read), or the

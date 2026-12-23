@@ -92,6 +92,8 @@ impl fmt::Debug for Token {
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Canonical.
+    pub home: PathBuf,
+    /// Canonical.
     pub watch_root: PathBuf,
     /// Canonical as far as it exists.
     pub claude_dir: PathBuf,
@@ -169,6 +171,7 @@ impl Config {
         }
 
         Ok(Self {
+            home: canonical_prefix(&home),
             watch_root,
             // Beside the default directory, but inside one set with CLAUDE_CONFIG_DIR.
             claude_json: if claude_dir_is_custom {

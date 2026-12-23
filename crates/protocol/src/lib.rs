@@ -28,10 +28,14 @@ pub struct ApiError {
     pub error: String,
 }
 
-/// One entry of `GET /api/folders`, sorted by `last_activity_ms` descending
-/// (folders without history last, then by name).
+/// One entry of `GET /api/folders`, which has the folders that the user has opened, sorted
+/// by `last_activity_ms` descending (folders without history last, then by name). Also the
+/// answer to `POST /api/folders`, which opens one. `DELETE /api/folders/{name}` closes it
+/// and answers with the new list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FolderInfo {
+    /// Distinct, and the same whenever this folder is open. Not always the last part of
+    /// the path.
     pub name: String,
     pub path: String,
     pub session_count: u32,
@@ -45,6 +49,38 @@ pub struct FolderInfo {
     /// the hooks that folder brings along, so ask before posting.
     #[serde(default)]
     pub trusted: bool,
+    /// It is no longer on the disk. All that can be done is to close it.
+    #[serde(default)]
+    pub missing: bool,
+}
+
+/// Body of `POST /api/folders`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenFolder {
+    /// An absolute path.
+    Path(String),
+    /// The name in a link to a folder that was open before, or one in `WATCH_ROOT`.
+    Name(String),
+}
+
+/// `GET /api/browse?path=<absolute path>`: where to find a folder to open. Without a path
+/// it starts in `WATCH_ROOT`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Listing {
+    /// From the home directory, which cannot be opened itself, down to the folder listed.
+    pub crumbs: Vec<Place>,
+    /// Those that can be opened, by name.
+    pub folders: Vec<Place>,
+    /// Without a path: projects that were used last and are not open.
+    pub recent: Vec<Place>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub name: String,
+    pub path: String,
+    pub is_open: bool,
 }
 
 /// One entry of `GET /api/folders/{name}/sessions`, newest first.

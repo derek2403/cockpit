@@ -1,11 +1,11 @@
-//! Project folders under `WATCH_ROOT` and their Claude Code history directories.
+//! The open folders and their Claude Code history directories.
 
 use std::{
     collections::HashSet,
     fs,
     io::Read,
     os::unix::fs::MetadataExt,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
@@ -14,24 +14,17 @@ use uuid::Uuid;
 
 use crate::{
     live::{self, LiveSession},
+    opened::Folder,
     state::{AppState, millis},
 };
 
 /// The CLI cuts longer directory names here and appends a hash.
 const MAX_ENCODED: usize = 200;
 
-/// Turns a client-supplied folder name into a path, or `None` unless it names a visible
-/// directory directly inside `root` (which is canonical). Symlinks are refused.
-pub fn resolve(root: &Path, name: &str) -> Option<PathBuf> {
-    let mut parts = Path::new(name).components();
-    let (Some(Component::Normal(only)), None) = (parts.next(), parts.next()) else {
-        return None;
-    };
-    if only != name || name.starts_with('.') || name.contains('\0') {
-        return None;
-    }
-    let path = root.join(only);
-    (path.canonicalize().ok()? == path && path.is_dir()).then_some(path)
+/// The name of a folder without its parents.
+pub fn last_part(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
 }
 
 /// The CLI's name for a project's history directory: each UTF-16 unit that is not an
@@ -50,19 +43,6 @@ pub struct SessionFile {
     pub id: Uuid,
     pub path: PathBuf,
     pub modified: SystemTime,
-}
-
-/// Names of all folders, unsorted.
-pub fn names(root: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(root) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.'))
-        .collect()
 }
 
 /// Transcripts that belong to `folder`, unsorted. Different paths can encode to the same
@@ -88,16 +68,40 @@ pub fn session_files(state: &AppState, folder: &Path) -> Vec<SessionFile> {
         .collect()
 }
 
-/// The folder whose session list shows `transcript`. Blocking.
+/// The open folder whose session list shows `transcript`. Blocking.
 pub fn owner_of(state: &AppState, transcript: &Path) -> Option<String> {
-    let dir = transcript.parent()?;
-    let inode = transcript.metadata().ok()?.ino();
+    let folders = state.opened.usable();
+    let owner = folders
+        .into_iter()
+        .find(|folder| lists(state, &folder.path, transcript));
+    owner.map(|folder| folder.name)
+}
+
+fn lists(state: &AppState, folder: &Path, transcript: &Path) -> bool {
+    let is_in = |dir: PathBuf| transcript.parent() == Some(&dir);
+    let mut dirs = history_dirs(&state.config.projects_dir(), folder).into_iter();
+    dirs.any(is_in)
+        && transcript
+            .metadata()
+            .is_ok_and(|meta| state.transcripts.began_in(transcript, meta.ino(), folder))
+}
+
+/// Whether a chat can be shown: it is in an open folder, or nowhere yet. Blocking.
+pub fn is_session_open(state: &AppState, id: Uuid) -> bool {
     let projects = state.config.projects_dir();
-    names(&state.config.watch_root).into_iter().find(|name| {
-        let folder = state.config.watch_root.join(name);
-        history_dirs(&projects, &folder).iter().any(|d| d == dir)
-            && state.transcripts.began_in(transcript, inode, &folder)
-    })
+    let file = format!("{id}.jsonl");
+    let is_new = !state.runner.session(id).is_active() && find_transcript(&projects, id).is_none();
+    is_new
+        || state.opened.usable().iter().any(|folder| {
+            state
+                .runner
+                .active_in(&folder.name)
+                .iter()
+                .any(|run| run.id == id)
+                || history_dirs(&projects, &folder.path)
+                    .iter()
+                    .any(|dir| lists(state, &folder.path, &dir.join(&file)))
+        })
 }
 
 fn history_dirs(projects: &Path, folder: &Path) -> Vec<PathBuf> {
@@ -148,12 +152,13 @@ pub fn find_transcript(projects: &Path, id: Uuid) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-/// Every folder with its badges, most recently active first. Blocking.
+/// Every open folder with its badges, most recently active first. Blocking.
 pub fn list(state: &AppState) -> Vec<FolderInfo> {
     let snapshot = Snapshot::take(state);
-    let mut folders: Vec<FolderInfo> = names(&state.config.watch_root)
-        .into_iter()
-        .map(|name| snapshot.describe(state, name))
+    let mut folders: Vec<FolderInfo> = snapshot
+        .folders
+        .iter()
+        .map(|folder| snapshot.describe(state, folder))
         .collect();
     folders.sort_by(|a, b| {
         b.last_activity_ms
@@ -163,13 +168,16 @@ pub fn list(state: &AppState) -> Vec<FolderInfo> {
     folders
 }
 
-/// One folder with its badges. Blocking.
-pub fn describe(state: &AppState, name: String) -> FolderInfo {
-    Snapshot::take(state).describe(state, name)
+/// One open folder with its badges. Blocking.
+pub fn describe(state: &AppState, name: &str) -> Option<FolderInfo> {
+    let snapshot = Snapshot::take(state);
+    let folder = snapshot.folders.iter().find(|f| f.name == name)?;
+    Some(snapshot.describe(state, folder))
 }
 
-/// What is running right now.
+/// What is open and running right now.
 struct Snapshot {
+    folders: Vec<Folder>,
     live: Vec<LiveSession>,
     active: HashSet<String>,
 }
@@ -177,28 +185,35 @@ struct Snapshot {
 impl Snapshot {
     fn take(state: &AppState) -> Self {
         Self {
+            folders: state.opened.all(),
             live: live::list(&state.config.live_sessions_dir(), &state.process_groups()),
             active: state.runner.active_folders(),
         }
     }
 
-    fn describe(&self, state: &AppState, name: String) -> FolderInfo {
-        let path = state.config.watch_root.join(&name);
-        let sessions = session_files(state, &path);
+    fn describe(&self, state: &AppState, folder: &Folder) -> FolderInfo {
+        let Folder { name, path, .. } = folder;
+        let sessions = session_files(state, path);
         FolderInfo {
             session_count: sessions.len() as u32,
             last_activity_ms: sessions.iter().map(|s| millis(s.modified)).max(),
-            running: self.active.contains(&name) || busy_in(&self.live, &path),
-            git_branch: git_branch(&path),
-            trusted: state.trust.is_trusted(&path),
+            running: self.active.contains(name) || self.is_busy(path),
+            git_branch: git_branch(path),
+            trusted: state.trust.is_trusted(path),
+            missing: !state.opened.is_there(folder),
             path: path.to_string_lossy().into_owned(),
-            name,
+            name: name.clone(),
         }
     }
-}
 
-fn busy_in(live: &[LiveSession], folder: &Path) -> bool {
-    live.iter().any(|s| s.is_busy() && s.is_in(folder))
+    /// Work in a folder inside another one counts for the inner one if both are open.
+    fn is_busy(&self, path: &Path) -> bool {
+        self.live.iter().filter(|s| s.is_busy()).any(|session| {
+            let around = self.folders.iter().filter(|f| session.is_in(&f.path));
+            let innermost = around.max_by_key(|f| f.path.as_os_str().len());
+            innermost.is_some_and(|f| f.path == path)
+        })
+    }
 }
 
 /// The checked-out branch, or a short commit id when HEAD is detached.
@@ -248,38 +263,6 @@ mod tests {
             "-Users-me-Developer-my-project"
         );
         assert_eq!(encode(Path::new("/a/b.c d-é😀")), "-a-b-c-d----");
-    }
-
-    #[test]
-    fn only_plain_children_resolve() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap().join("root");
-        fs::create_dir_all(root.join("app/nested")).unwrap();
-        fs::create_dir(root.join(".hidden")).unwrap();
-        fs::create_dir(tmp.path().join("outside")).unwrap();
-        fs::write(root.join("file.log"), "").unwrap();
-        std::os::unix::fs::symlink(tmp.path().join("outside"), root.join("escape")).unwrap();
-        assert_eq!(resolve(&root, "app"), Some(root.join("app")));
-        for bad in [
-            "",
-            ".",
-            "..",
-            "../outside",
-            "app/..",
-            "app/nested",
-            "app/",
-            "./app",
-            "/",
-            "/etc",
-            ".hidden",
-            "file.log",
-            "escape",
-            "missing",
-            "app\0",
-        ] {
-            assert_eq!(resolve(&root, bad), None, "{bad:?}");
-        }
-        assert_eq!(names(&root), ["app"]);
     }
 
     #[test]

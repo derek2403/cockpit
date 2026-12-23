@@ -3,6 +3,7 @@
 use leptos::prelude::*;
 
 use crate::icons::{Glyph, Icon, Logo};
+use crate::opener::{Standing, standing};
 use crate::panel::{CompactLimits, use_side};
 use crate::picker::ChatBar;
 use crate::state::{Connection, Drawer, use_cockpit};
@@ -17,7 +18,9 @@ pub fn Header() -> impl IntoView {
         Connection::Connecting => ("connection", "Connecting"),
         Connection::Offline => ("connection is-offline", "Mac offline"),
     };
-    let has_folder = Memo::new(move |_| cockpit.route.with(|route| route.folder.is_some()));
+    let has_folder = Memo::new(move |_| {
+        cockpit.route.with(|route| route.folder.is_some()) && standing(cockpit) == Standing::Open
+    });
 
     view! {
         <header class="topbar">

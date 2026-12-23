@@ -20,6 +20,7 @@ mod highlight;
 mod icons;
 mod keyrow;
 mod markdown;
+mod opener;
 mod panel;
 mod picker;
 mod push;

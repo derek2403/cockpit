@@ -521,8 +521,10 @@ pub fn locate(
     id: Uuid,
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
     let config = &state.config;
-    let cwd = folders::resolve(&config.watch_root, folder)
-        .ok_or_else(|| "There is no such folder".to_owned())?;
+    let cwd = state
+        .opened
+        .resolve(folder)
+        .ok_or_else(|| format!("The folder {folder} is not open here. Open it first"))?;
     if !state.trust.is_trusted(&cwd) {
         return Err(format!(
             "The folder {folder} is not trusted yet. Claude runs the hooks and settings that \

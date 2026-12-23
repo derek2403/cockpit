@@ -10,6 +10,7 @@ use crate::composer::drafts;
 use crate::dom::listen;
 use crate::format::{age, plural};
 use crate::icons::{Glyph, Icon};
+use crate::opener::label;
 use crate::state::{unsent, use_cockpit};
 
 const UNTITLED: &str = "New chat";
@@ -27,6 +28,14 @@ pub fn ChatBar() -> impl IntoView {
             .route
             .with(|route| route.folder.clone())
             .unwrap_or_default()
+    };
+    let shown_folder = move || {
+        let name = folder();
+        cockpit.folders.with(|folders| {
+            let list = folders.value.as_deref().unwrap_or_default();
+            let info = list.iter().find(|f| f.name == name);
+            info.map_or(name.clone(), |info| label(list, info))
+        })
     };
     let title = Memo::new(move |_| {
         let session = cockpit.route.with(|route| route.session.clone());
@@ -47,6 +56,10 @@ pub fn ChatBar() -> impl IntoView {
         } else {
             format!("{} \u{b7} {folder}", title.get())
         });
+    });
+
+    on_cleanup(move || {
+        cockpit.title.try_set("cockpit".to_owned());
     });
 
     let close = move |refocus: bool| {
@@ -173,7 +186,7 @@ pub fn ChatBar() -> impl IntoView {
 
     view! {
         <div class="chatbar" node_ref=root on:keydown=on_keydown>
-            <span class="chatbar-folder">{folder}</span>
+            <span class="chatbar-folder">{shown_folder}</span>
             <span class="chatbar-slash" aria-hidden="true">"/"</span>
             <button
                 type="button"

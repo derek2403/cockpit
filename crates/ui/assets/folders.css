@@ -1,0 +1,286 @@
+/* Opening and closing folders. Loaded after app.css. */
+
+/* Sidebar */
+
+.folder-row {
+  position: relative;
+}
+
+.folder-close {
+  position: absolute;
+  top: 2px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+}
+
+.folder-close .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* It takes the place of the age. */
+@media (min-width: 801px) and (pointer: fine) {
+  .folder-row:is(:hover, :focus-within) .folder-close {
+    opacity: 1;
+  }
+
+  .folder-row:is(:hover, :focus-within) .folder-age {
+    visibility: hidden;
+  }
+}
+
+.folder-row.is-missing .folder-name {
+  color: var(--muted);
+}
+
+.open-folder {
+  flex: none;
+  margin: 0 8px;
+}
+
+.sidebar-empty {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  gap: 4px;
+  padding: 16px;
+  color: var(--muted);
+}
+
+.sidebar-empty strong {
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.sidebar-empty .button {
+  margin-top: 12px;
+  color: var(--text);
+}
+
+.sidebar-error,
+.empty .notice-error {
+  color: var(--error-text);
+}
+
+.sidebar-error {
+  flex: none;
+  padding: 4px 16px;
+}
+
+.empty .notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 8px;
+}
+
+.empty .button.is-primary {
+  color: var(--bg);
+}
+
+/* Dialog */
+
+.opener {
+  width: min(520px, calc(100vw - 24px));
+  height: min(560px, calc(var(--page-height, 100%) - 24px));
+  overflow: hidden;
+}
+
+.opener[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.has-keyboard .opener {
+  margin-top: 12px;
+}
+
+.browser {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.crumb-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin: 0 -8px;
+}
+
+.crumb-up .icon {
+  transform: rotate(180deg);
+}
+
+.crumb-up:disabled {
+  opacity: 0.35;
+}
+
+.crumbs {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.crumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.crumb {
+  flex: none;
+  min-width: var(--control);
+  max-width: 200px;
+  height: var(--control);
+  padding: 0 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crumb:hover {
+  background: var(--hover);
+  color: var(--strong);
+}
+
+.crumb[aria-current] {
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.crumb-slash {
+  flex: none;
+  color: var(--line-strong);
+}
+
+.browser .filter {
+  padding: 4px 0;
+}
+
+.browser .filter .icon {
+  left: 8px;
+  transform: translateY(-50%);
+}
+
+.browser .filter input {
+  border-color: var(--line-strong);
+}
+
+.places {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.places:focus {
+  outline: 0;
+}
+
+.places h3 {
+  padding: 8px 8px 4px;
+  color: var(--muted);
+  font-size: var(--size-label);
+  font-weight: 500;
+}
+
+.place {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--control);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+.place:hover {
+  background: var(--hover);
+}
+
+.place:focus-visible,
+.crumb:focus-visible {
+  outline-offset: -2px;
+}
+
+.place .icon {
+  color: var(--muted);
+}
+
+.place .icon:last-child {
+  width: 12px;
+  height: 12px;
+}
+
+.place-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.place-path {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.place > .icon:last-child {
+  margin-left: auto;
+}
+
+.place-note {
+  padding: 8px;
+  color: var(--muted);
+}
+
+.opener-foot {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  margin: 0 -20px;
+  padding: 10px 20px 0;
+  border-top: 1px solid var(--line);
+}
+
+.opener-foot .button {
+  max-width: 100%;
+}
+
+.opener-foot span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Otherwise the button is always there. */
+@media (max-width: 800px), (pointer: coarse) {
+  .folder-row .folder {
+    padding-right: 44px;
+  }
+
+  .folder-row .folder-close {
+    top: calc(50% - 22px);
+    right: 0;
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+}

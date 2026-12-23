@@ -9,6 +9,7 @@ use crate::dom::{fragment, is_hidden, listen, media, now_ms, sleep, storage};
 use crate::fold::Folds;
 use crate::header::Header;
 use crate::keyrow::KeyRow;
+use crate::opener::{FolderNotice, OpenFolderDialog, Standing, standing};
 use crate::panel::{Side, SidePanel};
 use crate::picker::SessionsError;
 use crate::route::{Route, token_from};
@@ -244,6 +245,12 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             .route
             .with(|r| Some((r.folder.clone()?, r.session.clone()?)))
     });
+    let is_open = Memo::new(move |_| standing(cockpit) == Standing::Open);
+    let no_folders = move || {
+        cockpit
+            .folders
+            .with(|folders| folders.value.as_ref().is_some_and(Vec::is_empty))
+    };
     let has_folder = Memo::new(move |_| cockpit.route.with(|route| route.folder.is_some()));
     let unreachable = move || {
         cockpit.connection.get() == Connection::Offline
@@ -272,6 +279,12 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                                         <p>"Check that it is awake, that the daemon is running and that Tailscale is connected. This page keeps trying."</p>
                                         <button type="button" class="button" on:click=move |_| settings_open.set(true)>"Connection settings"</button>
                                     }.into_any()
+                                } else if no_folders() {
+                                    view! {
+                                        <h2>"Open a folder to start"</h2>
+                                        <p>"Choose a project folder on your Mac. Its chats with Claude Code appear here, also those from the terminal and your editor."</p>
+                                        <button type="button" class="button is-primary" on:click=move |_| cockpit.opener.show()>"Open folder\u{2026}"</button>
+                                    }.into_any()
                                 } else {
                                     view! {
                                         <h2>"Choose a folder"</h2>
@@ -282,8 +295,9 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                             </div>
                         }
                     >
-                        <SessionsError />
+                        <Show when=move || is_open.get()><SessionsError /></Show>
                         {move || match session.get() {
+                            _ if !is_open.get() => view! { <FolderNotice /> }.into_any(),
                             Some((folder, session)) => view! { <ChatView folder=folder session=session /> }.into_any(),
                             None => view! {
                                 <div class="empty is-page">
@@ -304,6 +318,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                 <SidePanel />
             </div>
             <SettingsDialog open=settings_open on_change=on_change />
+            <OpenFolderDialog />
         </div>
     }
 }

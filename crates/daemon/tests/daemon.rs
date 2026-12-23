@@ -13,8 +13,9 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo, HistoryBody, HistoryPage,
-    LiveMessage, NewSession, PromptOptions, Prompts, RunState, SessionSummary, TaskInfo, TaskKind,
-    TaskState, TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL, WorkingTask,
+    Listing, LiveMessage, NewSession, Place, PromptOptions, Prompts, RunState, SessionSummary,
+    TaskInfo, TaskKind, TaskState, TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL,
+    WorkingTask,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -60,10 +61,18 @@ fn prepare() -> TempDir {
         "outside",
         "cc",
         "ui",
+        "state",
     ] {
         fs::create_dir_all(home.path().join(dir)).unwrap();
     }
     trust_in_cli(home.path(), &["app", "my_app"]);
+    let root = home.path().canonicalize().unwrap().join("Developer");
+    let open = ["app", "my_app"].map(|f| json!({"name": f, "path": root.join(f), "open": true}));
+    fs::write(
+        home.path().join("state/folders.json"),
+        json!({ "folders": open }).to_string(),
+    )
+    .unwrap();
     fs::write(home.path().join("Developer/build.log"), "log").unwrap();
     fs::write(home.path().join(".zshrc"), "PS1='ready> '\n").unwrap();
     std::os::unix::fs::symlink(
@@ -494,6 +503,9 @@ async fn every_route_needs_the_token() {
         (Method::GET, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/trust"),
+        (Method::POST, "/api/folders"),
+        (Method::DELETE, "/api/folders/app"),
+        (Method::GET, "/api/browse"),
         (Method::GET, "/api/prompts"),
         (Method::PUT, "/api/prompts"),
         (Method::GET, "/api/terminals"),
@@ -1250,7 +1262,6 @@ async fn tasks_are_followed_live_and_in_history() {
     assert_eq!(mode & 0o777, 0o600);
     let windows = fs::read(&saved).unwrap();
     let home = prepare();
-    fs::create_dir(home.path().join("state")).unwrap();
     fs::write(home.path().join("state/windows.json"), windows).unwrap();
     fs::write(home.path().join("go"), "").unwrap();
     let cockpit = Cockpit::start_in(home);
@@ -1912,6 +1923,7 @@ async fn untrusted_folders_run_nothing() {
     let home = prepare();
     fs::create_dir_all(home.path().join("Developer/cloned/.claude")).unwrap();
     let cockpit = Cockpit::start_in(home);
+    assert_eq!(cockpit.open("Developer/cloned").await.name, "cloned");
     let trusted = async || {
         let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
         let mut names: Vec<_> = folders
@@ -1978,6 +1990,131 @@ async fn untrusted_folders_run_nothing() {
     // What the CLI records meanwhile counts at once, and so does what it takes back.
     trust_in_cli(cockpit.home.path(), &["app"]);
     assert_eq!(trusted().await, ["app", "cloned"]);
+}
+
+impl Cockpit {
+    async fn post_folder(&self, body: Value) -> reqwest::Response {
+        let request = self.http.post(self.url("/api/folders")).bearer_auth(TOKEN);
+        request.json(&body).send().await.unwrap()
+    }
+
+    async fn open(&self, path: &str) -> FolderInfo {
+        let res = self.post_folder(json!({"path": self.path(path)})).await;
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        res.json().await.unwrap()
+    }
+
+    async fn close(&self, name: &str) -> StatusCode {
+        let request = self.http.delete(self.url(&format!("/api/folders/{name}")));
+        request.bearer_auth(TOKEN).send().await.unwrap().status()
+    }
+
+    async fn browse(&self, path: &str) -> Listing {
+        let path = self.path(path);
+        self.json(&format!("/api/browse?path={}", path.display()))
+            .await
+    }
+
+    async fn folder_names(&self) -> Vec<String> {
+        let folders: Vec<FolderInfo> = self.json("/api/folders").await;
+        folders.into_iter().map(|f| f.name).collect()
+    }
+}
+
+fn names(places: &[Place]) -> Vec<&str> {
+    places.iter().map(|place| place.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn folders_are_chosen_by_the_user() {
+    let home = prepare();
+    fs::remove_file(home.path().join("state/folders.json")).unwrap();
+    for dir in ["Library/x", "work/app", ".secret"] {
+        fs::create_dir_all(home.path().join(dir)).unwrap();
+    }
+    let cockpit = Cockpit::start_in(home);
+    assert!(cockpit.folder_names().await.is_empty());
+    assert_eq!(
+        cockpit.get("/api/folders/app/sessions").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let refused = cockpit.try_ws("/ws/terminal?folder=app", Some(TOKEN), None);
+    assert_eq!(rejected(refused.await), 404);
+    cockpit.write_transcript("app", ID, &[cockpit.user("app", "x")]);
+
+    let start: Listing = cockpit.json("/api/browse").await;
+    assert_eq!(names(&start.crumbs), ["Home", "Developer"]);
+    assert_eq!(names(&start.folders), ["app", "escape", "my_app"]);
+    // The CLI knows both, but only one has a chat.
+    assert_eq!(names(&start.recent), ["app"]);
+    let home = cockpit.browse("").await;
+    assert_eq!(names(&home.crumbs), ["Home"]);
+    assert!(home.recent.is_empty());
+    assert_eq!(
+        names(&home.folders),
+        ["cc", "Developer", "outside", "state", "ui", "work"]
+    );
+    for bad in ["Library", ".secret", "..", "Developer/build.log", "none"] {
+        let path = cockpit.path(bad);
+        let listing = format!("/api/browse?path={}", path.display());
+        let res = cockpit.get(&listing);
+        assert_eq!(res.await.status(), StatusCode::BAD_REQUEST, "{bad}");
+        let res = cockpit.post_folder(json!({ "path": path })).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+    for bad in [json!({"path": cockpit.path("")}), json!({"name": "none"})] {
+        let res = cockpit.post_folder(bad).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    // A chat in a folder that is not open gives nothing away.
+    let history = format!("/api/sessions/{ID}/history");
+    assert_eq!(cockpit.get(&history).await.status(), StatusCode::NOT_FOUND);
+    let chat = format!("/ws/chat/{ID}");
+    let refused = cockpit.try_ws(&chat, Some(TOKEN), None);
+    assert_eq!(rejected(refused.await), 404);
+
+    let mut events = cockpit.ws("/ws/events").await;
+    next(&mut events).await;
+    let info = cockpit.post_folder(json!({"name": "app"})).await;
+    let info: FolderInfo = info.json().await.unwrap();
+    assert_eq!((info.name.as_str(), info.session_count), ("app", 1));
+    assert!(
+        next(&mut events)
+            .await
+            .to_text()
+            .unwrap()
+            .contains("folders_changed")
+    );
+    assert_eq!(cockpit.history(ID).await.items.len(), 1);
+    let saved = fs::metadata(cockpit.path("state/folders.json")).unwrap();
+    assert_eq!(saved.permissions().mode() & 0o777, 0o600);
+
+    let other = cockpit.open("work/app").await;
+    assert_eq!(other.name, "app (work)");
+    assert!(!other.trusted && other.path.ends_with("/work/app"));
+    assert_eq!(cockpit.folder_names().await, ["app", "app (work)"]);
+    let start: Listing = cockpit.json("/api/browse").await;
+    assert!(start.recent.is_empty() && start.folders[0].is_open);
+
+    // Closing stops nothing. The run is there again when the folder is.
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    cockpit.wait_for_file("started").await;
+    assert_eq!(cockpit.close("app").await, StatusCode::OK);
+    assert_eq!(cockpit.close("app").await, StatusCode::NOT_FOUND);
+    assert_eq!(cockpit.folder_names().await, ["app (work)"]);
+    assert_eq!(cockpit.get(&history).await.status(), StatusCode::NOT_FOUND);
+    assert!(cockpit.open("Developer/app").await.running);
+    assert_eq!(cockpit.close("app").await, StatusCode::OK);
+    fs::write(cockpit.path("go"), "").unwrap();
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    prompt(&mut ws, "app", "hi").await;
+    assert!(
+        matches!(frame(&mut ws).await.event, ChatEvent::Error { message } if message.contains("not open"))
+    );
+    assert!(cockpit.path("Developer/app").is_dir());
 }
 
 async fn put_prompts(cockpit: &Cockpit, body: Value) -> (StatusCode, Value) {
@@ -2218,8 +2355,29 @@ async fn directories_created_later_are_watched() {
     );
     fs::write(&path, more).unwrap();
     wait_for(changed()).await;
-    fs::create_dir(cockpit.path("Developer/new-repo")).unwrap();
+    fs::rename(cockpit.path("Developer/my_app"), cockpit.path("moved")).unwrap();
     wait_for(DashboardEvent::FoldersChanged).await;
+    let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
+    let missing: Vec<_> = folders.iter().filter(|f| f.missing).collect();
+    assert!(missing.len() == 1 && missing[0].name == "my_app");
+
+    // A folder that is opened now is watched as well, and the rest still is.
+    fs::create_dir_all(cockpit.path("work/late")).unwrap();
+    cockpit.open("work/late").await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    while let Ok(Some(_)) = timeout(Duration::from_millis(500), events.next()).await {}
+    let mut wait_for = async |wanted: DashboardEvent| loop {
+        let event = next(&mut events).await;
+        if serde_json::from_str::<DashboardEvent>(event.to_text().unwrap()).unwrap() == wanted {
+            break;
+        }
+    };
+    fs::remove_dir(cockpit.path("work/late")).unwrap();
+    wait_for(DashboardEvent::FoldersChanged).await;
+    let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
+    assert_eq!(folders.iter().filter(|f| f.missing).count(), 2);
+    fs::write(&path, cockpit.user("app", "z").to_string() + "\n").unwrap();
+    wait_for(changed()).await;
 }
 
 /// Reads terminal output until `wanted` shows up.

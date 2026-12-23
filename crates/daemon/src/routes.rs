@@ -15,9 +15,9 @@ use axum::{
     routing::{any, delete, get, post},
 };
 use protocol::{
-    ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, MAX_PROMPT_BYTES,
-    MAX_SAVED_PROMPTS, NewSession, PromptOptions, Prompts, SavePrompts, SessionSummary,
-    TerminalInfo, UsageSnapshot, WS_PROTOCOL,
+    ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, Listing,
+    MAX_PROMPT_BYTES, MAX_SAVED_PROMPTS, NewSession, OpenFolder, PromptOptions, Prompts,
+    SavePrompts, SessionSummary, TerminalInfo, UsageSnapshot, WS_PROTOCOL,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tower_http::{
@@ -27,7 +27,7 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, btw, chat, folders, live,
+    auth, browse, btw, chat, folders, live, opened,
     prompts::Refusal,
     push, sessions,
     state::Shared,
@@ -61,7 +61,9 @@ pub fn router(state: Shared) -> Router {
         .route("/api/health", get(health))
         .route("/api/usage", get(usage))
         .route("/api/options", get(prompt_options))
-        .route("/api/folders", get(list_folders))
+        .route("/api/folders", get(list_folders).post(open_folder))
+        .route("/api/folders/{name}", delete(close_folder))
+        .route("/api/browse", get(browse))
         .route(
             "/api/folders/{name}/sessions",
             get(list_sessions).post(new_session),
@@ -171,6 +173,61 @@ async fn list_folders(State(state): State<Shared>) -> Reply<Vec<FolderInfo>> {
     blocking(move || folders::list(&state)).await.map(Json)
 }
 
+/// The user has chosen this folder. It says nothing about trust.
+async fn open_folder(
+    State(state): State<Shared>,
+    body: Result<Json<OpenFolder>, JsonRejection>,
+) -> Reply<FolderInfo> {
+    let Json(wanted) = body.map_err(|e| ApiFailure(e.status(), e.body_text()))?;
+    let shared = state.clone();
+    let info = blocking(move || {
+        let folder = shared.opened.open(&wanted)?;
+        Ok(folders::describe(&shared, &folder.name))
+    })
+    .await?
+    .map_err(|refusal| match refusal {
+        opened::Refusal::NotAllowed => bad_request(
+            "There is no such folder, or it cannot be opened: only folders in your home folder \
+             can, other than hidden ones and Library",
+        ),
+        opened::Refusal::Io(e) => not_saved("folders.json", &e),
+    })?;
+    state.notify(DashboardEvent::FoldersChanged);
+    info.map(Json).ok_or_else(not_open)
+}
+
+async fn close_folder(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+) -> Reply<Vec<FolderInfo>> {
+    let shared = state.clone();
+    let left = blocking(move || {
+        let was_open = shared.opened.close(&name)?;
+        Ok(was_open.then(|| folders::list(&shared)))
+    })
+    .await?
+    .map_err(|e: std::io::Error| not_saved("folders.json", &e))?
+    .ok_or_else(not_open)?;
+    state.notify(DashboardEvent::FoldersChanged);
+    Ok(Json(left))
+}
+
+#[derive(Deserialize)]
+struct BrowseQuery {
+    path: Option<std::path::PathBuf>,
+}
+
+async fn browse(
+    State(state): State<Shared>,
+    query: Result<Query<BrowseQuery>, QueryRejection>,
+) -> Reply<Listing> {
+    let query = parsed(query)?;
+    blocking(move || browse::list(&state, query.path.as_deref()))
+        .await?
+        .map(Json)
+        .map_err(|reason| bad_request(&reason))
+}
+
 async fn list_sessions(
     State(state): State<Shared>,
     Path(name): Path<String>,
@@ -199,20 +256,14 @@ async fn trust_folder(State(state): State<Shared>, Path(name): Path<String>) -> 
         move || {
             state.trust.confirm(&folder).map(|()| {
                 tracing::info!("trusted by the user: {}", folder.display());
-                folders::describe(&state, name)
+                folders::describe(&state, &name)
             })
         }
     })
     .await?
-    .map_err(|e| {
-        tracing::error!("cannot save trusted.json: {e}");
-        ApiFailure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "the decision cannot be saved".into(),
-        )
-    })?;
+    .map_err(|e| not_saved("trusted.json", &e))?;
     state.notify(DashboardEvent::FoldersChanged);
-    Ok(Json(info))
+    info.map(Json).ok_or_else(not_open)
 }
 
 async fn prompts(State(state): State<Shared>) -> Reply<Prompts> {
@@ -284,6 +335,9 @@ async fn history(
     let slots = Arc::clone(&state);
     let _slot = slots.scan_slots.acquire().await.map_err(|_| internal())?;
     blocking(move || {
+        if !folders::is_session_open(&state, id) {
+            return Err(not_open());
+        }
         let bounds = state
             .runner
             .history_bounds(&state.config.projects_dir(), id);
@@ -344,6 +398,10 @@ async fn chat_socket(
     Upgrade(ws): Upgrade,
 ) -> Result<Response, ApiFailure> {
     let id = session_id(&id)?;
+    let shared = state.clone();
+    if !blocking(move || folders::is_session_open(&shared, id)).await? {
+        return Err(not_open());
+    }
     Ok(ws
         .max_message_size(MAX_CHAT_MESSAGE)
         .max_frame_size(MAX_CHAT_MESSAGE)
@@ -397,9 +455,21 @@ async fn tracked<F: Future<Output = ()>>(state: Shared, serve: impl FnOnce(Share
 
 async fn resolve(state: &Shared, name: &str) -> Result<std::path::PathBuf, ApiFailure> {
     let (state, name) = (state.clone(), name.to_owned());
-    blocking(move || folders::resolve(&state.config.watch_root, &name))
+    blocking(move || state.opened.resolve(&name))
         .await?
-        .ok_or_else(|| ApiFailure(StatusCode::NOT_FOUND, "no such folder".into()))
+        .ok_or_else(not_open)
+}
+
+fn not_open() -> ApiFailure {
+    ApiFailure(StatusCode::NOT_FOUND, "this folder is not open".into())
+}
+
+fn not_saved(file: &str, e: &std::io::Error) -> ApiFailure {
+    tracing::error!("cannot save {file}: {e}");
+    ApiFailure(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the decision cannot be saved".into(),
+    )
 }
 
 pub fn session_id(raw: &str) -> Result<Uuid, ApiFailure> {

@@ -2,12 +2,14 @@
 //! and a terminal on this Mac.
 
 pub mod auth;
+pub mod browse;
 pub mod btw;
 pub mod chat;
 pub mod config;
 pub mod folders;
 pub mod live;
 pub mod messages;
+pub mod opened;
 pub mod options;
 pub mod prompts;
 pub mod push;

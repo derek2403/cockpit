@@ -14,6 +14,7 @@ use crate::chat::Chat;
 use crate::chime;
 use crate::composer::drafts;
 use crate::dom::{TRUSTED_MS, fragment, is_hidden, now_ms, on_wake, set_fragment, sleep};
+use crate::opener::{Opener, Standing, standing};
 use crate::push;
 use crate::quick::Quick;
 use crate::route::Route;
@@ -73,6 +74,7 @@ pub struct Cockpit {
     pub sessions: RwSignal<Remote<Vec<SessionSummary>>>,
     pub quick: Quick,
     pub terminals: Terminals,
+    pub opener: Opener,
     /// What the prompt box can offer; `None` with a daemon that offers no choice.
     pub options: RwSignal<Option<PromptOptions>>,
     /// How the chat on screen runs its prompts. The chat remembers what is set here.
@@ -232,6 +234,7 @@ impl Cockpit {
             sessions: RwSignal::default(),
             quick: Quick::new(),
             terminals: Terminals::new(),
+            opener: Opener::new(),
             options: RwSignal::new(None),
             choice: RwSignal::default(),
             now: RwSignal::new(now_ms()),
@@ -278,8 +281,11 @@ impl Cockpit {
         spawn_local(terminal::preload());
 
         let folder_of_list = StoredValue::new(None::<String>);
+        let is_open = Memo::new(move |_| standing(self) == Standing::Open);
         Effect::new(move || {
             let Route { folder, session } = self.route.get();
+            // Of a folder that is not open there is nothing to load until it is.
+            let folder = folder.filter(|_| is_open.get());
             let changed = folder_of_list.with_value(|listed| *listed != folder);
             if changed {
                 folder_of_list.set_value(folder.clone());
@@ -465,6 +471,7 @@ impl Cockpit {
             .route
             .try_get_untracked()
             .and_then(|route| route.folder)
+            .filter(|_| untrack(|| standing(self)) == Standing::Open)
         else {
             return;
         };
@@ -536,6 +543,12 @@ impl Cockpit {
         {
             self.navigate(folder, None, false);
         }
+    }
+
+    /// Back to the page without a folder.
+    pub fn leave_folder(self) {
+        set_fragment(&Route::default().fragment(), false);
+        self.route.set(Route::default());
     }
 
     /// The user has confirmed that Claude may run in this folder.
