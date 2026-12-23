@@ -60,7 +60,7 @@ impl<T> Default for Remote<T> {
 }
 
 #[derive(Clone, Copy)]
-pub struct Deck {
+pub struct Cockpit {
     pub settings: StoredValue<Settings>,
     pub gate: RwSignal<Gate>,
     pub route: RwSignal<Route>,
@@ -95,7 +95,7 @@ pub struct Deck {
     session_refresh: StoredValue<Rc<Coalesce>, LocalStorage>,
 }
 
-pub fn use_deck() -> Deck {
+pub fn use_cockpit() -> Cockpit {
     expect_context()
 }
 
@@ -198,7 +198,7 @@ fn landing(sessions: &[SessionSummary], drafts: Vec<String>) -> Option<String> {
 mod panel {
     use crate::dom::{media, storage};
 
-    const KEY: &str = "deck.panel";
+    const KEY: &str = "cockpit.panel";
 
     /// Has room for the panel beside the chat. The stylesheet has the same limit.
     fn is_wide() -> bool {
@@ -216,7 +216,7 @@ mod panel {
     }
 }
 
-impl Deck {
+impl Cockpit {
     pub fn new(gate: RwSignal<Gate>, settings: Settings) -> Self {
         let drawer = crate::terminal::drawer_at_start(&settings);
         Self {
@@ -236,7 +236,7 @@ impl Deck {
             drawer: RwSignal::new(drawer),
             chime: RwSignal::new(chime::is_on()),
             unseen: RwSignal::new(0),
-            title: RwSignal::new("Claude Deck".to_owned()),
+            title: RwSignal::new("cockpit".to_owned()),
             chat: StoredValue::new_local(None),
             terminal: StoredValue::new_local(None),
             folder_refresh: StoredValue::new_local(Rc::default()),
@@ -580,7 +580,7 @@ impl Deck {
 }
 
 fn store<T: Send + Sync + 'static>(
-    deck: Deck,
+    cockpit: Cockpit,
     target: RwSignal<Remote<T>>,
     result: Result<T, Failure>,
 ) {
@@ -593,7 +593,7 @@ fn store<T: Send + Sync + 'static>(
         }
         Err(failure) => {
             remote.error = Some(failure.message());
-            deck.check(&failure);
+            cockpit.check(&failure);
         }
     });
 }

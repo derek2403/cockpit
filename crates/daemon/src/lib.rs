@@ -1,4 +1,4 @@
-//! The Claude Deck daemon: HTTP and WebSocket access to the Claude Code sessions, runs
+//! The cockpit daemon: HTTP and WebSocket access to the Claude Code sessions, runs
 //! and a terminal on this Mac.
 
 pub mod auth;

@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn merges_and_persists() {
         let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("deck");
+        let state = dir.path().join("cockpit");
         let store = UsageStore::load(&state);
         assert_eq!(store.snapshot(), UsageSnapshot::default());
         assert!(store.apply(&info(json!({"status": "allowed"}))).is_none());

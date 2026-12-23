@@ -12,7 +12,7 @@ use crate::picker::SessionsError;
 use crate::route::{Route, token_from};
 use crate::settings::{Settings, check_token};
 use crate::sidebar::Sidebar;
-use crate::state::{Connection, Deck, Drawer, Gate};
+use crate::state::{Cockpit, Connection, Drawer, Gate};
 use crate::terminal::{TerminalDrawer, is_toggle};
 
 const NARROW: &str = "(max-width: 800px)";
@@ -172,28 +172,28 @@ fn fit_to_keyboard() {
 
 #[component]
 fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoView {
-    let deck = Deck::new(gate, Settings::load());
-    provide_context(deck);
-    deck.start();
-    let side = Side::new(deck);
+    let cockpit = Cockpit::new(gate, Settings::load());
+    provide_context(cockpit);
+    cockpit.start();
+    let side = Side::new(cockpit);
     provide_context(side);
 
     listen(&window(), "popstate", move |_| {
         let route = Route::parse(&fragment());
         if token_from(&fragment()).is_none()
-            && deck.route.with_untracked(|current| *current != route)
+            && cockpit.route.with_untracked(|current| *current != route)
         {
-            deck.sidebar_open.set(false);
-            deck.route.set(route);
+            cockpit.sidebar_open.set(false);
+            cockpit.route.set(route);
         }
     });
     listen(&window(), "keydown", move |event| {
         let event: web_sys::KeyboardEvent = event.unchecked_into();
         if is_toggle(&event) {
             event.prevent_default();
-            deck.toggle_drawer();
-        } else if event.key() == "Escape" && deck.sidebar_open.get_untracked() {
-            deck.sidebar_open.set(false);
+            cockpit.toggle_drawer();
+        } else if event.key() == "Escape" && cockpit.sidebar_open.get_untracked() {
+            cockpit.sidebar_open.set(false);
         } else if event.key() == "Escape" && untrack(|| side.is_covering()) {
             side.close();
         }
@@ -201,11 +201,11 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     wasm_bindgen_futures::spawn_local(async move {
         loop {
             sleep(1_000).await;
-            if deck.now.try_get_untracked().is_none() {
+            if cockpit.now.try_get_untracked().is_none() {
                 break;
             }
             if !is_hidden() {
-                deck.now.set(now_ms());
+                cockpit.now.set(now_ms());
             }
         }
     });
@@ -214,33 +214,35 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     if let Ok(Some(query)) = window().match_media(NARROW) {
         listen(&query, "change", move |_| narrow.set(media(NARROW)));
     }
-    if narrow.get_untracked() && deck.route.with_untracked(|route| route.folder.is_none()) {
-        deck.sidebar_open.set(true);
+    if narrow.get_untracked() && cockpit.route.with_untracked(|route| route.folder.is_none()) {
+        cockpit.sidebar_open.set(true);
     }
-    let behind_sidebar = move || narrow.get() && deck.sidebar_open.get();
+    let behind_sidebar = move || narrow.get() && cockpit.sidebar_open.get();
     let covered = move || behind_sidebar() || side.is_covering();
 
     let settings_open = RwSignal::new(false);
     let session = Memo::new(move |_| {
-        deck.route
+        cockpit
+            .route
             .with(|r| Some((r.folder.clone()?, r.session.clone()?)))
     });
-    let has_folder = Memo::new(move |_| deck.route.with(|route| route.folder.is_some()));
+    let has_folder = Memo::new(move |_| cockpit.route.with(|route| route.folder.is_some()));
     let unreachable = move || {
-        deck.connection.get() == Connection::Offline
-            && deck.folders.with(|folders| folders.value.is_none())
+        cockpit.connection.get() == Connection::Offline
+            && cockpit.folders.with(|folders| folders.value.is_none())
     };
     let sessions_error = move || {
-        deck.sessions
+        cockpit
+            .sessions
             .with(|sessions| sessions.error.clone().filter(|_| sessions.value.is_none()))
     };
 
     view! {
-        <div class="app" class:has-sidebar=move || deck.sidebar_open.get() class:has-side=move || side.is_open()>
+        <div class="app" class:has-sidebar=move || cockpit.sidebar_open.get() class:has-side=move || side.is_open()>
             <Header />
             <div class="body">
                 <Sidebar on_settings=move |()| settings_open.set(true) />
-                <div class="scrim" on:click=move |_| deck.sidebar_open.set(false)></div>
+                <div class="scrim" on:click=move |_| cockpit.sidebar_open.set(false)></div>
                 <main class="stage" inert=covered>
                     <Show
                         when=move || has_folder.get()
@@ -256,7 +258,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                                     view! {
                                         <h2>"Choose a folder"</h2>
                                         <p>"Its most recent chat opens, ready to continue."</p>
-                                        <button type="button" class="button only-narrow" on:click=move |_| deck.sidebar_open.set(true)>"Show folders"</button>
+                                        <button type="button" class="button only-narrow" on:click=move |_| cockpit.sidebar_open.set(true)>"Show folders"</button>
                                     }.into_any()
                                 }}
                             </div>
@@ -270,13 +272,13 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                                     {move || sessions_error().map(|error| view! {
                                         <h2>"The chats could not be loaded"</h2>
                                         <p>{error}</p>
-                                        <button type="button" class="button" on:click=move |_| deck.load_sessions()>"Try again"</button>
+                                        <button type="button" class="button" on:click=move |_| cockpit.load_sessions()>"Try again"</button>
                                     })}
                                 </div>
                             }.into_any(),
                         }}
                     </Show>
-                    <Show when=move || deck.drawer.get() != Drawer::Closed>
+                    <Show when=move || cockpit.drawer.get() != Drawer::Closed>
                         <TerminalDrawer />
                     </Show>
                 </main>

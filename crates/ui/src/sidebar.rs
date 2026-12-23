@@ -6,15 +6,15 @@ use protocol::FolderInfo;
 use crate::chime;
 use crate::format::{age, age_words, plural};
 use crate::icons::{Glyph, Icon};
-use crate::state::{Remote, use_deck};
+use crate::state::{Remote, use_cockpit};
 
 #[component]
 pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let filter = RwSignal::new(String::new());
     let names = Memo::new(move |_| {
         let needle = filter.with(|f| f.trim().to_lowercase());
-        deck.folders.with(|folders| {
+        cockpit.folders.with(|folders| {
             let folders = folders.value.as_deref().unwrap_or_default();
             let matching = folders
                 .iter()
@@ -23,7 +23,7 @@ pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
         })
     });
     let message = move || {
-        deck.folders.with(|folders| match folders {
+        cockpit.folders.with(|folders| match folders {
             Remote {
                 value: None,
                 error: None,
@@ -66,12 +66,12 @@ pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                     type="button"
                     class="foot-button"
                     aria-label="Sound when Claude finishes"
-                    title=move || format!("Sound when Claude finishes: {}", if deck.chime.get() { "on" } else { "off" })
-                    aria-pressed=move || deck.chime.get().to_string()
-                    on:click=move |_| chime::toggle(deck)
+                    title=move || format!("Sound when Claude finishes: {}", if cockpit.chime.get() { "on" } else { "off" })
+                    aria-pressed=move || cockpit.chime.get().to_string()
+                    on:click=move |_| chime::toggle(cockpit)
                 >
-                    {move || view! { <Icon glyph=if deck.chime.get() { Glyph::Bell } else { Glyph::BellOff } /> }}
-                    <span>{move || if deck.chime.get() { "Sound on" } else { "Sound off" }}</span>
+                    {move || view! { <Icon glyph=if cockpit.chime.get() { Glyph::Bell } else { Glyph::BellOff } /> }}
+                    <span>{move || if cockpit.chime.get() { "Sound on" } else { "Sound off" }}</span>
                 </button>
                 <button type="button" class="foot-button" aria-label="Settings" title="Sound and connection" on:click=move |_| on_settings.run(())>
                     <Icon glyph=Glyph::Settings />
@@ -84,18 +84,20 @@ pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
 
 #[component]
 fn FolderRow(name: String) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let info: Memo<Option<FolderInfo>> = Memo::new({
         let name = name.clone();
         move |_| {
-            deck.folders
+            cockpit
+                .folders
                 .with(|f| f.value.as_ref()?.iter().find(|f| f.name == name).cloned())
         }
     });
     let selected = {
         let name = name.clone();
         Memo::new(move |_| {
-            deck.route
+            cockpit
+                .route
                 .with(|route| route.folder.as_ref() == Some(&name))
         })
     };
@@ -105,7 +107,7 @@ fn FolderRow(name: String) -> impl IntoView {
     let last = move || info.with(|f| f.as_ref()?.last_activity_ms);
     let open = {
         let name = name.clone();
-        move |_| deck.open_folder(name.clone())
+        move |_| cockpit.open_folder(name.clone())
     };
 
     view! {
@@ -116,8 +118,8 @@ fn FolderRow(name: String) -> impl IntoView {
                     <i class="dot is-running" title="Claude is running here"></i>
                     <span class="visually-hidden">"running"</span>
                 </Show>
-                <span class="folder-age" title=move || last().map(|at| format!("Last used {}", age_words(deck.now.get(), at)))>
-                    {move || last().map(|at| age(deck.now.get(), at))}
+                <span class="folder-age" title=move || last().map(|at| format!("Last used {}", age_words(cockpit.now.get(), at)))>
+                    {move || last().map(|at| age(cockpit.now.get(), at))}
                 </span>
                 <span class="folder-meta">
                     {move || branch().map(|branch| view! { <span class="branch">{branch}</span> })}

@@ -30,13 +30,13 @@ use tokio_tungstenite::{
 };
 
 const TOKEN: &str = "0123456789abcdef-test-token-0123456789";
-const ORIGIN: &str = "https://deck.example";
+const ORIGIN: &str = "https://cockpit.example";
 const ID: &str = "2b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10";
 const PATIENCE: Duration = Duration::from_secs(15);
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-struct Deck {
+struct Cockpit {
     process: Child,
     address: String,
     home: TempDir,
@@ -44,7 +44,7 @@ struct Deck {
     log: Arc<Mutex<String>>,
 }
 
-impl Drop for Deck {
+impl Drop for Cockpit {
     fn drop(&mut self) {
         let _ = self.process.kill();
         let _ = self.process.wait();
@@ -90,7 +90,7 @@ fn trust_in_cli(home: &Path, folders: &[&str]) {
     fs::write(home.join("cc/.claude.json"), state.to_string()).unwrap();
 }
 
-impl Deck {
+impl Cockpit {
     fn start() -> Self {
         Self::start_in(prepare())
     }
@@ -108,7 +108,7 @@ impl Deck {
         // With the limit on open files that launchd sets.
         let mut process = Command::new("/bin/sh")
             .args(["-c", "ulimit -Sn 256; exec \"$0\""])
-            .arg(env!("CARGO_BIN_EXE_claude-deck"))
+            .arg(env!("CARGO_BIN_EXE_cockpit"))
             .env_clear()
             .env("HOME", home.path())
             .env("PATH", "/usr/bin:/bin")
@@ -120,7 +120,7 @@ impl Deck {
                 concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh"),
             )
             .env("CLAUDE_PERMISSION_MODE", "acceptEdits")
-            .env("DECK_STATE_DIR", home.path().join("state"))
+            .env("COCKPIT_STATE_DIR", home.path().join("state"))
             .env("UI_DIR", home.path().join("ui"))
             .env("BIND_ADDR", "127.0.0.1:0")
             .env("ALLOWED_ORIGIN", ORIGIN)
@@ -343,8 +343,8 @@ fn rejected(result: Result<Ws, tungstenite::Error>) -> u16 {
 
 #[tokio::test]
 async fn folders_and_sessions() {
-    let deck = Deck::start();
-    let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+    let cockpit = Cockpit::start();
+    let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
     let names: Vec<_> = folders.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["app", "my_app"]);
 
@@ -352,41 +352,41 @@ async fn folders_and_sessions() {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap();
-    fs::create_dir(deck.path("cc/sessions")).unwrap();
+    fs::create_dir(cockpit.path("cc/sessions")).unwrap();
     fs::write(
-        deck.path(&format!("cc/sessions/{me}.json")),
-        json!({"pid":me,"sessionId":ID,"cwd":deck.path("Developer/my_app"),"status":"busy",
+        cockpit.path(&format!("cc/sessions/{me}.json")),
+        json!({"pid":me,"sessionId":ID,"cwd":cockpit.path("Developer/my_app"),"status":"busy",
                "startedAt":now.as_millis() as u64})
         .to_string(),
     )
     .unwrap();
-    deck.write_transcript(
+    cockpit.write_transcript(
         "my_app",
         ID,
         &[
-            deck.user(
+            cockpit.user(
                 "my_app",
                 "<ide_opened_file>x</ide_opened_file>Fix the build",
             ),
             json!({"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}),
         ],
     );
-    let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+    let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
     assert_eq!(folders[0].name, "my_app");
     assert_eq!((folders[0].session_count, folders[0].running), (1, true));
     assert!(folders[0].last_activity_ms.is_some() && !folders[1].running);
 
-    let sessions: Vec<SessionSummary> = deck.json("/api/folders/my_app/sessions").await;
+    let sessions: Vec<SessionSummary> = cockpit.json("/api/folders/my_app/sessions").await;
     assert_eq!(sessions.len(), 1);
     assert_eq!(
         (sessions[0].title.as_str(), sessions[0].message_count),
         ("Fix the build", 2)
     );
     assert!(sessions[0].open_elsewhere && sessions[0].running);
-    let none: Vec<SessionSummary> = deck.json("/api/folders/app/sessions").await;
+    let none: Vec<SessionSummary> = cockpit.json("/api/folders/app/sessions").await;
     assert!(none.is_empty());
 
-    let mut ws = deck.chat(ID).await;
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "my_app", "hi").await;
     let ChatEvent::Error { message } = frame(&mut ws).await.event else {
@@ -394,9 +394,9 @@ async fn folders_and_sessions() {
     };
     assert!(message.contains("open in another"));
 
-    let created = deck
+    let created = cockpit
         .http
-        .post(deck.url("/api/folders/app/sessions"))
+        .post(cockpit.url("/api/folders/app/sessions"))
         .bearer_auth(TOKEN)
         .send()
         .await
@@ -407,12 +407,12 @@ async fn folders_and_sessions() {
         (created.folder.as_str(), created.session_id.len()),
         ("app", 36)
     );
-    assert!(deck.history(&created.session_id).await.items.is_empty());
+    assert!(cockpit.history(&created.session_id).await.items.is_empty());
 }
 
 #[tokio::test]
 async fn paths_cannot_escape() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     for name in [
         "..",
         "%2e%2e",
@@ -425,13 +425,13 @@ async fn paths_cannot_escape() {
         "missing",
         "app%00",
     ] {
-        let status = deck
+        let status = cockpit
             .get(&format!("/api/folders/{name}/sessions"))
             .await
             .status();
         assert!(matches!(status.as_u16(), 400 | 404), "{name}: {status}");
         // An unencoded `..` is resolved by the client itself.
-        let refused = deck
+        let refused = cockpit
             .try_ws(&format!("/ws/terminal?folder={name}"), Some(TOKEN), None)
             .await;
         assert_eq!(rejected(refused), 404, "{name}");
@@ -441,30 +441,36 @@ async fn paths_cannot_escape() {
         "x",
         "2B1F7C3E-0C5E-4D83-9F0A-6A5B1D1C9E10",
     ] {
-        let status = deck
+        let status = cockpit
             .get(&format!("/api/sessions/{id}/history"))
             .await
             .status();
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
             rejected(
-                deck.try_ws(&format!("/ws/chat/{id}"), Some(TOKEN), None)
+                cockpit
+                    .try_ws(&format!("/ws/chat/{id}"), Some(TOKEN), None)
                     .await
             ),
             400
         );
     }
-    fs::write(deck.path("secret.txt"), "secret").unwrap();
+    fs::write(cockpit.path("secret.txt"), "secret").unwrap();
     for path in ["/%2e%2e/secret.txt", "/..%2fsecret.txt"] {
-        let res = deck.http.get(deck.url(path)).send().await.unwrap();
+        let res = cockpit.http.get(cockpit.url(path)).send().await.unwrap();
         assert!(!res.text().await.unwrap().contains("secret"));
     }
 }
 
 #[tokio::test]
 async fn every_route_needs_the_token() {
-    let deck = Deck::start();
-    let health = deck.http.get(deck.url("/api/health")).send().await.unwrap();
+    let cockpit = Cockpit::start();
+    let health = cockpit
+        .http
+        .get(cockpit.url("/api/health"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(health.status(), StatusCode::OK);
 
     let history = format!("/api/sessions/{ID}/history");
@@ -495,7 +501,7 @@ async fn every_route_needs_the_token() {
             Some("wrong"),
             Some("0123456789abcdef-test-token-012345678"),
         ] {
-            let mut req = deck.http.request(method.clone(), deck.url(path));
+            let mut req = cockpit.http.request(method.clone(), cockpit.url(path));
             if let Some(token) = token {
                 req = req.bearer_auth(token);
             }
@@ -510,39 +516,49 @@ async fn every_route_needs_the_token() {
         format!("/ws/terminal?id={ID}"),
         "/ws/events".into(),
     ] {
-        assert_eq!(rejected(deck.try_ws(&path, None, None).await), 401);
-        assert_eq!(rejected(deck.try_ws(&path, Some("wrong"), None).await), 401);
-        let evil = deck
+        assert_eq!(rejected(cockpit.try_ws(&path, None, None).await), 401);
+        assert_eq!(
+            rejected(cockpit.try_ws(&path, Some("wrong"), None).await),
+            401
+        );
+        let evil = cockpit
             .try_ws(&path, Some(TOKEN), Some("https://evil.example"))
             .await;
         assert_eq!(rejected(evil), 403);
-        deck.try_ws(&path, Some(TOKEN), Some(ORIGIN)).await.unwrap();
-        let same = format!("https://{}", deck.address);
-        deck.try_ws(&path, Some(TOKEN), Some(&same)).await.unwrap();
+        cockpit
+            .try_ws(&path, Some(TOKEN), Some(ORIGIN))
+            .await
+            .unwrap();
+        let same = format!("https://{}", cockpit.address);
+        cockpit
+            .try_ws(&path, Some(TOKEN), Some(&same))
+            .await
+            .unwrap();
     }
 
-    let missing = deck.get("/api/unknown").await;
+    let missing = cockpit.get("/api/unknown").await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert!(missing.json::<Value>().await.unwrap()["error"].is_string());
-    let wrong_method = deck
+    let wrong_method = cockpit
         .http
-        .delete(deck.url("/api/folders"))
+        .delete(cockpit.url("/api/folders"))
         .bearer_auth(TOKEN)
         .send()
         .await
         .unwrap();
     assert_eq!(wrong_method.status(), StatusCode::METHOD_NOT_ALLOWED);
-    let bad_query = deck.get(&format!("{history}?limit=x")).await;
+    let bad_query = cockpit.get(&format!("{history}?limit=x")).await;
     assert_eq!(bad_query.status(), StatusCode::BAD_REQUEST);
     assert!(bad_query.json::<Value>().await.unwrap()["error"].is_string());
 }
 
 #[tokio::test]
 async fn cross_origin_access() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     let preflight = async |origin: &'static str| {
-        deck.http
-            .request(Method::OPTIONS, deck.url("/api/folders"))
+        cockpit
+            .http
+            .request(Method::OPTIONS, cockpit.url("/api/folders"))
             .header("origin", origin)
             .header("access-control-request-method", "GET")
             .header("access-control-request-headers", "authorization")
@@ -574,9 +590,9 @@ async fn cross_origin_access() {
             .contains_key("access-control-allow-origin")
     );
 
-    let denied = deck
+    let denied = cockpit
         .http
-        .get(deck.url("/api/folders"))
+        .get(cockpit.url("/api/folders"))
         .header("origin", ORIGIN)
         .send()
         .await
@@ -587,10 +603,11 @@ async fn cross_origin_access() {
 
 #[tokio::test]
 async fn static_ui() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     let get = async |path: &str| {
-        deck.http
-            .get(deck.url(path))
+        cockpit
+            .http
+            .get(cockpit.url(path))
             .header("accept-encoding", "br")
             .send()
             .await
@@ -599,13 +616,13 @@ async fn static_ui() {
     assert_eq!(get("/").await.status(), StatusCode::SERVICE_UNAVAILABLE);
 
     fs::write(
-        deck.path("ui/index.html"),
+        cockpit.path("ui/index.html"),
         "<html><script type=\"module\">alert(1)</script></html>",
     )
     .unwrap();
-    fs::write(deck.path("ui/app-0123456789abcdef.js"), "plain").unwrap();
-    fs::write(deck.path("ui/app-0123456789abcdef.js.br"), "squeezed").unwrap();
-    fs::write(deck.path("ui/xterm.js"), "x").unwrap();
+    fs::write(cockpit.path("ui/app-0123456789abcdef.js"), "plain").unwrap();
+    fs::write(cockpit.path("ui/app-0123456789abcdef.js.br"), "squeezed").unwrap();
+    fs::write(cockpit.path("ui/xterm.js"), "x").unwrap();
     for path in ["/", "/index.html", "/some/route"] {
         let res = get(path).await;
         assert_eq!(res.status(), StatusCode::OK);
@@ -619,7 +636,7 @@ async fn static_ui() {
             csp.contains("'sha256-bhHHL3z2vDgxUt0W3dWQOrprscmda2Y5pLsLg4GF+pI='"),
             "{csp}"
         );
-        assert!(csp.contains(&format!("wss://{}", deck.address)));
+        assert!(csp.contains(&format!("wss://{}", cockpit.address)));
         assert!(csp.contains("frame-ancestors 'none'"));
     }
     let asset = get("/app-0123456789abcdef.js").await;
@@ -641,12 +658,12 @@ async fn static_ui() {
 
 #[tokio::test]
 async fn history_pages() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     let lines: Vec<Value> = (0..25)
-        .map(|i| deck.user("app", &format!("m{i}")))
+        .map(|i| cockpit.user("app", &format!("m{i}")))
         .collect();
-    deck.write_transcript("app", ID, &lines);
-    let all = deck.history(ID).await;
+    cockpit.write_transcript("app", ID, &lines);
+    let all = cockpit.history(ID).await;
     assert_eq!((all.items.len(), all.prev_cursor), (25, None));
     assert_eq!(
         all.items[0].body,
@@ -660,7 +677,7 @@ async fn history_pages() {
     let mut collected = Vec::new();
     let mut query = "limit=10".to_owned();
     loop {
-        let page: HistoryPage = deck
+        let page: HistoryPage = cockpit
             .json(&format!("/api/sessions/{ID}/history?{query}"))
             .await;
         collected.splice(0..0, page.items);
@@ -670,7 +687,7 @@ async fn history_pages() {
         query = format!("limit=10&before={cursor}");
     }
     assert_eq!(collected, all.items);
-    let bad = deck
+    let bad = cockpit
         .get(&format!("/api/sessions/{ID}/history?before=5"))
         .await;
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
@@ -678,9 +695,9 @@ async fn history_pages() {
 
 #[tokio::test]
 async fn a_run_streams_and_lands_in_history() {
-    let deck = Deck::start();
-    let mut events = deck.ws("/ws/events").await;
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut events = cockpit.ws("/ws/events").await;
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "-starts with a dash").await;
     let frames = whole_run(&mut ws).await;
@@ -713,23 +730,23 @@ async fn a_run_streams_and_lands_in_history() {
     assert_eq!(count(|e| matches!(e, ChatEvent::ToolResult { .. })), 1);
     assert_eq!(count(|e| matches!(e, ChatEvent::UsageUpdate { .. })), 1);
 
-    let args = fs::read_to_string(deck.path("args")).unwrap();
+    let args = fs::read_to_string(cockpit.path("args")).unwrap();
     assert!(
         args.starts_with(&format!("-p --session-id {ID} --output-format stream-json")),
         "{args}"
     );
     assert!(args.contains("--permission-mode acceptEdits") && !args.contains("dash"));
-    let env = fs::read_to_string(deck.path("env")).unwrap();
+    let env = fs::read_to_string(cockpit.path("env")).unwrap();
     assert!(!env.contains(TOKEN) && !env.contains("CLAUDECODE") && !env.contains("CLAUDE_BIN"));
 
-    let page = deck.history(ID).await;
+    let page = cockpit.history(ID).await;
     assert_eq!(page.items.len(), 2);
     assert_eq!(page.completed_run_id, Some(frames[0].run_id));
 
-    let usage: UsageSnapshot = deck.json("/api/usage").await;
+    let usage: UsageSnapshot = cockpit.json("/api/usage").await;
     assert_eq!(usage.five_hour.as_ref().unwrap().used_percent, 25.0);
     assert!(usage.seven_day.is_none());
-    let saved = deck.path("state/usage.json");
+    let saved = cockpit.path("state/usage.json");
     eventually(|| {
         fs::read(&saved).is_ok_and(|b| serde_json::from_slice(&b).ok() == Some(usage.clone()))
     })
@@ -755,11 +772,11 @@ async fn a_run_streams_and_lands_in_history() {
     let second = whole_run(&mut ws).await;
     assert!(second[0].run_id > frames[0].run_id);
     assert!(
-        fs::read_to_string(deck.path("args"))
+        fs::read_to_string(cockpit.path("args"))
             .unwrap()
             .contains("-p --resume")
     );
-    assert_eq!(deck.history(ID).await.items.len(), 4);
+    assert_eq!(cockpit.history(ID).await.items.len(), 4);
 
     prompt(&mut ws, "my_app", "wrong place").await;
     let refusal = frame(&mut ws).await;
@@ -783,7 +800,7 @@ async fn a_run_streams_and_lands_in_history() {
 /// Enough of an image for the daemon, which only looks at how it begins.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n and so on";
 
-impl Deck {
+impl Cockpit {
     async fn post_image(&self, image: impl Into<reqwest::Body>) -> reqwest::Response {
         self.http
             .post(self.url("/api/uploads"))
@@ -815,20 +832,20 @@ impl Deck {
 
 #[tokio::test]
 async fn uploads_are_stored_by_what_they_are() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     for (image, extension, mime) in [
         (PNG, "png", "image/png"),
         (b"\xff\xd8\xff\xe0 jpeg", "jpg", "image/jpeg"),
         (b"GIF89a gif", "gif", "image/gif"),
         (b"RIFF\0\0\0\0WEBPVP8 ", "webp", "image/webp"),
     ] {
-        let id = deck.upload(image).await;
-        let file = deck.path(&format!("state/uploads/{id}.{extension}"));
+        let id = cockpit.upload(image).await;
+        let file = cockpit.path(&format!("state/uploads/{id}.{extension}"));
         let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&file), 0o600);
         assert_eq!(mode(file.parent().unwrap()), 0o700);
 
-        let res = deck.get(&format!("/api/uploads/{id}")).await;
+        let res = cockpit.get(&format!("/api/uploads/{id}")).await;
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers()["content-type"], mime);
         assert_eq!(res.headers()["x-content-type-options"], "nosniff");
@@ -836,7 +853,7 @@ async fn uploads_are_stored_by_what_they_are() {
         assert!(caching.starts_with("private"), "{caching}");
         assert_eq!(res.bytes().await.unwrap(), image);
     }
-    let stored = deck.uploads();
+    let stored = cockpit.uploads();
     assert_eq!(stored.len(), 4);
 
     for image in [
@@ -844,17 +861,17 @@ async fn uploads_are_stored_by_what_they_are() {
         b"",
         b"%PDF",
     ] {
-        let res = deck.post_image(image).await;
+        let res = cockpit.post_image(image).await;
         assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
         let error = &res.json::<Value>().await.unwrap()["error"];
         assert!(error.as_str().unwrap().contains("PNG"), "{error}");
     }
-    assert_eq!(deck.uploads(), stored);
+    assert_eq!(cockpit.uploads(), stored);
 }
 
 #[tokio::test]
 async fn uploads_have_a_size_limit() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     let sized = |len: usize| {
         let mut image = PNG.to_vec();
         image.resize(len, 0);
@@ -862,7 +879,7 @@ async fn uploads_have_a_size_limit() {
     };
     // Without a length up front, the daemon has to count.
     let streamed = async |image: Vec<u8>| {
-        let mut stream = TcpStream::connect(&deck.address).await.unwrap();
+        let mut stream = TcpStream::connect(&cockpit.address).await.unwrap();
         let head = format!(
             "POST /api/uploads HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {TOKEN}\r\n\
              transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
@@ -880,18 +897,18 @@ async fn uploads_have_a_size_limit() {
         answer.split(' ').nth(1).unwrap().to_owned()
     };
     let limit = 10 << 20;
-    assert_eq!(deck.post_image(sized(limit)).await.status(), 201);
+    assert_eq!(cockpit.post_image(sized(limit)).await.status(), 201);
     assert_eq!(streamed(sized(limit)).await, "201");
-    assert_eq!(deck.post_image(sized(limit + 1)).await.status(), 413);
+    assert_eq!(cockpit.post_image(sized(limit + 1)).await.status(), 413);
     assert_eq!(streamed(sized(limit + 1)).await, "413");
-    assert_eq!(deck.uploads().len(), 2);
+    assert_eq!(cockpit.uploads().len(), 2);
 }
 
 #[tokio::test]
 async fn upload_ids_are_strict_and_images_can_be_removed() {
-    let deck = Deck::start();
-    let id = deck.upload(PNG).await;
-    fs::write(deck.path("state/uploads/secret.png"), PNG).unwrap();
+    let cockpit = Cockpit::start();
+    let id = cockpit.upload(PNG).await;
+    fs::write(cockpit.path("state/uploads/secret.png"), PNG).unwrap();
     for bad in [
         "secret",
         "..%2Fusage.json",
@@ -902,25 +919,25 @@ async fn upload_ids_are_strict_and_images_can_be_removed() {
         &format!("%7B{id}%7D"),
     ] {
         for method in [Method::GET, Method::DELETE] {
-            let url = deck.url(&format!("/api/uploads/{bad}"));
-            let req = deck.http.request(method, url).bearer_auth(TOKEN);
+            let url = cockpit.url(&format!("/api/uploads/{bad}"));
+            let req = cockpit.http.request(method, url).bearer_auth(TOKEN);
             let status = req.send().await.unwrap().status();
             assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
         }
     }
     let path = format!("/api/uploads/{id}");
     let delete = async || {
-        let req = deck.http.delete(deck.url(&path)).bearer_auth(TOKEN);
+        let req = cockpit.http.delete(cockpit.url(&path)).bearer_auth(TOKEN);
         req.header("origin", ORIGIN).send().await.unwrap()
     };
     assert_eq!(delete().await.status(), StatusCode::NO_CONTENT);
-    assert_eq!(deck.uploads(), ["secret.png"]);
+    assert_eq!(cockpit.uploads(), ["secret.png"]);
     assert_eq!(delete().await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(deck.get(&path).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(cockpit.get(&path).await.status(), StatusCode::NOT_FOUND);
 
-    let preflight = deck
+    let preflight = cockpit
         .http
-        .request(Method::OPTIONS, deck.url(&path))
+        .request(Method::OPTIONS, cockpit.url(&path))
         .header("origin", ORIGIN)
         .header("access-control-request-method", "DELETE")
         .header("access-control-request-headers", "authorization")
@@ -946,25 +963,25 @@ async fn uploads_expire() {
         path
     };
     let at_start = old(&format!("{ID}.png"));
-    let deck = Deck::start_in(home);
+    let cockpit = Cockpit::start_in(home);
     eventually(|| !at_start.exists()).await;
     let while_running = old(&format!("{ID}.png"));
-    let id = deck.upload(PNG).await;
+    let id = cockpit.upload(PNG).await;
     assert!(!while_running.exists());
-    assert_eq!(deck.uploads(), [format!("{id}.png")]);
+    assert_eq!(cockpit.uploads(), [format!("{id}.png")]);
 }
 
 #[tokio::test]
 async fn prompts_with_images() {
-    let deck = Deck::start();
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "before").await;
     whole_run(&mut ws).await;
-    let args = || fs::read_to_string(deck.path("args")).unwrap();
+    let args = || fs::read_to_string(cockpit.path("args")).unwrap();
     assert!(!args().contains("--add-dir"));
 
-    let ids = [deck.upload(PNG).await, deck.upload(b"GIF89a").await];
+    let ids = [cockpit.upload(PNG).await, cockpit.upload(b"GIF89a").await];
     let ask = async |ws: &mut Ws, text: &str, images: Value| {
         let command = json!({"type":"prompt","folder":"app","text":text,"images":images});
         send(ws, command).await;
@@ -980,14 +997,14 @@ async fn prompts_with_images() {
                 images: ids.to_vec()
             }
         );
-        let sent = fs::read_to_string(deck.path("prompt")).unwrap();
-        let folder = deck.path("state/uploads");
+        let sent = fs::read_to_string(cockpit.path("prompt")).unwrap();
+        let folder = cockpit.path("state/uploads");
         assert!(sent.starts_with(text));
         assert!(sent.contains(&format!("\n@\"{}/{}.png\"\n", folder.display(), ids[0])));
         assert!(sent.contains(&format!("\n@\"{}/{}.gif\"\n", folder.display(), ids[1])));
         assert!(args().contains(&format!("--add-dir {}", folder.display())));
 
-        let shown = deck.history(ID).await.items;
+        let shown = cockpit.history(ID).await.items;
         let last = shown
             .into_iter()
             .rfind(|i| matches!(i.body, HistoryBody::User { .. }));
@@ -1001,7 +1018,7 @@ async fn prompts_with_images() {
         );
     }
 
-    let before = deck.history(ID).await.items.len();
+    let before = cockpit.history(ID).await.items.len();
     for images in [
         json!([ID]),
         json!(["../usage.json"]),
@@ -1016,13 +1033,13 @@ async fn prompts_with_images() {
             "{refusal:?}"
         );
     }
-    assert_eq!(deck.history(ID).await.items.len(), before);
+    assert_eq!(cockpit.history(ID).await.items.len(), before);
 }
 
 #[tokio::test]
 async fn prompt_options_reach_the_cli() {
-    let deck = Deck::start();
-    let options: PromptOptions = deck.json("/api/options").await;
+    let cockpit = Cockpit::start();
+    let options: PromptOptions = cockpit.json("/api/options").await;
     let values: Vec<_> = options.models.iter().map(|m| m.value.as_str()).collect();
     assert_eq!(values, ["fable", "opus", "sonnet", "haiku"]);
     assert_eq!(options.efforts, ["low", "medium", "high", "xhigh", "max"]);
@@ -1031,15 +1048,15 @@ async fn prompt_options_reach_the_cli() {
         (None, None)
     );
     let settings = json!({"model":"claude-opus-5-6","effortLevel":"high","env":{"KEY":"hush"}});
-    fs::write(deck.path("cc/settings.json"), settings.to_string()).unwrap();
-    let text = deck.get("/api/options").await.text().await.unwrap();
+    fs::write(cockpit.path("cc/settings.json"), settings.to_string()).unwrap();
+    let text = cockpit.get("/api/options").await.text().await.unwrap();
     assert!(!text.contains("hush") && !text.contains("env"));
     let options: PromptOptions = serde_json::from_str(&text).unwrap();
     assert_eq!(options.default_model.as_deref(), Some("claude-opus-5-6"));
     assert_eq!(options.default_effort.as_deref(), Some("high"));
     assert_eq!(options.models[4].label, "Opus 5.6");
 
-    let mut ws = deck.chat(ID).await;
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     let ask =
         |options: Value| json!({"type":"prompt","folder":"app","text":"hi","options":options});
@@ -1055,12 +1072,12 @@ async fn prompt_options_reach_the_cli() {
         assert_eq!(refusal.run_id, 0, "{bad}");
         assert!(matches!(refusal.event, ChatEvent::Error { .. }), "{bad}");
     }
-    assert!(!deck.path("args").exists());
+    assert!(!cockpit.path("args").exists());
 
     let args = async |ws: &mut Ws, options: Value| {
         send(ws, ask(options)).await;
         assert_eq!(done(&whole_run(ws).await), (false, false));
-        fs::read_to_string(deck.path("args")).unwrap()
+        fs::read_to_string(cockpit.path("args")).unwrap()
     };
     let got = args(
         &mut ws,
@@ -1103,11 +1120,11 @@ fn contexts(frames: &[ChatFrame]) -> Vec<(u64, Option<u64>)> {
 #[tokio::test]
 async fn tasks_are_followed_live_and_in_history() {
     let home = prepare();
-    let deck = Deck::start_in(home);
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start_in(home);
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "tasks").await;
-    deck.wait_for_file("started").await;
+    cockpit.wait_for_file("started").await;
     // Held-back progress arrives although the CLI has gone quiet.
     let mut frames = Vec::new();
     loop {
@@ -1136,7 +1153,7 @@ async fn tasks_are_followed_live_and_in_history() {
     assert!(reports(&frames) < 20, "{}", reports(&frames));
 
     // Who joins now gets each task once, in order and in its current state.
-    let mut late = deck.chat(ID).await;
+    let mut late = cockpit.chat(ID).await;
     let mut replayed = Vec::new();
     while replayed.last() != frames.last() {
         replayed.push(frame(&mut late).await);
@@ -1145,7 +1162,7 @@ async fn tasks_are_followed_live_and_in_history() {
     assert_eq!(reports(&replayed), 1);
     assert!(replayed.iter().all(|f| frames.contains(f)));
 
-    fs::write(deck.path("go"), "").unwrap();
+    fs::write(cockpit.path("go"), "").unwrap();
     frames.extend(whole_run(&mut ws).await);
     replayed.extend(whole_run(&mut late).await);
     assert_ordered(&frames);
@@ -1176,7 +1193,7 @@ async fn tasks_are_followed_live_and_in_history() {
     );
     assert_eq!(contexts(&frames), [(3910, None), (3910, Some(200_000))]);
 
-    let page = deck.history(ID).await;
+    let page = cockpit.history(ID).await;
     assert_eq!(page.model.as_deref(), Some("claude-test-1"));
     let context = ContextUsage {
         used_tokens: 3910,
@@ -1205,7 +1222,7 @@ async fn tasks_are_followed_live_and_in_history() {
     assert_eq!(took, 60_000);
 
     // The next daemon knows the size of the window from the start.
-    let saved = deck.path("state/windows.json");
+    let saved = cockpit.path("state/windows.json");
     eventually(|| saved.exists()).await;
     let mode = fs::metadata(&saved).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
@@ -1214,8 +1231,8 @@ async fn tasks_are_followed_live_and_in_history() {
     fs::create_dir(home.path().join("state")).unwrap();
     fs::write(home.path().join("state/windows.json"), windows).unwrap();
     fs::write(home.path().join("go"), "").unwrap();
-    let deck = Deck::start_in(home);
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start_in(home);
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "tasks").await;
     let frames = whole_run(&mut ws).await;
@@ -1224,20 +1241,20 @@ async fn tasks_are_followed_live_and_in_history() {
 
 #[tokio::test]
 async fn tasks_do_not_outlive_their_process() {
-    let deck = Deck::start();
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     for (text, state) in [
         ("tasks", TaskState::Stopped),
         ("tasks cut", TaskState::Unknown),
     ] {
-        let _ = fs::remove_file(deck.path("started"));
+        let _ = fs::remove_file(cockpit.path("started"));
         prompt(&mut ws, "app", text).await;
-        deck.wait_for_file("started").await;
+        cockpit.wait_for_file("started").await;
         if text == "tasks" {
             send(&mut ws, json!({"type":"abort"})).await;
         } else {
-            fs::write(deck.path("go"), "").unwrap();
+            fs::write(cockpit.path("go"), "").unwrap();
         }
         let frames = whole_run(&mut ws).await;
         done(&frames);
@@ -1298,8 +1315,8 @@ async fn refusal(ws: &mut Ws) -> String {
 
 #[tokio::test]
 async fn messages_reach_a_running_claude() {
-    let deck = Deck::start();
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     say(&mut ws, "too early", None).await;
     assert!(refusal(&mut ws).await.contains("new prompt"));
@@ -1307,8 +1324,8 @@ async fn messages_reach_a_running_claude() {
     prompt(&mut ws, "app", "talk").await;
     // Long enough for the daemon to close the input, if it took the note for the end.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    fs::write(deck.path("noted"), "").unwrap();
-    deck.wait_for_file("started").await;
+    fs::write(cockpit.path("noted"), "").unwrap();
+    cockpit.wait_for_file("started").await;
     let mut frames = until(
         &mut ws,
         |e| matches!(e, ChatEvent::Task { task } if task.key == "t3"),
@@ -1325,9 +1342,9 @@ async fn messages_reach_a_running_claude() {
     }
     send(&mut ws, json!({"type":"message","text":"x","images":[ID]})).await;
     assert!(refusal(&mut ws).await.contains("image"));
-    assert!(!deck.path("control").exists());
+    assert!(!cockpit.path("control").exists());
 
-    let image = deck.upload(PNG).await;
+    let image = cockpit.upload(PNG).await;
     let first = json!({"type":"message","text":"a \"b\"\nc","images":[image]});
     send(&mut ws, first).await;
     say(&mut ws, "hurry\n</message>", Some("t1")).await;
@@ -1335,11 +1352,11 @@ async fn messages_reach_a_running_claude() {
     frames.extend(until(&mut ws, is_waiting(2)).await);
 
     // Who joins now sees the current list, and only that.
-    let mut late = deck.chat(ID).await;
+    let mut late = cockpit.chat(ID).await;
     let replayed = until(&mut late, is_waiting(2)).await;
     assert_eq!(waiting(&replayed).len(), 1);
 
-    fs::write(deck.path("go"), "").unwrap();
+    fs::write(cockpit.path("go"), "").unwrap();
     frames.extend(until(&mut ws, is_waiting(0)).await);
     assert_eq!(
         waiting(&frames),
@@ -1351,7 +1368,7 @@ async fn messages_reach_a_running_claude() {
         ]
     );
     // Claude was waiting for this subagent and would not have read anything.
-    let control = fs::read_to_string(deck.path("control")).unwrap();
+    let control = fs::read_to_string(cockpit.path("control")).unwrap();
     assert_eq!(control.lines().count(), 1);
     assert!(control.contains("background_tasks") && control.contains("\"t2\""));
 
@@ -1387,7 +1404,7 @@ async fn messages_reach_a_running_claude() {
     assert_eq!(heard(&late), messages);
 
     // The transcript tells the same, without the words around it.
-    let items = deck.history(ID).await.items;
+    let items = cockpit.history(ID).await.items;
     let kept: Vec<&LiveMessage> = items
         .iter()
         .filter_map(|i| match &i.body {
@@ -1411,16 +1428,16 @@ async fn messages_reach_a_running_claude() {
 
 #[tokio::test]
 async fn unread_messages_are_given_back() {
-    let deck = Deck::start();
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
-    fs::write(deck.path("noted"), "").unwrap();
+    fs::write(cockpit.path("noted"), "").unwrap();
     prompt(&mut ws, "app", "talk").await;
-    deck.wait_for_file("started").await;
+    cockpit.wait_for_file("started").await;
     say(&mut ws, "drop this", None).await;
     until(&mut ws, |e| matches!(e, ChatEvent::Waiting { .. })).await;
     // By now the run knows that it was dropped, but it stays on the list.
-    deck.wait_for_file("dropped").await;
+    cockpit.wait_for_file("dropped").await;
     for i in 0..21 {
         say(&mut ws, &format!("no. {i}"), None).await;
     }
@@ -1446,15 +1463,15 @@ async fn unread_messages_are_given_back() {
 /// However a message and the end of the run cross, it is either read or refused.
 #[tokio::test]
 async fn no_message_gets_lost_at_the_end() {
-    let deck = Deck::start();
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     let (mut read, mut refused) = (0, 0);
     for round in 0..12 {
-        let _ = fs::remove_file(deck.path("go"));
+        let _ = fs::remove_file(cockpit.path("go"));
         prompt(&mut ws, "app", "hold").await;
         let mut frames = until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await;
-        let go = deck.path("go");
+        let go = cockpit.path("go");
         let end = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(3 * round)).await;
             fs::write(go, "").unwrap();
@@ -1485,18 +1502,18 @@ async fn no_message_gets_lost_at_the_end() {
 
 #[tokio::test]
 async fn reconnecting_mid_run_replays_exactly() {
-    let deck = Deck::start();
-    deck.write_transcript("app", ID, &[deck.user("app", "before")]);
-    let mut first = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    cockpit.write_transcript("app", ID, &[cockpit.user("app", "before")]);
+    let mut first = cockpit.chat(ID).await;
     idle_hello(&mut first).await;
     prompt(&mut first, "app", "hold").await;
-    deck.wait_for_file("started").await;
+    cockpit.wait_for_file("started").await;
     let mut seen = Vec::new();
     while text_of(&seen) != "Hello " {
         seen.push(frame(&mut first).await);
     }
 
-    let mut second = deck.chat(ID).await;
+    let mut second = cockpit.chat(ID).await;
     prompt(&mut second, "app", "me too").await;
     let mut other = Vec::new();
     loop {
@@ -1512,46 +1529,46 @@ async fn reconnecting_mid_run_replays_exactly() {
     assert_eq!(other, seen);
 
     // The run has already written its prompt, which the socket shows instead.
-    let page = deck.history(ID).await;
+    let page = cockpit.history(ID).await;
     assert_eq!(page.items.len(), 1);
     assert!(page.completed_run_id.unwrap() < seen[0].run_id);
-    let sessions: Vec<SessionSummary> = deck.json("/api/folders/app/sessions").await;
+    let sessions: Vec<SessionSummary> = cockpit.json("/api/folders/app/sessions").await;
     assert!(sessions[0].running && !sessions[0].open_elsewhere);
-    let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+    let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
     assert!(folders[0].running);
 
     drop(first);
-    fs::write(deck.path("go"), "").unwrap();
+    fs::write(cockpit.path("go"), "").unwrap();
     other.extend(whole_run(&mut second).await);
     assert_ordered(&other);
     assert_eq!(text_of(&other), "Hello there");
-    let page = deck.history(ID).await;
+    let page = cockpit.history(ID).await;
     assert_eq!(page.items.len(), 3);
     assert_eq!(page.completed_run_id, Some(seen[0].run_id));
-    idle_hello(&mut deck.chat(ID).await).await;
+    idle_hello(&mut cockpit.chat(ID).await).await;
 }
 
 #[tokio::test]
 async fn aborting() {
-    let deck = Deck::start();
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     send(&mut ws, json!({"type":"abort"})).await;
     idle_hello(&mut ws).await;
 
     prompt(&mut ws, "app", "hold").await;
-    deck.wait_for_file("started").await;
+    cockpit.wait_for_file("started").await;
     let start = Instant::now();
     send(&mut ws, json!({"type":"abort"})).await;
     assert_eq!(done(&whole_run(&mut ws).await), (false, true));
     assert!(start.elapsed() < Duration::from_secs(3));
 
-    fs::remove_file(deck.path("started")).unwrap();
+    fs::remove_file(cockpit.path("started")).unwrap();
     let other = "3c2a8d4f-1d6f-4e94-8a1b-7b6c2e2daf21";
-    let mut ws = deck.chat(other).await;
+    let mut ws = cockpit.chat(other).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "stubborn").await;
-    deck.wait_for_file("started").await;
+    cockpit.wait_for_file("started").await;
     let start = Instant::now();
     send(&mut ws, json!({"type":"abort"})).await;
     assert_eq!(done(&whole_run(&mut ws).await), (false, true));
@@ -1560,8 +1577,8 @@ async fn aborting() {
 
 #[tokio::test]
 async fn failures_and_huge_lines() {
-    let deck = Deck::start();
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "crash").await;
     let frames = whole_run(&mut ws).await;
@@ -1582,9 +1599,9 @@ async fn failures_and_huge_lines() {
 /// Every run is announced once, after it is over, whatever became of it.
 #[tokio::test]
 async fn finished_runs_are_announced_once() {
-    let deck = Deck::start();
-    let mut events = deck.ws("/ws/events").await;
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut events = cockpit.ws("/ws/events").await;
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
 
     let mut expected = Vec::new();
@@ -1596,7 +1613,7 @@ async fn finished_runs_are_announced_once() {
     ] {
         prompt(&mut ws, "app", text).await;
         if aborted {
-            deck.wait_for_file("started").await;
+            cockpit.wait_for_file("started").await;
             send(&mut ws, json!({"type":"abort"})).await;
             send(&mut ws, json!({"type":"abort"})).await;
         }
@@ -1611,7 +1628,7 @@ async fn finished_runs_are_announced_once() {
         });
         // The second abort may arrive after the run, which is answered with `idle`.
         if aborted {
-            ws = deck.chat(ID).await;
+            ws = cockpit.chat(ID).await;
             idle_hello(&mut ws).await;
         }
     }
@@ -1619,7 +1636,7 @@ async fn finished_runs_are_announced_once() {
     prompt(&mut ws, "my_app", "wrong place").await;
     assert_eq!(frame(&mut ws).await.run_id, 0);
 
-    let mut late = deck.ws("/ws/events").await;
+    let mut late = cockpit.ws("/ws/events").await;
     let mut seen = Vec::new();
     // Long enough for a repeated or replayed event to show up.
     while let Ok(message) = timeout(Duration::from_secs(1), events.next()).await {
@@ -1642,13 +1659,13 @@ async fn finished_runs_are_announced_once() {
 /// late gets a shortened replay.
 #[tokio::test]
 async fn slow_clients_do_not_block_a_run() {
-    let deck = Deck::start();
-    let mut stuck = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut stuck = cockpit.chat(ID).await;
     idle_hello(&mut stuck).await;
     prompt(&mut stuck, "app", "flood").await;
-    deck.wait_for_file("flooded").await;
-    let mut late = deck.chat(ID).await;
-    fs::write(deck.path("go"), "").unwrap();
+    cockpit.wait_for_file("flooded").await;
+    let mut late = cockpit.chat(ID).await;
+    fs::write(cockpit.path("go"), "").unwrap();
     let frames = whole_run(&mut late).await;
     assert_eq!(done(&frames), (false, false));
     assert_ordered(&frames);
@@ -1677,9 +1694,9 @@ async fn slow_clients_do_not_block_a_run() {
 async fn untrusted_folders_run_nothing() {
     let home = prepare();
     fs::create_dir_all(home.path().join("Developer/cloned/.claude")).unwrap();
-    let deck = Deck::start_in(home);
+    let cockpit = Cockpit::start_in(home);
     let trusted = async || {
-        let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+        let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
         let mut names: Vec<_> = folders
             .into_iter()
             .filter(|f| f.trusted)
@@ -1689,15 +1706,16 @@ async fn untrusted_folders_run_nothing() {
         names
     };
     let confirm = async |name: &str| {
-        deck.http
-            .post(deck.url(&format!("/api/folders/{name}/trust")))
+        cockpit
+            .http
+            .post(cockpit.url(&format!("/api/folders/{name}/trust")))
             .bearer_auth(TOKEN)
             .send()
             .await
             .unwrap()
     };
     assert_eq!(trusted().await, ["app", "my_app"]);
-    let mut ws = deck.chat(ID).await;
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "cloned", "hi").await;
     let refusal = frame(&mut ws).await;
@@ -1705,7 +1723,7 @@ async fn untrusted_folders_run_nothing() {
     assert!(
         matches!(refusal.event, ChatEvent::Error { message } if message.contains("not trusted"))
     );
-    assert!(!deck.path("args").exists());
+    assert!(!cockpit.path("args").exists());
 
     for name in ["missing", "escape", ".hidden", "..%2Foutside"] {
         assert_eq!(
@@ -1714,9 +1732,9 @@ async fn untrusted_folders_run_nothing() {
             "{name}"
         );
     }
-    assert!(!deck.path("state/trusted.json").exists());
-    let before = fs::read(deck.path("cc/.claude.json")).unwrap();
-    let mut events = deck.ws("/ws/events").await;
+    assert!(!cockpit.path("state/trusted.json").exists());
+    let before = fs::read(cockpit.path("cc/.claude.json")).unwrap();
+    let mut events = cockpit.ws("/ws/events").await;
     next(&mut events).await;
     let res = confirm("cloned").await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -1728,24 +1746,27 @@ async fn untrusted_folders_run_nothing() {
         DashboardEvent::FoldersChanged
     );
     assert_eq!(trusted().await, ["app", "cloned", "my_app"]);
-    assert_eq!(fs::read(deck.path("cc/.claude.json")).unwrap(), before);
-    let saved = deck.path("state/trusted.json");
+    assert_eq!(fs::read(cockpit.path("cc/.claude.json")).unwrap(), before);
+    let saved = cockpit.path("state/trusted.json");
     let mode = fs::metadata(&saved).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     let saved: Value = serde_json::from_slice(&fs::read(saved).unwrap()).unwrap();
-    assert_eq!(saved, json!({"folders": [deck.path("Developer/cloned")]}));
+    assert_eq!(
+        saved,
+        json!({"folders": [cockpit.path("Developer/cloned")]})
+    );
     prompt(&mut ws, "cloned", "hi").await;
     assert_eq!(done(&whole_run(&mut ws).await), (false, false));
 
     // What the CLI records meanwhile counts at once, and so does what it takes back.
-    trust_in_cli(deck.home.path(), &["app"]);
+    trust_in_cli(cockpit.home.path(), &["app"]);
     assert_eq!(trusted().await, ["app", "cloned"]);
 }
 
-async fn put_prompts(deck: &Deck, body: Value) -> (StatusCode, Value) {
-    let res = deck
+async fn put_prompts(cockpit: &Cockpit, body: Value) -> (StatusCode, Value) {
+    let res = cockpit
         .http
-        .put(deck.url("/api/prompts"))
+        .put(cockpit.url("/api/prompts"))
         .bearer_auth(TOKEN)
         .json(&body)
         .send()
@@ -1755,85 +1776,85 @@ async fn put_prompts(deck: &Deck, body: Value) -> (StatusCode, Value) {
 }
 
 /// Waits for the event and returns the prompts as they are then.
-async fn changed_prompts(deck: &Deck, events: &mut Ws) -> Prompts {
+async fn changed_prompts(cockpit: &Cockpit, events: &mut Ws) -> Prompts {
     loop {
         let event = next(events).await;
         let event: DashboardEvent = serde_json::from_str(event.to_text().unwrap()).unwrap();
         if event == DashboardEvent::PromptsChanged {
-            return deck.json("/api/prompts").await;
+            return cockpit.json("/api/prompts").await;
         }
     }
 }
 
 #[tokio::test]
 async fn saved_prompts_are_shared_and_never_overwritten_unseen() {
-    let mut deck = Deck::start();
-    let empty: Prompts = deck.json("/api/prompts").await;
+    let mut cockpit = Cockpit::start();
+    let empty: Prompts = cockpit.json("/api/prompts").await;
     assert_eq!(empty, Prompts::default());
-    let mut events = deck.ws("/ws/events").await;
+    let mut events = cockpit.ws("/ws/events").await;
 
     let first = json!({"revision": 0, "saved": [
         {"label": " Review ", "text": "PRIVATE one\ntwo"}, {"text": "PRIVATE three"}]});
-    let (status, body) = put_prompts(&deck, first.clone()).await;
+    let (status, body) = put_prompts(&cockpit, first.clone()).await;
     assert_eq!(status, StatusCode::OK);
     let saved: Prompts = serde_json::from_value(body).unwrap();
     assert_eq!(saved.saved[0].label, "Review");
     assert_eq!(saved.saved[0].text, "PRIVATE one\ntwo");
     assert!(saved.revision > 0 && saved.saved[0].id != saved.saved[1].id);
-    assert_eq!(changed_prompts(&deck, &mut events).await, saved);
+    assert_eq!(changed_prompts(&cockpit, &mut events).await, saved);
 
     // The other device still has the empty list.
-    let (status, body) = put_prompts(&deck, first).await;
+    let (status, body) = put_prompts(&cockpit, first).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body["error"].as_str().unwrap().contains("another device"));
-    assert_eq!(deck.json::<Prompts>("/api/prompts").await, saved);
+    assert_eq!(cockpit.json::<Prompts>("/api/prompts").await, saved);
 
     // Of many at once with the same revision, one wins.
     let racing = (0..8).map(|i| {
         let body = json!({"revision": saved.revision, "saved": [{"text": format!("PRIVATE {i}")}]});
-        put_prompts(&deck, body)
+        put_prompts(&cockpit, body)
     });
     let results = futures_util::future::join_all(racing).await;
     let won = results.iter().filter(|(s, _)| *s == StatusCode::OK).count();
     let lost = results.iter().filter(|(s, _)| *s == StatusCode::CONFLICT);
     assert_eq!((won, lost.count()), (1, 7));
 
-    let now: Prompts = deck.json("/api/prompts").await;
+    let now: Prompts = cockpit.json("/api/prompts").await;
     for bad in [
         json!({"revision": now.revision, "saved": vec![json!({"text": "PRIVATE"}); 6]}),
         json!({"revision": now.revision, "saved": [{"text": "x".repeat((1 << 20) + 1)}]}),
         json!({"revision": now.revision, "saved": [{"text": " "}]}),
         json!({"revision": now.revision, "saved": [{"id": 1, "text": "PRIVATE"}]}),
     ] {
-        assert_eq!(put_prompts(&deck, bad).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(put_prompts(&cockpit, bad).await.0, StatusCode::BAD_REQUEST);
     }
-    let (status, body) = put_prompts(&deck, json!({"saved": "PRIVATE"})).await;
+    let (status, body) = put_prompts(&cockpit, json!({"saved": "PRIVATE"})).await;
     assert!(status.is_client_error() && !body.to_string().contains("PRIVATE"));
     // The largest list that is allowed, at its largest on the wire.
     let most = json!({"revision": now.revision, "saved":
         vec![json!({"label": "x".repeat(60), "text": "\u{1}".repeat(1 << 20)}); 5]});
-    let (status, body) = put_prompts(&deck, most).await;
+    let (status, body) = put_prompts(&cockpit, most).await;
     assert_eq!(status, StatusCode::OK);
 
-    let file = deck.path("state/prompts.json");
+    let file = cockpit.path("state/prompts.json");
     let mode = fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
-    assert!(!deck.path("state/prompts.json.tmp").exists());
-    assert!(!deck.log.lock().unwrap().contains("PRIVATE"));
+    assert!(!cockpit.path("state/prompts.json.tmp").exists());
+    assert!(!cockpit.log.lock().unwrap().contains("PRIVATE"));
 
-    deck.process.kill().unwrap();
-    deck.process.wait().unwrap();
-    let home = std::mem::replace(&mut deck.home, tempfile::tempdir().unwrap());
-    let deck = Deck::start_in(home);
-    let after: Value = deck.json("/api/prompts").await;
+    cockpit.process.kill().unwrap();
+    cockpit.process.wait().unwrap();
+    let home = std::mem::replace(&mut cockpit.home, tempfile::tempdir().unwrap());
+    let cockpit = Cockpit::start_in(home);
+    let after: Value = cockpit.json("/api/prompts").await;
     assert_eq!(after, body);
 }
 
 #[tokio::test]
 async fn accepted_prompts_are_remembered() {
-    let deck = Deck::start();
-    let mut events = deck.ws("/ws/events").await;
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut events = cockpit.ws("/ws/events").await;
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     let texts = |prompts: &Prompts| -> Vec<String> {
         prompts.recent.iter().map(|p| p.text.clone()).collect()
@@ -1848,7 +1869,7 @@ async fn accepted_prompts_are_remembered() {
     prompt(&mut ws, "app", "PRIVATE one").await;
     whole_run(&mut ws).await;
     assert_eq!(
-        texts(&changed_prompts(&deck, &mut events).await),
+        texts(&changed_prompts(&cockpit, &mut events).await),
         ["PRIVATE one"]
     );
     // Neither of these changes the list.
@@ -1858,26 +1879,26 @@ async fn accepted_prompts_are_remembered() {
     }
 
     let other = "5b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10";
-    let mut ws2 = deck.chat(other).await;
+    let mut ws2 = cockpit.chat(other).await;
     idle_hello(&mut ws2).await;
     let long = "y".repeat(5000);
     prompt(&mut ws2, "my_app", &long).await;
     whole_run(&mut ws2).await;
-    let prompts = changed_prompts(&deck, &mut events).await;
+    let prompts = changed_prompts(&cockpit, &mut events).await;
     assert_eq!(texts(&prompts), ["y".repeat(4096), "PRIVATE one".into()]);
     assert!(prompts.recent[0].truncated && !prompts.recent[1].truncated);
     prompt(&mut ws, "app", "PRIVATE one").await;
     whole_run(&mut ws).await;
-    let prompts = changed_prompts(&deck, &mut events).await;
+    let prompts = changed_prompts(&cockpit, &mut events).await;
     assert_eq!(texts(&prompts)[0], "PRIVATE one");
     // Sending a prompt does not get in the way of someone editing the saved ones.
     assert_eq!((prompts.recent.len(), prompts.revision), (2, 0));
-    assert!(!deck.log.lock().unwrap().contains("PRIVATE"));
+    assert!(!cockpit.log.lock().unwrap().contains("PRIVATE"));
 }
 
 /// A connection that never finishes its request.
-async fn half_open(deck: &Deck) -> TcpStream {
-    let mut stream = TcpStream::connect(&deck.address).await.unwrap();
+async fn half_open(cockpit: &Cockpit) -> TcpStream {
+    let mut stream = TcpStream::connect(&cockpit.address).await.unwrap();
     stream
         .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nX: ")
         .await
@@ -1887,12 +1908,12 @@ async fn half_open(deck: &Deck) -> TcpStream {
 
 #[tokio::test]
 async fn half_open_connections_do_not_lock_anyone_out() {
-    let deck = Deck::start();
-    let mut early = deck.ws("/ws/events").await;
+    let cockpit = Cockpit::start();
+    let mut early = cockpit.ws("/ws/events").await;
     next(&mut early).await;
     let mut held = Vec::new();
     for _ in 0..100 {
-        held.push(half_open(&deck).await);
+        held.push(half_open(&cockpit).await);
     }
     let is_closed = |stream: &TcpStream| {
         !matches!(stream.try_read(&mut [0; 512]),
@@ -1902,11 +1923,11 @@ async fn half_open_connections_do_not_lock_anyone_out() {
     eventually(|| closed() >= 36).await;
     assert!(closed() <= 40, "{}", closed());
     let fresh = reqwest::Client::new();
-    let health = fresh.get(deck.url("/api/health")).send();
+    let health = fresh.get(cockpit.url("/api/health")).send();
     let health = timeout(Duration::from_secs(2), health).await.unwrap();
     assert_eq!(health.unwrap().status(), StatusCode::OK);
-    let _: Vec<FolderInfo> = deck.json("/api/folders").await;
-    let mut ws = deck.chat(ID).await;
+    let _: Vec<FolderInfo> = cockpit.json("/api/folders").await;
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
 
     tokio::time::sleep(Duration::from_secs(12)).await;
@@ -1924,16 +1945,16 @@ async fn half_open_connections_do_not_lock_anyone_out() {
 
 #[tokio::test]
 async fn shutdown_aborts_runs() {
-    let mut deck = Deck::start();
-    let mut ws = deck.chat(ID).await;
+    let mut cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "hold").await;
-    deck.wait_for_file("started").await;
-    let _terminal = deck.ws("/ws/terminal").await;
-    let mut events = deck.ws("/ws/events").await;
+    cockpit.wait_for_file("started").await;
+    let _terminal = cockpit.ws("/ws/terminal").await;
+    let mut events = cockpit.ws("/ws/events").await;
     next(&mut events).await;
-    let _half_open = half_open(&deck).await;
-    let pid = deck.process.id().to_string();
+    let _half_open = half_open(&cockpit).await;
+    let pid = cockpit.process.id().to_string();
     assert!(Command::new("kill").arg(pid).status().unwrap().success());
     assert_eq!(done(&whole_run(&mut ws).await), (false, true));
     loop {
@@ -1944,7 +1965,7 @@ async fn shutdown_aborts_runs() {
     }
     let start = Instant::now();
     let status = loop {
-        if let Some(status) = deck.process.try_wait().unwrap() {
+        if let Some(status) = cockpit.process.try_wait().unwrap() {
             break status;
         }
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -1957,8 +1978,8 @@ async fn shutdown_aborts_runs() {
 async fn directories_created_later_are_watched() {
     let home = prepare();
     fs::remove_dir_all(home.path().join("cc")).unwrap();
-    let deck = Deck::start_in(home);
-    let mut events = deck.ws("/ws/events").await;
+    let cockpit = Cockpit::start_in(home);
+    let mut events = cockpit.ws("/ws/events").await;
     next(&mut events).await;
     let mut wait_for = async |wanted: DashboardEvent| loop {
         let event = next(&mut events).await;
@@ -1970,17 +1991,17 @@ async fn directories_created_later_are_watched() {
         folder: "app".into(),
         session_id: ID.into(),
     };
-    let path = deck.write_transcript("app", ID, &[deck.user("app", "x")]);
+    let path = cockpit.write_transcript("app", ID, &[cockpit.user("app", "x")]);
     wait_for(DashboardEvent::FoldersChanged).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let more = format!(
         "{}{}\n",
         fs::read_to_string(&path).unwrap(),
-        deck.user("app", "y")
+        cockpit.user("app", "y")
     );
     fs::write(&path, more).unwrap();
     wait_for(changed()).await;
-    fs::create_dir(deck.path("Developer/new-repo")).unwrap();
+    fs::create_dir(cockpit.path("Developer/new-repo")).unwrap();
     wait_for(DashboardEvent::FoldersChanged).await;
 }
 
@@ -2022,8 +2043,8 @@ fn read_trimmed(path: &Path) -> String {
 
 #[tokio::test]
 async fn terminal() {
-    let deck = Deck::start();
-    let mut ws = deck.ws("/ws/terminal?folder=app&cols=91&rows=17").await;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.ws("/ws/terminal?folder=app&cols=91&rows=17").await;
     expect_output(&mut ws, "ready> ").await;
     type_in(
         &mut ws,
@@ -2032,7 +2053,7 @@ async fn terminal() {
     .await;
     let out = expect_output(&mut ws, "] done\r\n").await;
     assert!(
-        out.contains(deck.path("Developer/app").to_str().unwrap()),
+        out.contains(cockpit.path("Developer/app").to_str().unwrap()),
         "{out}"
     );
     assert!(
@@ -2059,15 +2080,15 @@ async fn terminal() {
 
 #[tokio::test]
 async fn without_a_keep_time_disconnecting_kills_the_shell() {
-    let deck = Deck::keeping_terminals("0");
+    let cockpit = Cockpit::keeping_terminals("0");
     // A shell and a foreground job that both ignore the hang-up, and a half-typed command.
     for (script, slowest) in [
         ("sleep 1000", 2),
         ("trap '' HUP; sh -c 'trap \"\" HUP; sleep 1000'", 5),
     ] {
-        let pid_file = deck.path("shell.pid");
+        let pid_file = cockpit.path("shell.pid");
         let _ = fs::remove_file(&pid_file);
-        let mut ws = deck.ws("/ws/terminal").await;
+        let mut ws = cockpit.ws("/ws/terminal").await;
         expect_output(&mut ws, "ready> ").await;
         type_in(&mut ws, &format!("echo $$ > ~/shell.pid; {script}\r")).await;
         eventually(|| !read_trimmed(&pid_file).is_empty()).await;
@@ -2084,7 +2105,7 @@ async fn without_a_keep_time_disconnecting_kills_the_shell() {
     }
 
     let threads = || {
-        let pid = deck.process.id().to_string();
+        let pid = cockpit.process.id().to_string();
         let out = Command::new("ps")
             .args(["-M", "-p", &pid])
             .output()
@@ -2095,7 +2116,7 @@ async fn without_a_keep_time_disconnecting_kills_the_shell() {
     let before = threads();
     let mut open = Vec::new();
     for _ in 0..8 {
-        let mut ws = deck.ws("/ws/terminal").await;
+        let mut ws = cockpit.ws("/ws/terminal").await;
         expect_output(&mut ws, "ready> ").await;
         // Floods the output and leaves input that nobody reads.
         type_in(&mut ws, "yes\r").await;
@@ -2106,13 +2127,13 @@ async fn without_a_keep_time_disconnecting_kills_the_shell() {
     drop(open);
     eventually(|| threads() < before + 8).await;
 
-    let mut ws = deck.ws("/ws/terminal").await;
+    let mut ws = cockpit.ws("/ws/terminal").await;
     expect_output(&mut ws, "ready> ").await;
     type_in(&mut ws, "touch ~/half-typed").await;
     expect_output(&mut ws, "half-typed").await;
     drop(ws);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(!deck.path("half-typed").exists());
+    assert!(!cockpit.path("half-typed").exists());
 }
 
 /// The next text frame, skipping output.
@@ -2138,7 +2159,7 @@ async fn attached(ws: &mut Ws) -> (String, String) {
     (id, String::from_utf8(replay.to_vec()).unwrap())
 }
 
-impl Deck {
+impl Cockpit {
     /// A new terminal at its prompt.
     async fn terminal(&self) -> (Ws, String) {
         let mut ws = self.ws("/ws/terminal?folder=app").await;
@@ -2177,9 +2198,9 @@ fn session_of(pid: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn a_terminal_survives_its_socket() {
-    let deck = Deck::start();
-    let (mut ws, id) = deck.terminal().await;
-    let pid = deck
+    let cockpit = Cockpit::start();
+    let (mut ws, id) = cockpit.terminal().await;
+    let pid = cockpit
         .run_in(
             &mut ws,
             "for i in {1..400}; do echo \"<$i>\"; sleep 0.005; done; echo fin$((1+1))",
@@ -2190,7 +2211,7 @@ async fn a_terminal_survives_its_socket() {
     tokio::time::sleep(Duration::from_millis(400)).await;
 
     // Reattaching in the middle: the replay plus what follows has each line exactly once.
-    let mut ws = deck.reattach(&id).await;
+    let mut ws = cockpit.reattach(&id).await;
     let (same, replay) = attached(&mut ws).await;
     assert_eq!(same, id);
     assert!(replay.contains("<40>"), "nothing was kept while detached");
@@ -2204,27 +2225,27 @@ async fn a_terminal_survives_its_socket() {
 
     // The new client's size applies, and the shell is the same one.
     drop(ws);
-    let mut ws = deck
+    let mut ws = cockpit
         .ws(&format!("/ws/terminal?id={id}&cols=101&rows=33"))
         .await;
     attached(&mut ws).await;
     type_in(&mut ws, "stty size; echo \"[$$]\"\r").await;
     let out = expect_output(&mut ws, &format!("[{pid}]")).await;
     assert!(out.contains("33 101"), "{out}");
-    assert!(!deck.log.lock().unwrap().contains(&id), "id in the log");
+    assert!(!cockpit.log.lock().unwrap().contains(&id), "id in the log");
 }
 
 #[tokio::test]
 async fn full_screen_programs_redraw_on_reattach() {
-    let deck = Deck::start();
-    let (mut ws, id) = deck.terminal().await;
+    let cockpit = Cockpit::start();
+    let (mut ws, id) = cockpit.terminal().await;
     // Like less, notices only a size that differs from the last one it saw.
     let script = r#"last=$(stty size); trap 'now=$(stty size); [ "$now" = "$last" ] || { last=$now; echo "redraw $now."; }' WINCH; echo set; while :; do sleep 0.01; done"#;
-    fs::write(deck.path("tui.sh"), script).unwrap();
+    fs::write(cockpit.path("tui.sh"), script).unwrap();
     type_in(&mut ws, "sh ~/tui.sh\r").await;
     expect_output(&mut ws, "set\r\n").await;
     drop(ws);
-    let mut ws = deck.reattach(&id).await;
+    let mut ws = cockpit.reattach(&id).await;
     let (_, replay) = attached(&mut ws).await;
     if !replay.contains("redraw 24 80.") {
         expect_output(&mut ws, "redraw 24 80.").await;
@@ -2233,18 +2254,18 @@ async fn full_screen_programs_redraw_on_reattach() {
 
 #[tokio::test]
 async fn unknown_terminals_are_reported() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     for id in [ID, "nonsense", ""] {
-        let mut ws = deck.reattach(id).await;
+        let mut ws = cockpit.reattach(id).await;
         assert_eq!(event(&mut ws).await, TerminalEvent::Unknown, "{id}");
     }
 }
 
 #[tokio::test]
 async fn the_latest_client_takes_over() {
-    let deck = Deck::start();
-    let (mut first, id) = deck.terminal().await;
-    let mut second = deck.reattach(&id).await;
+    let cockpit = Cockpit::start();
+    let (mut first, id) = cockpit.terminal().await;
+    let mut second = cockpit.reattach(&id).await;
     attached(&mut second).await;
     assert_eq!(event(&mut first).await, TerminalEvent::Replaced);
     first.close(None).await.unwrap();
@@ -2254,19 +2275,19 @@ async fn the_latest_client_takes_over() {
 
 #[tokio::test]
 async fn closing_ends_everything_at_once() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     for (script, slowest) in [
         ("sleep 1000", 2),
         ("trap '' HUP; sh -c 'trap \"\" HUP; sleep 1000'", 5),
     ] {
-        let (mut ws, id) = deck.terminal().await;
-        let pid = deck.run_in(&mut ws, script).await;
+        let (mut ws, id) = cockpit.terminal().await;
+        let pid = cockpit.run_in(&mut ws, script).await;
         eventually(|| session_of(&pid).len() > 1).await;
         let processes = session_of(&pid);
         let start = Instant::now();
         send(&mut ws, json!({"type":"close"})).await;
         assert_eq!(event(&mut ws).await, TerminalEvent::Exit { code: None });
-        let mut again = deck.reattach(&id).await;
+        let mut again = cockpit.reattach(&id).await;
         assert_eq!(event(&mut again).await, TerminalEvent::Unknown);
         eventually(|| !processes.iter().any(|pid| alive(pid))).await;
         assert!(start.elapsed().as_secs() <= slowest);
@@ -2275,37 +2296,37 @@ async fn closing_ends_everything_at_once() {
 
 #[tokio::test]
 async fn detached_terminals_expire() {
-    let deck = Deck::keeping_terminals("0.03");
-    let (mut ws, id) = deck.terminal().await;
-    let pid = deck.run_in(&mut ws, "sleep 1000").await;
+    let cockpit = Cockpit::keeping_terminals("0.03");
+    let (mut ws, id) = cockpit.terminal().await;
+    let pid = cockpit.run_in(&mut ws, "sleep 1000").await;
     // Attached, it lives on, and coming back restarts the clock.
     tokio::time::sleep(Duration::from_millis(2300)).await;
     for _ in 0..3 {
         drop(ws);
         tokio::time::sleep(Duration::from_millis(900)).await;
-        ws = deck.reattach(&id).await;
+        ws = cockpit.reattach(&id).await;
         attached(&mut ws).await;
     }
     drop(ws);
     let start = Instant::now();
     eventually(|| !alive(&pid)).await;
     assert!((1500..4000).contains(&start.elapsed().as_millis()));
-    let mut ws = deck.reattach(&id).await;
+    let mut ws = cockpit.reattach(&id).await;
     assert_eq!(event(&mut ws).await, TerminalEvent::Unknown);
 }
 
 #[tokio::test]
 async fn an_exit_while_detached_is_reported_once() {
-    let deck = Deck::start();
-    let (mut ws, id) = deck.terminal().await;
-    let pid = deck
+    let cockpit = Cockpit::start();
+    let (mut ws, id) = cockpit.terminal().await;
+    let pid = cockpit
         .run_in(&mut ws, "sleep 0.5; echo last$((1+1)); exit 7")
         .await;
     drop(ws);
     eventually(|| !alive(&pid)).await;
     // A client that vanishes before confirming has not been told.
     for confirms in [false, true] {
-        let mut ws = deck.reattach(&id).await;
+        let mut ws = cockpit.reattach(&id).await;
         let (_, replay) = attached(&mut ws).await;
         assert!(replay.contains("last2"));
         assert_eq!(event(&mut ws).await, TerminalEvent::Exit { code: Some(7) });
@@ -2314,13 +2335,13 @@ async fn an_exit_while_detached_is_reported_once() {
             while let Some(Ok(_)) = ws.next().await {}
         }
     }
-    let mut ws = deck.reattach(&id).await;
+    let mut ws = cockpit.reattach(&id).await;
     assert_eq!(event(&mut ws).await, TerminalEvent::Unknown);
 }
 
 /// Resident memory of the daemon in KiB.
-fn memory(deck: &Deck) -> usize {
-    let pid = deck.process.id().to_string();
+fn memory(cockpit: &Cockpit) -> usize {
+    let pid = cockpit.process.id().to_string();
     let output = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output();
     String::from_utf8(output.unwrap().stdout)
         .unwrap()
@@ -2331,16 +2352,16 @@ fn memory(deck: &Deck) -> usize {
 
 #[tokio::test]
 async fn a_flood_blocks_nothing_and_stays_bounded() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     let flood = "yes 0123456789012345678901234567890123456789 | head -c 60000000; touch ~/flooded";
-    let (mut ws, id) = deck.terminal().await;
-    let before = memory(&deck);
+    let (mut ws, id) = cockpit.terminal().await;
+    let before = memory(&cockpit);
     type_in(&mut ws, &format!("{flood}; echo fin$((1+1))\r")).await;
     drop(ws);
-    deck.wait_for_file("flooded").await;
-    let grown = memory(&deck).saturating_sub(before);
+    cockpit.wait_for_file("flooded").await;
+    let grown = memory(&cockpit).saturating_sub(before);
     assert!(grown < 20_000, "{grown} KiB");
-    let mut ws = deck.reattach(&id).await;
+    let mut ws = cockpit.reattach(&id).await;
     let (_, replay) = attached(&mut ws).await;
     assert!(replay.len() > 200 << 10 && replay.len() < 257 << 10);
     if !replay.contains("fin2") {
@@ -2348,10 +2369,10 @@ async fn a_flood_blocks_nothing_and_stays_bounded() {
     }
 
     // The same with a client that is attached but reads nothing. It then skips ahead.
-    fs::remove_file(deck.path("flooded")).unwrap();
+    fs::remove_file(cockpit.path("flooded")).unwrap();
     type_in(&mut ws, &format!("{flood}; echo fin$((1+2))\r")).await;
-    deck.wait_for_file("flooded").await;
-    let grown = memory(&deck).saturating_sub(before);
+    cockpit.wait_for_file("flooded").await;
+    let grown = memory(&cockpit).saturating_sub(before);
     assert!(grown < 20_000, "{grown} KiB");
     let mut skipped = false;
     let mut tail = String::new();
@@ -2372,54 +2393,54 @@ async fn a_flood_blocks_nothing_and_stays_bounded() {
 
 #[tokio::test]
 async fn the_number_of_terminals_is_limited() {
-    let deck = Deck::start();
+    let cockpit = Cockpit::start();
     let mut open = Vec::new();
     for _ in 0..8 {
-        open.push(deck.terminal().await);
+        open.push(cockpit.terminal().await);
     }
     let refused = async || {
-        let mut ws = deck.ws("/ws/terminal").await;
+        let mut ws = cockpit.ws("/ws/terminal").await;
         matches!(event(&mut ws).await, TerminalEvent::Error { message } if message.contains("8 terminals"))
     };
     assert!(refused().await);
     // Detached ones count, exited ones that nobody asked about give way.
     let (mut ws, _) = open.pop().unwrap();
-    let pid = deck.run_in(&mut ws, "sleep 0.3; exit").await;
+    let pid = cockpit.run_in(&mut ws, "sleep 0.3; exit").await;
     drop(ws);
     assert!(refused().await);
     eventually(|| !alive(&pid)).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let (mut ws, _) = deck.terminal().await;
+    let (mut ws, _) = cockpit.terminal().await;
     assert!(refused().await);
     send(&mut ws, json!({"type":"close"})).await;
     event(&mut ws).await;
-    deck.terminal().await;
+    cockpit.terminal().await;
 }
 
 #[tokio::test]
 async fn shutdown_ends_all_terminals() {
-    let mut deck = Deck::start();
+    let mut cockpit = Cockpit::start();
     let mut processes = Vec::new();
-    let (mut attached, _) = deck.terminal().await;
-    let (mut detached, _) = deck.terminal().await;
+    let (mut attached, _) = cockpit.terminal().await;
+    let (mut detached, _) = cockpit.terminal().await;
     for ws in [&mut attached, &mut detached] {
-        let pid = deck
+        let pid = cockpit
             .run_in(ws, "trap '' HUP; sh -c 'trap \"\" HUP; sleep 1000'")
             .await;
         eventually(|| session_of(&pid).len() > 2).await;
         processes.extend(session_of(&pid));
     }
     drop(detached);
-    let pid = deck.process.id().to_string();
+    let pid = cockpit.process.id().to_string();
     assert!(Command::new("kill").arg(pid).status().unwrap().success());
     let start = Instant::now();
-    eventually(|| deck.process.try_wait().unwrap().is_some()).await;
+    eventually(|| cockpit.process.try_wait().unwrap().is_some()).await;
     assert!(start.elapsed() < Duration::from_secs(6));
     let left: Vec<_> = processes.iter().filter(|pid| alive(pid)).collect();
     assert!(left.is_empty(), "{left:?} of {processes:?}");
 }
 
-impl Deck {
+impl Cockpit {
     /// A chat of one exchange in `folder`.
     fn write_chat(&self, folder: &str, id: &str) -> PathBuf {
         let answer = json!({"type":"assistant","message":{
@@ -2457,39 +2478,42 @@ fn session_ids() -> impl Iterator<Item = String> {
 
 #[tokio::test]
 async fn side_questions_leave_no_trace() {
-    let deck = Deck::start();
-    let transcript = deck.write_chat("app", ID);
+    let cockpit = Cockpit::start();
+    let transcript = cockpit.write_chat("app", ID);
     let before = fs::read(&transcript).unwrap();
     let sessions = "/api/folders/app/sessions";
-    let listed: Vec<SessionSummary> = deck.json(sessions).await;
-    let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+    let listed: Vec<SessionSummary> = cockpit.json(sessions).await;
+    let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let mut events = deck.ws("/ws/events").await;
+    let mut events = cockpit.ws("/ws/events").await;
     next(&mut events).await;
 
-    let answer = deck.btw("app", ID, "  What is the\nanswer  ").await;
+    let answer = cockpit.btw("app", ID, "  What is the\nanswer  ").await;
     assert_eq!(answer, (StatusCode::OK, "It is **42**".into()));
-    let args = read_trimmed(&deck.path("btw-answer.args"));
+    let args = read_trimmed(&cockpit.path("btw-answer.args"));
     assert!(args.starts_with(&format!(
         "-p --resume {ID} --fork-session --no-session-persistence --tools  --strict-mcp-config"
     )));
     assert!(args.ends_with("--model claude-test-1"));
     assert!(!args.contains("permission"));
-    let asked = fs::read_to_string(deck.path("btw-answer.prompt")).unwrap();
+    let asked = fs::read_to_string(cockpit.path("btw-answer.prompt")).unwrap();
     assert!(asked.contains("side question") && asked.ends_with("\nWhat is the\nanswer"));
     assert!(!asked.contains("at work in this"));
-    let env = fs::read_to_string(deck.path("btw-answer.env")).unwrap();
+    let env = fs::read_to_string(cockpit.path("btw-answer.env")).unwrap();
     assert!(!env.contains("CLAUDECODE") && !env.contains(TOKEN));
 
-    let http = deck.http.clone();
-    let url = deck.url(&format!("/api/sessions/{ID}/btw"));
+    let http = cockpit.http.clone();
+    let url = cockpit.url(&format!("/api/sessions/{ID}/btw"));
     let slow = tokio::spawn(async move {
         let body = json!({"folder":"app","question":"slow"});
         let _ = http.post(url).bearer_auth(TOKEN).json(&body).send().await;
     });
-    deck.slow_question("slow").await;
-    assert_eq!(deck.json::<Vec<SessionSummary>>(sessions).await, listed);
-    assert_eq!(deck.json::<Vec<FolderInfo>>("/api/folders").await, folders);
+    cockpit.slow_question("slow").await;
+    assert_eq!(cockpit.json::<Vec<SessionSummary>>(sessions).await, listed);
+    assert_eq!(
+        cockpit.json::<Vec<FolderInfo>>("/api/folders").await,
+        folders
+    );
     assert!(
         timeout(Duration::from_secs(1), events.next())
             .await
@@ -2498,102 +2522,102 @@ async fn side_questions_leave_no_trace() {
     slow.abort();
 
     assert_eq!(fs::read(&transcript).unwrap(), before);
-    assert_eq!(deck.history(ID).await.items.len(), 2);
-    let prompts: Prompts = deck.json("/api/prompts").await;
+    assert_eq!(cockpit.history(ID).await.items.len(), 2);
+    let prompts: Prompts = cockpit.json("/api/prompts").await;
     assert!(prompts.recent.is_empty());
-    assert!(!deck.log.lock().unwrap().contains("answer"));
+    assert!(!cockpit.log.lock().unwrap().contains("answer"));
 }
 
 #[tokio::test]
 async fn side_questions_while_claude_works() {
-    let deck = Deck::start();
-    let mut ws = deck.chat(ID).await;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "hold").await;
-    deck.wait_for_file("started").await;
-    let answer = deck.btw("app", ID, "What are you doing").await;
+    cockpit.wait_for_file("started").await;
+    let answer = cockpit.btw("app", ID, "What are you doing").await;
     assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
-    let asked = fs::read_to_string(deck.path("btw-doing.prompt")).unwrap();
+    let asked = fs::read_to_string(cockpit.path("btw-doing.prompt")).unwrap();
     assert!(asked.contains("at work in this"));
-    fs::write(deck.path("go"), "").unwrap();
+    fs::write(cockpit.path("go"), "").unwrap();
     let frames = whole_run(&mut ws).await;
     assert_eq!(done(&frames), (false, false));
     assert_eq!(text_of(&frames), "Hello there");
 
     // Open in another window, where a prompt would be refused.
     let other = session_ids().next().unwrap();
-    deck.write_chat("app", &other);
+    cockpit.write_chat("app", &other);
     let me = std::process::id();
-    fs::create_dir_all(deck.path("cc/sessions")).unwrap();
+    fs::create_dir_all(cockpit.path("cc/sessions")).unwrap();
     fs::write(
-        deck.path(&format!("cc/sessions/{me}.json")),
-        json!({"pid":me,"sessionId":other,"cwd":deck.path("Developer/app"),"status":"idle"})
+        cockpit.path(&format!("cc/sessions/{me}.json")),
+        json!({"pid":me,"sessionId":other,"cwd":cockpit.path("Developer/app"),"status":"idle"})
             .to_string(),
     )
     .unwrap();
-    assert_eq!(deck.btw("app", &other, "Really").await.0, StatusCode::OK);
+    assert_eq!(cockpit.btw("app", &other, "Really").await.0, StatusCode::OK);
 }
 
 #[tokio::test]
 async fn refused_and_failed_side_questions() {
     let home = prepare();
     fs::create_dir_all(home.path().join("Developer/cloned")).unwrap();
-    let deck = Deck::start_in(home);
+    let cockpit = Cockpit::start_in(home);
     let refused = async |folder: &str, question: &str, reason: &str| {
-        let (status, error) = deck.btw(folder, ID, question).await;
+        let (status, error) = cockpit.btw(folder, ID, question).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(error.contains(reason), "{error}");
     };
     refused("app", "why", "no messages yet").await;
     let bookkeeping = json!({"type":"mode","mode":"normal"});
-    deck.write_transcript("app", ID, &[bookkeeping]);
+    cockpit.write_transcript("app", ID, &[bookkeeping]);
     refused("app", "why", "no messages yet").await;
-    deck.write_chat("app", ID);
+    cockpit.write_chat("app", ID);
     refused("app", " \n", "empty").await;
     refused("app", &"x".repeat(20 * 1024 + 1), "20 KB").await;
     refused("cloned", "why", "not trusted").await;
     refused("my_app", "why", "different folder").await;
     refused("../outside", "why", "no such folder").await;
-    assert!(!deck.path("btw-why.args").exists());
+    assert!(!cockpit.path("btw-why.args").exists());
 
     let failed = StatusCode::INTERNAL_SERVER_ERROR;
-    let (status, error) = deck.btw("app", ID, "crash").await;
+    let (status, error) = cockpit.btw("app", ID, "crash").await;
     assert!(
         status == failed && error.contains("something broke"),
         "{error}"
     );
-    let (status, error) = deck.btw("app", ID, "limit").await;
+    let (status, error) = cockpit.btw("app", ID, "limit").await;
     assert!(
         status == failed && error == "You have hit your limit",
         "{error}"
     );
     assert_eq!(
-        deck.btw("app", ID, &"x".repeat(20 * 1024)).await.0,
+        cockpit.btw("app", ID, &"x".repeat(20 * 1024)).await.0,
         StatusCode::OK
     );
 }
 
 #[tokio::test]
 async fn side_questions_are_few_and_end_with_their_client() {
-    let mut deck = Deck::start();
+    let mut cockpit = Cockpit::start();
     let mut open = Vec::new();
     for (n, id) in session_ids().take(4).enumerate() {
-        deck.write_chat("app", &id);
+        cockpit.write_chat("app", &id);
         if n == 3 {
             break;
         }
-        let http = deck.http.clone();
-        let url = deck.url(&format!("/api/sessions/{id}/btw"));
+        let http = cockpit.http.clone();
+        let url = cockpit.url(&format!("/api/sessions/{id}/btw"));
         let body = json!({"folder":"app","question":format!("slow{n}")});
         let asking =
             tokio::spawn(async move { http.post(url).bearer_auth(TOKEN).json(&body).send().await });
-        let pids = deck.slow_question(&format!("slow{n}")).await;
+        let pids = cockpit.slow_question(&format!("slow{n}")).await;
         open.push((id, asking, pids));
     }
     let fourth = session_ids().nth(3).unwrap();
     let ((same, reason), (more, _)) = tokio::join!(
-        deck.btw("app", &open[0].0, "again"),
-        deck.btw("app", &fourth, "again"),
+        cockpit.btw("app", &open[0].0, "again"),
+        cockpit.btw("app", &fourth, "again"),
     );
     assert_eq!(
         (same, more),
@@ -2604,13 +2628,13 @@ async fn side_questions_are_few_and_end_with_their_client() {
     // The next question right after closing one waits for the end of that.
     let (id, asking, pids) = open.remove(0);
     asking.abort();
-    let answer = deck.btw("app", &id, "again").await;
+    let answer = cockpit.btw("app", &id, "again").await;
     assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
     assert!(!pids.iter().any(|pid| alive(pid)));
 
-    let pid = deck.process.id().to_string();
+    let pid = cockpit.process.id().to_string();
     assert!(Command::new("kill").arg(pid).status().unwrap().success());
-    eventually(|| deck.process.try_wait().unwrap().is_some()).await;
+    eventually(|| cockpit.process.try_wait().unwrap().is_some()).await;
     for (_, asking, pids) in open {
         assert!(!pids.iter().any(|pid| alive(pid)));
         if let Ok(res) = asking.await.unwrap() {
@@ -2623,7 +2647,7 @@ async fn side_questions_are_few_and_end_with_their_client() {
 fn refuses_unsafe_settings() {
     let home = prepare();
     let run = |key: &str, value: &str| {
-        let output = Command::new(env!("CARGO_BIN_EXE_claude-deck"))
+        let output = Command::new(env!("CARGO_BIN_EXE_cockpit"))
             .env_clear()
             .env("HOME", home.path())
             .env("PATH", "/usr/bin:/bin")

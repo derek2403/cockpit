@@ -7,7 +7,7 @@ use crate::chat::Aim;
 use crate::format::{elapsed, model_label, plural};
 use crate::icons::{Glyph, Icon};
 use crate::panel::use_side;
-use crate::state::use_deck;
+use crate::state::use_cockpit;
 
 /// How long a task has been running, or how long it took.
 pub fn run_time(task: &TaskInfo, now: impl FnOnce() -> u64) -> Option<u64> {
@@ -98,10 +98,10 @@ pub fn mark(state: TaskState) -> (&'static str, &'static str) {
 /// How long a task has been running, ticking, or its total.
 #[component]
 pub fn TaskTime(#[prop(into)] task: Signal<TaskInfo>) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     view! {
         <span class="time">
-            {move || task.with(|task| run_time(task, || deck.now.get()).map(elapsed))}
+            {move || task.with(|task| run_time(task, || cockpit.now.get()).map(elapsed))}
         </span>
     }
 }

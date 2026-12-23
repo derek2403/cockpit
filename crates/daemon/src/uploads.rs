@@ -354,7 +354,7 @@ mod tests {
 
     #[test]
     fn prompts_and_back() {
-        let path = PathBuf::from(format!("/Users/x y/.deck/uploads/{ID}.png"));
+        let path = PathBuf::from(format!("/Users/x y/.cockpit/uploads/{ID}.png"));
         let sent = prompt("look <here>\n".into(), &[path.clone(), path.clone()]);
         assert!(sent.contains(&format!("\n@\"{}\"\n", path.display())));
         assert_eq!(split(&sent), ("look <here>", vec![ID.into(), ID.into()]));

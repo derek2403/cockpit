@@ -10,26 +10,27 @@ use crate::composer::drafts;
 use crate::dom::listen;
 use crate::format::{age, plural};
 use crate::icons::{Glyph, Icon};
-use crate::state::{unsent, use_deck};
+use crate::state::{unsent, use_cockpit};
 
 const UNTITLED: &str = "New chat";
 
 #[component]
 pub fn ChatBar() -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let open = RwSignal::new(false);
     let root = NodeRef::<html::Div>::new();
     let trigger = NodeRef::<html::Button>::new();
     let panel = NodeRef::<html::Div>::new();
 
     let folder = move || {
-        deck.route
+        cockpit
+            .route
             .with(|route| route.folder.clone())
             .unwrap_or_default()
     };
     let title = Memo::new(move |_| {
-        let session = deck.route.with(|route| route.session.clone());
-        deck.sessions.with(|sessions| {
+        let session = cockpit.route.with(|route| route.session.clone());
+        cockpit.sessions.with(|sessions| {
             let Some(list) = &sessions.value else {
                 return "\u{2026}".to_owned();
             };
@@ -41,7 +42,7 @@ pub fn ChatBar() -> impl IntoView {
     });
     Effect::new(move || {
         let folder = folder();
-        deck.title.set(if folder.is_empty() {
+        cockpit.title.set(if folder.is_empty() {
             "cockpit".to_owned()
         } else {
             format!("{} \u{b7} {folder}", title.get())
@@ -106,12 +107,12 @@ pub fn ChatBar() -> impl IntoView {
     };
 
     let choose = move |session: String| {
-        deck.navigate(folder(), Some(session), false);
+        cockpit.navigate(folder(), Some(session), false);
         close(true);
     };
     let list = move || {
-        let sessions = deck.sessions.get();
-        let current = deck.route.with(|route| route.session.clone());
+        let sessions = cockpit.sessions.get();
+        let current = cockpit.route.with(|route| route.session.clone());
         if let (None, error) = (&sessions.value, &sessions.error) {
             let text = error
                 .clone()
@@ -160,7 +161,7 @@ pub fn ChatBar() -> impl IntoView {
                                 <span class="tag is-running"><i class="dot is-running"></i>"Running"</span>
                             })}
                             {session.open_elsewhere.then(|| view! { <span class="tag">"Open elsewhere"</span> })}
-                            <span>{move || age(deck.now.get(), session.updated_at_ms)}</span>
+                            <span>{move || age(cockpit.now.get(), session.updated_at_ms)}</span>
                             <span>{plural(session.message_count, "message")}</span>
                         </span>
                     </button>
@@ -182,7 +183,7 @@ pub fn ChatBar() -> impl IntoView {
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| {
                     if !open.get_untracked() {
-                        deck.refresh_sessions();
+                        cockpit.refresh_sessions();
                     }
                     open.update(|open| *open = !*open);
                 }
@@ -192,7 +193,7 @@ pub fn ChatBar() -> impl IntoView {
                 <Icon glyph=Glyph::Chevron />
             </button>
             <span class="spacer"></span>
-            <button type="button" class="button new-chat" title="New chat" on:click=move |_| deck.new_chat()>
+            <button type="button" class="button new-chat" title="New chat" on:click=move |_| cockpit.new_chat()>
                 <Icon glyph=Glyph::Plus /><span>"New chat"</span>
             </button>
             <Show when=move || open.get()>
@@ -205,10 +206,10 @@ pub fn ChatBar() -> impl IntoView {
 /// Above the chat, when its list is out of date.
 #[component]
 pub fn SessionsError() -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     view! {
-        <Show when=move || deck.sessions.with(|s| s.value.is_some() && s.error.is_some())>
-            <p class="bar-error" role="alert">{move || deck.sessions.with(|s| s.error.clone())}</p>
+        <Show when=move || cockpit.sessions.with(|s| s.value.is_some() && s.error.is_some())>
+            <p class="bar-error" role="alert">{move || cockpit.sessions.with(|s| s.error.clone())}</p>
         </Show>
     }
 }

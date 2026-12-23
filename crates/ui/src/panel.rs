@@ -12,7 +12,7 @@ use crate::copy::{Copier, CopyIcon};
 use crate::dom::{listen, media};
 use crate::format::{self, Level, model_label, tokens};
 use crate::icons::{Glyph, Icon};
-use crate::state::{Deck, use_deck};
+use crate::state::{Cockpit, use_cockpit};
 use crate::tasks::{TaskRow, listed};
 
 /// Where the panel covers the chat instead of standing beside it.
@@ -22,7 +22,7 @@ const RECENT: usize = 4;
 /// What the panel shares with the header and the prompt box.
 #[derive(Clone, Copy)]
 pub struct Side {
-    deck: Deck,
+    cockpit: Cockpit,
     /// The chat on screen, set by its prompt box.
     pub chat: RwSignal<Option<Chat>>,
     covers: RwSignal<bool>,
@@ -33,9 +33,9 @@ pub struct Side {
 }
 
 impl Side {
-    pub fn new(deck: Deck) -> Self {
+    pub fn new(cockpit: Cockpit) -> Self {
         let side = Self {
-            deck,
+            cockpit,
             chat: RwSignal::new(None),
             covers: RwSignal::new(media(COVERS)),
             tasks_wanted: RwSignal::new(0),
@@ -48,10 +48,10 @@ impl Side {
                 let covers = media(COVERS);
                 side.covers.set(covers);
                 if covers {
-                    beside.set_value(deck.panel_open.get_untracked());
-                    deck.panel_open.set(false);
+                    beside.set_value(cockpit.panel_open.get_untracked());
+                    cockpit.panel_open.set(false);
                 } else if beside.get_value() {
-                    deck.panel_open.set(true);
+                    cockpit.panel_open.set(true);
                 }
             });
         }
@@ -59,7 +59,7 @@ impl Side {
     }
 
     pub fn is_open(self) -> bool {
-        self.deck.panel_open.get()
+        self.cockpit.panel_open.get()
     }
 
     /// Whether it lies over the page, which then cannot be used.
@@ -68,16 +68,16 @@ impl Side {
     }
 
     pub fn toggle(self) {
-        self.deck.sidebar_open.set(false);
-        self.deck.panel_open.update(|open| *open = !*open);
+        self.cockpit.sidebar_open.set(false);
+        self.cockpit.panel_open.update(|open| *open = !*open);
     }
 
     pub fn close(self) {
-        self.deck.panel_open.set(false);
+        self.cockpit.panel_open.set(false);
     }
 
     pub fn show_tasks(self) {
-        self.deck.panel_open.set(true);
+        self.cockpit.panel_open.set(true);
         self.tasks_wanted.update(|n| *n += 1);
     }
 
@@ -109,18 +109,18 @@ pub fn use_side() -> Side {
     expect_context()
 }
 
-fn summary(deck: Deck) -> Option<SessionSummary> {
-    let session = deck.route.with(|route| route.session.clone())?;
-    deck.sessions.with(|sessions| {
+fn summary(cockpit: Cockpit) -> Option<SessionSummary> {
+    let session = cockpit.route.with(|route| route.session.clone())?;
+    cockpit.sessions.with(|sessions| {
         let list = sessions.value.as_ref()?;
         list.iter().find(|s| s.session_id == session).cloned()
     })
 }
 
 /// The model and mode of the next prompt, such as `Opus 5.6`, `High` and plan mode.
-pub fn next_run(deck: Deck) -> (String, Option<String>, bool) {
-    let choice = deck.choice.get();
-    let options = deck.options.get();
+pub fn next_run(cockpit: Cockpit) -> (String, Option<String>, bool) {
+    let choice = cockpit.choice.get();
+    let options = cockpit.options.get();
     let label = |value: &str| {
         let models = options.iter().flat_map(|options| &options.models);
         let known = models.into_iter().find(|model| model.value == value);
@@ -150,7 +150,7 @@ fn effort_label(effort: &str) -> String {
 
 #[component]
 pub fn SidePanel() -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let side = use_side();
     let root = NodeRef::<html::Aside>::new();
     let scroller = NodeRef::<html::Div>::new();
@@ -190,8 +190,8 @@ pub fn SidePanel() -> impl IntoView {
         wanted
     });
 
-    let five_hour = Signal::derive(move || deck.usage.with(|usage| usage.five_hour.clone()));
-    let weekly = Signal::derive(move || deck.usage.with(|usage| usage.seven_day.clone()));
+    let five_hour = Signal::derive(move || cockpit.usage.with(|usage| usage.five_hour.clone()));
+    let weekly = Signal::derive(move || cockpit.usage.with(|usage| usage.seven_day.clone()));
     let has_chat = move || side.chat.with(Option::is_some);
 
     view! {
@@ -226,27 +226,27 @@ pub fn SidePanel() -> impl IntoView {
 /// Model, effort and plan mode for the next prompt.
 #[component]
 fn RunSettings() -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let side = use_side();
-    let choice = deck.choice;
+    let choice = cockpit.choice;
     let model = Signal::derive(move || choice.with(|choice| choice.model.clone()));
     let effort = Signal::derive(move || choice.with(|choice| choice.effort.clone()));
     let running = move || side.read(|chat| chat.running.try_get()) == Some(true);
     let models = Memo::new(move |_| {
-        deck.options.with(|options| {
+        cockpit.options.with(|options| {
             let models = options.iter().flat_map(|options| &options.models);
             let models = models.map(|model| (Some(model.value.clone()), model.label.clone()));
             with_default(models)
         })
     });
     let efforts = Memo::new(move |_| {
-        deck.options.with(|options| {
+        cockpit.options.with(|options| {
             let efforts = options.iter().flat_map(|options| &options.efforts);
             with_default(efforts.map(|effort| (Some(effort.clone()), effort_label(effort))))
         })
     });
     let default_model = move || {
-        deck.options.with(|options| {
+        cockpit.options.with(|options| {
             let options = options.as_ref()?;
             let value = options.default_model.as_deref()?;
             let known = options.models.iter().find(|model| model.value == value);
@@ -254,7 +254,7 @@ fn RunSettings() -> impl IntoView {
         })
     };
     let default_effort = move || {
-        deck.options.with(|options| {
+        cockpit.options.with(|options| {
             options
                 .as_ref()?
                 .default_effort
@@ -265,7 +265,7 @@ fn RunSettings() -> impl IntoView {
     let plan = move || choice.with(|choice| choice.plan);
     let replied = Memo::new(move |_| side.read(|chat| chat.replied.try_get().flatten()));
     view! {
-        <Show when=move || deck.options.with(Option::is_some)>
+        <Show when=move || cockpit.options.with(Option::is_some)>
             <section class="group" aria-label="Next prompt">
                 <h3>"Model" <DefaultNote label=Signal::derive(default_model) /></h3>
                 <Choices name="Model" offers=models current=model
@@ -463,9 +463,9 @@ fn Limit(
     short: &'static str,
     window: Signal<Option<UsageWindow>>,
 ) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let meter =
-        Memo::new(move |_| window.with(|w| format::meter(name, w.as_ref(), deck.now.get())));
+        Memo::new(move |_| window.with(|w| format::meter(name, w.as_ref(), cockpit.now.get())));
     let known = move || meter.with(|m| m.level != Level::Unknown);
     let reset = move || {
         meter.with(|m| match (m.level, m.reset.is_empty()) {
@@ -497,16 +497,16 @@ fn Limit(
 /// The limits as bare figures, for the header while the panel is closed.
 #[component]
 pub fn CompactLimits() -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let figure = move |name: &'static str, short: &'static str, weekly: bool| {
         let meter = Memo::new(move |_| {
-            deck.usage.with(|usage| {
+            cockpit.usage.with(|usage| {
                 let window = if weekly {
                     &usage.seven_day
                 } else {
                     &usage.five_hour
                 };
-                format::meter(name, window.as_ref(), deck.now.get())
+                format::meter(name, window.as_ref(), cockpit.now.get())
             })
         });
         view! {
@@ -598,15 +598,15 @@ fn tidy_path(path: &str) -> String {
 
 #[component]
 fn Details() -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let folder = Memo::new(move |_| {
-        let name = deck.route.with(|route| route.folder.clone())?;
-        deck.folders.with(|folders| {
+        let name = cockpit.route.with(|route| route.folder.clone())?;
+        cockpit.folders.with(|folders| {
             let list = folders.value.as_ref()?;
             list.iter().find(|folder| folder.name == name).cloned()
         })
     });
-    let summary = Memo::new(move |_| summary(deck));
+    let summary = Memo::new(move |_| summary(cockpit));
     let path = move || folder.with(|f| f.as_ref().map(|f| f.path.clone()));
     let branch = move || folder.with(|f| f.as_ref()?.git_branch.clone());
     view! {
@@ -626,12 +626,12 @@ fn Details() -> impl IntoView {
 /// Shown once the chat exists on disk; before that there is nothing to resume.
 #[component]
 fn CopyCommand() -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let copier = Copier::new();
     let command = Memo::new(move |_| {
-        let session = summary(deck)?.session_id;
-        let folder = deck.route.with(|route| route.folder.clone())?;
-        Some(cli_command(&deck.folder_path(&folder)?, &session))
+        let session = summary(cockpit)?.session_id;
+        let folder = cockpit.route.with(|route| route.folder.clone())?;
+        Some(cli_command(&cockpit.folder_path(&folder)?, &session))
     });
     let label = move || match copier.result() {
         None => "Copy CLI command",

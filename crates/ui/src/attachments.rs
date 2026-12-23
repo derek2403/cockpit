@@ -27,7 +27,7 @@ use crate::api::Failure;
 use crate::composer::drafts;
 use crate::dom::{listen, media, page_origin, storage};
 use crate::settings::Settings;
-use crate::state::{Deck, use_deck};
+use crate::state::{Cockpit, use_cockpit};
 
 /// More pixels than this only cost time: Claude gets to see smaller pictures anyway.
 const MAX_SIDE: u32 = 2000;
@@ -426,7 +426,7 @@ struct Shelf {
 }
 
 fn stored_key(session: &str) -> String {
-    format!("deck.images.{session}")
+    format!("cockpit.images.{session}")
 }
 
 /// Whether the draft of this chat has images that would still be there after a reload.
@@ -477,7 +477,7 @@ impl Shelf {
     }
 
     /// Prepares and uploads. Survives leaving the chat.
-    async fn process(&self, deck: Deck, settings: &Settings, item: &Item) {
+    async fn process(&self, cockpit: Cockpit, settings: &Settings, item: &Item) {
         let Some(source) = &item.source else { return };
         if !self.has(item) {
             return;
@@ -501,7 +501,7 @@ impl Shelf {
             }
             Ok(id) => discard(settings, &id).await,
             Err(failure) => {
-                deck.check(&failure);
+                cockpit.check(&failure);
                 item.fail(failure.message(), true);
             }
         }
@@ -511,7 +511,7 @@ impl Shelf {
 /// The images of one chat's draft, as the prompt box sees them.
 #[derive(Clone, Copy)]
 pub struct Attachments {
-    deck: Deck,
+    cockpit: Cockpit,
     shelf: StoredValue<Shelf>,
     /// The user wants to send as soon as everything is uploaded.
     waiting: RwSignal<bool>,
@@ -524,7 +524,7 @@ pub struct Attachments {
 impl Attachments {
     pub fn new(folder: &str, session: &str) -> Self {
         Self {
-            deck: use_deck(),
+            cockpit: use_cockpit(),
             shelf: StoredValue::new(Shelf::of(folder, session)),
             waiting: RwSignal::new(false),
             sending: StoredValue::default(),
@@ -642,10 +642,10 @@ impl Attachments {
 
     /// One after the other: several large photos at once would not fit a tablet's memory.
     fn process(self, shelf: Shelf, items: Vec<Item>) {
-        let (deck, settings) = (self.deck, self.deck.settings.get_value());
+        let (cockpit, settings) = (self.cockpit, self.cockpit.settings.get_value());
         spawn_local(async move {
             for item in items {
-                shelf.process(deck, &settings, &item).await;
+                shelf.process(cockpit, &settings, &item).await;
             }
         });
     }
@@ -667,7 +667,7 @@ impl Attachments {
             let _ = request.abort();
         }
         if let Stage::Ready(id) = item.stage.get_untracked() {
-            let settings = self.deck.settings.get_value();
+            let settings = self.cockpit.settings.get_value();
             spawn_local(async move { discard(&settings, &id).await });
         }
     }
@@ -680,13 +680,17 @@ impl Attachments {
         if item.thumbnail.with_untracked(Option::is_some) {
             return;
         }
-        let (deck, settings, item) = (self.deck, self.deck.settings.get_value(), item.clone());
+        let (cockpit, settings, item) = (
+            self.cockpit,
+            self.cockpit.settings.get_value(),
+            item.clone(),
+        );
         spawn_local(async move {
             match load_thumbnail(&settings, &id).await {
                 Ok(url) => item.thumbnail.set(Some(url)),
                 Err(Failure::NotFound) => item.fail("Expired".into(), false),
                 // The image itself is most likely fine.
-                Err(failure) => deck.check(&failure),
+                Err(failure) => cockpit.check(&failure),
             }
         });
     }
@@ -1045,18 +1049,18 @@ pub fn SentImages(ids: Vec<String>) -> impl IntoView {
 
 #[component]
 fn Picture(id: String, label: String) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let shown = RwSignal::new(Shown::Loading);
     let open = RwSignal::new(false);
     let id = StoredValue::new(id);
     let label = StoredValue::new(label);
     let fetch = move || {
         shown.set(Shown::Loading);
-        let (settings, id) = (deck.settings.get_value(), id.get_value());
+        let (settings, id) = (cockpit.settings.get_value(), id.get_value());
         spawn_local(async move {
             let result = load_thumbnail(&settings, &id).await;
             if let Err(failure) = &result {
-                deck.check(failure);
+                cockpit.check(failure);
             }
             shown.try_set(result.into());
         });
@@ -1092,10 +1096,10 @@ fn Picture(id: String, label: String) -> impl IntoView {
 /// One picture over the whole page.
 #[component]
 fn Viewer(id: String, label: String, open: RwSignal<bool>) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let dialog = NodeRef::<html::Dialog>::new();
     let shown = RwSignal::new(Shown::Loading);
-    let settings = deck.settings.get_value();
+    let settings = cockpit.settings.get_value();
     spawn_local(async move {
         shown.try_set(load(&settings, &id).await.into());
     });

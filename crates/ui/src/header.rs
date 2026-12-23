@@ -5,18 +5,18 @@ use leptos::prelude::*;
 use crate::icons::{Glyph, Icon};
 use crate::panel::{CompactLimits, use_side};
 use crate::picker::ChatBar;
-use crate::state::{Connection, Drawer, use_deck};
+use crate::state::{Connection, Drawer, use_cockpit};
 
 #[component]
 pub fn Header() -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let side = use_side();
-    let connection = move || match deck.connection.get() {
+    let connection = move || match cockpit.connection.get() {
         Connection::Online => ("connection is-online", "Mac online"),
         Connection::Connecting => ("connection", "Connecting"),
         Connection::Offline => ("connection is-offline", "Mac offline"),
     };
-    let has_folder = Memo::new(move |_| deck.route.with(|route| route.folder.is_some()));
+    let has_folder = Memo::new(move |_| cockpit.route.with(|route| route.folder.is_some()));
 
     view! {
         <header class="topbar">
@@ -24,9 +24,9 @@ pub fn Header() -> impl IntoView {
                 type="button"
                 class="icon-button menu-button"
                 aria-label="Folders"
-                aria-expanded=move || deck.sidebar_open.get().to_string()
+                aria-expanded=move || cockpit.sidebar_open.get().to_string()
                 aria-controls="sidebar"
-                on:click=move |_| deck.sidebar_open.update(|open| *open = !*open)
+                on:click=move |_| cockpit.sidebar_open.update(|open| *open = !*open)
             >
                 <Icon glyph=Glyph::Menu />
             </button>
@@ -47,9 +47,9 @@ pub fn Header() -> impl IntoView {
                 class="icon-button"
                 aria-label="Terminal"
                 title="Terminal (Ctrl `)"
-                aria-pressed=move || (deck.drawer.get() == Drawer::Open).to_string()
-                class:has-shell=move || deck.drawer.get() == Drawer::Minimised
-                on:click=move |_| deck.toggle_drawer()
+                aria-pressed=move || (cockpit.drawer.get() == Drawer::Open).to_string()
+                class:has-shell=move || cockpit.drawer.get() == Drawer::Minimised
+                on:click=move |_| cockpit.toggle_drawer()
             >
                 <Icon glyph=Glyph::Terminal />
             </button>

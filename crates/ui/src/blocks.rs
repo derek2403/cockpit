@@ -12,7 +12,7 @@ use crate::format::{elapsed, plural, strip_ansi};
 use crate::highlight::highlight;
 use crate::icons::{Glyph, Icon};
 use crate::markdown;
-use crate::state::use_deck;
+use crate::state::use_cockpit;
 use crate::tasks::{MessageButton, TaskTime, facts, mark};
 use crate::timeline::{Outcome, Step, ToolCall, ToolState, ToolStatus};
 use crate::tools::{Detail, Hunk, Mark, detail, language, summarize};
@@ -53,9 +53,9 @@ fn text(input: &Value, key: &str) -> String {
 }
 
 fn root_path() -> String {
-    let deck = use_deck();
-    let folder = deck.route.with_untracked(|route| route.folder.clone());
-    untrack(|| folder.and_then(|folder| deck.folder_path(&folder))).unwrap_or_default()
+    let cockpit = use_cockpit();
+    let folder = cockpit.route.with_untracked(|route| route.folder.clone());
+    untrack(|| folder.and_then(|folder| cockpit.folder_path(&folder))).unwrap_or_default()
 }
 
 /// The class of the dot, and the state in words. A background task goes on after the
@@ -86,11 +86,11 @@ fn lines(count: usize) -> String {
 /// What stands at the end of a row: the time if it matters, and what came out.
 #[component]
 fn RowEnd(call: ToolCall, #[prop(optional)] quiet: bool) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let time = {
         let call = call.clone();
         move || {
-            let time = call.elapsed(|| deck.now.get())?;
+            let time = call.elapsed(|| cockpit.now.get())?;
             let notable = time >= NOTABLE_MS || call.state() == ToolState::Running;
             notable.then(|| view! { <span class="time">{elapsed(time)}</span> })
         }

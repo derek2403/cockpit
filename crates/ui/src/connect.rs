@@ -9,7 +9,7 @@ use crate::chime::{self, Sound};
 use crate::dom::page_origin;
 use crate::icons::{Glyph, Icon};
 use crate::settings::{Settings, check_token, is_mixed_content, parse_base, published_base};
-use crate::state::{Gate, use_deck};
+use crate::state::{Gate, use_cockpit};
 
 #[component]
 pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) -> impl IntoView {
@@ -189,7 +189,7 @@ pub fn SettingsDialog(
     open: RwSignal<bool>,
     #[prop(into)] on_change: Callback<Settings>,
 ) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let dialog = NodeRef::<html::Dialog>::new();
     Effect::new(move || {
         let Some(dialog) = dialog.get() else { return };
@@ -200,7 +200,7 @@ pub fn SettingsDialog(
         }
     });
     let disconnect = move |_| {
-        let mut settings = deck.settings.get_value();
+        let mut settings = cockpit.settings.get_value();
         settings.forget_token();
         on_change.run(settings);
     };

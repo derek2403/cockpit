@@ -21,7 +21,7 @@ use crate::dom::{copy_text, is_hidden, now_ms, on_resize, on_wake, sleep, storag
 use crate::entry::EntryView;
 use crate::icons::{Glyph, Icon};
 use crate::settings::choices;
-use crate::state::{Connection, Deck, use_deck};
+use crate::state::{Cockpit, Connection, use_cockpit};
 use crate::tasks::takes_messages;
 use crate::timeline::{Changes, Entry, Finished, Timeline};
 
@@ -84,7 +84,7 @@ impl Pending {
 
 #[derive(Clone, Copy)]
 pub struct Chat {
-    deck: Deck,
+    cockpit: Cockpit,
     session: StoredValue<String>,
     folder: StoredValue<String>,
     /// The run options last loaded or saved. Anything else was chosen by the user.
@@ -154,16 +154,16 @@ struct Inner {
 }
 
 impl Chat {
-    fn new(deck: Deck, folder: String, session: String) -> Self {
+    fn new(cockpit: Cockpit, folder: String, session: String) -> Self {
         let id = session.clone();
         let elsewhere = Memo::new(move |_| {
-            deck.sessions.with(|sessions| {
+            cockpit.sessions.with(|sessions| {
                 let mut list = sessions.value.iter().flatten();
                 list.any(|s| s.session_id == id && s.open_elsewhere)
             })
         });
         Self {
-            deck,
+            cockpit,
             session: StoredValue::new(session),
             folder: StoredValue::new(folder),
             known_choice: StoredValue::default(),
@@ -220,7 +220,7 @@ impl Chat {
             "/ws/chat/{}",
             crate::route::encode(&self.session.get_value())
         );
-        let link = self.deck.settings.with_value(|settings| {
+        let link = self.cockpit.settings.with_value(|settings| {
             Link::open(settings, &path, true, move |_, event| self.on_link(event))
         });
         self.with(|inner| inner.link = Some(link.clone()));
@@ -328,7 +328,7 @@ impl Chat {
         let Some(request) = request.flatten() else {
             return;
         };
-        let settings = self.deck.settings.get_value();
+        let settings = self.cockpit.settings.get_value();
         let session = self.session.get_value();
         spawn_local(async move {
             let result = api::history(&settings, &session, None).await;
@@ -365,7 +365,7 @@ impl Chat {
                 context: None,
             },
             Err(failure) => {
-                self.deck.check(&failure);
+                self.cockpit.check(&failure);
                 self.feed(Timeline::release);
                 if self.phase.get_untracked() == Phase::Loading {
                     self.phase.set(Phase::Failed(failure.message()));
@@ -423,11 +423,11 @@ impl Chat {
         let session = self.session.get_value();
         self.show_choice(choices::of(&session).unwrap_or_default());
         Effect::new(move || {
-            let mut choice = self.deck.choice.get();
-            if let Some(options) = self.deck.options.get() {
+            let mut choice = self.cockpit.choice.get();
+            if let Some(options) = self.cockpit.options.get() {
                 let offered = choices::offered(choice.clone(), &options);
                 if offered != choice {
-                    self.deck.choice.set(offered.clone());
+                    self.cockpit.choice.set(offered.clone());
                     choice = offered;
                 }
             }
@@ -441,7 +441,7 @@ impl Chat {
     fn start_from_last_choice(self) {
         let chosen = self
             .known_choice
-            .with_value(|known| *known != self.deck.choice.get_untracked());
+            .with_value(|known| *known != self.cockpit.choice.get_untracked());
         if !chosen
             && self
                 .session
@@ -455,7 +455,7 @@ impl Chat {
 
     fn show_choice(self, choice: RunOptions) {
         self.known_choice.set_value(choice.clone());
-        self.deck.choice.set(choice);
+        self.cockpit.choice.set(choice);
     }
 
     fn update_older(self) {
@@ -472,7 +472,7 @@ impl Chat {
             return;
         };
         self.older.set(Older::Loading);
-        let settings = self.deck.settings.get_value();
+        let settings = self.cockpit.settings.get_value();
         let session = self.session.get_value();
         spawn_local(async move {
             let result = api::history(&settings, &session, Some(cursor)).await;
@@ -486,7 +486,7 @@ impl Chat {
                     self.update_older();
                 }
                 Err(failure) => {
-                    self.deck.check(&failure);
+                    self.cockpit.check(&failure);
                     self.older.set(Older::Failed);
                 }
             }
@@ -582,7 +582,7 @@ impl Chat {
             self.context.set(context);
         }
         if let Some(usage) = changes.usage.clone() {
-            self.deck.usage.set(usage);
+            self.cockpit.usage.set(usage);
         }
         if changes.finished.is_some() {
             self.finished.set(changes.finished);
@@ -601,7 +601,7 @@ impl Chat {
                 storage::set(&self.sent_key(), "");
                 // Exchange the streamed entries for the ones on disk.
                 self.load_tail();
-                self.deck.refresh_sessions();
+                self.cockpit.refresh_sessions();
             }
         }
     }
@@ -638,7 +638,7 @@ impl Chat {
 
     fn sent_key(self) -> String {
         self.session
-            .with_value(|session| format!("deck.sent.{session}"))
+            .with_value(|session| format!("cockpit.sent.{session}"))
     }
 
     fn remember_sent(self, messages: &[LiveMessage]) {
@@ -676,7 +676,7 @@ impl Chat {
 
     pub fn send(self, text: String, images: Vec<String>) {
         let pending = Pending::Prompt(signature(&text, &images));
-        let options = self.deck.choice.get_untracked();
+        let options = self.cockpit.choice.get_untracked();
         let command = ChatCommand::Prompt {
             folder: self.folder.get_value(),
             text,
@@ -908,12 +908,12 @@ pub fn on_copy_click(event: ev::MouseEvent) {
 
 #[component]
 pub fn ChatView(folder: String, session: String) -> impl IntoView {
-    let deck = use_deck();
-    let chat = Chat::new(deck, folder.clone(), session.clone());
+    let cockpit = use_cockpit();
+    let chat = Chat::new(cockpit, folder.clone(), session.clone());
     provide_context(chat);
-    deck.chat.set_value(Some(chat));
+    cockpit.chat.set_value(Some(chat));
     on_cleanup(move || {
-        let _ = deck.chat.try_update_value(|current| {
+        let _ = cockpit.chat.try_update_value(|current| {
             if current.is_some_and(|current| current.session == chat.session) {
                 *current = None;
             }
@@ -993,7 +993,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                 chat=chat
                 folder=folder
                 session=session
-                online=Signal::derive(move || deck.connection.get() == Connection::Online)
+                online=Signal::derive(move || cockpit.connection.get() == Connection::Online)
             />
         </section>
     }

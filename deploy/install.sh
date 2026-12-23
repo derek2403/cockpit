@@ -1,10 +1,10 @@
 #!/bin/bash
-# Builds Claude Deck and installs it as a LaunchAgent. Safe to run again to upgrade.
+# Builds cockpit and installs it as a LaunchAgent. Safe to run again to upgrade.
 set -euo pipefail
 
-LABEL=com.derek2403.claude-daemon
+LABEL=local.cockpit
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-PREFIX=$HOME/.claude-deck
+PREFIX=$HOME/.cockpit
 LOAD=1
 
 usage() {
@@ -13,7 +13,7 @@ Usage: deploy/install.sh [--no-load] [--prefix DIR]
 
   --no-load      Install every file, including the LaunchAgent plist, but leave
                  launchd alone. The agent then starts at your next login.
-  --prefix DIR   Install under DIR instead of ~/.claude-deck.
+  --prefix DIR   Install under DIR instead of ~/.cockpit.
 
 HOME decides where the LaunchAgent goes and which paths a new env file gets, so
   HOME=/some/scratch/dir deploy/install.sh --no-load
@@ -56,12 +56,12 @@ esac
 PREFIX=${PREFIX%/}
 
 ENV_FILE=$PREFIX/env
-BIN=$PREFIX/bin/claude-deck
+BIN=$PREFIX/bin/cockpit
 LOG_FILE=$PREFIX/logs/daemon.log
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
 SERVICE=gui/$(id -u)/$LABEL
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/claude-deck-install.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cockpit-install.XXXXXX")
 DAEMON_BUILD=
 UI_BUILD=
 cleanup() {
@@ -106,7 +106,7 @@ bad_setting() {
 
 is_loaded() { launchctl print "$SERVICE" >/dev/null 2>&1; }
 
-# True when this script runs in a terminal opened from Claude Deck itself.
+# True when this script runs in a terminal opened from cockpit itself.
 inside_daemon() {
     local daemon pid
     daemon=$(launchctl print "$SERVICE" 2>/dev/null | sed -n 's/^[[:space:]]*pid = //p' | sed -n '1p')
@@ -165,7 +165,7 @@ fi
 if [ "$LOAD" -eq 1 ]; then
     [ "$HOME" = "$real_home" ] || die "HOME is not your home directory; use --no-load"
     if inside_daemon; then
-        die "this terminal belongs to Claude Deck and would close half way; use Terminal.app or ssh"
+        die "this terminal belongs to cockpit and would close half way; use Terminal.app or ssh"
     fi
 fi
 for tool in cargo trunk openssl; do
@@ -178,7 +178,7 @@ fi
 
 say "Building the daemon and the UI (the first build takes a few minutes)"
 cd "$REPO"
-cargo build --release --locked -p claude-deck >"$WORK/daemon.log" 2>&1 &
+cargo build --release --locked -p cockpit >"$WORK/daemon.log" 2>&1 &
 DAEMON_BUILD=$!
 CARGO_TARGET_DIR=$REPO/target/ui trunk build --release >"$WORK/ui.log" 2>&1 &
 UI_BUILD=$!
@@ -192,7 +192,7 @@ for part in $failed; do
     tail -n 40 "$WORK/$part.log" >&2
 done
 [ -z "$failed" ] || die "build failed:$failed (nothing was installed)"
-BUILT_BIN=${CARGO_TARGET_DIR:-$REPO/target}/release/claude-deck
+BUILT_BIN=${CARGO_TARGET_DIR:-$REPO/target}/release/cockpit
 [ -x "$BUILT_BIN" ] || die "the build did not produce $BUILT_BIN"
 [ -f "$REPO/dist/index.html" ] || die "the build did not produce $REPO/dist/index.html"
 
@@ -222,7 +222,7 @@ else
                 CLAUDE_DIR=*) line=CLAUDE_DIR=$claude_dir ;;
                 AGENT_AUTH_TOKEN=*) line=AGENT_AUTH_TOKEN=$token ;;
                 CLAUDE_BIN=*) line=CLAUDE_BIN=$claude_bin ;;
-                DECK_STATE_DIR=*) line=DECK_STATE_DIR=$state_dir ;;
+                COCKPIT_STATE_DIR=*) line=COCKPIT_STATE_DIR=$state_dir ;;
                 UI_DIR=*) line=UI_DIR=$ui_dir ;;
             esac
             printf '%s\n' "$line"
@@ -245,8 +245,8 @@ esac
 # Everything is staged next to its destination, so the swap below is only renames.
 cp "$BUILT_BIN" "$BIN.new"
 chmod 755 "$BIN.new"
-cp "$REPO/deploy/login-url.sh" "$PREFIX/bin/claude-deck-login.new"
-chmod 755 "$PREFIX/bin/claude-deck-login.new"
+cp "$REPO/deploy/login-url.sh" "$PREFIX/bin/cockpit-login.new"
+chmod 755 "$PREFIX/bin/cockpit-login.new"
 rm -rf "$PREFIX/ui.new" "$PREFIX/ui.old"
 cp -R "$REPO/dist" "$PREFIX/ui.new"
 rm -f "$PREFIX/ui.new/.trunk-lock"
@@ -281,7 +281,7 @@ if [ "$LOAD" -eq 1 ]; then
 fi
 
 mv -f "$BIN.new" "$BIN"
-mv -f "$PREFIX/bin/claude-deck-login.new" "$PREFIX/bin/claude-deck-login"
+mv -f "$PREFIX/bin/cockpit-login.new" "$PREFIX/bin/cockpit-login"
 if [ -d "$PREFIX/ui" ]; then mv "$PREFIX/ui" "$PREFIX/ui.old"; fi
 mv "$PREFIX/ui.new" "$PREFIX/ui"
 rm -rf "$PREFIX/ui.old"
@@ -324,13 +324,13 @@ printf 'header = "Authorization: Bearer %s"\n' "$(env_get AGENT_AUTH_TOKEN)" |
     curl -fsS --noproxy '*' --max-time 5 -K - "http://$bind_addr/api/usage" >/dev/null ||
     die "the daemon is up but rejects the token in $ENV_FILE"
 
-say "Claude Deck is running at http://$bind_addr"
+say "cockpit is running at http://$bind_addr"
 cat <<EOF
 
 To sign in, copy your personal login URL to the clipboard and paste it into the
 browser's address bar:
 
-    $PREFIX/bin/claude-deck-login
+    $PREFIX/bin/cockpit-login
 
 It has the form http://$bind_addr/#token=... The part after # is never sent to a
 server, so it does not reach any log. Treat the URL like a password.

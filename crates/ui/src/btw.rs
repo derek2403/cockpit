@@ -15,7 +15,7 @@ use crate::copy::CopyButton;
 use crate::dom::{listen, sleep};
 use crate::icons::{Glyph, Icon};
 use crate::markdown;
-use crate::state::{Deck, use_deck};
+use crate::state::{Cockpit, use_cockpit};
 
 const COMMAND: &str = "/btw";
 /// The daemon gives up earlier and says so.
@@ -52,7 +52,7 @@ enum Stage {
 /// The side question of the chat on screen.
 #[derive(Clone, Copy)]
 pub struct Btw {
-    deck: Deck,
+    cockpit: Cockpit,
     /// Folder and session.
     place: StoredValue<(String, String)>,
     asked: RwSignal<Option<String>>,
@@ -65,7 +65,7 @@ pub struct Btw {
 impl Btw {
     pub fn new(folder: &str, session: &str) -> Self {
         let btw = Self {
-            deck: use_deck(),
+            cockpit: use_cockpit(),
             place: StoredValue::new((folder.to_owned(), session.to_owned())),
             asked: RwSignal::new(None),
             stage: RwSignal::new(Stage::Waiting),
@@ -87,7 +87,7 @@ impl Btw {
         self.asked.set(Some(question.clone()));
         self.stage.set(Stage::Waiting);
         let turn = self.turn.get_value();
-        let settings = self.deck.settings.get_value();
+        let settings = self.cockpit.settings.get_value();
         let (folder, session) = self.place.get_value();
         spawn_local(async move {
             let question = Question { folder, question };

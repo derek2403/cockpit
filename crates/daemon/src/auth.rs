@@ -90,13 +90,13 @@ mod tests {
 
     #[test]
     fn websocket_origins() {
-        let allowed = ["https://deck.example".to_owned()];
+        let allowed = ["https://cockpit.example".to_owned()];
         let check = |origin: &str| {
             let h = headers(&[(header::ORIGIN, origin), (header::HOST, "mac.tail.ts.net")]);
             origin_allowed(&h, &allowed)
         };
         assert!(check("https://mac.tail.ts.net"));
-        assert!(check("https://deck.example"));
+        assert!(check("https://cockpit.example"));
         assert!(!check("https://evil.example"));
         assert!(!check("https://mac.tail.ts.net.evil.example"));
         assert!(!check("null"));
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn token_sources() {
-        let h = headers(&[(header::SEC_WEBSOCKET_PROTOCOL, "claude-deck.v1, bearer.abc")]);
+        let h = headers(&[(header::SEC_WEBSOCKET_PROTOCOL, "cockpit.v1, bearer.abc")]);
         assert_eq!(protocol_token(&h), Some("abc"));
         assert_eq!(
             header_token(&headers(&[(header::AUTHORIZATION, "Bearer abc")])),

@@ -21,11 +21,11 @@ changes with each build, so an old file leaves the page blank.
 
 ```sh
 npx wrangler login
-npx wrangler pages project create claude-deck --production-branch=main     # first time only
-npx wrangler pages deploy dist --project-name=claude-deck --branch=main
+npx wrangler pages project create cockpit --production-branch=main     # first time only
+npx wrangler pages deploy dist --project-name=cockpit --branch=main
 ```
 
-Use the address that wrangler prints if `claude-deck.pages.dev` was already taken. Until
+Use the address that wrangler prints if `cockpit.pages.dev` was already taken. Until
 step 3 is done, anyone who finds that address can load the page. It contains no token or
 data, but finish step 3 before signing in there.
 
@@ -40,7 +40,7 @@ The project's own addresses bypass a rule on your domain, so protect them first.
    preview deployments only.
 2. **Manage** on that policy > **Access** > **Applications** > the project > **Configure**.
    Under **Public hostname**, delete the `*` from **Subdomain** and save. If saving fails,
-   change the application name. The policy now covers `claude-deck.pages.dev`.
+   change the application name. The policy now covers `cockpit.pages.dev`.
 3. Back in the project's settings, select **Enable access policy** again to restore the
    one for previews. **Access** > **Applications** should list both.
 4. Check that the policies allow only your own email address.
@@ -62,7 +62,7 @@ These should redirect to a `cloudflareaccess.com` login, not return the page:
 
 ```sh
 curl -sI https://cockpit.example.com | grep -iE '^(HTTP|location)'
-curl -sI https://claude-deck.pages.dev | grep -iE '^(HTTP|location)'
+curl -sI https://cockpit.pages.dev | grep -iE '^(HTTP|location)'
 ```
 
 Then open the site in a private window and sign in. The browser console should show no

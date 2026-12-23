@@ -12,7 +12,7 @@ use crate::format::{duration, elapsed, plural};
 use crate::icons::{Glyph, Icon};
 use crate::panel::{next_run, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
-use crate::state::use_deck;
+use crate::state::use_cockpit;
 use crate::tasks::headline;
 
 /// Drafts live in `localStorage`, one per session. A chat that has not been sent is not
@@ -21,11 +21,11 @@ pub mod drafts {
     use crate::dom::storage;
 
     fn text_key(session: &str) -> String {
-        format!("deck.draft.{session}")
+        format!("cockpit.draft.{session}")
     }
 
     fn index_key(folder: &str) -> String {
-        format!("deck.drafts.{folder}")
+        format!("cockpit.drafts.{folder}")
     }
 
     pub fn get(session: &str) -> String {
@@ -72,7 +72,7 @@ pub mod drafts {
 /// When the run on screen began. Kept in `localStorage`, as iPadOS often discards the page
 /// during a long run; the daemon does not say how long one has been going.
 fn run_clock(chat: Chat, session: &str) -> RwSignal<Option<u64>> {
-    let key = format!("deck.run.{session}");
+    let key = format!("cockpit.run.{session}");
     let started = RwSignal::new(storage::get(&key).and_then(|at| at.parse().ok()));
     let store = move |at: Option<u64>| {
         storage::set(&key, &at.map(|at| at.to_string()).unwrap_or_default());
@@ -128,7 +128,7 @@ pub fn Composer(
     session: String,
     online: Signal<bool>,
 ) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let side = use_side();
     side.chat.set(Some(chat));
     on_cleanup(move || {
@@ -262,7 +262,7 @@ pub fn Composer(
         } else if chat.stopping.get() {
             "Stopping\u{2026}".into()
         } else if chat.running.get() {
-            let time = started.get().map(|at| deck.now.get().saturating_sub(at));
+            let time = started.get().map(|at| cockpit.now.get().saturating_sub(at));
             time.map_or("Working".into(), |time| {
                 format!("Working, {}", elapsed(time))
             })
@@ -290,13 +290,13 @@ pub fn Composer(
     });
     let tasks = Memo::new(move |_| chat.tasks.with(|tasks| headline(tasks)));
     let untrusted = Memo::new(move |_| {
-        deck.folders.with(|folders| {
+        cockpit.folders.with(|folders| {
             let folder = folders.value.as_ref()?.iter();
             let folder = name.with_value(|name| folder.clone().find(|f| f.name == *name))?;
             Some(!folder.trusted)
         }) == Some(true)
     });
-    let next = Memo::new(move |_| next_run(deck));
+    let next = Memo::new(move |_| next_run(cockpit));
     let title = move || {
         chat.aim
             .with(|aim| Some(first_words(&aim.as_ref()?.title, 40)))
@@ -444,14 +444,14 @@ pub fn Composer(
 /// In place of the prompt box while the daemon refuses to run Claude in this folder.
 #[component]
 fn TrustPanel(folder: StoredValue<String>) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     view! {
         <div class="trust" role="group" aria-label="Trust this folder">
             <p>
                 "Claude can run commands and this project's hooks here. "
                 <b>"Trust this folder?"</b>
             </p>
-            <button type="button" class="button is-primary" on:click=move |_| deck.trust_folder(folder.get_value())>
+            <button type="button" class="button is-primary" on:click=move |_| cockpit.trust_folder(folder.get_value())>
                 "Trust " {folder.get_value()}
             </button>
         </div>

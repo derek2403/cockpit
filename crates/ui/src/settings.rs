@@ -5,8 +5,8 @@ use protocol::{WS_BEARER_PREFIX, WS_PROTOCOL};
 
 use crate::dom::storage;
 
-const BASE_KEY: &str = "deck.base";
-const TOKEN_KEY: &str = "deck.token";
+const BASE_KEY: &str = "cockpit.base";
+const TOKEN_KEY: &str = "cockpit.token";
 
 /// How each chat runs its prompts, in `localStorage`.
 pub mod choices {
@@ -15,7 +15,7 @@ pub mod choices {
     use crate::dom::storage;
 
     /// What the last prompt was sent with, in any chat.
-    const LAST_KEY: &str = "deck.options";
+    const LAST_KEY: &str = "cockpit.options";
 
     fn key(session: &str) -> String {
         format!("{LAST_KEY}.{session}")
@@ -293,7 +293,7 @@ mod tests {
             s.websocket_url("http://x", "/ws/events"),
             "wss://mac.ts.net/ws/events"
         );
-        assert_eq!(s.websocket_protocols(), ["claude-deck.v1", "bearer.t"]);
+        assert_eq!(s.websocket_protocols(), ["cockpit.v1", "bearer.t"]);
     }
 
     #[test]

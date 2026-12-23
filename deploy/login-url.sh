@@ -1,12 +1,12 @@
 #!/bin/bash
-# Installed as ~/.claude-deck/bin/claude-deck-login. Puts the login URL, or only the
+# Installed as ~/.cockpit/bin/cockpit-login. Puts the login URL, or only the
 # token, on the clipboard, so it stays out of the terminal, shell history and `ps`.
 set -euo pipefail
 
 usage() {
     cat <<EOF
-Usage: claude-deck-login [--print] [ORIGIN]
-       claude-deck-login --copy
+Usage: cockpit-login [--print] [ORIGIN]
+       cockpit-login --copy
 
 Without options, copies a login URL for the browser on this Mac.
 

@@ -4,7 +4,7 @@
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>com.derek2403.claude-daemon</string>
+	<string>local.cockpit</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>__BIN__</string>

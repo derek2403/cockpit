@@ -16,11 +16,11 @@ use web_sys::HtmlElement;
 use crate::api::{self, Failure};
 use crate::dom::storage;
 use crate::icons::{Glyph, Icon};
-use crate::state::{Deck, use_deck};
+use crate::state::{Cockpit, use_cockpit};
 
-const HIDDEN_KEY: &str = "deck.quick.hidden";
+const HIDDEN_KEY: &str = "cockpit.quick.hidden";
 /// Set while the daemon is too old for this, so that no room is kept for the row.
-const MISSING_KEY: &str = "deck.quick.missing";
+const MISSING_KEY: &str = "cockpit.quick.missing";
 /// Recent prompts shown at once.
 const RECENT: usize = 5;
 const CAPTION_CHARS: usize = 36;
@@ -284,15 +284,15 @@ impl Quick {
         }
     }
 
-    pub fn refresh(self, deck: Deck) {
+    pub fn refresh(self, cockpit: Cockpit) {
         spawn_local(async move {
-            let _ = self.fetch(deck).await;
+            let _ = self.fetch(cockpit).await;
         });
     }
 
-    async fn fetch(self, deck: Deck) -> Result<(), Failure> {
+    async fn fetch(self, cockpit: Cockpit) -> Result<(), Failure> {
         let turn = self.next_turn();
-        let Some(settings) = deck.settings.try_get_value() else {
+        let Some(settings) = cockpit.settings.try_get_value() else {
             return Ok(());
         };
         let result = api::prompts(&settings).await;
@@ -306,7 +306,7 @@ impl Quick {
             }
             Err(failure) => failure,
         };
-        deck.check(&failure);
+        cockpit.check(&failure);
         if failure == Failure::NotFound {
             self.settle(Supply::Missing);
         } else {
@@ -355,7 +355,7 @@ impl Quick {
     }
 
     /// Makes one change on the daemon, on top of whatever other devices have done.
-    async fn change(self, deck: Deck, change: Change) -> Result<(), Trouble> {
+    async fn change(self, cockpit: Cockpit, change: Change) -> Result<(), Trouble> {
         if self
             .busy
             .try_update_value(|busy| std::mem::replace(busy, true))
@@ -365,20 +365,20 @@ impl Quick {
                 "The last change is still being saved.".into(),
             ));
         }
-        let result = self.attempt(deck, &change).await;
+        let result = self.attempt(cockpit, &change).await;
         self.busy.try_set_value(false);
         result
     }
 
-    async fn attempt(self, deck: Deck, change: &Change) -> Result<(), Trouble> {
+    async fn attempt(self, cockpit: Cockpit, change: &Change) -> Result<(), Trouble> {
         let fail = |failure: Failure| {
-            deck.check(&failure);
+            cockpit.check(&failure);
             Trouble::Other(failure.message())
         };
         for _ in 0..4 {
             let (Some(Supply::Ready(prompts)), Some(settings)) = (
                 self.supply.try_get_untracked(),
-                deck.settings.try_get_value(),
+                cockpit.settings.try_get_value(),
             ) else {
                 break;
             };
@@ -391,12 +391,12 @@ impl Quick {
                     self.next_turn();
                     self.settle(Supply::Ready(prompts));
                     // A request that this just outdated may have known more.
-                    self.refresh(deck);
+                    self.refresh(cockpit);
                     return Ok(());
                 }
-                Err(Failure::Conflict) => self.fetch(deck).await.map_err(fail)?,
+                Err(Failure::Conflict) => self.fetch(cockpit).await.map_err(fail)?,
                 Err(failure) => {
-                    self.refresh(deck);
+                    self.refresh(cockpit);
                     return Err(fail(failure));
                 }
             }
@@ -440,7 +440,7 @@ impl Quick {
         }
     }
 
-    fn save_form(self, deck: Deck) {
+    fn save_form(self, cockpit: Cockpit) {
         let Some(form) = self.form.get_untracked() else {
             return;
         };
@@ -451,7 +451,7 @@ impl Quick {
         }
         self.error.set(None);
         spawn_local(async move {
-            match self.change(deck, form.change()).await {
+            match self.change(cockpit, form.change()).await {
                 Ok(()) => {
                     // Typing goes on while this is saved.
                     let same = self.form.try_get_untracked().flatten().as_ref() == Some(&form);
@@ -465,13 +465,13 @@ impl Quick {
     }
 
     /// Saves a recent prompt. If that takes more than a click, the editor opens with it.
-    fn pin(self, deck: Deck, prompt: RecentPrompt) {
+    fn pin(self, cockpit: Cockpit, prompt: RecentPrompt) {
         let form = Form::from_recent(prompt);
         if form.truncated {
             return self.open_form(form, true);
         }
         spawn_local(async move {
-            match self.change(deck, form.change()).await {
+            match self.change(cockpit, form.change()).await {
                 Ok(()) => focus_later("quick-edit".into()),
                 Err(trouble) => {
                     self.open_form(form, true);
@@ -481,10 +481,10 @@ impl Quick {
         });
     }
 
-    fn remove(self, deck: Deck, prompt: SavedPrompt) {
+    fn remove(self, cockpit: Cockpit, prompt: SavedPrompt) {
         self.error.set(None);
         spawn_local(async move {
-            match self.change(deck, Change::Remove(prompt)).await {
+            match self.change(cockpit, Change::Remove(prompt)).await {
                 Ok(()) => {
                     self.news.try_set("Deleted".into());
                     focus_later("quick-add".into());
@@ -494,10 +494,10 @@ impl Quick {
         });
     }
 
-    fn shift(self, deck: Deck, id: u64, up: bool) {
+    fn shift(self, cockpit: Cockpit, id: u64, up: bool) {
         self.error.set(None);
         spawn_local(async move {
-            if let Err(trouble) = self.change(deck, Change::Move { id, up }).await {
+            if let Err(trouble) = self.change(cockpit, Change::Move { id, up }).await {
                 return self.explain(trouble);
             }
             let saved = untrack(|| self.saved());
@@ -621,8 +621,8 @@ pub fn QuickPrompts(
     /// The field cannot be edited now.
     disabled: Signal<bool>,
 ) -> impl IntoView {
-    let deck = use_deck();
-    let quick = deck.quick;
+    let cockpit = use_cockpit();
+    let quick = cockpit.quick;
     let put = Callback::new(move |prompt: String| {
         let Some(field) = field.get_untracked() else {
             return;
@@ -683,7 +683,7 @@ pub fn QuickPrompts(
                     <span>{words}</span>
                     {prompt.truncated.then(|| view! { <small>"start only"</small> })}
                 </button>
-                <button type="button" class="quick-pin" aria-label=pin title="Save as a quick prompt" on:click=move |_| quick.pin(deck, prompt.clone())>
+                <button type="button" class="quick-pin" aria-label=pin title="Save as a quick prompt" on:click=move |_| quick.pin(cockpit, prompt.clone())>
                     <Mark path=PIN />
                 </button>
             </li>
@@ -708,7 +708,7 @@ pub fn QuickPrompts(
                     </Show>
                     {move || failed.get().map(|reason| view! {
                         <span class="quick-tag" title=reason>"Quick prompts could not be loaded"</span>
-                        <button type="button" class="quick-new" on:click=move |_| quick.refresh(deck)>"Try again"</button>
+                        <button type="button" class="quick-new" on:click=move |_| quick.refresh(cockpit)>"Try again"</button>
                     })}
                 </div>
                 <button type="button" class="icon-button" id="quick-edit" aria-label="Edit quick prompts" title="Edit quick prompts" disabled=move || !ready.get() on:click=move |_| quick.open_editor()>
@@ -721,7 +721,7 @@ pub fn QuickPrompts(
         </Show>
         // Outside the form of the prompt box, which Enter in the editor would submit.
         <Portal>
-            <Editor deck=deck />
+            <Editor cockpit=cockpit />
         </Portal>
     }
 }
@@ -729,7 +729,7 @@ pub fn QuickPrompts(
 /// Brings a hidden row back. Goes beside the send button.
 #[component]
 pub fn ShowQuickPrompts() -> impl IntoView {
-    let quick = use_deck().quick;
+    let quick = use_cockpit().quick;
     let offered = move || quick.hidden.get() && quick.supply.with(|s| *s != Supply::Missing);
     view! {
         <Show when=offered>
@@ -741,8 +741,8 @@ pub fn ShowQuickPrompts() -> impl IntoView {
 }
 
 #[component]
-fn Editor(deck: Deck) -> impl IntoView {
-    let quick = deck.quick;
+fn Editor(cockpit: Cockpit) -> impl IntoView {
+    let quick = cockpit.quick;
     let dialog = NodeRef::<html::Dialog>::new();
     Effect::new(move || {
         let Some(dialog) = dialog.get() else { return };
@@ -791,8 +791,8 @@ fn Editor(deck: Deck) -> impl IntoView {
                 </div>
             </Show>
             <Show when=move || quick.editor.get()>
-                <Show when=move || writing.get() fallback=move || view! { <SavedList deck=deck /> }>
-                    <PromptForm deck=deck />
+                <Show when=move || writing.get() fallback=move || view! { <SavedList cockpit=cockpit /> }>
+                    <PromptForm cockpit=cockpit />
                 </Show>
             </Show>
             <p class="visually-hidden" role="status">{quick.news}</p>
@@ -801,8 +801,8 @@ fn Editor(deck: Deck) -> impl IntoView {
 }
 
 #[component]
-fn SavedList(deck: Deck) -> impl IntoView {
-    let quick = deck.quick;
+fn SavedList(cockpit: Cockpit) -> impl IntoView {
+    let quick = cockpit.quick;
     let saved = Memo::new(move |_| quick.saved());
     // Deleting asks first, in the row of the prompt.
     let asking = RwSignal::new(None::<u64>);
@@ -835,15 +835,15 @@ fn SavedList(deck: Deck) -> impl IntoView {
                         }>"Keep"</button>
                         <button type="button" class="button quick-confirm" on:click=move |_| {
                             asking.set(None);
-                            quick.remove(deck, removed.clone());
+                            quick.remove(cockpit, removed.clone());
                         }>"Delete"</button>
                     }.into_any()
                 } else {
                     view! {
-                        <button type="button" class="icon-button" id=mover(id, true) aria-label=raise.clone() title="Move up" disabled={at == 0} on:click=move |_| quick.shift(deck, id, true)>
+                        <button type="button" class="icon-button" id=mover(id, true) aria-label=raise.clone() title="Move up" disabled={at == 0} on:click=move |_| quick.shift(cockpit, id, true)>
                             <Mark path=UP />
                         </button>
-                        <button type="button" class="icon-button" id=mover(id, false) aria-label=lower.clone() title="Move down" disabled=last on:click=move |_| quick.shift(deck, id, false)>
+                        <button type="button" class="icon-button" id=mover(id, false) aria-label=lower.clone() title="Move down" disabled=last on:click=move |_| quick.shift(cockpit, id, false)>
                             <Icon glyph=Glyph::ArrowDown />
                         </button>
                         <button type="button" class="icon-button" id=format!("quick-delete-{id}") aria-label=ask.clone() title="Delete" on:click=move |_| {
@@ -885,8 +885,8 @@ fn SavedList(deck: Deck) -> impl IntoView {
 }
 
 #[component]
-fn PromptForm(deck: Deck) -> impl IntoView {
-    let quick = deck.quick;
+fn PromptForm(cockpit: Cockpit) -> impl IntoView {
+    let quick = cockpit.quick;
     let read = move |read: fn(&Form) -> String| {
         move || {
             quick
@@ -940,7 +940,7 @@ fn PromptForm(deck: Deck) -> impl IntoView {
         let save = !in_text || event.meta_key() || event.ctrl_key();
         if event.key() == "Enter" && save && !composing {
             event.prevent_default();
-            quick.save_form(deck);
+            quick.save_form(cockpit);
         }
     };
     view! {
@@ -997,7 +997,7 @@ fn PromptForm(deck: Deck) -> impl IntoView {
             </Show>
             <div class="quick-actions">
                 <button type="button" class="button" on:click=move |_| quick.close_form()>"Cancel"</button>
-                <button type="button" class="button is-primary" on:click=move |_| quick.save_form(deck)>"Save"</button>
+                <button type="button" class="button is-primary" on:click=move |_| quick.save_form(cockpit)>"Save"</button>
             </div>
         </div>
     }

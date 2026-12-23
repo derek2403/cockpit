@@ -1,13 +1,13 @@
 use std::{path::PathBuf, process::ExitCode};
 
-use claude_deck::{Daemon, config::Config, server};
+use cockpit::{Daemon, config::Config, server};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
 const HELP: &str = "\
 Web control plane for Claude Code on this Mac
 
-Usage: claude-deck [--env-file <path>]
+Usage: cockpit [--env-file <path>]
 
 Options:
       --env-file <path>  Read settings from this file instead of ./.env
@@ -22,7 +22,7 @@ Settings (environment variables win over the file):
   ALLOWED_ORIGIN          Comma-separated origins of UIs hosted elsewhere
   CLAUDE_BIN              The claude executable [looked up on PATH]
   CLAUDE_PERMISSION_MODE  Passed on as --permission-mode
-  DECK_STATE_DIR          Where the daemon keeps its state [~/.claude-deck]
+  COCKPIT_STATE_DIR       Where the daemon keeps its state [~/.cockpit]
   UI_DIR                  The compiled web UI [./dist]
   COCKPIT_TERMINAL_KEEP_MINUTES
                           How long a terminal runs on without a client [30]
@@ -40,7 +40,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
             "-h" | "--help" => return Ok(Action::Print(HELP.into())),
             "-V" | "--version" => {
                 return Ok(Action::Print(
-                    concat!("claude-deck ", env!("CARGO_PKG_VERSION")).into(),
+                    concat!("cockpit ", env!("CARGO_PKG_VERSION")).into(),
                 ));
             }
             "--env-file" => {
@@ -63,7 +63,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!("claude-deck: {e}");
+            eprintln!("cockpit: {e}");
             return ExitCode::from(2);
         }
     };

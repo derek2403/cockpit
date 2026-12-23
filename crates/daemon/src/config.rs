@@ -20,7 +20,7 @@ const OWN_KEYS: [&str; 7] = [
     "WATCH_ROOT",
     "BIND_ADDR",
     "ALLOWED_ORIGIN",
-    "DECK_STATE_DIR",
+    "COCKPIT_STATE_DIR",
     "UI_DIR",
     "COCKPIT_TERMINAL_KEEP_MINUTES",
 ];
@@ -171,7 +171,7 @@ impl Config {
             allowed_origins: parse_origins(get("ALLOWED_ORIGIN").as_deref().unwrap_or(""))?,
             claude_bin: find_claude(get("CLAUDE_BIN"), get("PATH"), &home, cwd)?,
             permission_mode,
-            state_dir: path("DECK_STATE_DIR", home.join(".claude-deck")),
+            state_dir: path("COCKPIT_STATE_DIR", home.join(".cockpit")),
             ui_dir: path("UI_DIR", cwd.join("dist")),
             terminal_keep: parse_keep(get("COCKPIT_TERMINAL_KEEP_MINUTES").as_deref())?,
         })
@@ -270,7 +270,7 @@ fn parse_origins(raw: &str) -> Result<Vec<String>, String> {
                     Ok(origin.to_ascii_lowercase())
                 }
                 _ => Err(format!(
-                    "ALLOWED_ORIGIN: {origin:?} is not an origin such as https://deck.example.com"
+                    "ALLOWED_ORIGIN: {origin:?} is not an origin such as https://cockpit.example.com"
                 )),
             }
         })

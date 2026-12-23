@@ -1,4 +1,4 @@
-//! Claude Deck web UI.
+//! cockpit web UI.
 
 mod api;
 mod app;

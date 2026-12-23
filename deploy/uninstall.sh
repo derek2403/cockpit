@@ -1,10 +1,10 @@
 #!/bin/bash
-# Stops Claude Deck and removes the program. Settings and state stay unless --purge.
+# Stops cockpit and removes the program. Settings and state stay unless --purge.
 # Claude Code's own data under ~/.claude is never touched.
 set -euo pipefail
 
-LABEL=com.derek2403.claude-daemon
-PREFIX=$HOME/.claude-deck
+LABEL=local.cockpit
+PREFIX=$HOME/.cockpit
 PURGE=0
 
 usage() {
@@ -12,7 +12,7 @@ usage() {
 Usage: deploy/uninstall.sh [--purge] [--prefix DIR]
 
   --purge        Also delete the env file (with its token), state and logs.
-  --prefix DIR   Where Claude Deck was installed, if not ~/.claude-deck.
+  --prefix DIR   Where cockpit was installed, if not ~/.cockpit.
 EOF
 }
 
@@ -62,8 +62,8 @@ if [ "$HOME" = "$(eval "printf '%s' ~$(id -un)")" ] && launchctl print "$SERVICE
 fi
 rm -f "$HOME/Library/LaunchAgents/$LABEL.plist"
 
-rm -f "$PREFIX/bin/claude-deck" "$PREFIX/bin/claude-deck.new"
-rm -f "$PREFIX/bin/claude-deck-login" "$PREFIX/bin/claude-deck-login.new"
+rm -f "$PREFIX/bin/cockpit" "$PREFIX/bin/cockpit.new"
+rm -f "$PREFIX/bin/cockpit-login" "$PREFIX/bin/cockpit-login.new"
 if [ -f "$PREFIX/ui/index.html" ]; then rm -rf "$PREFIX/ui"; fi
 rm -rf "$PREFIX/ui.new" "$PREFIX/ui.old"
 rmdir "$PREFIX/bin" 2>/dev/null || true
@@ -74,9 +74,9 @@ if [ "$PURGE" -eq 1 ]; then
         rm -rf "$PREFIX/state"
     fi
     rmdir "$PREFIX/logs" "$PREFIX" 2>/dev/null || true
-    echo "Removed Claude Deck and its settings"
+    echo "Removed cockpit and its settings"
 elif [ -d "$PREFIX" ]; then
-    echo "Removed Claude Deck. Settings, state and logs are still in $PREFIX (--purge deletes them)"
+    echo "Removed cockpit. Settings, state and logs are still in $PREFIX (--purge deletes them)"
 else
-    echo "Removed Claude Deck"
+    echo "Removed cockpit"
 fi

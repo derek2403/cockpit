@@ -8,11 +8,11 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{AudioContext, AudioContextState, GainNode, OscillatorType};
 
 use crate::dom::{is_hidden, listen, now_ms, storage};
-use crate::state::Deck;
+use crate::state::Cockpit;
 
-const KEY: &str = "deck.chime";
+const KEY: &str = "cockpit.chime";
 const OFF: &str = "off";
-const SOUND_KEY: &str = "deck.sound";
+const SOUND_KEY: &str = "cockpit.sound";
 /// A sound that could not start within this time is dropped rather than played late.
 const LATE_MS: u64 = 1_500;
 
@@ -147,50 +147,52 @@ pub fn is_on() -> bool {
     storage::get(KEY).as_deref() != Some(OFF)
 }
 
-pub fn toggle(deck: Deck) {
-    let on = !deck.chime.get_untracked();
+pub fn toggle(cockpit: Cockpit) {
+    let on = !cockpit.chime.get_untracked();
     storage::set(KEY, if on { "" } else { OFF });
-    deck.chime.set(on);
+    cockpit.chime.set(on);
     if on {
         preview();
     }
 }
 
-pub fn run_finished(deck: Deck, is_error: bool, aborted: bool) {
+pub fn run_finished(cockpit: Cockpit, is_error: bool, aborted: bool) {
     let Some(tone) = Tone::of(is_error, aborted) else {
         return;
     };
     if is_hidden() {
-        deck.unseen.update(|unseen| *unseen += 1);
+        cockpit.unseen.update(|unseen| *unseen += 1);
     }
-    if deck.chime.get_untracked() {
+    if cockpit.chime.get_untracked() {
         play(tone);
     }
 }
 
 /// Keeps audio unlocked and the tab title current while the dashboard is shown.
-pub fn watch(deck: Deck) {
+pub fn watch(cockpit: Cockpit) {
     // Not `pointerdown`: for touch, browsers only count the release as a gesture. Every
     // gesture is used, as iOS can suspend the audio at any time.
     for event in ["pointerup", "click", "keydown"] {
         listen(&window(), event, move |_| {
-            if deck.chime.get_untracked() {
+            if cockpit.chime.get_untracked() {
                 unlock();
             }
         });
     }
     listen(&document(), "visibilitychange", move |_| {
         if !is_hidden() {
-            deck.unseen.set(0);
+            cockpit.unseen.set(0);
             if let Some(audio) = audio() {
                 resume(&audio);
             }
         }
     });
     // Changed in another tab.
-    listen(&window(), "storage", move |_| deck.chime.set(is_on()));
+    listen(&window(), "storage", move |_| cockpit.chime.set(is_on()));
     Effect::new(move || {
-        let title = deck.title.with(|title| marked(title, deck.unseen.get()));
+        let title = cockpit
+            .title
+            .with(|title| marked(title, cockpit.unseen.get()));
         document().set_title(&title);
     });
 }
@@ -305,7 +307,7 @@ mod tests {
     #[test]
     fn titles() {
         assert_eq!(marked("Fix it \u{b7} app", 0), "Fix it \u{b7} app");
-        assert_eq!(marked("Claude Deck", 1), "(1) Claude Deck");
+        assert_eq!(marked("cockpit", 1), "(1) cockpit");
         assert_eq!(marked("(1) odd", 12), "(12) (1) odd");
     }
 }

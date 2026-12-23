@@ -1,4 +1,4 @@
-# Claude Deck: design notes
+# cockpit: design notes
 
 This file records what was verified against Claude Code 2.1.302 on macOS (what is said about
 messages during a run: 2.1.357) and the decisions that follow.

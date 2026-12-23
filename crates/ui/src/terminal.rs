@@ -19,7 +19,7 @@ use crate::dom::{
 use crate::icons::{Glyph, Icon};
 use crate::route::encode;
 use crate::settings::Settings;
-use crate::state::{Drawer, use_deck};
+use crate::state::{Drawer, use_cockpit};
 
 #[wasm_bindgen]
 extern "C" {
@@ -79,7 +79,7 @@ extern "C" {
     fn fit(this: &Fitter);
 }
 
-const HEIGHT_KEY: &str = "deck.terminal-height";
+const HEIGHT_KEY: &str = "cockpit.terminal-height";
 const DARK: &str = "(prefers-color-scheme: dark)";
 const MIN_HEIGHT: i32 = 140;
 const PRELOAD_AFTER_MS: u32 = 3_000;
@@ -193,7 +193,7 @@ struct Saved {
 
 impl Saved {
     fn key(settings: &Settings) -> String {
-        format!("deck.terminal:{}", settings.origin(&page_origin()))
+        format!("cockpit.terminal:{}", settings.origin(&page_origin()))
     }
 
     fn load(settings: &Settings) -> Option<Self> {
@@ -351,9 +351,9 @@ struct Place {
 
 #[component]
 pub fn TerminalDrawer() -> impl IntoView {
-    let deck = use_deck();
-    let current = move || deck.route.with(|route| route.folder.clone());
-    let saved = deck.settings.with_value(Saved::load);
+    let cockpit = use_cockpit();
+    let current = move || cockpit.route.with(|route| route.folder.clone());
+    let saved = cockpit.settings.with_value(Saved::load);
     let place = RwSignal::new(Place {
         folder: match &saved {
             Some(saved) => saved.folder.clone(),
@@ -389,7 +389,8 @@ pub fn TerminalDrawer() -> impl IntoView {
         shell.with_value(|shell| {
             if let Some(shell) = shell {
                 if let Some(id) = &*shell.session.id.borrow() {
-                    deck.settings
+                    cockpit
+                        .settings
                         .with_value(|settings| Saved::forget(settings, id));
                 }
                 shell.end();
@@ -404,8 +405,8 @@ pub fn TerminalDrawer() -> impl IntoView {
         switch(folder, resume);
     };
     Effect::new(move || {
-        let open = deck.drawer.get() == Drawer::Open;
-        deck.settings.with_value(|settings| {
+        let open = cockpit.drawer.get() == Drawer::Open;
+        cockpit.settings.with_value(|settings| {
             if let Some(saved) = Saved::load(settings).filter(|saved| saved.open != open) {
                 Saved { open, ..saved }.store(settings);
             }
@@ -490,7 +491,7 @@ pub fn TerminalDrawer() -> impl IntoView {
             class="drawer"
             aria-label="Terminal"
             node_ref=drawer
-            hidden=move || deck.drawer.get() != Drawer::Open
+            hidden=move || cockpit.drawer.get() != Drawer::Open
             style:height=move || format!("{}px", height.get())
         >
             <div
@@ -519,14 +520,14 @@ pub fn TerminalDrawer() -> impl IntoView {
                 </Show>
                 <span class="spacer"></span>
                 <button type="button" class="icon-button" aria-label="Minimise terminal" title="Minimise, keeps the shell running"
-                    on:click=move |_| deck.drawer.set(Drawer::Minimised)
+                    on:click=move |_| cockpit.drawer.set(Drawer::Minimised)
                 >
                     <Icon glyph=Glyph::Minus />
                 </button>
                 <button type="button" class="icon-button" aria-label="Close terminal" title="Close and end the shell"
                     on:click=move |_| {
                         end_shell();
-                        deck.drawer.set(Drawer::Closed);
+                        cockpit.drawer.set(Drawer::Closed);
                     }
                 >
                     <Icon glyph=Glyph::Close />
@@ -595,7 +596,7 @@ fn Screen(
     ctrl: RwSignal<bool>,
     shell: StoredValue<Option<Rc<Shell>>, LocalStorage>,
 ) -> impl IntoView {
-    let deck = use_deck();
+    let cockpit = use_cockpit();
     let host = NodeRef::<html::Div>::new();
     let alive = StoredValue::new(());
     let loaded = RwSignal::new(false);
@@ -615,17 +616,17 @@ fn Screen(
     });
 
     on_cleanup(move || {
-        let _ = deck.terminal.try_set_value(None);
+        let _ = cockpit.terminal.try_set_value(None);
     });
 
-    let settings = deck.settings.get_value();
+    let settings = cockpit.settings.get_value();
     Effect::new(move || {
         let Some(host) = host.get() else { return };
         if !loaded.get() || started.get_value() {
             return;
         }
         // Hidden after a reload: there is no size to give the shell yet.
-        if deck.drawer.get() != Drawer::Open {
+        if cockpit.drawer.get() != Drawer::Open {
             return;
         }
         started.set_value(true);
@@ -653,7 +654,7 @@ fn Screen(
             };
             let end = |reason: String| {
                 link.close();
-                deck.terminal.set_value(None);
+                cockpit.terminal.set_value(None);
                 if let Some(id) = &*session.id.borrow() {
                     Saved::forget(&daemon, id);
                 }
@@ -667,10 +668,10 @@ fn Screen(
                         session.replays.set(session.replays.get() + 1);
                         session.replay_next.set(true);
                         let folder = folder.clone();
-                        let open = deck.drawer.get_untracked() == Drawer::Open;
+                        let open = cockpit.drawer.get_untracked() == Drawer::Open;
                         session.id.replace(Some(id.clone()));
                         Saved { id, folder, open }.store(&daemon);
-                        deck.terminal.set_value(Some(link.clone()));
+                        cockpit.terminal.set_value(Some(link.clone()));
                         state.set(State::Running);
                     }
                     Ok(TerminalEvent::Exit { code: Some(code) }) if code != 0 => {
@@ -682,7 +683,7 @@ fn Screen(
                     }
                     Ok(TerminalEvent::Replaced) => {
                         link.close();
-                        deck.terminal.set_value(None);
+                        cockpit.terminal.set_value(None);
                         state.set(State::Replaced);
                     }
                     Ok(TerminalEvent::Error { message }) => end(message),
@@ -718,7 +719,7 @@ fn Screen(
         }
     });
     Effect::new(move |was: Option<Drawer>| {
-        let now = deck.drawer.get();
+        let now = cockpit.drawer.get();
         if now == Drawer::Open && was == Some(Drawer::Minimised) {
             shell.with_value(|shell| {
                 if let Some(shell) = shell {

@@ -9,7 +9,7 @@ use serde_json::Value;
 /// Browsers cannot set headers on a WebSocket, so the UI offers two subprotocols:
 /// [`WS_PROTOCOL`] and `bearer.<token>`. The daemon checks the second and echoes
 /// only the first. Tokens never go in a URL, where they would reach logs.
-pub const WS_PROTOCOL: &str = "claude-deck.v1";
+pub const WS_PROTOCOL: &str = "cockpit.v1";
 pub const WS_BEARER_PREFIX: &str = "bearer.";
 
 // ---------------------------------------------------------------- REST
