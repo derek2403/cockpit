@@ -248,22 +248,48 @@ pub enum DashboardEvent {
     Lagged,
 }
 
-// ---------------------------------------------------------------- WS /ws/terminal?folder=&cols=&rows=
+// ---------------------------------------------------------------- WS /ws/terminal
+//
+// `?folder=&cols=&rows=` starts a shell, `?id=&cols=&rows=` returns to one. Losing the
+// socket leaves the shell running for a while; only `TerminalControl::Close` ends it.
+// One client at a time: the latest to connect takes the terminal over.
 
 /// Text frames from the client. Keystrokes are **binary** frames of raw bytes, and
 /// PTY output is always binary, so typed text can never be mistaken for control.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TerminalControl {
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
+    /// Ends the shell and what runs in it.
+    Close,
 }
 
-/// Text frames from the daemon.
+/// Text frames from the daemon. All but `Attached` are the last one on their socket. The
+/// client then closes it, which confirms that it has handled the event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TerminalEvent {
-    Exit { code: Option<u32> },
-    Error { message: String },
+    /// The first frame of a socket that got a terminal. The next binary frame, which may
+    /// be empty, holds the recent output for a **reset** screen; live output follows it.
+    /// Both are sent again to a client that fell too far behind. The id is no secret
+    /// substitute: every request needs the token as well.
+    Attached {
+        id: String,
+    },
+    /// The shell is gone. No code if it was killed or closed.
+    Exit {
+        code: Option<u32>,
+    },
+    /// No terminal has the requested id, or not any more.
+    Unknown,
+    /// Another client has taken the terminal over. Do not reconnect by yourself.
+    Replaced,
+    Error {
+        message: String,
+    },
 }
 
 #[cfg(test)]
@@ -293,6 +319,22 @@ mod tests {
                 rows: 32
             }
         );
+    }
+
+    #[test]
+    fn terminal_wire_shapes() {
+        let close: TerminalControl = serde_json::from_value(json!({"type":"close"})).unwrap();
+        assert_eq!(close, TerminalControl::Close);
+        for (event, shape) in [
+            (
+                TerminalEvent::Attached { id: "x".into() },
+                json!({"type":"attached","id":"x"}),
+            ),
+            (TerminalEvent::Unknown, json!({"type":"unknown"})),
+            (TerminalEvent::Replaced, json!({"type":"replaced"})),
+        ] {
+            assert_eq!(serde_json::to_value(event).unwrap(), shape);
+        }
     }
 
     #[test]

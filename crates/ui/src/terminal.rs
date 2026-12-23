@@ -7,14 +7,18 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use protocol::{TerminalControl, TerminalEvent};
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlElement;
 
 use crate::api::{Link, LinkEvent};
-use crate::dom::{idle, listen, load_script, media, on_resize, sleep, storage};
+use crate::dom::{
+    idle, listen, load_script, media, on_resize, on_wake, page_origin, sleep, storage,
+};
 use crate::icons::{Glyph, Icon};
 use crate::route::encode;
+use crate::settings::Settings;
 use crate::state::{Drawer, use_deck};
 
 #[wasm_bindgen]
@@ -27,6 +31,10 @@ extern "C" {
     fn open(this: &XTerm, parent: &HtmlElement);
     #[wasm_bindgen(method, catch)]
     fn write(this: &XTerm, data: &js_sys::Uint8Array) -> Result<(), JsValue>;
+    /// Calls `parsed` once `data` has taken effect.
+    #[wasm_bindgen(method, catch, js_name = write)]
+    fn write_then(this: &XTerm, data: &js_sys::Uint8Array, parsed: &JsValue)
+    -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn focus(this: &XTerm);
     #[wasm_bindgen(method)]
@@ -75,6 +83,8 @@ const HEIGHT_KEY: &str = "deck.terminal-height";
 const DARK: &str = "(prefers-color-scheme: dark)";
 const MIN_HEIGHT: i32 = 140;
 const PRELOAD_AFTER_MS: u32 = 3_000;
+/// Resets a terminal. Unlike `reset()` it takes its turn behind output still being parsed.
+const RESET: &[u8] = b"\x1bc";
 
 async fn load_xterm() -> Result<(), ()> {
     load_script("vendor/xterm.js", "Terminal").await?;
@@ -156,7 +166,105 @@ fn arrow(key: char, application: bool) -> [u8; 3] {
     [0x1b, if application { b'O' } else { b'[' }, key as u8]
 }
 
+/// Whether xterm produced this by itself, in answer to a query in the output. Only asked
+/// while a replay is parsed, so catching a rare key such as Shift+F3 does no harm.
+fn is_reply(text: &str) -> bool {
+    if let Some(rest) = text.strip_prefix("\x1b[") {
+        // Positions, attributes and modes, then window reports and focus changes.
+        rest.starts_with(['?', '>', '='])
+            || rest.ends_with(['c', 'n', 'R', 'y', 't'])
+            || rest == "I"
+            || rest == "O"
+    } else {
+        // Settings and colours. Alt+P and Alt+] are these prefixes alone.
+        text.len() > 2 && (text.starts_with("\x1bP") || text.starts_with("\x1b]"))
+    }
+}
+
+/// The terminal to return to after a reload. iPadOS discards apps in the background along
+/// with their session storage, hence local storage.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Saved {
+    id: String,
+    folder: Option<String>,
+    /// Whether the drawer was open.
+    open: bool,
+}
+
+impl Saved {
+    fn key(settings: &Settings) -> String {
+        format!("deck.terminal:{}", settings.origin(&page_origin()))
+    }
+
+    fn load(settings: &Settings) -> Option<Self> {
+        serde_json::from_str(&storage::get(&Self::key(settings))?).ok()
+    }
+
+    fn store(&self, settings: &Settings) {
+        if let Ok(json) = serde_json::to_string(self) {
+            storage::set(&Self::key(settings), &json);
+        }
+    }
+
+    /// Forgets terminal `id`, but not one that another tab has opened since.
+    fn forget(settings: &Settings, id: &str) {
+        if Self::load(settings).is_some_and(|saved| saved.id == id) {
+            storage::set(&Self::key(settings), "");
+        }
+    }
+}
+
+pub fn drawer_at_start(settings: &Settings) -> Drawer {
+    match Saved::load(settings) {
+        Some(Saved { open: true, .. }) => Drawer::Open,
+        Some(_) => Drawer::Minimised,
+        None => Drawer::Closed,
+    }
+}
+
+/// What a link's events need to know, also after the drawer has gone.
+#[derive(Default)]
+struct Session {
+    /// The daemon's id of the terminal, once there is one.
+    id: RefCell<Option<String>>,
+    /// The shell is to be ended. The link lives on until the daemon has heard that.
+    ending: Cell<bool>,
+    /// Counts replays announced by the daemon, and the last one that xterm has parsed.
+    replays: Cell<u32>,
+    parsed: Cell<u32>,
+    /// The next output is a replay.
+    replay_next: Cell<bool>,
+}
+
+impl Session {
+    fn path(&self, cols: u16, rows: u16) -> Option<String> {
+        let id = self.id.borrow();
+        let id = encode(id.as_deref()?);
+        Some(format!("/ws/terminal?id={id}&cols={cols}&rows={rows}"))
+    }
+
+    /// Handles the events of a link whose shell is to be ended.
+    fn finish(&self, link: &Link, settings: &Settings, event: LinkEvent) {
+        match event {
+            LinkEvent::Open | LinkEvent::Binary(_) => {}
+            LinkEvent::Text(text) => match serde_json::from_str(&text) {
+                Ok(TerminalEvent::Attached { id }) => {
+                    self.id.replace(Some(id));
+                    send_control(link, &TerminalControl::Close);
+                }
+                Ok(_) => link.close(),
+                Err(_) => {}
+            },
+            LinkEvent::Down { .. } => match self.path(80, 24) {
+                Some(path) => link.retarget(settings, &path),
+                None => link.close(),
+            },
+        }
+    }
+}
+
 struct Shell {
+    session: Rc<Session>,
     term: XTerm,
     fit: Fitter,
     link: RefCell<Option<Link>>,
@@ -171,7 +279,33 @@ impl Shell {
         }
     }
 
+    /// Shows output. The first after an `Attached` event replaces what is on screen.
+    fn print(&self, bytes: &js_sys::Uint8Array) {
+        // xterm refuses data only when flooded far beyond what it can show.
+        if !self.session.replay_next.take() {
+            let _ = self.term.write(bytes);
+            return;
+        }
+        let session = self.session.clone();
+        let replay = session.replays.get();
+        let parsed = Closure::once_into_js(move || session.parsed.set(replay));
+        let _ = self.term.write(&RESET.into());
+        let _ = self.term.write_then(bytes, &parsed);
+    }
+
+    /// Ends the shell for good, now or as soon as the daemon can be reached again.
+    fn end(&self) {
+        self.session.ending.set(true);
+        if let Some(link) = self.link.take() {
+            send_control(&link, &TerminalControl::Close);
+        }
+    }
+
     fn type_text(&self, text: &str) {
+        // The programs that asked are long past waiting for an answer.
+        if self.session.parsed.get() != self.session.replays.get() && is_reply(text) {
+            return;
+        }
         if self.ctrl.get_untracked() {
             self.ctrl.set(false);
             if let Some(byte) = with_ctrl(text) {
@@ -198,15 +332,20 @@ impl Shell {
 enum State {
     Starting,
     Running,
+    Reconnecting,
+    /// Another device or tab has the terminal now.
+    Replaced,
     Ended(String),
     /// xterm.js could not be fetched.
     NotLoaded,
 }
 
-/// Where the current shell was started; changing it starts another one.
+/// Where the current shell was started; changing it starts another one, or returns to the
+/// one in `resume`.
 #[derive(Clone, PartialEq)]
 struct Place {
     folder: Option<String>,
+    resume: Option<String>,
     generation: u32,
 }
 
@@ -214,21 +353,64 @@ struct Place {
 pub fn TerminalDrawer() -> impl IntoView {
     let deck = use_deck();
     let current = move || deck.route.with(|route| route.folder.clone());
+    let saved = deck.settings.with_value(Saved::load);
     let place = RwSignal::new(Place {
-        folder: untrack(current),
+        folder: match &saved {
+            Some(saved) => saved.folder.clone(),
+            None => untrack(current),
+        },
+        resume: saved.map(|saved| saved.id),
         generation: 0,
     });
-    let restart = move |folder: Option<String>| {
+    let state = RwSignal::new(State::Starting);
+    let ctrl = RwSignal::new(false);
+    let shell = StoredValue::new_local(None::<Rc<Shell>>);
+    let switch = move |folder: Option<String>, resume: Option<String>| {
         place.update(|place| {
             *place = Place {
                 folder,
+                resume,
                 generation: place.generation + 1,
             }
         });
     };
-    let state = RwSignal::new(State::Starting);
-    let ctrl = RwSignal::new(false);
-    let shell = StoredValue::new_local(None::<Rc<Shell>>);
+    let terminal_id = move || {
+        shell.with_value(|shell| match shell {
+            Some(shell) => shell.session.id.borrow().clone(),
+            None => place.with_untracked(|place| place.resume.clone()),
+        })
+    };
+    // Only what the user asks for ends a shell. Anything else that takes this component
+    // away, such as a reload, leaves it running.
+    let end_shell = move || {
+        if state.get_untracked() == State::Replaced {
+            return;
+        }
+        shell.with_value(|shell| {
+            if let Some(shell) = shell {
+                if let Some(id) = &*shell.session.id.borrow() {
+                    deck.settings
+                        .with_value(|settings| Saved::forget(settings, id));
+                }
+                shell.end();
+            }
+        });
+    };
+    let restart = move |folder: Option<String>| {
+        // Without a shell on screen, xterm.js failed to load and the old one still waits.
+        let waiting = shell.with_value(Option::is_none);
+        let resume = terminal_id().filter(|_| waiting);
+        end_shell();
+        switch(folder, resume);
+    };
+    Effect::new(move || {
+        let open = deck.drawer.get() == Drawer::Open;
+        deck.settings.with_value(|settings| {
+            if let Some(saved) = Saved::load(settings).filter(|saved| saved.open != open) {
+                Saved { open, ..saved }.store(settings);
+            }
+        });
+    });
 
     let height = RwSignal::new(
         storage::get(HEIGHT_KEY)
@@ -342,7 +524,10 @@ pub fn TerminalDrawer() -> impl IntoView {
                     <Icon glyph=Glyph::Minus />
                 </button>
                 <button type="button" class="icon-button" aria-label="Close terminal" title="Close and end the shell"
-                    on:click=move |_| deck.drawer.set(Drawer::Closed)
+                    on:click=move |_| {
+                        end_shell();
+                        deck.drawer.set(Drawer::Closed);
+                    }
                 >
                     <Icon glyph=Glyph::Close />
                 </button>
@@ -355,6 +540,19 @@ pub fn TerminalDrawer() -> impl IntoView {
                             <span>{reason}</span>
                             <button type="button" class="button is-primary" on:click=move |_| restart(place.get_untracked().folder)>
                                 <Icon glyph=Glyph::Restart /> "Restart"
+                            </button>
+                        </div>
+                    }.into_any(),
+                    State::Reconnecting => view! {
+                        <div class="ended" role="status">
+                            <span>"The connection was lost. The shell keeps running while this page reconnects."</span>
+                        </div>
+                    }.into_any(),
+                    State::Replaced => view! {
+                        <div class="ended" role="status">
+                            <span>"This terminal was opened on another device or in another tab."</span>
+                            <button type="button" class="button is-primary" on:click=move |_| switch(place.get_untracked().folder, terminal_id())>
+                                "Use it here"
                             </button>
                         </div>
                     }.into_any(),
@@ -422,51 +620,77 @@ fn Screen(
         if !loaded.get() || started.get_value() {
             return;
         }
+        // Hidden after a reload: there is no size to give the shell yet.
+        if deck.drawer.get() != Drawer::Open {
+            return;
+        }
         started.set_value(true);
         let new = Rc::new(start(&host, ctrl));
         wire(&new);
         shell.set_value(Some(new.clone()));
 
-        let mut path = format!(
-            "/ws/terminal?cols={}&rows={}",
-            new.term.cols(),
-            new.term.rows()
-        );
+        let session = new.session.clone();
+        session.id.replace(place.resume.clone());
+        let (cols, rows) = (new.term.cols(), new.term.rows());
+        let mut path = format!("/ws/terminal?cols={cols}&rows={rows}");
         if let Some(folder) = &place.folder {
             path += &format!("&folder={}", encode(folder));
         }
+        let path = session.path(cols, rows).unwrap_or(path);
+        let folder = place.folder.clone();
         let output = Rc::downgrade(&new);
-        let ended = Rc::new(Cell::new(false));
-        let link = Link::open(&settings, &path, false, move |link, event| {
+        let daemon = settings.clone();
+        let link = Link::open(&settings, &path, true, move |link, event| {
+            if session.ending.get() {
+                return session.finish(link, &daemon, event);
+            }
             let Some(shell) = output.upgrade() else {
                 return;
             };
             let end = |reason: String| {
-                if !ended.replace(true) {
-                    state.set(State::Ended(reason));
+                link.close();
+                if let Some(id) = &*session.id.borrow() {
+                    Saved::forget(&daemon, id);
                 }
+                state.set(State::Ended(reason));
             };
             match event {
-                LinkEvent::Open => {
-                    state.set(State::Running);
-                    send_size(link, shell.term.cols(), shell.term.rows());
-                }
-                LinkEvent::Binary(bytes) => {
-                    // xterm refuses data only when flooded far beyond what it can show.
-                    let _ = shell.term.write(&bytes);
-                }
+                LinkEvent::Open => send_size(link, shell.term.cols(), shell.term.rows()),
+                LinkEvent::Binary(bytes) => shell.print(&bytes),
                 LinkEvent::Text(text) => match serde_json::from_str(&text) {
+                    Ok(TerminalEvent::Attached { id }) => {
+                        session.replays.set(session.replays.get() + 1);
+                        session.replay_next.set(true);
+                        let folder = folder.clone();
+                        let open = deck.drawer.get_untracked() == Drawer::Open;
+                        session.id.replace(Some(id.clone()));
+                        Saved { id, folder, open }.store(&daemon);
+                        state.set(State::Running);
+                    }
                     Ok(TerminalEvent::Exit { code: Some(code) }) if code != 0 => {
                         end(format!("The shell exited with code {code}."));
                     }
                     Ok(TerminalEvent::Exit { .. }) => end("The shell exited.".into()),
+                    Ok(TerminalEvent::Unknown) => {
+                        end("That shell is no longer running. Restart opens a new one.".into());
+                    }
+                    Ok(TerminalEvent::Replaced) => {
+                        link.close();
+                        state.set(State::Replaced);
+                    }
                     Ok(TerminalEvent::Error { message }) => end(message),
                     Err(_) => {}
                 },
-                LinkEvent::Down { opened: true } => {
-                    end("The connection to the shell was lost.".into())
+                // Tries again by itself, but only to return to a shell known to exist.
+                LinkEvent::Down { .. } => {
+                    match session.path(shell.term.cols(), shell.term.rows()) {
+                        Some(path) => {
+                            link.retarget(&daemon, &path);
+                            state.set(State::Reconnecting);
+                        }
+                        None => end("The Mac did not open a shell.".into()),
+                    }
                 }
-                LinkEvent::Down { opened: false } => end("The Mac did not open a shell.".into()),
             }
         });
         new.link.replace(Some(link));
@@ -496,6 +720,16 @@ fn Screen(
             });
         }
         now
+    });
+    on_wake(move |force| {
+        let link = shell.with_value(|shell| {
+            let shell = shell.as_ref()?;
+            shell.session.id.borrow().as_ref()?;
+            shell.link.borrow().clone()
+        });
+        if let Some(link) = link {
+            link.kick(force);
+        }
     });
     if let Ok(Some(scheme)) = window().match_media(DARK) {
         listen(&scheme, "change", move |_| {
@@ -537,6 +771,7 @@ fn start(host: &HtmlElement, ctrl: RwSignal<bool>) -> Shell {
     term.open(host);
     fit.fit();
     Shell {
+        session: Rc::default(),
         term,
         fit,
         link: RefCell::new(None),
@@ -592,7 +827,11 @@ pub fn is_toggle(event: &web_sys::KeyboardEvent) -> bool {
 }
 
 fn send_size(link: &Link, cols: u16, rows: u16) {
-    if let Ok(json) = serde_json::to_string(&TerminalControl::Resize { cols, rows }) {
+    send_control(link, &TerminalControl::Resize { cols, rows });
+}
+
+fn send_control(link: &Link, control: &TerminalControl) {
+    if let Ok(json) = serde_json::to_string(control) {
         link.send_text(&json);
     }
 }
@@ -610,6 +849,39 @@ mod tests {
         assert_eq!(with_ctrl("1"), None);
         assert_eq!(with_ctrl("ab"), None);
         assert_eq!(with_ctrl(""), None);
+    }
+
+    #[test]
+    fn replies_are_told_from_typing() {
+        for reply in [
+            "\x1b[?1;2c",
+            "\x1b[>0;276;0c",
+            "\x1b[0n",
+            "\x1b[12;40R",
+            "\x1b[?2026;2$y",
+            "\x1b[8;24;80t",
+            "\x1b[I",
+            "\x1bP1$r0m\x1b\\",
+            "\x1b]11;rgb:1010/1313/1212\x1b\\",
+        ] {
+            assert!(is_reply(reply), "{reply:?}");
+        }
+        for typed in [
+            "c",
+            "\x03",
+            "\r",
+            "\x1b",
+            "\x1b[A",
+            "\x1bOP",
+            "\x1b[15~",
+            "\x1b[1;5C",
+            "\x1b]",
+            "\x1bP",
+            "\x1b[<0;3;4M",
+            "\x1b[200~cat\x1b[201~",
+        ] {
+            assert!(!is_reply(typed), "{typed:?}");
+        }
     }
 
     #[test]

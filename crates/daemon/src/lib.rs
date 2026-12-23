@@ -8,6 +8,7 @@ pub mod folders;
 pub mod live;
 pub mod routes;
 pub mod runner;
+pub mod scrollback;
 pub mod server;
 pub mod sessions;
 pub mod state;

@@ -7,6 +7,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use subtle::ConstantTimeEq;
@@ -14,13 +15,14 @@ use subtle::ConstantTimeEq;
 const MIN_TOKEN_LEN: usize = 32;
 
 /// Settings of this daemon; none of them belong in the environment of its children.
-const OWN_KEYS: [&str; 6] = [
+const OWN_KEYS: [&str; 7] = [
     "AGENT_AUTH_TOKEN",
     "WATCH_ROOT",
     "BIND_ADDR",
     "ALLOWED_ORIGIN",
     "DECK_STATE_DIR",
     "UI_DIR",
+    "COCKPIT_TERMINAL_KEEP_MINUTES",
 ];
 
 /// The bearer token. Its `Debug` form never shows the value.
@@ -94,6 +96,8 @@ pub struct Config {
     pub permission_mode: Option<String>,
     pub state_dir: PathBuf,
     pub ui_dir: PathBuf,
+    /// How long a terminal lives on without a client.
+    pub terminal_keep: Duration,
 }
 
 impl Config {
@@ -169,6 +173,7 @@ impl Config {
             permission_mode,
             state_dir: path("DECK_STATE_DIR", home.join(".claude-deck")),
             ui_dir: path("UI_DIR", cwd.join("dist")),
+            terminal_keep: parse_keep(get("COCKPIT_TERMINAL_KEEP_MINUTES").as_deref())?,
         })
     }
 
@@ -270,6 +275,18 @@ fn parse_origins(raw: &str) -> Result<Vec<String>, String> {
             }
         })
         .collect()
+}
+
+/// Minutes, possibly with a fraction.
+fn parse_keep(raw: Option<&str>) -> Result<Duration, String> {
+    const DEFAULT: f64 = 30.0;
+    const MAX: f64 = 7.0 * 24.0 * 60.0;
+    raw.map_or(Some(DEFAULT), |raw| raw.parse().ok())
+        .filter(|minutes| (0.0..=MAX).contains(minutes))
+        .map(|minutes| Duration::from_secs_f64(minutes * 60.0))
+        .ok_or_else(|| {
+            format!("COCKPIT_TERMINAL_KEEP_MINUTES must be a number of minutes from 0 to {MAX}")
+        })
 }
 
 fn find_claude(
@@ -380,6 +397,16 @@ mod tests {
         );
         assert!(parse_origins("*").is_err());
         assert!(parse_origins("https://a.example/path").is_err());
+    }
+
+    #[test]
+    fn terminal_keep_time() {
+        assert_eq!(parse_keep(None), Ok(Duration::from_secs(1800)));
+        assert_eq!(parse_keep(Some("0")), Ok(Duration::ZERO));
+        assert_eq!(parse_keep(Some("0.5")), Ok(Duration::from_secs(30)));
+        for bad in ["-1", "NaN", "inf", "1e9", "30m"] {
+            assert!(parse_keep(Some(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -63,6 +63,24 @@ the `.key` files next to them: they are secrets.
   Constant-time comparison. WebSockets authenticate through the subprotocol.
 - **Runs outlive sockets.** A phone dropping off must not kill a prompt. One run per
   session; a second prompt is rejected with `error`. Each run keeps its frames for replay.
+- **Terminals outlive sockets** too: iPadOS suspends the home screen app, and with it the
+  WebSocket, whenever the user leaves it. The daemon owns each terminal under a random id.
+  - *Ending*: only an explicit `close`, the shell's exit, daemon shutdown, or
+    `COCKPIT_TERMINAL_KEEP_MINUTES` without a client (one timer, armed only then). An exit
+    is kept, for as long, until a client has confirmed it by closing the socket. The daemon
+    does not close first: WebKit drops messages that a close frame overtakes.
+  - *Output* always drains into a 256 KB ring, and clients read from there. So nothing ever
+    blocks on a client, and one that falls behind the ring gets a fresh replay instead of
+    a queue. A small scanner follows the bytes that leave the ring: a replay then starts
+    outside any character or escape sequence, after restoring modes such as the alternate
+    screen.
+  - *Reattaching*: the page resets xterm in-band (`ESC c`), as earlier output may still be
+    waiting to be parsed. Until the replay is parsed it drops what looks like xterm's own
+    answers to queries, but not typing. The daemon changes the size twice if it would stay
+    the same, since `less` and others redraw only for a real change.
+  - *One client*: the latest takes over; the other is told and does not reconnect by itself.
+  - *The id* is kept in `localStorage`, as iPadOS drops `sessionStorage` with a discarded
+    app. It is never logged and gives no access without the token.
 - **No duplicate output**: while a run is active, `/history` stops at the transcript length
   recorded when the run started; the socket replays the rest. See `HistoryPage`.
 - **Open elsewhere**: sessions held by another live Claude process are flagged, and prompts

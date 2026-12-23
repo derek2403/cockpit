@@ -24,6 +24,8 @@ Settings (environment variables win over the file):
   CLAUDE_PERMISSION_MODE  Passed on as --permission-mode
   DECK_STATE_DIR          Where the daemon keeps its state [~/.claude-deck]
   UI_DIR                  The compiled web UI [./dist]
+  COCKPIT_TERMINAL_KEEP_MINUTES
+                          How long a terminal runs on without a client [30]
   RUST_LOG                Log filter [info]";
 
 enum Action {

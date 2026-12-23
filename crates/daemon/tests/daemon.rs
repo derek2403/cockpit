@@ -6,6 +6,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -35,6 +36,7 @@ struct Deck {
     address: String,
     home: TempDir,
     http: reqwest::Client,
+    log: Arc<Mutex<String>>,
 }
 
 impl Drop for Deck {
@@ -89,6 +91,15 @@ impl Deck {
     }
 
     fn start_in(home: TempDir) -> Self {
+        Self::start_with(home, &[])
+    }
+
+    /// Terminals outlive their sockets by this many minutes.
+    fn keeping_terminals(minutes: &str) -> Self {
+        Self::start_with(prepare(), &[("COCKPIT_TERMINAL_KEEP_MINUTES", minutes)])
+    }
+
+    fn start_with(home: TempDir, settings: &[(&str, &str)]) -> Self {
         // With the limit on open files that launchd sets.
         let mut process = Command::new("/bin/sh")
             .args(["-c", "ulimit -Sn 256; exec \"$0\""])
@@ -109,6 +120,7 @@ impl Deck {
             .env("BIND_ADDR", "127.0.0.1:0")
             .env("ALLOWED_ORIGIN", ORIGIN)
             .env("AGENT_AUTH_TOKEN", TOKEN)
+            .envs(settings.iter().copied())
             .current_dir(home.path())
             .stderr(Stdio::piped())
             .spawn()
@@ -123,9 +135,12 @@ impl Deck {
             })
             .expect("the daemon did not start");
         // Keeps the pipe from filling up, and checks what must never be logged.
+        let kept = Arc::new(Mutex::new(String::new()));
+        let lines = Arc::clone(&kept);
         std::thread::spawn(move || {
             for line in log.map_while(Result::ok) {
                 assert!(!line.contains(TOKEN), "token in the log");
+                *lines.lock().unwrap() += &format!("{line}\n");
             }
         });
         Self {
@@ -133,6 +148,7 @@ impl Deck {
             address,
             home,
             http: reqwest::Client::new(),
+            log: kept,
         }
     }
 
@@ -477,6 +493,7 @@ async fn every_route_needs_the_token() {
     for path in [
         format!("/ws/chat/{ID}"),
         "/ws/terminal".into(),
+        format!("/ws/terminal?id={ID}"),
         "/ws/events".into(),
     ] {
         assert_eq!(rejected(deck.try_ws(&path, None, None).await), 401);
@@ -1169,18 +1186,12 @@ async fn terminal() {
     .await;
     expect_output(&mut ws, "fin2").await;
     type_in(&mut ws, "exit 7\r").await;
-    loop {
-        if let Message::Text(text) = next(&mut ws).await {
-            let event: TerminalEvent = serde_json::from_str(&text).unwrap();
-            assert_eq!(event, TerminalEvent::Exit { code: Some(7) });
-            break;
-        }
-    }
+    assert_eq!(event(&mut ws).await, TerminalEvent::Exit { code: Some(7) });
 }
 
 #[tokio::test]
-async fn disconnecting_kills_the_shell() {
-    let deck = Deck::start();
+async fn without_a_keep_time_disconnecting_kills_the_shell() {
+    let deck = Deck::keeping_terminals("0");
     // A shell and a foreground job that both ignore the hang-up, and a half-typed command.
     for (script, slowest) in [
         ("sleep 1000", 2),
@@ -1236,6 +1247,310 @@ async fn disconnecting_kills_the_shell() {
     assert!(!deck.path("half-typed").exists());
 }
 
+/// The next text frame, skipping output.
+async fn event(ws: &mut Ws) -> TerminalEvent {
+    loop {
+        if let Message::Text(text) = next(ws).await {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+/// Reads the two frames that begin a terminal socket: the id and the replay.
+async fn attached(ws: &mut Ws) -> (String, String) {
+    let Message::Text(first) = next(ws).await else {
+        panic!("output before the id")
+    };
+    let TerminalEvent::Attached { id } = serde_json::from_str(&first).unwrap() else {
+        panic!("{first}")
+    };
+    let Message::Binary(replay) = next(ws).await else {
+        panic!("no replay")
+    };
+    (id, String::from_utf8(replay.to_vec()).unwrap())
+}
+
+impl Deck {
+    /// A new terminal at its prompt.
+    async fn terminal(&self) -> (Ws, String) {
+        let mut ws = self.ws("/ws/terminal?folder=app").await;
+        let (id, replay) = attached(&mut ws).await;
+        if !replay.contains("ready> ") {
+            expect_output(&mut ws, "ready> ").await;
+        }
+        (ws, id)
+    }
+
+    async fn reattach(&self, id: &str) -> Ws {
+        self.ws(&format!("/ws/terminal?id={id}&cols=80&rows=24"))
+            .await
+    }
+
+    /// Types `script` after a command that records the shell's pid, and returns that.
+    async fn run_in(&self, ws: &mut Ws, script: &str) -> String {
+        let file = self.path("shell.pid");
+        let _ = fs::remove_file(&file);
+        type_in(ws, &format!("echo $$ > ~/shell.pid; {script}\r")).await;
+        eventually(|| !read_trimmed(&file).is_empty()).await;
+        read_trimmed(&file)
+    }
+}
+
+/// Processes in the shell's session, by its terminal.
+fn session_of(pid: &str) -> Vec<String> {
+    let ps = |args: &[&str]| {
+        let output = Command::new("ps").args(args).output().unwrap().stdout;
+        String::from_utf8(output).unwrap()
+    };
+    let tty = ps(&["-o", "tty=", "-p", pid]);
+    let pids = ps(&["-o", "pid=", "-t", tty.trim()]);
+    pids.split_whitespace().map(str::to_owned).collect()
+}
+
+#[tokio::test]
+async fn a_terminal_survives_its_socket() {
+    let deck = Deck::start();
+    let (mut ws, id) = deck.terminal().await;
+    let pid = deck
+        .run_in(
+            &mut ws,
+            "for i in {1..400}; do echo \"<$i>\"; sleep 0.005; done; echo fin$((1+1))",
+        )
+        .await;
+    expect_output(&mut ws, "<20>").await;
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    // Reattaching in the middle: the replay plus what follows has each line exactly once.
+    let mut ws = deck.reattach(&id).await;
+    let (same, replay) = attached(&mut ws).await;
+    assert_eq!(same, id);
+    assert!(replay.contains("<40>"), "nothing was kept while detached");
+    let seen = replay + &expect_output(&mut ws, "fin2").await;
+    let numbers: Vec<u32> = seen
+        .split('<')
+        .filter_map(|part| part.split_once('>')?.0.parse().ok())
+        .collect();
+    assert_eq!(numbers, (1..=400).collect::<Vec<_>>());
+    assert!(alive(&pid));
+
+    // The new client's size applies, and the shell is the same one.
+    drop(ws);
+    let mut ws = deck
+        .ws(&format!("/ws/terminal?id={id}&cols=101&rows=33"))
+        .await;
+    attached(&mut ws).await;
+    type_in(&mut ws, "stty size; echo \"[$$]\"\r").await;
+    let out = expect_output(&mut ws, &format!("[{pid}]")).await;
+    assert!(out.contains("33 101"), "{out}");
+    assert!(!deck.log.lock().unwrap().contains(&id), "id in the log");
+}
+
+#[tokio::test]
+async fn full_screen_programs_redraw_on_reattach() {
+    let deck = Deck::start();
+    let (mut ws, id) = deck.terminal().await;
+    // Like less, notices only a size that differs from the last one it saw.
+    let script = r#"last=$(stty size); trap 'now=$(stty size); [ "$now" = "$last" ] || { last=$now; echo "redraw $now."; }' WINCH; echo set; while :; do sleep 0.01; done"#;
+    fs::write(deck.path("tui.sh"), script).unwrap();
+    type_in(&mut ws, "sh ~/tui.sh\r").await;
+    expect_output(&mut ws, "set\r\n").await;
+    drop(ws);
+    let mut ws = deck.reattach(&id).await;
+    let (_, replay) = attached(&mut ws).await;
+    if !replay.contains("redraw 24 80.") {
+        expect_output(&mut ws, "redraw 24 80.").await;
+    }
+}
+
+#[tokio::test]
+async fn unknown_terminals_are_reported() {
+    let deck = Deck::start();
+    for id in [ID, "nonsense", ""] {
+        let mut ws = deck.reattach(id).await;
+        assert_eq!(event(&mut ws).await, TerminalEvent::Unknown, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn the_latest_client_takes_over() {
+    let deck = Deck::start();
+    let (mut first, id) = deck.terminal().await;
+    let mut second = deck.reattach(&id).await;
+    attached(&mut second).await;
+    assert_eq!(event(&mut first).await, TerminalEvent::Replaced);
+    first.close(None).await.unwrap();
+    type_in(&mut second, "echo still$((1+1))\r").await;
+    expect_output(&mut second, "still2").await;
+}
+
+#[tokio::test]
+async fn closing_ends_everything_at_once() {
+    let deck = Deck::start();
+    for (script, slowest) in [
+        ("sleep 1000", 2),
+        ("trap '' HUP; sh -c 'trap \"\" HUP; sleep 1000'", 5),
+    ] {
+        let (mut ws, id) = deck.terminal().await;
+        let pid = deck.run_in(&mut ws, script).await;
+        eventually(|| session_of(&pid).len() > 1).await;
+        let processes = session_of(&pid);
+        let start = Instant::now();
+        send(&mut ws, json!({"type":"close"})).await;
+        assert_eq!(event(&mut ws).await, TerminalEvent::Exit { code: None });
+        let mut again = deck.reattach(&id).await;
+        assert_eq!(event(&mut again).await, TerminalEvent::Unknown);
+        eventually(|| !processes.iter().any(|pid| alive(pid))).await;
+        assert!(start.elapsed().as_secs() <= slowest);
+    }
+}
+
+#[tokio::test]
+async fn detached_terminals_expire() {
+    let deck = Deck::keeping_terminals("0.03");
+    let (mut ws, id) = deck.terminal().await;
+    let pid = deck.run_in(&mut ws, "sleep 1000").await;
+    // Attached, it lives on, and coming back restarts the clock.
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    for _ in 0..3 {
+        drop(ws);
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        ws = deck.reattach(&id).await;
+        attached(&mut ws).await;
+    }
+    drop(ws);
+    let start = Instant::now();
+    eventually(|| !alive(&pid)).await;
+    assert!((1500..4000).contains(&start.elapsed().as_millis()));
+    let mut ws = deck.reattach(&id).await;
+    assert_eq!(event(&mut ws).await, TerminalEvent::Unknown);
+}
+
+#[tokio::test]
+async fn an_exit_while_detached_is_reported_once() {
+    let deck = Deck::start();
+    let (mut ws, id) = deck.terminal().await;
+    let pid = deck
+        .run_in(&mut ws, "sleep 0.5; echo last$((1+1)); exit 7")
+        .await;
+    drop(ws);
+    eventually(|| !alive(&pid)).await;
+    // A client that vanishes before confirming has not been told.
+    for confirms in [false, true] {
+        let mut ws = deck.reattach(&id).await;
+        let (_, replay) = attached(&mut ws).await;
+        assert!(replay.contains("last2"));
+        assert_eq!(event(&mut ws).await, TerminalEvent::Exit { code: Some(7) });
+        if confirms {
+            ws.close(None).await.unwrap();
+            while let Some(Ok(_)) = ws.next().await {}
+        }
+    }
+    let mut ws = deck.reattach(&id).await;
+    assert_eq!(event(&mut ws).await, TerminalEvent::Unknown);
+}
+
+/// Resident memory of the daemon in KiB.
+fn memory(deck: &Deck) -> usize {
+    let pid = deck.process.id().to_string();
+    let output = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output();
+    String::from_utf8(output.unwrap().stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_flood_blocks_nothing_and_stays_bounded() {
+    let deck = Deck::start();
+    let flood = "yes 0123456789012345678901234567890123456789 | head -c 60000000; touch ~/flooded";
+    let (mut ws, id) = deck.terminal().await;
+    let before = memory(&deck);
+    type_in(&mut ws, &format!("{flood}; echo fin$((1+1))\r")).await;
+    drop(ws);
+    deck.wait_for_file("flooded").await;
+    let grown = memory(&deck).saturating_sub(before);
+    assert!(grown < 20_000, "{grown} KiB");
+    let mut ws = deck.reattach(&id).await;
+    let (_, replay) = attached(&mut ws).await;
+    assert!(replay.len() > 200 << 10 && replay.len() < 257 << 10);
+    if !replay.contains("fin2") {
+        expect_output(&mut ws, "fin2").await;
+    }
+
+    // The same with a client that is attached but reads nothing. It then skips ahead.
+    fs::remove_file(deck.path("flooded")).unwrap();
+    type_in(&mut ws, &format!("{flood}; echo fin$((1+2))\r")).await;
+    deck.wait_for_file("flooded").await;
+    let grown = memory(&deck).saturating_sub(before);
+    assert!(grown < 20_000, "{grown} KiB");
+    let mut skipped = false;
+    let mut tail = String::new();
+    while !tail.contains("fin3") {
+        match next(&mut ws).await {
+            Message::Text(text) => {
+                let event: TerminalEvent = serde_json::from_str(&text).unwrap();
+                assert_eq!(event, TerminalEvent::Attached { id: id.clone() });
+                skipped = true;
+                tail.clear();
+            }
+            Message::Binary(bytes) => tail += &String::from_utf8_lossy(&bytes),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(skipped);
+}
+
+#[tokio::test]
+async fn the_number_of_terminals_is_limited() {
+    let deck = Deck::start();
+    let mut open = Vec::new();
+    for _ in 0..8 {
+        open.push(deck.terminal().await);
+    }
+    let refused = async || {
+        let mut ws = deck.ws("/ws/terminal").await;
+        matches!(event(&mut ws).await, TerminalEvent::Error { message } if message.contains("8 terminals"))
+    };
+    assert!(refused().await);
+    // Detached ones count, exited ones that nobody asked about give way.
+    let (mut ws, _) = open.pop().unwrap();
+    let pid = deck.run_in(&mut ws, "sleep 0.3; exit").await;
+    drop(ws);
+    assert!(refused().await);
+    eventually(|| !alive(&pid)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (mut ws, _) = deck.terminal().await;
+    assert!(refused().await);
+    send(&mut ws, json!({"type":"close"})).await;
+    event(&mut ws).await;
+    deck.terminal().await;
+}
+
+#[tokio::test]
+async fn shutdown_ends_all_terminals() {
+    let mut deck = Deck::start();
+    let mut processes = Vec::new();
+    let (mut attached, _) = deck.terminal().await;
+    let (mut detached, _) = deck.terminal().await;
+    for ws in [&mut attached, &mut detached] {
+        let pid = deck
+            .run_in(ws, "trap '' HUP; sh -c 'trap \"\" HUP; sleep 1000'")
+            .await;
+        eventually(|| session_of(&pid).len() > 2).await;
+        processes.extend(session_of(&pid));
+    }
+    drop(detached);
+    let pid = deck.process.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    let start = Instant::now();
+    eventually(|| deck.process.try_wait().unwrap().is_some()).await;
+    assert!(start.elapsed() < Duration::from_secs(6));
+    let left: Vec<_> = processes.iter().filter(|pid| alive(pid)).collect();
+    assert!(left.is_empty(), "{left:?} of {processes:?}");
+}
+
 #[test]
 fn refuses_unsafe_settings() {
     let home = prepare();
@@ -1259,6 +1574,7 @@ fn refuses_unsafe_settings() {
     assert!(run("AGENT_AUTH_TOKEN", "short").contains("32"));
     assert!(run("CLAUDE_BIN", "").contains("which claude"));
     assert!(run("WATCH_ROOT", "/nope").contains("WATCH_ROOT"));
+    assert!(run("COCKPIT_TERMINAL_KEEP_MINUTES", "-1").contains("KEEP_MINUTES"));
     fs::write(
         home.path().join(".env"),
         "AGENT_AUTH_TOKEN=0123 45 oops secret\n",

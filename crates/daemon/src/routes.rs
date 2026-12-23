@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::{
     auth, chat, folders, sessions,
     state::Shared,
-    terminal,
+    terminal::{self, Target},
     transcript::{self, HistoryError},
     ui,
 };
@@ -264,6 +264,8 @@ async fn events_socket(State(state): State<Shared>, Upgrade(ws): Upgrade) -> Res
 
 #[derive(Deserialize)]
 struct TerminalQuery {
+    /// A running terminal; without it a new one is started.
+    id: Option<String>,
     folder: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
@@ -275,14 +277,17 @@ async fn terminal_socket(
     Upgrade(ws): Upgrade,
 ) -> Result<Response, ApiFailure> {
     let query = parsed(query)?;
-    let cwd = match query.folder.as_deref().filter(|f| !f.is_empty()) {
-        Some(name) => resolve(&state, name).await?,
-        None => state.config.watch_root.clone(),
+    let target = match (query.id, query.folder.filter(|f| !f.is_empty())) {
+        (Some(id), _) => Target::Reattach(id.parse().ok()),
+        (None, Some(name)) => Target::Start(resolve(&state, &name).await?),
+        (None, None) => Target::Start(state.config.watch_root.clone()),
     };
     let size = terminal::size(query.cols.unwrap_or(80), query.rows.unwrap_or(24));
     Ok(ws
         .max_message_size(MAX_TERMINAL_MESSAGE)
-        .on_upgrade(move |socket| tracked(state, move |s| terminal::serve(s, socket, cwd, size))))
+        .on_upgrade(move |socket| {
+            tracked(state, move |s| terminal::serve(s, socket, target, size))
+        }))
 }
 
 /// Lets shutdown wait for the socket's cleanup.

@@ -184,6 +184,7 @@ fn landing(sessions: &[SessionSummary], drafts: Vec<String>) -> Option<String> {
 
 impl Deck {
     pub fn new(gate: RwSignal<Gate>, settings: Settings) -> Self {
+        let drawer = crate::terminal::drawer_at_start(&settings);
         Self {
             settings: StoredValue::new(settings),
             gate,
@@ -194,7 +195,7 @@ impl Deck {
             sessions: RwSignal::default(),
             now: RwSignal::new(now_ms()),
             sidebar_open: RwSignal::new(false),
-            drawer: RwSignal::new(Drawer::Closed),
+            drawer: RwSignal::new(drawer),
             chime: RwSignal::new(chime::is_on()),
             unseen: RwSignal::new(0),
             title: RwSignal::new("Claude Deck".to_owned()),

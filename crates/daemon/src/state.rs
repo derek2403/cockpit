@@ -18,6 +18,7 @@ use crate::{
     config::Config,
     runner::Runner,
     server::Guests,
+    terminal::Terminals,
     transcript::TranscriptCache,
     trust::TrustStore,
     ui::ScriptHashes,
@@ -29,6 +30,7 @@ pub type Shared = Arc<AppState>;
 pub struct AppState {
     pub config: Config,
     pub runner: Runner,
+    pub terminals: Terminals,
     pub usage: UsageStore,
     pub trust: TrustStore,
     pub guests: Guests,
@@ -51,6 +53,7 @@ impl AppState {
             trust: TrustStore::new(&config),
             guests: Guests::default(),
             runner: Runner::new(),
+            terminals: Terminals::default(),
             transcripts: TranscriptCache::default(),
             events: broadcast::channel(256).0,
             shutdown: CancellationToken::new(),

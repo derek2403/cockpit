@@ -1,13 +1,15 @@
-//! A login shell in a pseudo-terminal, tied to one WebSocket.
+//! Login shells in pseudo-terminals. They outlive the WebSockets that show them, so that a
+//! device that drops off finds its shell again.
 
 use std::{
+    collections::HashMap,
     fs::File,
     io::{Read, Write},
     os::fd::BorrowedFd,
     path::PathBuf,
     sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -19,19 +21,30 @@ use axum::{
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use protocol::{TerminalControl, TerminalEvent};
 use tokio::{
-    sync::{mpsc, oneshot},
-    time::timeout,
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
+    time::{Instant, sleep, sleep_until, timeout},
 };
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
-use crate::{config::scrubbed_env, runner::signal, state::Shared, ws::Socket};
+use crate::{
+    config::scrubbed_env,
+    runner::signal,
+    scrollback::Scrollback,
+    state::{Shared, lock},
+    ws::{Gone, Socket},
+};
 
 const SHELL: &str = "/bin/zsh";
 const READ_SIZE: usize = 16 << 10;
-/// With `READ_SIZE`, how much output may wait for a slow client before the shell blocks.
-const OUTPUT_QUEUE: usize = 16;
+/// Most output sent in one message, apart from a replay.
+const SEND_SIZE: usize = 64 << 10;
+const MAX_TERMINALS: usize = 8;
 /// How much typed or pasted input may wait for a program that is not reading.
 const MAX_INPUT: usize = 8 << 20;
 const HANGUP_GRACE: Duration = Duration::from_secs(2);
+/// How long a program gets to notice the first of two size changes.
+const REDRAW_PAUSE: Duration = Duration::from_millis(100);
 
 pub fn size(cols: u16, rows: u16) -> PtySize {
     PtySize {
@@ -42,19 +55,40 @@ pub fn size(cols: u16, rows: u16) -> PtySize {
     }
 }
 
-struct Shell {
-    master: Box<dyn MasterPty + Send>,
+/// What a terminal has printed, and how its shell ended.
+#[derive(Default)]
+struct Output {
+    scrollback: Scrollback,
+    exit: Option<Option<u32>>,
+}
+
+struct Terminal {
+    id: Uuid,
+    master: Mutex<Box<dyn MasterPty + Send>>,
     /// The shell leads its own session, so this is also its pid.
     group: Option<i32>,
-    output: mpsc::Receiver<Bytes>,
     input: mpsc::UnboundedSender<Bytes>,
     queued: Arc<AtomicUsize>,
+    output: Mutex<Output>,
+    /// Marked as changed whenever `output` is.
+    news: watch::Sender<()>,
+    /// The number of the client that has the terminal, or 0. Changed to a client's number
+    /// only under the lock of [`Terminals::open`].
+    holder: watch::Sender<u64>,
+    clients: AtomicU64,
+    /// Cancelled when the terminal has been removed, for whatever reason.
+    removed: CancellationToken,
+}
+
+struct Processes {
+    /// Completes when the last output has been read.
+    drained: oneshot::Receiver<()>,
     exit: oneshot::Receiver<Option<u32>>,
 }
 
-impl Shell {
+impl Terminal {
     /// Blocking.
-    fn spawn(cwd: PathBuf, size: PtySize) -> Result<Self, String> {
+    fn spawn(cwd: PathBuf, size: PtySize) -> Result<(Arc<Self>, Processes), String> {
         let fail = |e: &dyn std::fmt::Display| format!("Cannot open a terminal: {e}");
         let pair = native_pty_system().openpty(size).map_err(|e| fail(&e))?;
 
@@ -103,18 +137,6 @@ impl Shell {
                     .map(|s| s.exit_code()),
             );
         });
-        let (sender, output) = mpsc::channel(OUTPUT_QUEUE);
-        std::thread::spawn(move || {
-            let mut chunk = vec![0; READ_SIZE];
-            while let Ok(n @ 1..) = reader.read(&mut chunk) {
-                if sender
-                    .blocking_send(Bytes::copy_from_slice(&chunk[..n]))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         let (input, mut typed) = mpsc::unbounded_channel::<Bytes>();
         let queued = Arc::new(AtomicUsize::new(0));
         let waiting = Arc::clone(&queued);
@@ -126,20 +148,41 @@ impl Shell {
                 waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
             }
         });
-        Ok(Self {
-            master: pair.master,
+        let terminal = Arc::new(Self {
+            id: Uuid::new_v4(),
+            master: Mutex::new(pair.master),
             group,
-            output,
             input,
-            queued,
-            exit,
-        })
+            queued: Arc::clone(&queued),
+            output: Mutex::default(),
+            news: watch::Sender::new(()),
+            holder: watch::Sender::new(0),
+            clients: AtomicU64::new(0),
+            removed: CancellationToken::new(),
+        });
+        let (done, drained) = oneshot::channel();
+        let printed = Arc::clone(&terminal);
+        // Never waits for a client, so the programs in the terminal do not either.
+        std::thread::spawn(move || {
+            let mut chunk = vec![0; READ_SIZE];
+            while let Ok(n @ 1..) = reader.read(&mut chunk) {
+                printed.output().scrollback.push(&chunk[..n]);
+                printed.news.send_replace(());
+            }
+            let _ = done.send(());
+        });
+        Ok((terminal, Processes { drained, exit }))
+    }
+
+    fn output(&self) -> MutexGuard<'_, Output> {
+        lock(&self.output)
     }
 
     /// Queues input; false when far too much is waiting already.
     fn write(&self, bytes: Bytes) -> bool {
         let len = bytes.len();
         if self.queued.fetch_add(len, Ordering::Relaxed) + len > MAX_INPUT {
+            self.queued.fetch_sub(len, Ordering::Relaxed);
             return false;
         }
         // Fails only while the shell is exiting, which the output side reports.
@@ -147,84 +190,353 @@ impl Shell {
         true
     }
 
-    /// Hangs up as if the window had been closed, and makes sure the shell is gone.
-    async fn hang_up(mut self) {
-        let foreground = self
-            .master
+    /// The process group of a program that the shell is waiting for.
+    fn foreground(&self) -> Option<i32> {
+        lock(&self.master)
             .process_group_leader()
-            .filter(|&g| Some(g) != self.group);
+            .filter(|&g| Some(g) != self.group)
+    }
+
+    /// Hangs up as if the window had been closed, and makes sure the shell is gone.
+    async fn hang_up(&self, exit: &mut oneshot::Receiver<Option<u32>>) {
+        let foreground = self.foreground();
         let signal_all = |number| {
             signal(self.group, number);
             signal(foreground, number);
         };
-        // Unblocks the reader thread if it is waiting for the queue to drain.
-        self.output.close();
-        while self.output.try_recv().is_ok() {}
         signal_all(libc::SIGHUP);
         signal_all(libc::SIGCONT);
-        if timeout(HANGUP_GRACE, &mut self.exit).await.is_err() {
+        if timeout(HANGUP_GRACE, &mut *exit).await.is_err() {
             signal_all(libc::SIGKILL);
-            let _ = timeout(HANGUP_GRACE, &mut self.exit).await;
+            let _ = timeout(HANGUP_GRACE, exit).await;
+        }
+    }
+
+    /// Gives the terminal to a new client, taking it from any other.
+    fn attach(self: &Arc<Self>) -> Client {
+        let number = self.clients.fetch_add(1, Ordering::Relaxed) + 1;
+        self.holder.send_replace(number);
+        Client {
+            news: self.news.subscribe(),
+            terminal: Arc::clone(self),
+            number,
+            position: None,
         }
     }
 }
 
-pub async fn serve(state: Shared, socket: WebSocket, cwd: PathBuf, size: PtySize) {
-    let mut socket = Socket::new(socket);
-    let shell = tokio::task::spawn_blocking(move || Shell::spawn(cwd, size))
+/// All terminals of this daemon.
+pub struct Terminals {
+    /// Each holds one of the slots.
+    open: Mutex<HashMap<Uuid, (Arc<Terminal>, OwnedSemaphorePermit)>>,
+    slots: Arc<Semaphore>,
+}
+
+impl Default for Terminals {
+    fn default() -> Self {
+        Self {
+            open: Mutex::default(),
+            slots: Arc::new(Semaphore::new(MAX_TERMINALS)),
+        }
+    }
+}
+
+impl Terminals {
+    fn attach(&self, id: Uuid) -> Option<Client> {
+        lock(&self.open)
+            .get(&id)
+            .map(|(terminal, _)| terminal.attach())
+    }
+
+    fn slot(&self) -> Option<OwnedSemaphorePermit> {
+        let free = || Arc::clone(&self.slots).try_acquire_owned().ok();
+        free().or_else(|| {
+            // Exits that nobody has asked about yet matter less than a new shell.
+            lock(&self.open).retain(|_, (terminal, _)| {
+                let keep = terminal.output().exit.is_none() || *terminal.holder.borrow() != 0;
+                if !keep {
+                    terminal.removed.cancel();
+                }
+                keep
+            });
+            free()
+        })
+    }
+
+    fn remove(&self, terminal: &Terminal) {
+        lock(&self.open).remove(&terminal.id);
+        terminal.removed.cancel();
+    }
+
+    /// Removes a terminal unless a client has come back to it.
+    fn expire(&self, terminal: &Terminal) -> bool {
+        let mut open = lock(&self.open);
+        let expired = *terminal.holder.borrow() == 0;
+        if expired {
+            open.remove(&terminal.id);
+            terminal.removed.cancel();
+        }
+        expired
+    }
+}
+
+/// Starts a shell, attached to its first client.
+async fn open(state: &Shared, cwd: PathBuf, size: PtySize) -> Result<Client, String> {
+    let slot = state.terminals.slot().ok_or_else(|| {
+        format!("{MAX_TERMINALS} terminals are already running. Close one of them first.")
+    })?;
+    let (terminal, processes) = tokio::task::spawn_blocking(move || Terminal::spawn(cwd, size))
         .await
-        .unwrap_or_else(|_| Err("Cannot open a terminal".to_owned()));
-    let mut shell = match shell {
-        Ok(shell) => shell,
-        Err(message) => {
-            tracing::warn!("{message}");
-            let _ = socket.send_json(&TerminalEvent::Error { message }).await;
-            socket.close(close_code::ERROR, "no terminal").await;
+        .unwrap_or_else(|_| Err("Cannot open a terminal".to_owned()))
+        .inspect_err(|message| tracing::warn!("{message}"))?;
+    let client = terminal.attach();
+    lock(&state.terminals.open).insert(terminal.id, (Arc::clone(&terminal), slot));
+    state
+        .tasks
+        .spawn(keep(Arc::clone(state), terminal, processes));
+    tracing::info!("terminal opened");
+    Ok(client)
+}
+
+/// Looks after one terminal until it is removed, and then ends whatever still runs in it.
+async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) {
+    let mut holder = terminal.holder.subscribe();
+    let mut expiry = None;
+    let mut exited = false;
+    loop {
+        expiry = match *holder.borrow_and_update() {
+            0 => expiry.or_else(|| Some(Instant::now() + state.config.terminal_keep)),
+            _ => None,
+        };
+        tokio::select! {
+            () = state.shutdown.cancelled() => {
+                state.terminals.remove(&terminal);
+                break;
+            }
+            () = terminal.removed.cancelled() => break,
+            _ = holder.changed() => {}
+            () = sleep_until(expiry.unwrap_or_else(Instant::now)), if expiry.is_some() => {
+                if state.terminals.expire(&terminal) {
+                    break;
+                }
+            }
+            _ = &mut processes.drained, if !exited => {
+                exited = true;
+                let code = timeout(HANGUP_GRACE, &mut processes.exit).await;
+                if code.is_err() {
+                    terminal.hang_up(&mut processes.exit).await;
+                }
+                terminal.output().exit = Some(code.ok().and_then(Result::ok).flatten());
+                terminal.news.send_replace(());
+                tracing::info!("terminal ended by the shell");
+            }
+        }
+    }
+    if !exited {
+        terminal.hang_up(&mut processes.exit).await;
+        tracing::info!("terminal closed");
+    }
+}
+
+/// Why a client is no longer served.
+enum End {
+    Gone,
+    TooMuchInput,
+    Exited(Option<u32>),
+    Removed,
+    Replaced,
+    Stopping,
+}
+
+impl From<Gone> for End {
+    fn from(_: Gone) -> Self {
+        Self::Gone
+    }
+}
+
+enum Step {
+    Print(Bytes),
+    /// The client's place in the output has been dropped, or it has none yet.
+    Replay(Bytes),
+    Exited(Option<u32>),
+}
+
+/// One client's hold on a terminal. Dropping it only detaches.
+struct Client {
+    terminal: Arc<Terminal>,
+    news: watch::Receiver<()>,
+    number: u64,
+    /// How much of the terminal's output has been sent.
+    position: Option<u64>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.terminal.holder.send_if_modified(|holder| {
+            let mine = *holder == self.number;
+            if mine {
+                *holder = 0;
+            }
+            mine
+        });
+    }
+}
+
+impl Client {
+    fn resize(&self, size: PtySize) {
+        let master = lock(&self.terminal.master);
+        // Checked under the lock: a client that lost the terminal must not have the last word.
+        if *self.terminal.holder.borrow() == self.number {
+            let _ = master.resize(size);
+        }
+    }
+
+    /// Applies the size of a client that came back, and makes full-screen programs redraw.
+    /// They do that only when the size really changes.
+    async fn refit(&self, size: PtySize) {
+        let current = lock(&self.terminal.master).get_size();
+        let same = current.is_ok_and(|c| (c.cols, c.rows) == (size.cols, size.rows));
+        if same && self.terminal.foreground().is_some() {
+            let rows = if size.rows > 1 { size.rows - 1 } else { 2 };
+            self.resize(PtySize { rows, ..size });
+            sleep(REDRAW_PAUSE).await;
+        }
+        self.resize(size);
+    }
+
+    /// What to send next. Cancel-safe: `position` moves only as the last step.
+    async fn next(&mut self) -> Step {
+        loop {
+            self.news.borrow_and_update();
+            if let Some(step) = self.step() {
+                return step;
+            }
+            // Cannot fail, as `self.terminal` holds the sender.
+            let _ = self.news.changed().await;
+        }
+    }
+
+    fn step(&mut self) -> Option<Step> {
+        let output = self.terminal.output();
+        let scrollback = &output.scrollback;
+        let unsent = self
+            .position
+            .and_then(|position| scrollback.after(position, SEND_SIZE));
+        let step = match unsent {
+            Some(bytes) if !bytes.is_empty() => {
+                self.position = self.position.map(|p| p + bytes.len() as u64);
+                return Some(Step::Print(bytes));
+            }
+            Some(_) => None,
+            None => scrollback.replay().map(Step::Replay),
+        };
+        if step.is_some() {
+            self.position = Some(scrollback.end());
+        }
+        step.or_else(|| output.exit.map(Step::Exited))
+    }
+
+    /// Serves the client for as long as the terminal is there and belongs to it.
+    async fn serve(&mut self, state: &Shared, socket: &mut Socket) -> End {
+        let terminal = Arc::clone(&self.terminal);
+        let mut holder = terminal.holder.subscribe();
+        let number = self.number;
+        tokio::select! {
+            biased;
+            () = state.shutdown.cancelled() => End::Stopping,
+            () = terminal.removed.cancelled() => End::Removed,
+            _ = holder.wait_for(|&holder| holder != number) => End::Replaced,
+            Err(end) = self.converse(state, socket) => end,
+        }
+    }
+
+    async fn converse(&mut self, state: &Shared, socket: &mut Socket) -> Result<(), End> {
+        let attached = TerminalEvent::Attached {
+            id: self.terminal.id.to_string(),
+        };
+        loop {
+            tokio::select! {
+                // Input first, so that Ctrl-C gets through a flood of output.
+                biased;
+                message = socket.recv() => match message.ok_or(End::Gone)? {
+                    Message::Binary(bytes) => {
+                        if !self.terminal.write(bytes) {
+                            return Err(End::TooMuchInput);
+                        }
+                    }
+                    Message::Text(text) => match serde_json::from_str(&text) {
+                        Ok(TerminalControl::Resize { cols, rows }) => self.resize(size(cols, rows)),
+                        Ok(TerminalControl::Close) => {
+                            state.terminals.remove(&self.terminal);
+                            return Err(End::Removed);
+                        }
+                        Err(_) => {}
+                    },
+                    _ => {}
+                },
+                step = self.next() => match step {
+                    Step::Print(bytes) => socket.send(Message::Binary(bytes)).await?,
+                    Step::Replay(bytes) => {
+                        socket.send_json(&attached).await?;
+                        socket.send(Message::Binary(bytes)).await?;
+                    }
+                    Step::Exited(code) => return Err(End::Exited(code)),
+                },
+            }
+        }
+    }
+}
+
+/// What a client asked for.
+pub enum Target {
+    Start(PathBuf),
+    /// `None` if it cannot be the id of any terminal.
+    Reattach(Option<Uuid>),
+}
+
+pub async fn serve(state: Shared, socket: WebSocket, target: Target, size: PtySize) {
+    let mut socket = Socket::new(socket);
+    let client = match target {
+        Target::Start(cwd) => open(&state, cwd, size)
+            .await
+            .map_err(|message| TerminalEvent::Error { message }),
+        Target::Reattach(id) => match id.and_then(|id| state.terminals.attach(id)) {
+            Some(client) => {
+                client.refit(size).await;
+                Ok(client)
+            }
+            None => Err(TerminalEvent::Unknown),
+        },
+    };
+    let mut client = match client {
+        Ok(client) => client,
+        Err(event) => {
+            socket.farewell(&event, "no terminal").await;
             return;
         }
     };
-    tracing::info!("terminal opened");
-    let mut closing = None;
-    loop {
-        tokio::select! {
-            () = state.shutdown.cancelled() => {
-                closing = Some((close_code::AWAY, "daemon is stopping"));
-                break;
-            }
-            message = socket.recv() => match message {
-                Some(Message::Binary(bytes)) => {
-                    if !shell.write(bytes) {
-                        closing = Some((close_code::SIZE, "too much input"));
-                        break;
-                    }
-                }
-                Some(Message::Text(text)) => {
-                    if let Ok(TerminalControl::Resize { cols, rows }) = serde_json::from_str(&text) {
-                        let _ = shell.master.resize(self::size(cols, rows));
-                    }
-                }
-                _ => break,
-            },
-            output = shell.output.recv() => match output {
-                Some(bytes) => {
-                    if socket.send(Message::Binary(bytes)).await.is_err() {
-                        break;
-                    }
-                }
-                None => {
-                    let exit = timeout(HANGUP_GRACE, &mut shell.exit).await;
-                    let code = exit.ok().and_then(Result::ok).flatten();
-                    let _ = socket.send_json(&TerminalEvent::Exit { code }).await;
-                    socket.close(close_code::NORMAL, "shell exited").await;
-                    tracing::info!("terminal closed by the shell");
-                    return;
-                }
-            },
+    let end = client.serve(&state, &mut socket).await;
+    if let End::Exited(code) = end {
+        // Without an answer the client may never have seen this, and can ask again.
+        let event = TerminalEvent::Exit { code };
+        if socket.farewell(&event, "shell exited").await {
+            state.terminals.remove(&client.terminal);
+        }
+        return;
+    }
+    // Whatever becomes of this socket now, the terminal is free.
+    drop(client);
+    match end {
+        End::Gone | End::Exited(_) => {}
+        End::TooMuchInput => socket.close(close_code::SIZE, "too much input").await,
+        End::Stopping => socket.close(close_code::AWAY, "daemon is stopping").await,
+        End::Replaced => {
+            let event = TerminalEvent::Replaced;
+            socket.farewell(&event, "opened elsewhere").await;
+        }
+        End::Removed => {
+            let event = TerminalEvent::Exit { code: None };
+            socket.farewell(&event, "terminal closed").await;
         }
     }
-    shell.hang_up().await;
-    if let Some((code, reason)) = closing {
-        socket.close(code, reason).await;
-    }
-    tracing::info!("terminal closed");
 }

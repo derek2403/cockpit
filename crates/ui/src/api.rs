@@ -159,7 +159,7 @@ pub struct Link(Rc<Inner>);
 type Handler = dyn Fn(&Link, LinkEvent);
 
 struct Inner {
-    url: String,
+    url: RefCell<String>,
     protocols: [String; 2],
     reconnect: bool,
     on_event: Box<Handler>,
@@ -184,7 +184,7 @@ impl Link {
         on_event: impl Fn(&Link, LinkEvent) + 'static,
     ) -> Self {
         let link = Link(Rc::new(Inner {
-            url: settings.websocket_url(&page_origin(), path),
+            url: RefCell::new(settings.websocket_url(&page_origin(), path)),
             protocols: settings.websocket_protocols(),
             reconnect,
             on_event: Box::new(on_event),
@@ -196,6 +196,12 @@ impl Link {
         }));
         link.connect();
         link
+    }
+
+    /// Makes later connections go to another path.
+    pub fn retarget(&self, settings: &Settings, path: &str) {
+        let url = settings.websocket_url(&page_origin(), path);
+        self.0.url.replace(url);
     }
 
     pub fn is_open(&self) -> bool {
@@ -268,7 +274,8 @@ impl Link {
         self.0.attempt.set(attempt);
         self.0.opened.set(false);
         let protocols = string_array(&self.0.protocols);
-        let Ok(socket) = WebSocket::new_with_str_sequence(&self.0.url, &protocols) else {
+        let url = self.0.url.borrow().clone();
+        let Ok(socket) = WebSocket::new_with_str_sequence(&url, &protocols) else {
             let link = self.clone();
             spawn_local(async move { link.went_down(attempt) });
             return;

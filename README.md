@@ -54,8 +54,14 @@ HOME=/some/scratch/dir deploy/install.sh --no-load
   to catch up. Each session answers one prompt at a time.
 - **Open elsewhere**: a chat that is open in an IDE or terminal is read-only here, because
   two writers would corrupt the conversation. Close it there first, or start a new chat.
-- **Terminal**: `zsh` in the selected folder. Closing it, or losing the connection, ends
-  the shell and whatever runs in it. Use `tmux` or `nohup` for long jobs.
+- **Terminal**: `zsh` in the selected folder. It keeps running if you minimise it, reload
+  the page, lose the connection or leave the app, and the page returns to it with its
+  recent output (the last 256 KB). Closing it ends the shell and whatever runs in it.
+  - Without a connected page it ends after 30 minutes; see `COCKPIT_TERMINAL_KEEP_MINUTES`.
+    Use `tmux` or `nohup` for longer jobs.
+  - One page at a time shows a terminal. Tabs of one browser share it, and the latest to
+    open it takes it over.
+  - At most 8 terminals run at once, including those without a connected page.
 
 Operating the daemon:
 
@@ -86,6 +92,7 @@ Put a value that contains spaces in single quotes. Restart the daemon after a ch
 | `CLAUDE_PERMISSION_MODE` | unset | Overrides the permission mode of your Claude settings |
 | `DECK_STATE_DIR` | `~/.claude-deck/state` | The daemon's own small state |
 | `UI_DIR` | `~/.claude-deck/ui` | The built web page |
+| `COCKPIT_TERMINAL_KEEP_MINUTES` | unset (30) | How long a terminal runs on without a connected page; `0` ends it at once |
 
 To replace the token, put the output of `openssl rand -hex 32` in the file, restart, and
 sign in again on every device. Do this whenever a device is lost.
