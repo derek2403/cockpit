@@ -243,7 +243,7 @@ impl Chat {
         match event {
             LinkEvent::Open => {
                 self.connected.set(true);
-                self.doing.forget();
+                self.doing.connected();
                 self.stopping.set(false);
                 let request = self.with(|inner| {
                     inner.queue.clear();

@@ -1,7 +1,7 @@
 //! The line at the end of the chat that says what Claude is doing, and for how long.
 
 use leptos::prelude::*;
-use protocol::{Activity, ActivityState, ChatEvent, ChatFrame, TaskInfo, TaskKind};
+use protocol::{Activity, ActivityState, ChatEvent, ChatFrame, RunState, TaskInfo, TaskKind};
 
 use crate::chat::{Chat, Phase};
 use crate::state::use_cockpit;
@@ -75,6 +75,11 @@ fn clock(ms: u64) -> String {
     }
 }
 
+const IDLE: Activity = Activity {
+    state: ActivityState::Idle,
+    since_ms: None,
+};
+
 /// What the daemon last said about this chat.
 #[derive(Clone, Copy)]
 pub struct Doing {
@@ -82,6 +87,8 @@ pub struct Doing {
     run: RwSignal<Option<Activity>>,
     /// In a Claude process outside the daemon.
     elsewhere: RwSignal<Option<Activity>>,
+    /// Whether this connection has said anything yet. Until then a run may long be over.
+    heard: RwSignal<bool>,
 }
 
 impl Doing {
@@ -89,23 +96,32 @@ impl Doing {
         Self {
             run: RwSignal::new(None),
             elsewhere: RwSignal::new(None),
+            heard: RwSignal::new(false),
         }
     }
 
     pub fn note(self, frame: &ChatFrame) {
-        if let ChatEvent::Activity { activity } = frame.event {
-            let place = if frame.run_id == 0 {
-                self.elsewhere
-            } else {
-                self.run
-            };
-            place.set(Some(activity));
+        if !self.heard.get_untracked() {
+            self.heard.set(true);
+        }
+        match frame.event {
+            ChatEvent::Activity { activity } if frame.run_id == 0 => {
+                self.elsewhere.set(Some(activity));
+            }
+            ChatEvent::Activity { activity } => self.run.set(Some(activity)),
+            // Also the first frame of a new connection, if the run ended before. An older
+            // daemon has said nothing about the run.
+            ChatEvent::Status {
+                state: RunState::Idle,
+            } if self.run.with_untracked(Option::is_some) => self.run.set(Some(IDLE)),
+            _ => {}
         }
     }
 
-    /// A new connection starts with what is going on then.
-    pub fn forget(self) {
-        self.run.set(None);
+    /// A new connection starts with what goes on elsewhere, unless that is nothing. The
+    /// frames of a run are repeated, so what is known of it can stay until then.
+    pub fn connected(self) {
+        self.heard.set(false);
         self.elsewhere.set(None);
     }
 }
@@ -187,7 +203,8 @@ pub fn StatusLine(chat: Chat) -> impl IntoView {
     let cockpit = use_cockpit();
     let doing = chat.doing;
     let shown = Memo::new(move |before: Option<&Option<Line>>| {
-        if !chat.connected.get() || chat.phase.get() != Phase::Ready || chat.stopping.get() {
+        let is_known = chat.connected.get() && doing.heard.get();
+        if !is_known || chat.phase.get() != Phase::Ready || chat.stopping.get() {
             return None;
         }
         let running = chat.running.get();
@@ -265,6 +282,40 @@ mod tests {
     fn clocks() {
         let texts = [999, 59_999, 63_000, 3_600_000, 7_500_000].map(clock);
         assert_eq!(texts, ["0s", "59s", "1m 3s", "1h 0m", "2h 5m"]);
+    }
+
+    #[test]
+    fn what_a_new_connection_keeps() {
+        let owner = Owner::new();
+        owner.set();
+        let doing = Doing::new();
+        let note = |run_id, event| {
+            doing.note(&ChatFrame {
+                run_id,
+                seq: 1,
+                event,
+            })
+        };
+        let idle = || ChatEvent::Status {
+            state: RunState::Idle,
+        };
+        let working = Activity {
+            state: ActivityState::Working,
+            since_ms: Some(5),
+        };
+        // An older daemon.
+        note(0, idle());
+        assert_eq!(doing.run.get_untracked(), None);
+        note(7, ChatEvent::Activity { activity: working });
+        note(0, ChatEvent::Activity { activity: working });
+        assert!(doing.heard.get_untracked());
+        doing.connected();
+        assert!(!doing.heard.get_untracked());
+        assert_eq!(doing.run.get_untracked(), Some(working));
+        assert_eq!(doing.elsewhere.get_untracked(), None);
+        // It ended while there was no connection.
+        note(0, idle());
+        assert_eq!(doing.run.get_untracked(), Some(IDLE));
     }
 
     fn agent(state: TaskState) -> TaskInfo {
