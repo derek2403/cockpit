@@ -1,13 +1,28 @@
 #!/bin/sh
 # Stands in for the real CLI: same arguments, stream and transcript shapes. The prompt
 # picks the behaviour. Files in $HOME let a test look inside and hold a run open.
+note() { echo '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","origin":{"kind":"task-notification"}}'; }
 echo "$@" > "$HOME/args"
 env > "$HOME/env"
 id=$3
-prompt=$(cat)
+# The next message on the input: its id and its text, still escaped for JSON.
+next_message() {
+    while IFS= read -r line; do
+        case $line in
+        '{"message"'*)
+            uuid=$(printf '%s' "$line" | sed 's/.*"uuid":"\([^"]*\)"}$/\1/')
+            quoted=$(printf '%s' "$line" | sed 's/^{"message":{"content":\(.*\),"role":"user"},.*/\1/
+                s/^\[{"text":\(.*\),"type":"text"}\]$/\1/; s/^"//; s/"$//')
+            return 0
+            ;;
+        esac
+        printf '%s\n' "$line" >> "$HOME/control"
+    done
+    return 1
+}
+next_message
+prompt=$(printf '%b' "$(printf '%s' "$quoted" | sed 's/\\"/"/g')")
 printf '%s' "$prompt" > "$HOME/prompt"
-# Escaped for JSON, as far as the tests need it.
-quoted=$(printf '%s' "$prompt" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk '{ printf "%s%s", (NR > 1 ? "\\n" : ""), $0 }')
 dir="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')"
 log="$dir/$id.jsonl"
 
@@ -17,6 +32,28 @@ delta() {
 }
 # A system line about task $2.
 task() { printf '{"type":"system","subtype":"task_%s","task_id":"%s",%s}\n' "$1" "$2" "$3"; }
+init() { echo '{"type":"system","subtype":"init","model":"claude-test-1"}'; }
+result() { printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$1"; }
+lifecycle() { printf '{"type":"command_lifecycle","command_uuid":"%s","state":"%s"}\n' "$uuid" "$1"; }
+replay() { printf '{"type":"user","isReplay":true,"uuid":"%s","message":{"role":"user","content":[{"type":"text","text":"%s"}]}}\n' "$uuid" "$quoted"; }
+# Each further message gets a turn of its own, until the input is closed.
+further_turns() {
+    while next_message; do
+        lifecycle queued
+        replay
+        lifecycle started
+        init
+        record "{\"type\":\"user\",\"uuid\":\"$uuid\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$quoted\"}]}}"
+        result "Answer."
+        if [ "$quoted" = "agent done" ]; then
+            task updated a1 '"patch":{"status":"completed"}'
+            task notification a1 '"tool_use_id":"t1","status":"completed","summary":"x"'
+            init
+            result "Agent heard."
+        fi
+    done
+    exit 0
+}
 wait_for() { while [ ! -e "$HOME/$1" ]; do sleep 0.02; done; }
 
 if [ "$2" = --resume ] && [ ! -e "$log" ]; then
@@ -36,7 +73,34 @@ stubborn)
 esac
 
 record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
-echo '{"type":"system","subtype":"init","model":"claude-test-1"}'
+init
+if [ "$prompt" = talk ]; then
+    # The chat was cut off before; this is not yet the answer.
+    note
+    wait_for noted
+    init
+    # Works on until it has read "enough", with one subagent it waits for.
+    task started a1 '"tool_use_id":"t1","description":"Look \"here\"","is_backgrounded":true,"task_type":"local_agent"'
+    task started a2 '"tool_use_id":"t2","description":"Wait","is_backgrounded":false,"task_type":"local_agent"'
+    task started b1 '"tool_use_id":"t3","description":"Serve","is_backgrounded":true,"task_type":"local_bash"'
+    touch "$HOME/started"
+    while next_message; do
+        lifecycle queued
+        if [ "$quoted" = "drop this" ]; then
+            lifecycle cancelled
+            touch "$HOME/dropped"
+            continue
+        fi
+        wait_for go
+        lifecycle started
+        record "{\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"prompt\",\"source_uuid\":\"$uuid\",\"prompt\":[{\"type\":\"text\",\"text\":\"$quoted\"}]},\"type\":\"attachment\"}"
+        replay
+        [ "$quoted" = enough ] && break
+    done
+    task updated a2 '"patch":{"status":"completed"}'
+    result "First."
+    further_turns
+fi
 if [ "$prompt" = tasks ] || [ "$prompt" = "tasks cut" ]; then
     use='{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":3000,"output_tokens"'
     echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1","model":"claude-test-1","content":[]}}}'
@@ -61,7 +125,7 @@ if [ "$prompt" = tasks ] || [ "$prompt" = "tasks cut" ]; then
     record '{"type":"assistant","timestamp":"2026-12-24T00:00:02.000Z","message":{"id":"m1","model":"claude-test-1","usage":'"$use"':700},"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Count files","subagent_type":"Explore"}}]}}'
     record '{"type":"user","timestamp":"2026-12-24T00:01:02.000Z","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"1 file"}]},"toolUseResult":{"status":"completed","agentType":"Explore","resolvedModel":"claude-small-1","totalDurationMs":60000,"totalToolUseCount":3001}}'
     echo '{"type":"result","subtype":"success","is_error":false,"result":"","modelUsage":{"claude-test-1":{"contextWindow":200000},"claude-small-1":{"contextWindow":100000}}}'
-    exit 0
+    further_turns
 fi
 echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1","content":[]}}}'
 echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
@@ -92,4 +156,5 @@ else
     echo '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"files"}]}}'
 fi
 echo '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":1798070400}}}}'
-echo '{"type":"result","subtype":"success","is_error":false,"result":"Hello there"}'
+result "Hello there"
+further_turns

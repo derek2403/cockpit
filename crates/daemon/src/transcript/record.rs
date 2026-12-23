@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use protocol::{HistoryBody, HistoryItem};
+use protocol::{HistoryBody, HistoryItem, LiveMessage};
 use serde::{
     Deserialize, Deserializer,
     de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
@@ -10,7 +10,7 @@ use serde::{
 use serde_json::Value;
 
 use super::task::{self, ToolUseResult};
-use crate::uploads;
+use crate::{messages, uploads};
 
 /// Largest tool output or tool input passed on to clients.
 const MAX_TOOL_BYTES: usize = 20 << 10;
@@ -86,6 +86,11 @@ pub struct CompactMetadata {
 pub struct Attachment {
     command_mode: Option<String>,
     prompt: Option<Content>,
+    /// The id that the message had on the input.
+    #[serde(rename = "source_uuid")]
+    source_uuid: Option<String>,
+    origin: Option<Origin>,
+    is_meta: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,7 +218,7 @@ impl Record {
                 "user" => self.user_bodies(timestamp_ms),
                 "assistant" => self.assistant_bodies(timestamp_ms),
                 "system" => self.system_notice().into_iter().collect(),
-                "attachment" => self.queued_bodies(timestamp_ms),
+                "attachment" => self.queued_bodies(offset, timestamp_ms),
                 _ => Vec::new(),
             }
         };
@@ -272,13 +277,24 @@ impl Record {
         }
     }
 
-    /// What a queued message says about a task. Queued prompts are not shown.
-    fn queued_bodies(&mut self, at: Option<u64>) -> Vec<HistoryBody> {
+    /// A message from the user, or what a queued one says about a task.
+    fn queued_bodies(&mut self, offset: u64, at: Option<u64>) -> Vec<HistoryBody> {
         let Some(attachment) = self.attachment.take() else {
             return Vec::new();
         };
-        if attachment.command_mode.as_deref() != Some("task-notification") {
-            return Vec::new();
+        let origin = attachment.origin.and_then(|o| o.kind);
+        match attachment.command_mode.as_deref() {
+            Some("task-notification") => {}
+            Some("prompt")
+                if attachment.is_meta != Some(true)
+                    && matches!(origin.as_deref(), None | Some("human")) =>
+            {
+                let id = attachment.source_uuid.unwrap_or(offset.to_string());
+                let message = attachment.prompt.and_then(|p| live_message(id, p));
+                let body = message.map(|message| HistoryBody::LiveMessage { message });
+                return body.into_iter().collect();
+            }
+            _ => return Vec::new(),
         }
         let text = attachment.prompt.map(Content::into_text);
         text.map(|text| task_bodies(&text, at))
@@ -323,7 +339,26 @@ impl Record {
             }
             None => {}
         }
-        bodies.extend(user_text(&texts, image_count, origin.as_deref(), at));
+        // Messages that waited for the same turn share a record, each with its own text.
+        // Beside pictures, the texts belong together.
+        let mut own = Vec::new();
+        for text in texts {
+            match messages::unwrap(&text) {
+                Some(message) => {
+                    bodies.extend(user_text(&own, 0, origin.as_deref(), at));
+                    own.clear();
+                    bodies.push(HistoryBody::LiveMessage { message });
+                }
+                None => {
+                    if image_count == 0 {
+                        bodies.extend(user_text(&own, 0, origin.as_deref(), at));
+                        own.clear();
+                    }
+                    own.push(text);
+                }
+            }
+        }
+        bodies.extend(user_text(&own, image_count, origin.as_deref(), at));
         bodies
     }
 
@@ -346,6 +381,27 @@ impl Record {
         };
         (!text.trim().is_empty()).then(|| notice(text))
     }
+}
+
+/// What the user said while Claude was working. Pictures inside it are not kept.
+fn live_message(id: String, content: Content) -> Option<LiveMessage> {
+    let texts = match content {
+        Content::Text(text) => vec![text],
+        Content::Blocks(blocks) => blocks.into_iter().filter_map(|b| b.text).collect(),
+    };
+    let text = texts.join("\n");
+    if let Some(message) = messages::unwrap(&text) {
+        return Some(message);
+    }
+    let text = strip_wrappers(&text);
+    let (own, images) = uploads::split(&text);
+    (!own.is_empty() || !images.is_empty()).then(|| LiveMessage {
+        id,
+        text: own.to_owned(),
+        images,
+        to: None,
+        to_title: None,
+    })
 }
 
 /// Sorts the text of a user record into something a person typed, a notice about
@@ -714,6 +770,63 @@ mod tests {
     }
 
     #[test]
+    fn messages_during_a_run() {
+        let queued = |prompt: Value| {
+            bodies(
+                json!({"type":"attachment","attachment":{"type":"queued_command",
+                "commandMode":"prompt","source_uuid":"m1","prompt":prompt}}),
+            )
+        };
+        let plain = |text: &str| LiveMessage {
+            id: "m1".into(),
+            text: text.into(),
+            images: vec![],
+            to: None,
+            to_title: None,
+        };
+        let live = |message| HistoryBody::LiveMessage { message };
+        let block = |text: &str| json!({"type":"text","text":text});
+        assert_eq!(queued(json!("stop")), [live(plain("stop"))]);
+        assert_eq!(
+            queued(json!([block("<system-reminder>x</system-reminder>stop")])),
+            [live(plain("stop"))]
+        );
+        assert_eq!(queued(json!([{"type":"image"}])), []);
+
+        let address = messages::Address {
+            id: "0123456789".into(),
+            agent: "a".into(),
+            task: "t".into(),
+            title: "Look".into(),
+        };
+        let wrapped = messages::wrap(&address, "hurry");
+        let passed_on = LiveMessage {
+            id: "0123456789".into(),
+            to: Some("t".into()),
+            to_title: Some("Look".into()),
+            ..plain("hurry")
+        };
+        assert_eq!(queued(json!([block(&wrapped)])), [live(passed_on.clone())]);
+        let says = |text: &str| HistoryBody::User {
+            text: text.into(),
+            image_count: 0,
+            images: vec![],
+        };
+        // The CLI ends all blocks but the last with a line break.
+        assert_eq!(
+            user(
+                json!([block("one\n"), block(&format!("{wrapped}\n")), block("two")]),
+                None
+            ),
+            [says("one"), live(passed_on), says("two")]
+        );
+        assert_eq!(
+            user(json!([block("one\n"), block("two")]), None),
+            [says("one"), says("two")]
+        );
+    }
+
+    #[test]
     fn injected_messages_become_notices() {
         let task = "<task-notification>\n<status>done</status>\n<summary>Build finished</summary>\n</task-notification>";
         assert_eq!(
@@ -730,8 +843,8 @@ mod tests {
             HistoryBody::Notice { .. },
             HistoryBody::Task { task },
         ] if task.key == "t" && task.state == TaskState::Completed));
-        let prompt = json!({"type":"attachment","attachment":{
-            "type":"queued_command","commandMode":"prompt","prompt":"x"}});
+        let prompt = json!({"type":"attachment","attachment":{"type":"queued_command",
+            "commandMode":"prompt","prompt":"x","origin":{"kind":"peer"},"isMeta":true}});
         assert_eq!(bodies(prompt), []);
         assert_eq!(
             user(json!("hello"), Some("peer")),

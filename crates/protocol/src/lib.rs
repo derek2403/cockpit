@@ -132,6 +132,10 @@ pub enum HistoryBody {
     Task {
         task: TaskInfo,
     },
+    /// Said during a run. The words that ask Claude to pass it on are not part of it.
+    LiveMessage {
+        message: LiveMessage,
+    },
     /// Compaction boundaries, API errors and similar.
     Notice {
         text: String,
@@ -368,7 +372,32 @@ pub enum ChatCommand {
         #[serde(default)]
         images: Vec<String>,
     },
+    /// Says something to Claude while it works; it reads that at its next step. If the run
+    /// has ended meanwhile, the daemon answers with an error and the text stays unsent.
+    Message {
+        text: String,
+        #[serde(default)]
+        images: Vec<String>,
+        /// The [`TaskInfo::key`] of a running subagent that Claude shall pass it on to.
+        #[serde(default)]
+        to: Option<String>,
+    },
     Abort,
+}
+
+/// Something the user said during a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveMessage {
+    /// Given by the daemon, unique within the session.
+    pub id: String,
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<String>,
+    /// The key and title of the subagent it was for.
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub to_title: Option<String>,
 }
 
 /// Every server frame on the chat socket.
@@ -400,6 +429,15 @@ pub enum ChatEvent {
         /// Ids of uploaded images.
         #[serde(default)]
         images: Vec<String>,
+    },
+    /// All messages that Claude has not read yet; replaces the earlier list. What is still
+    /// on it when the run ends was never read.
+    Waiting {
+        messages: Vec<LiveMessage>,
+    },
+    /// Claude has read this one, at this point of the run.
+    LiveMessage {
+        message: LiveMessage,
     },
     /// A new assistant text block begins.
     TextStart,

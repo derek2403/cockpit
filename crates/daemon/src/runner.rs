@@ -14,12 +14,13 @@ use std::{
 
 use axum::extract::ws::Utf8Bytes;
 use protocol::{
-    ChatEvent, ChatFrame, ContextUsage, DashboardEvent, MAX_PROMPT_BYTES, RunOptions, RunState,
+    ChatEvent, ChatFrame, ContextUsage, DashboardEvent, LiveMessage, MAX_PROMPT_BYTES, RunOptions,
+    RunState,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, oneshot},
     time::{Instant, sleep_until, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -27,13 +28,22 @@ use uuid::Uuid;
 
 use crate::{
     config::{Config, scrubbed_env},
-    folders, live, options, prompts,
+    folders, live,
+    messages::{self, Address},
+    options, prompts,
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
     transcript::{self, IMAGE_TITLE, title_from_prompt},
     uploads,
 };
 
+/// How many messages may wait for Claude to read them.
+const MAX_UNREAD: usize = 20;
+/// How long after the end of a subagent Claude may take to begin the turn about it.
+const SETTLE: Duration = Duration::from_secs(1);
+/// How long the CLI may be silent between turns before it gets no more input, and so ends by
+/// itself. Only in case it never reports the end of a subagent.
+const SILENCE: Duration = Duration::from_secs(15 * 60);
 /// How long an aborted CLI may take to wind down.
 const ABORT_GRACE: Duration = Duration::from_secs(5);
 /// How long to read on after the CLI has exited, in case a child of it holds the pipe.
@@ -83,8 +93,17 @@ struct ActiveRun {
     transcript_len: u64,
     process_group: Option<i32>,
     abort: CancellationToken,
+    said: mpsc::Sender<Said>,
     last_seq: u64,
     replay: Replay,
+}
+
+/// A message for a run, whose task decides whether it still gets there.
+struct Said {
+    message: LiveMessage,
+    /// As Claude is to read it, with the paths of the images.
+    text: String,
+    answer: oneshot::Sender<Result<(), String>>,
 }
 
 /// What a client needs to catch up on a run. Every frame is kept exactly as it was sent:
@@ -110,6 +129,7 @@ fn supersedes(event: &ChatEvent) -> Option<String> {
         ChatEvent::Model { .. } => Some("model".to_owned()),
         ChatEvent::Context { .. } => Some("context".to_owned()),
         ChatEvent::UsageUpdate { .. } => Some("usage".to_owned()),
+        ChatEvent::Waiting { .. } => Some("waiting".to_owned()),
         _ => None,
     }
 }
@@ -326,12 +346,7 @@ pub async fn start(
     options: RunOptions,
     images: Vec<String>,
 ) -> Result<(), String> {
-    if text.trim().is_empty() && images.is_empty() {
-        return Err("The prompt is empty".into());
-    }
-    if text.len() > MAX_PROMPT_BYTES {
-        return Err("The prompt is larger than 1 MB".into());
-    }
+    check_text(&text, &images)?;
     options::check(&options)?;
     if state.shutdown.is_cancelled() {
         return Err("The daemon is shutting down".into());
@@ -353,6 +368,7 @@ pub async fn start(
     };
 
     let abort = state.shutdown.child_token();
+    let (said, inbox) = mpsc::channel(1);
     {
         let mut session_state = lock(&session.state);
         session_state.active = Some(ActiveRun {
@@ -364,6 +380,7 @@ pub async fn start(
             transcript: transcript.clone(),
             process_group: None,
             abort: abort.clone(),
+            said,
             last_seq: 0,
             replay: Replay::default(),
         });
@@ -388,6 +405,11 @@ pub async fn start(
         last_flush: None,
         translator: Translator::default(),
         context: None,
+        input: None,
+        unread: Vec::new(),
+        dropped: Vec::new(),
+        settled: Instant::now(),
+        heard: Instant::now(),
     };
     state.notify_session(&run.folder, session.id);
     prompts::record(state, &text);
@@ -400,8 +422,53 @@ pub async fn start(
     );
     uploads::allow(&mut command, &state.config.state_dir);
     let text = uploads::prompt(text, &files);
-    state.tasks.spawn(run.execute(command, text, abort));
+    state.tasks.spawn(run.execute(command, text, inbox, abort));
     Ok(())
+}
+
+fn check_text(text: &str, images: &[String]) -> Result<(), String> {
+    if text.trim().is_empty() && images.is_empty() {
+        return Err("The prompt is empty".into());
+    }
+    if text.len() > MAX_PROMPT_BYTES {
+        return Err("The prompt is larger than 1 MB".into());
+    }
+    Ok(())
+}
+
+/// Hands a message to the active run, or says why not. Once accepted, the run either
+/// reports it as read or ends with it in the list of unread ones, so the client still has it.
+pub async fn say(
+    state: &Shared,
+    session: &Session,
+    text: String,
+    images: Vec<String>,
+    to: Option<String>,
+) -> Result<(), String> {
+    const OVER: &str = "Claude has finished meanwhile; send this as a new prompt";
+    check_text(&text, &images)?;
+    let said = lock(&session.state).active.as_ref().map(|r| r.said.clone());
+    let said = said.ok_or(OVER)?;
+    let files = {
+        let (state, images) = (Arc::clone(state), images.clone());
+        tokio::task::spawn_blocking(move || uploads::resolve(&state.config.state_dir, &images))
+            .await
+            .map_err(|_| "Internal error".to_owned())??
+    };
+    let (answer, answered) = oneshot::channel();
+    let message = Said {
+        text: uploads::prompt(text.clone(), &files),
+        message: LiveMessage {
+            id: Uuid::new_v4().to_string(),
+            text,
+            images,
+            to,
+            to_title: None,
+        },
+        answer,
+    };
+    said.send(message).await.map_err(|_| OVER)?;
+    answered.await.map_err(|_| OVER)?
 }
 
 /// Resolves the folder and makes sure the session may run there. Blocking.
@@ -469,6 +536,9 @@ fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool, options: &RunOpt
         .args([
             "--output-format",
             "stream-json",
+            "--input-format",
+            "stream-json",
+            "--replay-user-messages",
             "--verbose",
             "--include-partial-messages",
         ]);
@@ -514,10 +584,25 @@ struct Run {
     translator: Translator,
     /// The model and the last sent use of its context window.
     context: Option<(String, ContextUsage)>,
+    /// Lines for the CLI. It ends by itself some time after this is closed.
+    input: Option<mpsc::UnboundedSender<String>>,
+    unread: Vec<LiveMessage>,
+    /// Those that Claude will not read any more.
+    dropped: Vec<LiveMessage>,
+    /// Until then a turn may begin by itself.
+    settled: Instant,
+    /// When the CLI last said something.
+    heard: Instant,
 }
 
 impl Run {
-    async fn execute(mut self, mut command: Command, prompt: String, abort: CancellationToken) {
+    async fn execute(
+        mut self,
+        mut command: Command,
+        prompt: String,
+        inbox: mpsc::Receiver<Said>,
+        abort: CancellationToken,
+    ) {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -530,7 +615,7 @@ impl Run {
         };
         tracing::info!(session = %self.session.id, folder = %self.folder, "run started");
         let group = child.id().map(|pid| pid as i32);
-        match self.drive(&mut child, group, prompt, &abort).await {
+        match self.drive(&mut child, group, prompt, inbox, &abort).await {
             Ok(status) => {
                 self.outcome.is_error |= !status.success();
                 if self.outcome.aborted {
@@ -558,21 +643,22 @@ impl Run {
         child: &mut Child,
         group: Option<i32>,
         prompt: String,
+        mut inbox: mpsc::Receiver<Said>,
         abort: &CancellationToken,
     ) -> io::Result<ExitStatus> {
         if let Some(run) = &mut lock(&self.session.state).active {
             run.process_group = group;
         }
-        let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
             return Err(io::Error::other("no pipes"));
         };
         // Apart from reading, so that neither side can block the other.
-        tokio::spawn(async move {
-            // A CLI that quits early reports why on its own.
-            let _ = stdin.write_all(prompt.as_bytes()).await;
-        });
+        let (input, queue) = mpsc::unbounded_channel();
+        let _ = input.send(messages::prompt_line(&prompt));
+        self.input = Some(input);
+        tokio::spawn(write_lines(stdin, queue));
         let stderr = tokio::spawn(read_tail(stderr));
         let (sender, mut lines) = mpsc::channel(16);
         let reader = tokio::spawn(read_lines(stdout, sender));
@@ -586,10 +672,12 @@ impl Run {
                 .filter(|_| !self.pending.is_empty())
                 .map(|last| last + TEXT_INTERVAL);
             let tasks_at = self.translator.next_task_due();
+            let close_at = self.input_ends();
             tokio::select! {
                 biased;
                 () = abort.cancelled(), if status.is_none() && !self.outcome.aborted => {
                     self.outcome.aborted = true;
+                    self.input = None;
                     signal(group, libc::SIGINT);
                     deadline = Some(Instant::now() + ABORT_GRACE);
                 }
@@ -604,9 +692,14 @@ impl Run {
                 }
                 exit = child.wait(), if status.is_none() => {
                     status = Some(exit?);
+                    self.input = None;
                     deadline = Some(Instant::now() + DRAIN);
                 }
                 () = at(flush_at) => self.flush(),
+                () = at(close_at) => self.input = None,
+                Some(said) = inbox.recv() => {
+                    let _ = said.answer.send(self.pass_on(said.message, &said.text));
+                }
                 () = at(tasks_at) => {
                     for event in self.translator.due_tasks() {
                         self.emit(Output::Event(event));
@@ -614,9 +707,7 @@ impl Run {
                 }
                 line = lines.recv(), if reading => match line {
                     Some(line) => {
-                        for output in self.translator.line(&line) {
-                            self.emit(output);
-                        }
+                        self.read(&line);
                     }
                     None => reading = false,
                 },
@@ -641,6 +732,83 @@ impl Run {
         Ok(status)
     }
 
+    fn read(&mut self, line: &[u8]) {
+        // Only there to keep a connection open.
+        if line.starts_with(b"{\"type\":\"keep_alive\"") {
+            return;
+        }
+        self.heard = Instant::now();
+        let had_agents = self.translator.tasks().has_agents();
+        for output in self.translator.line(line) {
+            self.emit(output);
+        }
+        if had_agents || self.translator.tasks().has_agents() {
+            self.settled = self.heard + SETTLE;
+        }
+    }
+
+    /// When to close the input. While Claude works or a subagent runs, it stays open, so that
+    /// both can still be told something. Commands in the background do not keep it open: the
+    /// CLI then waits a while for them and stops them, as it does for a plain prompt.
+    fn input_ends(&self) -> Option<Instant> {
+        if self.input.is_none() || !self.translator.is_idle() {
+            return None;
+        }
+        let is_done = self.translator.has_answered() && self.unread.is_empty();
+        if is_done && !self.translator.tasks().has_agents() {
+            return Some(self.settled);
+        }
+        Some(self.heard + SILENCE)
+    }
+
+    /// Everything up to the write happens here, in the task that also closes the input. So a
+    /// message is either written before that or refused.
+    fn pass_on(&mut self, mut message: LiveMessage, text: &str) -> Result<(), String> {
+        const CLOSED: &str =
+            "Claude takes no more messages in this run; send this once it has ended";
+        let input = self.input.as_ref().ok_or(CLOSED)?;
+        if self.unread.len() >= MAX_UNREAD {
+            return Err(format!(
+                "Claude has not read the last {MAX_UNREAD} messages yet"
+            ));
+        }
+        let line = match &message.to {
+            None => messages::message_line(&message.id, text),
+            Some(key) => {
+                let tasks = self.translator.tasks();
+                let (agent, title) = tasks
+                    .running_agent(key)
+                    .ok_or("That subagent is not running, so it cannot get a message")?;
+                // Claude reads nothing while it waits for a subagent.
+                for call in tasks.awaited_agents() {
+                    let _ = input.send(messages::background_line(call));
+                }
+                let address = Address {
+                    id: message.id.clone(),
+                    agent: agent.to_owned(),
+                    task: key.clone(),
+                    title: title.to_owned(),
+                };
+                message.to_title = Some(address.title.clone());
+                messages::message_line(&message.id, &messages::wrap(&address, text))
+            }
+        };
+        input.send(line).map_err(|_| CLOSED)?;
+        self.unread.push(message);
+        self.publish_unread();
+        Ok(())
+    }
+
+    fn take_unread(&mut self, id: &str) -> Option<LiveMessage> {
+        let at = self.unread.iter().position(|m| m.id == id)?;
+        Some(self.unread.remove(at))
+    }
+
+    fn publish_unread(&self) {
+        let messages = [&self.dropped[..], &self.unread].concat();
+        self.publish(ChatEvent::Waiting { messages });
+    }
+
     fn emit(&mut self, output: Output) {
         match output {
             Output::Text(text) => {
@@ -650,6 +818,18 @@ impl Run {
                     .is_none_or(|last| last.elapsed() >= TEXT_INTERVAL);
                 if due || self.pending.len() >= TEXT_BATCH {
                     self.flush();
+                }
+            }
+            Output::Read(id) => {
+                if let Some(message) = self.take_unread(&id) {
+                    self.flush();
+                    self.publish(ChatEvent::LiveMessage { message });
+                    self.publish_unread();
+                }
+            }
+            Output::Dropped(id) => {
+                if let Some(message) = self.take_unread(&id) {
+                    self.dropped.push(message);
                 }
             }
             // Being cut short is what the user asked for.
@@ -753,6 +933,18 @@ pub fn signal(group: Option<i32>, signal: i32) {
     }
 }
 
+/// Until the queue is closed, or the CLI quits, which it explains on its own.
+async fn write_lines(
+    mut stdin: impl AsyncWrite + Unpin,
+    mut queue: mpsc::UnboundedReceiver<String>,
+) {
+    while let Some(line) = queue.recv().await {
+        if stdin.write_all(line.as_bytes()).await.is_err() {
+            return;
+        }
+    }
+}
+
 async fn read_lines(stdout: impl AsyncRead + Unpin, lines: mpsc::Sender<Vec<u8>>) {
     let mut stdout = BufReader::with_capacity(64 << 10, stdout);
     loop {
@@ -827,6 +1019,7 @@ mod tests {
                 transcript_len: 0,
                 process_group: None,
                 abort: CancellationToken::new(),
+                said: mpsc::channel(1).0,
                 last_seq: 0,
                 replay: Replay::default(),
             }),

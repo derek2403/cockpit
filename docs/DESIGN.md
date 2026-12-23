@@ -1,7 +1,7 @@
 # Claude Deck: design notes
 
-This file records what was verified against Claude Code
-2.1.302 on macOS and the decisions that follow.
+This file records what was verified against Claude Code 2.1.302 on macOS (what is said about
+messages during a run: 2.1.357) and the decisions that follow.
 `crates/protocol/src/lib.rs` is the wire contract.
 
 ## Verified facts
@@ -27,8 +27,20 @@ a whole file, or JSON-parse lines whose type is irrelevant. Relevant record type
 start with `-`, and argv is visible in `ps`):
 
     claude -p (--session-id <uuid> | --resume <uuid>) --output-format stream-json \
-           --verbose --include-partial-messages
+           --verbose --include-partial-messages \
+           --input-format stream-json --replay-user-messages
 
+Each line of input is `{"type":"user","uuid":...,"message":{"role":"user","content":...}}`.
+Claude reads one that comes during a turn at its next step, else as a turn of its own. A
+`command_lifecycle` line (`command_uuid`, `state`: `started`) or the repeated line
+(`isReplay`) tells that it has been read. The transcript keeps the first kind as an
+`attachment` (`queued_command`, `commandMode: "prompt"`, `source_uuid`), and the second as an
+ordinary `user` record, where several that waited together are one record with a text block
+each. Unread ones are gone when the process ends, and do not come back on resume.
+While Claude waits for a foreground subagent it reads nothing, until the control request
+`background_tasks` with the `tool_use_id` lets it go on.
+A chat that was cut off with a subagent at work is resumed with a `result` about that first
+(`num_turns: 0`, `origin.kind: "task-notification"`), before the turn of the prompt.
 `--session-id` when no transcript exists yet, else `--resume`; both keep the id.
 Resuming an unknown id exits 1 with a `result` of `is_error: true, errors: [...]`.
 Every inherited `CLAUDE*` variable must be removed from the child environment.
@@ -121,6 +133,16 @@ the `.key` files next to them: they are secrets.
   UI then applies the same change to the new list, unless the other device changed that very
   prompt: then it shows both versions. Recent prompts do not count as a revision. The text
   is never logged. The row is absent with a daemon that lacks the route.
+- **Messages during a run** go to the CLI's input, which stays open while Claude works or a
+  subagent or workflow runs. The task of the run both writes and closes it, so a message is
+  either written before or refused, and then the UI keeps the text. Commands in the
+  background do not keep it open, as they may never end; until they do, only stopping helps.
+  After 15 min of silence between turns it is closed in any case.
+  - *For a subagent*: Claude passes them on with `SendMessage`. The template around the text
+    (`messages.rs`) has a tag with a random id, and the history removes exactly that.
+  - *Unread* ones are listed in `Waiting`. What is still there when the run ends was not
+    read, and the device that sent it puts it back into the prompt box. If the page is gone by
+    then, so is the text.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
 
 ## Working rules for this repo

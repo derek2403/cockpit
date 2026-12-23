@@ -697,6 +697,7 @@ impl Timeline {
                 Body::Tool(self.call(tool_use_id, name, input, status, timestamp_ms))
             }
             HistoryBody::Thought { duration_ms } => Body::Thought(ArcRwSignal::new(duration_ms)),
+            HistoryBody::LiveMessage { .. } => return Slot { id, entry: None },
             HistoryBody::Notice { text } => Body::Notice(text),
             HistoryBody::ToolResult { .. } | HistoryBody::Task { .. } => {
                 unreachable!("handled above")
@@ -884,6 +885,7 @@ impl Timeline {
                 changes.tasks |= self.put_task(at, info, Some(run_id));
             }
             ChatEvent::UsageUpdate { usage } => changes.usage = Some(usage),
+            ChatEvent::Waiting { .. } | ChatEvent::LiveMessage { .. } => {}
             ChatEvent::Notice { text } => self.push(run_id, Body::Notice(text), changes),
             ChatEvent::Error { message } => {
                 self.close_text();

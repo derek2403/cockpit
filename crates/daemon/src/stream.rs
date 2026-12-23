@@ -22,6 +22,10 @@ pub enum Output {
     /// More text for the current block; the caller may batch it.
     Text(String),
     Event(ChatEvent),
+    /// Claude has read the message with this id.
+    Read(String),
+    /// Claude will not read the message with this id.
+    Dropped(String),
     Limits(RateLimitInfo),
     /// How much of its window the main thread fills, after a request to this model.
     Context {
@@ -38,6 +42,9 @@ struct Line {
     kind: String,
     subtype: Option<String>,
     parent_tool_use_id: Option<String>,
+    uuid: Option<String>,
+    #[serde(rename = "isReplay")]
+    is_replay: Option<bool>,
     event: Option<StreamEvent>,
     message: Option<Message>,
     rate_limit_info: Option<RateLimitInfo>,
@@ -96,8 +103,40 @@ struct Message {
     usage: Option<Usage>,
 }
 
+/// Which turn a `result` line is about.
+#[derive(Debug, Deserialize)]
+pub struct Turn {
+    num_turns: Option<u64>,
+    origin: Option<Origin>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Origin {
+    kind: String,
+}
+
+impl Turn {
+    /// When a chat was cut off with a subagent at work, the CLI first takes note of the end of
+    /// that, with a result of its own, and only then turns to the prompt.
+    pub fn is_only_a_note(&self) -> bool {
+        self.num_turns == Some(0)
+            && matches!(&self.origin, Some(origin) if origin.kind == "task-notification")
+    }
+}
+
+/// What becomes of a message on the CLI's input.
+#[derive(Debug, Deserialize)]
+struct Lifecycle {
+    command_uuid: String,
+    state: String,
+}
+
 #[derive(Default)]
 pub struct Translator {
+    /// The last turn is over and no other has begun.
+    idle: bool,
+    /// The prompt has had its turn.
+    answered: bool,
     current_message: Option<String>,
     /// Messages whose text went out as deltas, so their complete blocks are repeats.
     streamed: HashSet<String>,
@@ -118,6 +157,18 @@ impl Translator {
     /// Whether the latest result was an error.
     pub fn failed(&self) -> bool {
         self.failed
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.idle
+    }
+
+    pub fn has_answered(&self) -> bool {
+        self.answered
+    }
+
+    pub fn tasks(&self) -> &Tasks {
+        &self.tasks
     }
 
     /// When [`Self::due_tasks`] has something next.
@@ -145,8 +196,16 @@ impl Translator {
                 line.event.map(|e| self.stream_event(e)).unwrap_or_default()
             }
             "assistant" => self.assistant(line),
+            // Repeats what is on the input, once Claude has got it.
+            "user" if line.is_replay == Some(true) => {
+                line.uuid.map(Output::Read).into_iter().collect()
+            }
             "user" => self.tool_results(line),
-            "result" => self.result(line),
+            "result" => {
+                self.answered |= !transcript::parse::<Turn>(raw).is_ok_and(|t| t.is_only_a_note());
+                self.result(line)
+            }
+            "command_lifecycle" => self.lifecycle(raw).into_iter().collect(),
             "rate_limit_event" => line
                 .rate_limit_info
                 .map(Output::Limits)
@@ -157,9 +216,22 @@ impl Translator {
         }
     }
 
+    fn lifecycle(&mut self, raw: &[u8]) -> Option<Output> {
+        let report: Lifecycle = transcript::parse(raw).ok()?;
+        match report.state.as_str() {
+            "started" => {
+                self.idle = false;
+                Some(Output::Read(report.command_uuid))
+            }
+            "cancelled" | "discarded" => Some(Output::Dropped(report.command_uuid)),
+            _ => None,
+        }
+    }
+
     fn stream_event(&mut self, event: StreamEvent) -> Vec<Output> {
         match event.kind.as_str() {
             "message_start" => {
+                self.idle = false;
                 self.block_open = false;
                 let Some(message) = event.message else {
                     self.current_message = None;
@@ -308,6 +380,7 @@ impl Translator {
     }
 
     fn result(&mut self, mut line: Line) -> Vec<Output> {
+        self.idle = true;
         let mut out = Vec::new();
         out.extend(self.windows(line.model_usage.take()));
         out.extend(self.outcome(line));
@@ -419,6 +492,7 @@ impl Translator {
                 .collect();
         }
         if subtype == "init" {
+            self.idle = false;
             return self.answered_by(line.model).into_iter().collect();
         }
         let compacted = line.compact_metadata.as_ref().and_then(|c| c.post_tokens);
@@ -488,6 +562,8 @@ mod tests {
                         out += &format!("<{} {:?} {}>", task.key, task.state, task.tool_count);
                     }
                     Output::Event(other) => out += &format!("<{other:?}>"),
+                    Output::Read(id) => out += &format!("<read {id}>"),
+                    Output::Dropped(id) => out += &format!("<dropped {id}>"),
                     Output::Limits(_) => out += "<L>",
                     Output::Context { model, used_tokens } => {
                         out += &format!("<C {} {used_tokens}>", model.unwrap_or_default());

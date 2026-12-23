@@ -18,6 +18,8 @@ pub struct Report {
     task_id: String,
     tool_use_id: Option<String>,
     task_type: Option<String>,
+    /// The subagent that started this one.
+    parent_task_id: Option<String>,
     description: Option<String>,
     workflow_name: Option<String>,
     subagent_type: Option<String>,
@@ -48,6 +50,10 @@ struct Patch {
 struct Task {
     id: String,
     info: TaskInfo,
+    /// A subagent in the CLI itself, which can get messages.
+    is_local_agent: bool,
+    /// Started by another subagent.
+    nested: bool,
     /// A command that Claude waits for is just a tool call, until it moves to the
     /// background.
     hidden: bool,
@@ -212,6 +218,8 @@ impl Tasks {
                 ended_at_ms: None,
             },
             id: report.task_id,
+            is_local_agent: report.task_type.as_deref() == Some("local_agent"),
+            nested: report.parent_task_id.is_some(),
             hidden: kind == TaskKind::Command && !background,
             tools_seen: 0,
             sent: None,
@@ -221,6 +229,29 @@ impl Tasks {
 
     fn of_call(&mut self, tool_use_id: &str) -> Option<&mut Task> {
         self.tasks.iter_mut().rfind(|t| t.info.key == tool_use_id)
+    }
+
+    /// Whether something runs that Claude hears from by itself once it is done. Commands do
+    /// not count, as they may never end.
+    pub fn has_agents(&self) -> bool {
+        self.tasks
+            .iter()
+            .any(|t| t.is_running() && (t.is_local_agent || t.info.kind == TaskKind::Workflow))
+    }
+
+    /// The id and title of the subagent `key`, if it runs and can get messages.
+    pub fn running_agent(&self, key: &str) -> Option<(&str, &str)> {
+        let task = self.tasks.iter().rfind(|t| t.info.key == key)?;
+        (task.is_running() && task.is_local_agent)
+            .then_some((task.id.as_str(), task.info.title.as_str()))
+    }
+
+    /// The tool calls of subagents that Claude itself waits for.
+    pub fn awaited_agents(&self) -> impl Iterator<Item = &str> {
+        self.tasks
+            .iter()
+            .filter(|t| t.is_running() && t.is_local_agent && !t.nested && !t.info.background)
+            .map(|t| t.info.key.as_str())
     }
 
     /// Claude itself, or the subagent of the call `parent`, uses a tool.

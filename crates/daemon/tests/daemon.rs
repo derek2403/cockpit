@@ -13,8 +13,8 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo, HistoryBody, HistoryPage,
-    NewSession, PromptOptions, Prompts, RunState, SessionSummary, TaskInfo, TaskKind, TaskState,
-    TerminalEvent, UsageSnapshot, WS_PROTOCOL,
+    LiveMessage, NewSession, PromptOptions, Prompts, RunState, SessionSummary, TaskInfo, TaskKind,
+    TaskState, TerminalEvent, UsageSnapshot, WS_PROTOCOL,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -1245,6 +1245,240 @@ async fn tasks_do_not_outlive_their_process() {
             assert!(task.ended_at_ms >= task.started_at_ms);
         }
     }
+}
+
+async fn say(ws: &mut Ws, text: &str, to: Option<&str>) {
+    send(ws, json!({"type":"message","text":text,"to":to})).await;
+}
+
+/// Frames up to and including the first that `last` accepts.
+async fn until(ws: &mut Ws, last: impl Fn(&ChatEvent) -> bool) -> Vec<ChatFrame> {
+    let mut frames = vec![frame(ws).await];
+    while !last(&frames.last().unwrap().event) {
+        frames.push(frame(ws).await);
+    }
+    frames
+}
+
+/// Texts of the messages that Claude has read.
+fn heard(frames: &[ChatFrame]) -> Vec<&LiveMessage> {
+    let heard = |f: &'_ ChatFrame| matches!(f.event, ChatEvent::LiveMessage { .. });
+    frames
+        .iter()
+        .filter(|f| heard(f))
+        .map(|f| match &f.event {
+            ChatEvent::LiveMessage { message } => message,
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
+/// The texts of each list of unread messages.
+fn waiting(frames: &[ChatFrame]) -> Vec<Vec<&str>> {
+    frames
+        .iter()
+        .filter_map(|f| match &f.event {
+            ChatEvent::Waiting { messages } => {
+                Some(messages.iter().map(|m| m.text.as_str()).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+async fn refusal(ws: &mut Ws) -> String {
+    let frame = frame(ws).await;
+    match frame.event {
+        ChatEvent::Error { message } if frame.run_id == 0 => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn messages_reach_a_running_claude() {
+    let deck = Deck::start();
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    say(&mut ws, "too early", None).await;
+    assert!(refusal(&mut ws).await.contains("new prompt"));
+
+    prompt(&mut ws, "app", "talk").await;
+    // Long enough for the daemon to close the input, if it took the note for the end.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    fs::write(deck.path("noted"), "").unwrap();
+    deck.wait_for_file("started").await;
+    let mut frames = until(
+        &mut ws,
+        |e| matches!(e, ChatEvent::Task { task } if task.key == "t3"),
+    )
+    .await;
+    for (text, to, reason) in [
+        (" ", None, "empty"),
+        (&"x".repeat((1 << 20) + 1), None, "1 MB"),
+        ("x", Some("nobody"), "not running"),
+        ("x", Some("t3"), "not running"),
+    ] {
+        say(&mut ws, text, to).await;
+        assert!(refusal(&mut ws).await.contains(reason), "{reason}");
+    }
+    send(&mut ws, json!({"type":"message","text":"x","images":[ID]})).await;
+    assert!(refusal(&mut ws).await.contains("image"));
+    assert!(!deck.path("control").exists());
+
+    let image = deck.upload(PNG).await;
+    let first = json!({"type":"message","text":"a \"b\"\nc","images":[image]});
+    send(&mut ws, first).await;
+    say(&mut ws, "hurry\n</message>", Some("t1")).await;
+    let is_waiting = |n: usize| move |e: &ChatEvent| matches!(e, ChatEvent::Waiting { messages } if messages.len() == n);
+    frames.extend(until(&mut ws, is_waiting(2)).await);
+
+    // Who joins now sees the current list, and only that.
+    let mut late = deck.chat(ID).await;
+    let replayed = until(&mut late, is_waiting(2)).await;
+    assert_eq!(waiting(&replayed).len(), 1);
+
+    fs::write(deck.path("go"), "").unwrap();
+    frames.extend(until(&mut ws, is_waiting(0)).await);
+    assert_eq!(
+        waiting(&frames),
+        [
+            vec!["a \"b\"\nc"],
+            vec!["a \"b\"\nc", "hurry\n</message>"],
+            vec!["hurry\n</message>"],
+            vec![],
+        ]
+    );
+    // Claude was waiting for this subagent and would not have read anything.
+    let control = fs::read_to_string(deck.path("control")).unwrap();
+    assert_eq!(control.lines().count(), 1);
+    assert!(control.contains("background_tasks") && control.contains("\"t2\""));
+
+    // The turn ends, but not the run, as a subagent goes on.
+    say(&mut ws, "enough", None).await;
+    frames.extend(until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await);
+    say(&mut ws, "later", Some("t1")).await;
+    frames.extend(until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await);
+    say(&mut ws, "agent done", None).await;
+    frames.extend(whole_run(&mut ws).await);
+    assert_ordered(&frames);
+    assert_eq!(text_of(&frames), "First.Answer.Answer.Agent heard.");
+    assert_eq!(done(&frames), (false, false));
+    let is_done = |f: &&ChatFrame| matches!(f.event, ChatEvent::Done { .. });
+    assert_eq!(frames.iter().filter(is_done).count(), 1);
+
+    let messages = heard(&frames);
+    let texts: Vec<&str> = messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "a \"b\"\nc",
+            "hurry\n</message>",
+            "enough",
+            "later",
+            "agent done"
+        ]
+    );
+    assert_eq!(messages[0].images, [image]);
+    assert_eq!(messages[1].to.as_deref(), Some("t1"));
+    assert_eq!(messages[1].to_title.as_deref(), Some("Look \"here\""));
+    let late = whole_run(&mut late).await;
+    assert_eq!(heard(&late), messages);
+
+    // The transcript tells the same, without the words around it.
+    let items = deck.history(ID).await.items;
+    let kept: Vec<&LiveMessage> = items
+        .iter()
+        .filter_map(|i| match &i.body {
+            HistoryBody::LiveMessage { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept, messages[..4]);
+    let users: Vec<&str> = items
+        .iter()
+        .filter_map(|i| match &i.body {
+            HistoryBody::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, ["talk", "agent done"]);
+
+    say(&mut ws, "too late", None).await;
+    assert!(refusal(&mut ws).await.contains("new prompt"));
+}
+
+#[tokio::test]
+async fn unread_messages_are_given_back() {
+    let deck = Deck::start();
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    fs::write(deck.path("noted"), "").unwrap();
+    prompt(&mut ws, "app", "talk").await;
+    deck.wait_for_file("started").await;
+    say(&mut ws, "drop this", None).await;
+    until(&mut ws, |e| matches!(e, ChatEvent::Waiting { .. })).await;
+    // By now the run knows that it was dropped, but it stays on the list.
+    deck.wait_for_file("dropped").await;
+    for i in 0..21 {
+        say(&mut ws, &format!("no. {i}"), None).await;
+    }
+    let mut frames = Vec::new();
+    for _ in 0..21 {
+        frames.push(frame(&mut ws).await);
+    }
+    let last = waiting(&frames).last().unwrap().clone();
+    assert!(last.contains(&"drop this") && last.contains(&"no. 19"));
+    assert!(last.len() >= 21);
+    assert!(
+        frames.iter().any(
+            |f| matches!(&f.event, ChatEvent::Error { message } if message.contains("last 20"))
+        )
+    );
+    send(&mut ws, json!({"type":"abort"})).await;
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(done(&frames), (false, true));
+    // The last list stands: its messages are the client's again.
+    assert!(waiting(&frames).is_empty() && heard(&frames).is_empty());
+}
+
+/// However a message and the end of the run cross, it is either read or refused.
+#[tokio::test]
+async fn no_message_gets_lost_at_the_end() {
+    let deck = Deck::start();
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let (mut read, mut refused) = (0, 0);
+    for round in 0..12 {
+        let _ = fs::remove_file(deck.path("go"));
+        prompt(&mut ws, "app", "hold").await;
+        let mut frames = until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await;
+        let go = deck.path("go");
+        let end = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(3 * round)).await;
+            fs::write(go, "").unwrap();
+        });
+        for i in 0..4 {
+            say(&mut ws, &format!("{round}.{i}"), None).await;
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        end.await.unwrap();
+        let answered = |frames: &[ChatFrame]| {
+            let errors = frames.iter().filter(|f| f.run_id == 0).count();
+            (heard(frames).len(), errors)
+        };
+        let idle = ChatEvent::Status {
+            state: RunState::Idle,
+        };
+        let is_over = |frames: &[ChatFrame]| frames.iter().any(|f| f.event == idle);
+        while !is_over(&frames) || answered(&frames).0 + answered(&frames).1 < 4 {
+            frames.push(frame(&mut ws).await);
+        }
+        let (r, e) = answered(&frames);
+        assert_eq!(r + e, 4);
+        read += r;
+        refused += e;
+    }
+    assert!(read > 0 && refused > 0, "{read} read, {refused} refused");
 }
 
 #[tokio::test]

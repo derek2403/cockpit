@@ -6,6 +6,7 @@ pub mod chat;
 pub mod config;
 pub mod folders;
 pub mod live;
+pub mod messages;
 pub mod options;
 pub mod prompts;
 pub mod routes;
