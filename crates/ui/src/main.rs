@@ -20,6 +20,7 @@ mod highlight;
 mod icons;
 mod keyrow;
 mod markdown;
+mod mascot;
 mod opener;
 mod panel;
 mod picker;

@@ -4,8 +4,9 @@ A web dashboard for [Claude Code](https://claude.com/claude-code). It puts every
 on your Mac in one place, so you can work with Claude from any of your devices instead of
 one IDE window at a time.
 
-- **All your projects and chats**: browse, resume and start Claude Code sessions. They are
-  the same ones the CLI and the IDE extension use.
+- **Your projects and chats**: open the folders you work in, as in an IDE, and browse, resume
+  and start Claude Code sessions. They are the same ones the CLI and the IDE extension use.
+- **See who is busy**: a little creature runs beside a folder while Claude works there.
 - **Work as it happens**: replies, highlighted commands, diffs and subagents with their
   running time.
 - **Your settings at hand**: model, effort, plan mode, context window and usage limits in

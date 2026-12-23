@@ -6,6 +6,7 @@ use protocol::FolderInfo;
 use crate::chime;
 use crate::format::{age, age_words, plural};
 use crate::icons::{Glyph, Icon};
+use crate::mascot::RunMark;
 use crate::opener::{self, Standing, label, standing};
 use crate::state::{Remote, use_cockpit};
 
@@ -153,10 +154,7 @@ fn FolderRow(name: String) -> impl IntoView {
         <li class="folder-row" class:is-missing=missing>
             <button type="button" class="folder" title=move || info.with(|f| f.as_ref().map(|f| f.path.clone())) aria-current=move || selected.get().then_some("true") on:click=open>
                 <span class="folder-name">{shown}</span>
-                <Show when=running>
-                    <i class="dot is-running" title="Claude is running here"></i>
-                    <span class="visually-hidden">"running"</span>
-                </Show>
+                <RunMark running=Signal::derive(running) />
                 <span class="folder-age" title=move || last().map(|at| format!("Last used {}", age_words(cockpit.now.get(), at)))>
                     {move || last().map(|at| age(cockpit.now.get(), at))}
                 </span>

@@ -128,6 +128,8 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   - *Closing* only takes a folder off the list. Runs and terminals in it go on.
   - *Watching* covers the parents of the open folders. The watcher starts anew when these
     change, which can drop events, so clients are then told to fetch everything (`Lagged`).
+- **The running creature** is one strip of poses, moved by a `steps()` animation of
+  `transform`, so the browser neither lays out nor paints for it.
 - **Folder trust**: `claude -p` skips the CLI's workspace trust dialog, so a cloned repo's
   hooks would run on the first prompt. The daemon refuses prompts in a folder until Claude
   Code itself has recorded trust for that exact path (`.claude.json`, only ever read), or the

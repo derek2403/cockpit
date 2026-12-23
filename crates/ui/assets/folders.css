@@ -1,4 +1,44 @@
-/* Opening and closing folders. Loaded after app.css. */
+/* Opening folders, and the marks beside them. Loaded after app.css. */
+
+.mark,
+.mascot {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.mascot {
+  overflow: hidden;
+}
+
+/* Four poses in a row. Moving them is left to the compositor: nothing is laid out or
+   painted, and browsers stop it while the page is hidden. */
+.mascot svg {
+  display: block;
+  fill: var(--run);
+  fill-rule: evenodd;
+  shape-rendering: crispEdges;
+  animation: mascot-run 0.56s steps(4) infinite;
+}
+
+@keyframes mascot-run {
+  to {
+    transform: translateX(-64px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot svg {
+    animation: none;
+  }
+}
+
+.tag.is-marked {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 
 /* Sidebar */
 
