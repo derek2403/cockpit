@@ -65,7 +65,16 @@ and results. The run ends when the **process exits**, not at `result`.
 
 **Live processes**: `~/.claude/sessions/<pid>.json` has `pid`, `sessionId`, `cwd`, `status`
 (`idle`/`busy`...), `entrypoint`. Files outlive crashes, so check the pid is alive. Ignore
-the `.key` files next to them: they are secrets.
+the `.key` files next to them: they are secrets. Seen with 2.1.357:
+- `busy` while Claude works, and also while only its background subagents do.
+- `waiting` for the user, with `waitingFor` (`permission prompt`, `input needed`).
+- `shell` when only commands in the background go on.
+- `statusUpdatedAt` moves with each change, so it is not the start of the turn. Nor is
+  `promptedAt`, which is missing without a terminal and moves with messages during a turn.
+
+**Turns in transcripts**: one begins with a `user` record that is not a tool result and not
+`isMeta`, and ends with an `assistant` record whose `stop_reason` is not `tool_use`. In a
+terminal, `system`/`turn_duration` follows, with `pendingBackgroundAgentCount` if there are any.
 
 **Tasks on disk**, in `<uuid>/` beside the transcript: `subagents/agent-<id>.jsonl` and
 `.meta.json` (`finished` once it is), and for a workflow `subagents/workflows/<runId>/` with
@@ -219,6 +228,15 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   either changes. A choice that storage does not take holds until the page is reloaded. Styles
   ask for that attribute, never for `prefers-color-scheme`. The script is inline, so its hash
   goes into the CSP like that of trunk's own.
+- **What Claude is doing** (`activity.rs`, and `status.rs` in the UI) is a line at the end of
+  the chat with a word and the time since the turn began.
+  - *Runs of the daemon* send `activity` frames with the start of each turn, so the time is
+    right after a reload and on every device. The word follows from that start too.
+  - *Processes elsewhere* are followed per chat socket: the session file gives the status, and
+    the transcript, of which only new lines are read, the start of the turn. If that is not
+    known, no time is shown. After a crash no file changes, so while such a process is at work
+    its pid is checked every 2 s.
+  - The space for the line is always taken, so that nothing moves.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
 
 ## Working rules for this repo
