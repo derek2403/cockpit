@@ -104,6 +104,11 @@ impl KeyRow {
         self.learn(|signs| signs.hardware = true);
     }
 
+    /// Whether a hardware keyboard is in use on a touch device, as far as is known.
+    pub fn has_hardware(self) -> bool {
+        self.hardware.get()
+    }
+
     pub fn is_shown(self) -> bool {
         self.choice.get().unwrap_or(!self.hardware.get())
     }

@@ -10,6 +10,7 @@ use crate::chat::{Chat, Phase};
 use crate::dom::{now_ms, storage};
 use crate::format::{duration, elapsed, plural};
 use crate::icons::{Glyph, Icon};
+use crate::keyrow::KeyRow;
 use crate::panel::{next_run, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
 use crate::state::use_cockpit;
@@ -310,6 +311,25 @@ pub fn Composer(
     };
     let has_draft = move || draft.with(|text| !text.trim().is_empty()) || !images.is_empty();
     let no_images = Signal::derive(move || blocked() || untrusted.get());
+
+    // With nothing to suggest, iPadOS has no use for the panel that it floats over the bottom
+    // of the page. An on-screen keyboard keeps its help.
+    let key_row = expect_context::<KeyRow>();
+    Effect::new(move || {
+        let plain = key_row.has_hardware();
+        let Some(field) = field.get() else { return };
+        for (name, value) in [
+            ("autocorrect", "off"),
+            ("autocapitalize", "off"),
+            ("spellcheck", "false"),
+        ] {
+            let _ = if plain {
+                field.set_attribute(name, value)
+            } else {
+                field.remove_attribute(name)
+            };
+        }
+    });
 
     view! {
         <form class="composer" aria-label="Message" on:submit=move |event| { event.prevent_default(); submit() }>
