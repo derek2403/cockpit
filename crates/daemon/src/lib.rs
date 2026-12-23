@@ -16,6 +16,7 @@ pub mod options;
 pub mod process;
 pub mod prompts;
 pub mod push;
+pub mod questions;
 pub mod routes;
 pub mod runner;
 pub mod scrollback;

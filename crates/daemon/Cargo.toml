@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 protocol.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 base64 = "0.22"
 dotenvy = "0.15"

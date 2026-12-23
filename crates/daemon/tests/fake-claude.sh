@@ -136,6 +136,85 @@ if [ "$prompt" = talk ]; then
     result "First."
     further_turns
 fi
+# Asks for a permission: request id, tool, input and further fields.
+ask() { printf '{"type":"control_request","request_id":"%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":%s%s}}\n' "$1" "$2" "$3" "$4"; }
+# Waits for one answer, and keeps it.
+next_answer() {
+    while IFS= read -r line; do
+        case $line in
+        '{"type":"control_response"'*)
+            printf '%s\n' "$line" >> "$HOME/answers"
+            return 0
+            ;;
+        '{"message"'*)
+            uuid=$(printf '%s' "$line" | sed 's/.*"uuid":"\([^"]*\)"}$/\1/')
+            lifecycle started
+            ;;
+        esac
+        printf '%s\n' "$line" >> "$HOME/early"
+    done
+    return 1
+}
+danger='{"command":"cd a; rm -rf b/*","description":"Empty the folder"}'
+why=',"description":"Empty the folder","decision_reason":"Dangerous rm operation on b/*","tool_use_id":"t1"'
+case $prompt in
+ask | "ask cancel" | "ask crash")
+    echo '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":'"$danger"'}]}}'
+    ask r1 Bash "$danger" "$why"
+    touch "$HOME/started"
+    if [ "$prompt" = "ask cancel" ]; then
+        wait_for go
+        echo '{"type":"control_cancel_request","request_id":"r1"}'
+    elif [ "$prompt" = "ask crash" ]; then
+        wait_for go
+        exit 3
+    else
+        next_answer || exit 1
+        case $line in
+        *'"behavior":"allow"'*) said='"content":"done","is_error":false' ;;
+        *) said='"content":"denied","is_error":true' ;;
+        esac
+        echo '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1",'"$said"'}]}}'
+    fi
+    result "Went on."
+    further_turns
+    ;;
+"ask long")
+    lines=$(awk 'BEGIN { for (i = 1; i <= 80; i++) printf "echo \\\"line %d\\\" >> out.txt && \\\\\\n", i }')
+    ask r1 Bash '{"command":"'"$lines"'rm -rf the-very-last-line"}' "$why"
+    next_answer && result "Went on."
+    further_turns
+    ;;
+"ask edit")
+    ask r1 Edit '{"file_path":"'"$(pwd -P)"'/src/main.rs","old_string":"fn main() {\n    one();\n}","new_string":"fn main() {\n    two();\n    three();\n}"}'
+    next_answer && result "Went on."
+    further_turns
+    ;;
+"ask plan")
+    ask r1 ExitPlanMode '{"plan":"# The plan\n\n1. Look at `a`\n2. Change **b**","planFilePath":"/x/plan.md"}'
+    next_answer && result "Went on."
+    further_turns
+    ;;
+"ask choices")
+    ask r1 AskUserQuestion '{"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Red","description":"Like a rose"},{"label":"Blue","description":"Like the sea"}],"multiSelect":false},{"question":"Which sizes?","header":"Sizes","options":[{"label":"S","description":"Small"},{"label":"M","description":"Medium"},{"label":"L","description":"Large"}],"multiSelect":true}]}'
+    next_answer && result "Went on."
+    further_turns
+    ;;
+"ask three")
+    # From Claude itself, and from a subagent that works on after the turn.
+    task started a1 '"tool_use_id":"t9","description":"Tidy up","subagent_type":"Explore","is_backgrounded":true,"task_type":"local_agent"'
+    ask r1 Bash "$danger" "$why"
+    ask r2 Bash '{"command":"rm two"}' ',"agent_id":"a1"'
+    ask r3 WebFetch '{"url":"https://example.com/","prompt":"Read"}' ',"agent_id":"gone"'
+    echo '{"type":"control_request","request_id":"r4","request":{"subtype":"mystery"}}'
+    result "Turn over."
+    touch "$HOME/started"
+    for _ in 1 2 3; do next_answer || exit 1; done
+    task updated a1 '"patch":{"status":"completed"}'
+    result "All answered."
+    further_turns
+    ;;
+esac
 if [ "$prompt" = tasks ] || [ "$prompt" = "tasks cut" ]; then
     use='{"input_tokens":10,"cache_read_input_tokens":200,"cache_creation_input_tokens":3000,"output_tokens"'
     echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1","model":"claude-test-1","content":[]}}}'

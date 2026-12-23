@@ -1,7 +1,7 @@
 //! Runs `claude -p` on demand and fans its output out to the attached sockets.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     io,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
@@ -14,8 +14,8 @@ use std::{
 
 use axum::extract::ws::Utf8Bytes;
 use protocol::{
-    ChatEvent, ChatFrame, ContextUsage, DashboardEvent, LiveMessage, MAX_PROMPT_BYTES, RunOptions,
-    RunState,
+    Answer, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, LiveMessage, MAX_PROMPT_BYTES,
+    QuestionOutcome, RunOptions, RunState,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
@@ -32,6 +32,7 @@ use crate::{
     flags, folders, live,
     messages::{self, Address},
     options, prompts, push,
+    questions::{self, NOT_OPEN, Questions, Request},
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
     transcript::{self, IMAGE_TITLE, OpenTask, title_from_prompt},
@@ -98,12 +99,24 @@ struct ActiveRun {
     transcript_len: u64,
     process_group: Option<i32>,
     abort: CancellationToken,
-    said: mpsc::Sender<Said>,
+    inbox: mpsc::Sender<Word>,
+    /// How many questions wait for an answer.
+    questions: usize,
     last_seq: u64,
     replay: Replay,
 }
 
-/// A message for a run, whose task decides whether it still gets there.
+/// From the user, for the task of a run. As it alone writes to the CLI, it decides what
+/// still gets there, and nothing gets there twice.
+enum Word {
+    Said(Said),
+    Answered {
+        question: String,
+        answer: Answer,
+        result: oneshot::Sender<Result<(), String>>,
+    },
+}
+
 struct Said {
     message: LiveMessage,
     /// As Claude is to read it, with the paths of the images.
@@ -136,6 +149,9 @@ fn supersedes(event: &ChatEvent) -> Option<String> {
         ChatEvent::UsageUpdate { .. } => Some("usage".to_owned()),
         ChatEvent::Waiting { .. } => Some("waiting".to_owned()),
         ChatEvent::Activity { .. } => Some("activity".to_owned()),
+        // So a client that comes later sees those that are open.
+        ChatEvent::Question { question } => Some(format!("question {}", question.id)),
+        ChatEvent::QuestionClosed { id, .. } => Some(format!("question {id}")),
         _ => None,
     }
 }
@@ -193,6 +209,7 @@ pub struct ActiveSession {
     pub id: Uuid,
     pub title: Option<String>,
     pub started_ms: u64,
+    pub waiting: bool,
 }
 
 impl Runner {
@@ -256,10 +273,15 @@ impl Runner {
             .collect()
     }
 
-    pub fn active_folders(&self) -> HashSet<String> {
-        self.collect_active(|_, run| Some(run.folder.clone()))
-            .into_iter()
-            .collect()
+    /// The folders with a run, and whether one of them waits for the user.
+    pub fn active_folders(&self) -> HashMap<String, bool> {
+        let mut folders = HashMap::new();
+        for (folder, waiting) in
+            self.collect_active(|_, run| Some((run.folder.clone(), run.questions > 0)))
+        {
+            *folders.entry(folder).or_default() |= waiting;
+        }
+        folders
     }
 
     pub fn active_in(&self, folder: &str) -> Vec<ActiveSession> {
@@ -268,6 +290,7 @@ impl Runner {
                 id,
                 title: run.title.clone(),
                 started_ms: run.started_ms,
+                waiting: run.questions > 0,
             })
         })
     }
@@ -339,6 +362,11 @@ impl Session {
             .is_some()
     }
 
+    fn inbox(&self) -> Option<mpsc::Sender<Word>> {
+        let state = lock(&self.state);
+        state.active.as_ref().map(|run| run.inbox.clone())
+    }
+
     pub fn is_active(&self) -> bool {
         lock(&self.state).active.is_some()
     }
@@ -391,7 +419,7 @@ pub async fn start(
     let abort = state.shutdown.child_token();
     let started_ms = now_ms();
     let (turns, activity) = Turns::begin(started_ms);
-    let (said, inbox) = mpsc::channel(1);
+    let (sender, inbox) = mpsc::channel(1);
     {
         let mut session_state = lock(&session.state);
         session_state.active = Some(ActiveRun {
@@ -403,7 +431,8 @@ pub async fn start(
             transcript: transcript.clone(),
             process_group: None,
             abort: abort.clone(),
-            said,
+            inbox: sender,
+            questions: 0,
             last_seq: 0,
             replay: Replay::default(),
         });
@@ -431,6 +460,7 @@ pub async fn start(
         translator: Translator::default(),
         context: None,
         input: None,
+        questions: Questions::default(),
         unread: Vec::new(),
         dropped: Vec::new(),
         settled: Instant::now(),
@@ -473,8 +503,7 @@ pub async fn say(
 ) -> Result<(), String> {
     const OVER: &str = "Claude has finished meanwhile; send this as a new prompt";
     check_text(&text, &images)?;
-    let said = lock(&session.state).active.as_ref().map(|r| r.said.clone());
-    let said = said.ok_or(OVER)?;
+    let inbox = session.inbox().ok_or(OVER)?;
     let files = {
         let (state, images) = (Arc::clone(state), images.clone());
         tokio::task::spawn_blocking(move || uploads::resolve(&state.config.state_dir, &images))
@@ -493,8 +522,21 @@ pub async fn say(
         },
         answer,
     };
-    said.send(message).await.map_err(|_| OVER)?;
+    inbox.send(Word::Said(message)).await.map_err(|_| OVER)?;
     answered.await.map_err(|_| OVER)?
+}
+
+/// Hands the answer to a question to the active run, or says why it does not count.
+pub async fn answer(session: &Session, question: String, answer: Answer) -> Result<(), String> {
+    let inbox = session.inbox().ok_or(NOT_OPEN)?;
+    let (result, settled) = oneshot::channel();
+    let word = Word::Answered {
+        question,
+        answer,
+        result,
+    };
+    inbox.send(word).await.map_err(|_| NOT_OPEN)?;
+    settled.await.map_err(|_| NOT_OPEN)?
 }
 
 /// Resolves the folder and makes sure the session may run there. Blocking.
@@ -591,6 +633,9 @@ fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool, options: &RunOpt
             "--replay-user-messages",
             "--verbose",
             "--include-partial-messages",
+            // What needs the user's permission is asked on the output, and the CLI waits.
+            "--permission-prompt-tool",
+            "stdio",
         ]);
     if let Some(model) = &options.model {
         command.args(["--model", model]);
@@ -630,6 +675,7 @@ struct Run {
     context: Option<(String, ContextUsage)>,
     /// Lines for the CLI. It ends by itself some time after this is closed.
     input: Option<mpsc::UnboundedSender<String>>,
+    questions: Questions,
     unread: Vec<LiveMessage>,
     /// Those that Claude will not read any more.
     dropped: Vec<LiveMessage>,
@@ -645,7 +691,7 @@ impl Run {
         mut self,
         mut command: Command,
         prompt: String,
-        inbox: mpsc::Receiver<Said>,
+        inbox: mpsc::Receiver<Word>,
         abort: CancellationToken,
     ) {
         let mut child = match command.spawn() {
@@ -688,7 +734,7 @@ impl Run {
         child: &mut Child,
         group: Option<i32>,
         prompt: String,
-        mut inbox: mpsc::Receiver<Said>,
+        mut inbox: mpsc::Receiver<Word>,
         abort: &CancellationToken,
     ) -> io::Result<ExitStatus> {
         if let Some(run) = &mut lock(&self.session.state).active {
@@ -722,7 +768,7 @@ impl Run {
                 biased;
                 () = abort.cancelled(), if status.is_none() && !self.outcome.aborted => {
                     self.outcome.aborted = true;
-                    self.input = None;
+                    self.close_input();
                     signal(group, libc::SIGINT);
                     deadline = Some(Instant::now() + ABORT_GRACE);
                 }
@@ -737,14 +783,19 @@ impl Run {
                 }
                 exit = child.wait(), if status.is_none() => {
                     status = Some(exit?);
-                    self.input = None;
+                    self.close_input();
                     deadline = Some(Instant::now() + DRAIN);
                 }
                 () = at(flush_at) => self.flush(),
-                () = at(close_at) => self.input = None,
-                Some(said) = inbox.recv() => {
-                    let _ = said.answer.send(self.pass_on(said.message, &said.text));
-                }
+                () = at(close_at) => self.close_input(),
+                Some(word) = inbox.recv() => match word {
+                    Word::Said(said) => {
+                        let _ = said.answer.send(self.pass_on(said.message, &said.text));
+                    }
+                    Word::Answered { question, answer, result } => {
+                        let _ = result.send(self.answer(&question, answer));
+                    }
+                },
                 () = at(tasks_at) => {
                     for event in self.translator.due_tasks() {
                         self.emit(Output::Event(event));
@@ -811,7 +862,8 @@ impl Run {
     /// both can still be told something. Commands in the background do not keep it open: the
     /// CLI then waits a while for them and stops them, as it does for a plain prompt.
     fn input_ends(&self) -> Option<Instant> {
-        if self.input.is_none() || !self.translator.is_idle() {
+        // A question has no time limit, and its answer needs the input.
+        if self.input.is_none() || !self.translator.is_idle() || !self.questions.is_empty() {
             return None;
         }
         let is_done = self.translator.has_answered() && self.unread.is_empty();
@@ -819,6 +871,96 @@ impl Run {
             return Some(self.settled);
         }
         Some(self.heard + SILENCE)
+    }
+
+    /// From here on nothing can be answered any more.
+    fn close_input(&mut self) {
+        self.input = None;
+        for id in self.questions.withdraw_all() {
+            self.close_question(id, QuestionOutcome::Withdrawn);
+        }
+    }
+
+    fn ask(&mut self, request: Request) {
+        // The CLI is on its way out, or refuses it by itself, as it cannot hear an answer.
+        let Some(input) = &self.input else { return };
+        let agent = request
+            .agent_id()
+            .map(|id| self.translator.tasks().agent(id));
+        match self
+            .questions
+            .ask(request, self.session.id, &self.folder, agent)
+        {
+            Ok(Some(question)) => {
+                self.flush();
+                let id = question.id.clone();
+                let summary = questions::summary(&question);
+                let title = {
+                    let mut state = lock(&self.session.state);
+                    state.publish(ChatEvent::Question { question });
+                    state.active.as_mut().and_then(|run| {
+                        run.questions += 1;
+                        run.title.clone()
+                    })
+                };
+                self.state.notify(DashboardEvent::QuestionAsked {
+                    folder: self.folder.clone(),
+                    session_id: self.session.id.to_string(),
+                    question_id: id,
+                    title,
+                    summary,
+                });
+                // For the marks in the folder and chat lists.
+                self.state.notify(DashboardEvent::FoldersChanged);
+            }
+            Ok(None) => {}
+            Err(refusal) => {
+                tracing::warn!(session = %self.session.id, "refused an unknown request of claude");
+                let _ = input.send(refusal);
+            }
+        }
+    }
+
+    /// The question is closed by the same task that writes the answer, so there is exactly
+    /// one, and it is the first that came.
+    fn answer(&mut self, id: &str, answer: Answer) -> Result<(), String> {
+        let settled = self.questions.answer(id, answer)?;
+        // Closing the input withdraws all questions, so there is one here.
+        let input = self.input.as_ref().ok_or(NOT_OPEN)?;
+        let sent = input.send(settled.line).is_ok();
+        // Waiting for the user was no silence of the CLI.
+        self.heard = Instant::now();
+        self.settled = self.heard + SETTLE;
+        let outcome = if sent {
+            settled.outcome
+        } else {
+            QuestionOutcome::Withdrawn
+        };
+        tracing::info!(session = %self.session.id, ?outcome, "question answered");
+        self.close_question(id.to_owned(), outcome);
+        sent.then_some(()).ok_or_else(|| NOT_OPEN.to_owned())
+    }
+
+    fn close_question(&mut self, id: String, outcome: QuestionOutcome) {
+        self.flush();
+        {
+            let mut state = lock(&self.session.state);
+            state.publish(ChatEvent::QuestionClosed {
+                id: id.clone(),
+                outcome,
+            });
+            if let Some(run) = &mut state.active {
+                run.questions = run.questions.saturating_sub(1);
+            }
+        }
+        self.state.notify(DashboardEvent::QuestionClosed {
+            folder: self.folder.clone(),
+            session_id: self.session.id.to_string(),
+            question_id: id,
+            outcome,
+        });
+        // For the marks in the folder and chat lists.
+        self.state.notify(DashboardEvent::FoldersChanged);
     }
 
     /// Everything up to the write happens here, in the task that also closes the input. So a
@@ -892,6 +1034,12 @@ impl Run {
                     self.dropped.push(message);
                 }
             }
+            Output::Ask(request) => self.ask(request),
+            Output::Withdrawn(request_id) => {
+                if let Some(id) = self.questions.withdraw(&request_id) {
+                    self.close_question(id, QuestionOutcome::Withdrawn);
+                }
+            }
             // Being cut short is what the user asked for.
             Output::Event(ChatEvent::Error { .. }) if self.outcome.aborted => {}
             Output::Event(event) => {
@@ -947,6 +1095,7 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
+        self.close_input();
         self.flush();
         for event in self.translator.finish_tasks(self.outcome.aborted) {
             self.publish(event);
@@ -1092,7 +1241,8 @@ mod tests {
                 transcript_len: 0,
                 process_group: None,
                 abort: CancellationToken::new(),
-                said: mpsc::channel(1).0,
+                inbox: mpsc::channel(1).0,
+                questions: 0,
                 last_seq: 0,
                 replay: Replay::default(),
             }),

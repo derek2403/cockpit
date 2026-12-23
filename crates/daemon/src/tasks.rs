@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, time::Duration};
 
-use protocol::{ChatEvent, TaskInfo, TaskKind, TaskState};
+use protocol::{Asker, ChatEvent, TaskInfo, TaskKind, TaskState};
 use serde::Deserialize;
 use tokio::time::Instant;
 
@@ -254,6 +254,16 @@ impl Tasks {
         let task = self.tasks.iter().rfind(|t| t.info.key == key)?;
         (task.is_running() && task.is_local_agent)
             .then_some((task.id.as_str(), task.info.title.as_str()))
+    }
+
+    /// The subagent with this id, as far as known.
+    pub fn agent(&self, id: &str) -> Asker {
+        let task = self.tasks.iter().rfind(|t| t.id == id);
+        Asker {
+            key: task.map(|t| t.info.key.clone()),
+            title: task.map(|t| t.info.title.clone()).unwrap_or_default(),
+            agent_type: task.and_then(|t| t.info.agent_type.clone()),
+        }
     }
 
     /// The tool calls of subagents that Claude itself waits for.

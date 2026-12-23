@@ -7,6 +7,7 @@ use serde::Deserialize;
 use tokio::time::Instant;
 
 use crate::{
+    questions::Request,
     state::now_ms,
     tasks::Tasks,
     transcript::{
@@ -27,6 +28,10 @@ pub enum Output {
     /// Claude will not read the message with this id.
     Dropped(String),
     Limits(RateLimitInfo),
+    /// Claude waits for an answer to this.
+    Ask(Request),
+    /// It does not wait for the one to the request with this id any more.
+    Withdrawn(String),
     /// How much of its window the main thread fills, after a request to this model.
     Context {
         model: Option<String>,
@@ -43,6 +48,7 @@ struct Line {
     subtype: Option<String>,
     parent_tool_use_id: Option<String>,
     uuid: Option<String>,
+    request_id: Option<String>,
     #[serde(rename = "isReplay")]
     is_replay: Option<bool>,
     event: Option<StreamEvent>,
@@ -216,6 +222,14 @@ impl Translator {
                 .map(Output::Limits)
                 .into_iter()
                 .collect(),
+            "control_request" => transcript::parse(raw)
+                .map(Output::Ask)
+                .inspect_err(|error| tracing::warn!("unreadable request of claude: {error}"))
+                .into_iter()
+                .collect(),
+            "control_cancel_request" => {
+                line.request_id.map(Output::Withdrawn).into_iter().collect()
+            }
             "system" => self.system(line, raw),
             _ => Vec::new(),
         }
@@ -570,6 +584,8 @@ mod tests {
                     Output::Read(id) => out += &format!("<read {id}>"),
                     Output::Dropped(id) => out += &format!("<dropped {id}>"),
                     Output::Limits(_) => out += "<L>",
+                    Output::Ask(request) => out += &format!("<ask {}>", request.request_id),
+                    Output::Withdrawn(id) => out += &format!("<withdrawn {id}>"),
                     Output::Context { model, used_tokens } => {
                         out += &format!("<C {} {used_tokens}>", model.unwrap_or_default());
                     }

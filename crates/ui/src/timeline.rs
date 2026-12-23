@@ -991,6 +991,9 @@ impl Timeline {
             }
             // Not part of the conversation.
             ChatEvent::Working { .. } => {}
+            ChatEvent::Question { .. }
+            | ChatEvent::QuestionClosed { .. }
+            | ChatEvent::AnswerRefused { .. } => {}
             ChatEvent::Notice { text } => self.push(run_id, Body::Notice(text), changes),
             ChatEvent::Error { message } => {
                 self.close_text();

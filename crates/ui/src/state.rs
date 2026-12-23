@@ -400,6 +400,9 @@ impl Cockpit {
                 Ok(DashboardEvent::RunFinished {
                     is_error, aborted, ..
                 }) => chime::run_finished(self, is_error, aborted),
+                Ok(
+                    DashboardEvent::QuestionAsked { .. } | DashboardEvent::QuestionClosed { .. },
+                ) => {}
                 Ok(DashboardEvent::Lagged) => {
                     self.refresh_all();
                     self.chat.with_value(|chat| {
@@ -684,6 +687,7 @@ mod tests {
             updated_at_ms: 0,
             message_count: 1,
             running: false,
+            waiting: false,
             open_elsewhere: false,
             flag: None,
         };

@@ -62,6 +62,14 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
                             Err(message) => reply(&mut socket, ChatEvent::Error { message }).await,
                         }
                     }
+                    Ok(ChatCommand::Answer { id, answer }) => {
+                        match runner::answer(&session, id.clone(), answer).await {
+                            Ok(()) => Ok(()),
+                            Err(message) => {
+                                reply(&mut socket, ChatEvent::AnswerRefused { id, message }).await
+                            }
+                        }
+                    }
                     Ok(ChatCommand::Abort) if session.abort() => Ok(()),
                     Ok(ChatCommand::Abort) => {
                         reply(&mut socket, ChatEvent::Status { state: RunState::Idle }).await

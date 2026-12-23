@@ -609,12 +609,18 @@ pub fn trim_output(mut text: String) -> (String, bool) {
 }
 
 /// Shortens the strings and lists in a tool input so that it stays displayable as a whole.
-pub fn trim_input(mut input: Value) -> Value {
-    fn walk(value: &mut Value, budget: &mut usize) {
+pub fn trim_input(input: Value) -> Value {
+    trim_input_to(input, MAX_TOOL_BYTES).0
+}
+
+/// The same for another size; the flag says whether anything was lost.
+pub fn trim_input_to(mut input: Value, max: usize) -> (Value, bool) {
+    fn walk(value: &mut Value, budget: &mut usize, cut: &mut bool) {
         match value {
             Value::String(text) => {
                 if truncate(text, *budget) {
                     text.push_str(CUT_MARK);
+                    *cut = true;
                 }
                 *budget -= text.len().min(*budget);
             }
@@ -624,12 +630,13 @@ pub fn trim_input(mut input: Value) -> Value {
                     if *budget == 0 {
                         break;
                     }
-                    walk(item, budget);
+                    walk(item, budget, cut);
                     keep += 1;
                 }
                 if keep < items.len() {
                     items.truncate(keep);
                     items.push(CUT_MARK.into());
+                    *cut = true;
                 }
             }
             Value::Object(fields) => {
@@ -640,18 +647,20 @@ pub fn trim_input(mut input: Value) -> Value {
                         return false;
                     }
                     *budget -= key.len().min(*budget);
-                    walk(item, budget);
+                    walk(item, budget, cut);
                     true
                 });
                 if dropped {
                     fields.insert("…".to_owned(), CUT_MARK.into());
+                    *cut = true;
                 }
             }
             _ => *budget -= (*budget).min(8),
         }
     }
-    walk(&mut input, &mut { MAX_TOOL_BYTES });
-    input
+    let mut cut = false;
+    walk(&mut input, &mut { max }, &mut cut);
+    (input, cut)
 }
 
 /// Parses `2026-12-24T01:02:03.456Z`, the only form the CLI writes, to epoch milliseconds.

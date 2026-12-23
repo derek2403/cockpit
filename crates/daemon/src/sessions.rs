@@ -41,7 +41,10 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
     for run in state.runner.active_in(&name) {
         let session_id = run.id.to_string();
         match sessions.iter_mut().find(|s| s.session_id == session_id) {
-            Some(session) => session.running = true,
+            Some(session) => {
+                session.running = true;
+                session.waiting = run.waiting;
+            }
             // The CLI has not written anything yet.
             None => sessions.push(SessionSummary {
                 session_id,
@@ -49,6 +52,7 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
                 updated_at_ms: run.started_ms,
                 message_count: 1,
                 running: true,
+                waiting: run.waiting,
                 open_elsewhere: false,
                 flag: None,
             }),
@@ -80,6 +84,7 @@ fn summarize(state: &Shared, file: SessionFile) -> Option<SessionSummary> {
         updated_at_ms: millis(file.modified),
         message_count: summary.message_count,
         running: false,
+        waiting: false,
         open_elsewhere: false,
         flag: state.flags.get(file.id),
     })

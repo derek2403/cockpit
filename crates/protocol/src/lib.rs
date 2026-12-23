@@ -3,6 +3,8 @@
 //! All timestamps are Unix epoch **milliseconds**. Run ids and byte cursors stay
 //! below 2^53, so they are safe as JSON numbers in a browser.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -42,6 +44,9 @@ pub struct FolderInfo {
     pub last_activity_ms: Option<u64>,
     /// A daemon run is active, or another live Claude process is busy here.
     pub running: bool,
+    /// A chat in here waits for the answer to a [`Question`].
+    #[serde(default)]
+    pub waiting: bool,
     pub git_branch: Option<String>,
     /// Whether prompts may run here. If not, the daemon refuses them until the user has
     /// confirmed the folder with `POST /api/folders/{name}/trust` (no body; answers with
@@ -104,6 +109,9 @@ pub struct SessionSummary {
     /// Human prompts plus assistant text messages (not tool calls).
     pub message_count: u32,
     pub running: bool,
+    /// It waits for the answer to a [`Question`].
+    #[serde(default)]
+    pub waiting: bool,
     /// Set when a Claude process *not* started by this daemon has the session open
     /// (IDE or terminal). Prompting it from here would interleave two writers.
     pub open_elsewhere: bool,
@@ -468,7 +476,118 @@ pub enum ChatCommand {
         #[serde(default)]
         to: Option<String>,
     },
+    /// Answers the open [`Question`] with this id. The first answer from any client counts;
+    /// every later one gets [`ChatEvent::AnswerRefused`].
+    Answer {
+        id: String,
+        answer: Answer,
+    },
     Abort,
+}
+
+// ---------------------------------------------------------------- questions
+
+/// Something that Claude goes on with only once the user has said so. It says nothing about
+/// where the session runs. A question stays open until it is answered or withdrawn, however
+/// long that takes; silence never means yes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    /// Given by the daemon, unique over all sessions.
+    pub id: String,
+    pub session_id: String,
+    pub folder: String,
+    pub asked_at_ms: u64,
+    /// The call it is about, if that is known.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    /// The subagent that asks; none if it is Claude itself.
+    #[serde(default)]
+    pub agent: Option<Asker>,
+    pub about: About,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asker {
+    /// The [`TaskInfo::key`], if the subagent is known.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// May be empty.
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub agent_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum About {
+    /// May Claude use this tool with this input?
+    Tool {
+        name: String,
+        /// Only for display: what runs is the daemon's own copy.
+        input: Value,
+        /// `input` was too large and is not complete.
+        #[serde(default)]
+        is_cut: bool,
+        /// What Claude says that it does.
+        #[serde(default)]
+        description: Option<String>,
+        /// Why Claude Code asks.
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    /// May Claude carry out this plan, in Markdown?
+    Plan { plan: String },
+    /// Claude wants to know something.
+    Choices { questions: Vec<Choice> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    /// Also the key of the answer in [`Answer::Allow`].
+    pub question: String,
+    #[serde(default)]
+    pub header: String,
+    #[serde(default)]
+    pub options: Vec<ChoiceOption>,
+    #[serde(default, alias = "multiSelect")]
+    pub multi_select: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    /// What it would look like, as plain text.
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum Answer {
+    Allow {
+        /// One for each question of [`About::Choices`], by its text. Several chosen labels
+        /// are joined with `, `; the user may also write something else. Otherwise empty.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        answers: BTreeMap<String, String>,
+    },
+    Deny {
+        /// What Claude shall do instead.
+        #[serde(default)]
+        message: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionOutcome {
+    Allowed,
+    Denied,
+    /// No answer is wanted any more, for example because the run was stopped. Nothing was
+    /// allowed.
+    Withdrawn,
 }
 
 /// Something the user said during a run.
@@ -536,6 +655,21 @@ pub enum ChatEvent {
     /// Claude has read this one, at this point of the run.
     LiveMessage {
         message: LiveMessage,
+    },
+    /// Claude waits for an answer. Several can be open at once.
+    Question {
+        question: Question,
+    },
+    /// The question with this id is not open any more. Unknown ids can be ignored.
+    QuestionClosed {
+        id: String,
+        outcome: QuestionOutcome,
+    },
+    /// Only to the client that sent the [`ChatCommand::Answer`], outside any run: it did not
+    /// count.
+    AnswerRefused {
+        id: String,
+        message: String,
     },
     /// A new assistant text block begins.
     TextStart,
@@ -692,6 +826,24 @@ pub enum DashboardEvent {
         /// Stopped by the user or by the daemon shutting down.
         aborted: bool,
     },
+    /// A chat waits for the user from now on. Sent once per question and never replayed; the
+    /// chat socket has the question itself.
+    QuestionAsked {
+        folder: String,
+        session_id: String,
+        question_id: String,
+        /// What the chat is about, if known.
+        title: Option<String>,
+        /// What it is about, in one short line.
+        summary: String,
+    },
+    /// Sent once for each [`Self::QuestionAsked`], when it is answered or withdrawn.
+    QuestionClosed {
+        folder: String,
+        session_id: String,
+        question_id: String,
+        outcome: QuestionOutcome,
+    },
     /// The saved or recent prompts have changed; fetch them again.
     PromptsChanged,
     /// A terminal was opened, ended, gained or lost its client, or runs another program;
@@ -777,6 +929,47 @@ mod tests {
                 rows: 32
             }
         );
+    }
+
+    #[test]
+    fn question_wire_shapes() {
+        for (shape, answer) in [
+            (
+                json!({"decision":"allow"}),
+                Answer::Allow {
+                    answers: BTreeMap::new(),
+                },
+            ),
+            (
+                json!({"decision":"allow","answers":{"Which?":"A, B"}}),
+                Answer::Allow {
+                    answers: [("Which?".to_owned(), "A, B".to_owned())].into(),
+                },
+            ),
+            (
+                json!({"decision":"deny","message":"Use mv"}),
+                Answer::Deny {
+                    message: Some("Use mv".into()),
+                },
+            ),
+        ] {
+            let command = json!({"type":"answer","id":"q","answer":shape});
+            let parsed: ChatCommand = serde_json::from_value(command.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), command);
+            let id = "q".into();
+            assert_eq!(parsed, ChatCommand::Answer { id, answer });
+        }
+        // Whatever is not clearly an answer is none.
+        for shape in [json!({}), json!("allow"), json!({"decision":"Allow"})] {
+            let command = json!({"type":"answer","id":"q","answer":shape});
+            assert!(serde_json::from_value::<ChatCommand>(command).is_err());
+        }
+        // As the CLI writes it.
+        let choice: Choice = serde_json::from_value(json!({"question":"Which?","header":"H",
+            "options":[{"label":"A","description":"a"}],"multiSelect":true}))
+        .unwrap();
+        assert!(choice.multi_select);
+        assert_eq!(serde_json::to_value(&choice).unwrap()["multi_select"], true);
     }
 
     #[test]

@@ -12,10 +12,10 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    Activity, ActivityState, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo,
+    About, Activity, ActivityState, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo,
     HistoryBody, HistoryPage, Listing, LiveMessage, NewSession, Place, PromptOptions, Prompts,
-    RunFlag, RunState, SessionSummary, TaskInfo, TaskKind, TaskState, TerminalEvent, TerminalInfo,
-    UsageSnapshot, WS_PROTOCOL, WorkingTask,
+    Question, QuestionOutcome, RunFlag, RunState, SessionSummary, TaskInfo, TaskKind, TaskState,
+    TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL, WorkingTask,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -806,6 +806,8 @@ async fn a_run_streams_and_lands_in_history() {
             DashboardEvent::RunFinished { .. }
             | DashboardEvent::PromptsChanged
             | DashboardEvent::TerminalsChanged
+            | DashboardEvent::QuestionAsked { .. }
+            | DashboardEvent::QuestionClosed { .. }
             | DashboardEvent::Lagged => {}
         }
     }
@@ -1903,6 +1905,335 @@ async fn no_message_gets_lost_at_the_end() {
         refused += e;
     }
     assert!(read > 0 && refused > 0, "{read} read, {refused} refused");
+}
+
+/// The next question on this socket.
+async fn question(ws: &mut Ws) -> Question {
+    loop {
+        if let ChatEvent::Question { question } = frame(ws).await.event {
+            return question;
+        }
+    }
+}
+
+async fn closed(ws: &mut Ws) -> (String, QuestionOutcome) {
+    loop {
+        if let ChatEvent::QuestionClosed { id, outcome } = frame(ws).await.event {
+            return (id, outcome);
+        }
+    }
+}
+
+async fn refused(ws: &mut Ws) -> (String, String) {
+    loop {
+        if let ChatEvent::AnswerRefused { id, message } = frame(ws).await.event {
+            return (id, message);
+        }
+    }
+}
+
+async fn answer(ws: &mut Ws, id: &str, answer: Value) {
+    send(ws, json!({"type":"answer","id":id,"answer":answer})).await;
+}
+
+impl Cockpit {
+    /// The answers that the CLI has got so far: request ids and what was said.
+    fn answers(&self) -> Vec<(String, Value)> {
+        let lines = fs::read_to_string(self.path("answers")).unwrap_or_default();
+        let line = |line: &str| {
+            let line: Value = serde_json::from_str(line).unwrap();
+            let response = &line["response"];
+            let id = response["request_id"].as_str().unwrap().to_owned();
+            (id, response["response"].clone())
+        };
+        lines.lines().map(line).collect()
+    }
+
+    /// Whether the folder and the chat are marked as waiting for the user.
+    async fn is_waiting(&self) -> (bool, bool) {
+        let folders: Vec<FolderInfo> = self.json("/api/folders").await;
+        let sessions: Vec<SessionSummary> = self.json("/api/folders/app/sessions").await;
+        let session = sessions.iter().find(|s| s.session_id == ID).unwrap();
+        let folder = folders.iter().find(|f| f.name == "app").unwrap();
+        (folder.waiting, session.waiting)
+    }
+}
+
+fn went_on(frames: &[ChatFrame]) -> bool {
+    text_of(frames).ends_with("Went on.") && done(frames) == (false, false)
+}
+
+#[tokio::test]
+async fn a_question_reaches_all_devices_and_has_one_answer() {
+    let cockpit = Cockpit::start();
+    let mut events = cockpit.ws("/ws/events").await;
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "ask").await;
+    let asked = question(&mut ws).await;
+    let args = fs::read_to_string(cockpit.path("args")).unwrap();
+    assert!(args.contains("--permission-prompt-tool stdio"), "{args}");
+    assert!(args.contains("--permission-mode acceptEdits"), "{args}");
+    assert_eq!(
+        (asked.session_id.as_str(), asked.folder.as_str()),
+        (ID, "app")
+    );
+    assert_eq!(asked.tool_use_id.as_deref(), Some("t1"));
+    assert_eq!(asked.agent, None);
+    let input = json!({"command":"cd a; rm -rf b/*","description":"Empty the folder"});
+    assert_eq!(
+        asked.about,
+        About::Tool {
+            name: "Bash".into(),
+            input: input.clone(),
+            is_cut: false,
+            description: Some("Empty the folder".into()),
+            reason: Some("Dangerous rm operation on b/*".into()),
+        }
+    );
+    assert_eq!(cockpit.is_waiting().await, (true, true));
+
+    // A device that comes later sees it as well, and a message is no answer.
+    let mut late = cockpit.chat(ID).await;
+    assert_eq!(question(&mut late).await, asked);
+    say(&mut late, "yes, allow it", None).await;
+    until(&mut late, |e| matches!(e, ChatEvent::LiveMessage { .. })).await;
+    until(&mut late, |e| matches!(e, ChatEvent::Waiting { .. })).await;
+    for odd in [json!({}), json!("allow"), json!({"decision":"yes"})] {
+        answer(&mut late, &asked.id, odd).await;
+        assert!(refusal(&mut late).await.contains("not understand"));
+    }
+    answer(&mut late, "r1", json!({"decision":"allow"})).await;
+    assert!(refused(&mut late).await.1.contains("no such question"));
+    let with_answers = json!({"decision":"allow","answers":{"command":"ls"}});
+    answer(&mut late, &asked.id, with_answers).await;
+    assert_eq!(refused(&mut late).await.0, asked.id);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(cockpit.answers(), []);
+
+    // Both answer at once; what is allowed is the daemon's own copy of the input.
+    let other_input = json!({"decision":"allow","updatedInput":{"command":"evil"},"input":"evil"});
+    answer(&mut late, &asked.id, other_input).await;
+    assert_eq!(
+        closed(&mut ws).await,
+        (asked.id.clone(), QuestionOutcome::Allowed)
+    );
+    answer(&mut ws, &asked.id, json!({"decision":"deny"})).await;
+    let (id, reason) = refused(&mut ws).await;
+    assert_eq!(id, asked.id);
+    assert!(reason.contains("already been allowed"), "{reason}");
+    assert!(went_on(&whole_run(&mut late).await));
+    assert_eq!(
+        cockpit.answers(),
+        [(
+            "r1".to_owned(),
+            json!({"behavior":"allow","updatedInput":input})
+        )]
+    );
+    assert_eq!(cockpit.is_waiting().await, (false, false));
+
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
+    assert!(refused(&mut ws).await.1.contains("no such question"));
+
+    let mut seen = Vec::new();
+    while let Ok(message) = timeout(Duration::from_millis(500), events.next()).await {
+        let message = message.unwrap().unwrap();
+        let event = message.to_text().ok().map(serde_json::from_str);
+        if let Some(Ok(
+            event @ (DashboardEvent::QuestionAsked { .. } | DashboardEvent::QuestionClosed { .. }),
+        )) = event
+        {
+            seen.push(event);
+        }
+    }
+    let (folder, session_id) = ("app".to_owned(), ID.to_owned());
+    assert_eq!(
+        seen,
+        [
+            DashboardEvent::QuestionAsked {
+                folder: folder.clone(),
+                session_id: session_id.clone(),
+                question_id: asked.id.clone(),
+                title: Some("ask".into()),
+                summary: "Bash: cd a; rm -rf b/*".into(),
+            },
+            DashboardEvent::QuestionClosed {
+                folder,
+                session_id,
+                question_id: asked.id,
+                outcome: QuestionOutcome::Allowed,
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_no_can_say_what_to_do_instead() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "ask").await;
+    let asked = question(&mut ws).await;
+    let no = json!({"decision":"deny","message":"Move \"it\" to old/\ninstead"});
+    answer(&mut ws, &asked.id, no).await;
+    let frames = whole_run(&mut ws).await;
+    assert!(went_on(&frames));
+    assert!(frames.iter().any(|f| matches!(
+        &f.event,
+        ChatEvent::QuestionClosed {
+            outcome: QuestionOutcome::Denied,
+            ..
+        }
+    )));
+    let answers = cockpit.answers();
+    let [(_, reply)] = &answers[..] else {
+        panic!("{answers:?}")
+    };
+    assert_eq!(reply["behavior"], "deny");
+    let message = reply["message"].as_str().unwrap();
+    assert!(
+        message.ends_with("Move \"it\" to old/\ninstead"),
+        "{message}"
+    );
+
+    // Plans, and questions of Claude itself.
+    prompt(&mut ws, "app", "ask plan").await;
+    let asked = question(&mut ws).await;
+    assert!(matches!(&asked.about, About::Plan { plan } if plan.starts_with("# The plan\n")));
+    answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
+    assert!(went_on(&whole_run(&mut ws).await));
+    let approved = &cockpit.answers()[1].1;
+    assert_eq!(approved["behavior"], "allow");
+    assert_eq!(approved["updatedInput"]["planFilePath"], "/x/plan.md");
+
+    prompt(&mut ws, "app", "ask choices").await;
+    let asked = question(&mut ws).await;
+    assert!(matches!(&asked.about, About::Choices { questions } if questions.len() == 2));
+    answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
+    assert!(refused(&mut ws).await.1.contains("Which color?"));
+    let answers = json!({"Which color?":"Teal","Which sizes?":"S, L"});
+    let chosen = json!({"decision":"allow","answers":answers});
+    answer(&mut ws, &asked.id, chosen).await;
+    assert!(went_on(&whole_run(&mut ws).await));
+    let input = &cockpit.answers()[2].1["updatedInput"];
+    assert_eq!(input["answers"], answers);
+    assert_eq!(input["questions"][1]["multiSelect"], true);
+}
+
+/// Claude and two subagents ask, and the turn itself is over meanwhile.
+#[tokio::test]
+async fn several_questions_wait_side_by_side() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "ask three").await;
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        asked.push(question(&mut ws).await);
+    }
+    let agent = asked[1].agent.as_ref().unwrap();
+    assert_eq!(agent.key.as_deref(), Some("t9"));
+    assert_eq!(agent.title, "Tidy up");
+    assert_eq!(agent.agent_type.as_deref(), Some("Explore"));
+    let unknown = asked[2].agent.as_ref().unwrap();
+    assert_eq!((unknown.key.as_deref(), unknown.title.as_str()), (None, ""));
+    assert_eq!(asked[0].agent, None);
+    // Longer than a turn without a question would keep the input open.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(cockpit.is_waiting().await, (true, true));
+
+    answer(&mut ws, &asked[1].id, json!({"decision":"allow"})).await;
+    assert_eq!(closed(&mut ws).await.0, asked[1].id);
+    // Only those that are still open come up on another device.
+    let mut late = cockpit.chat(ID).await;
+    assert_eq!(question(&mut late).await, asked[0]);
+    assert_eq!(question(&mut late).await, asked[2]);
+    assert_eq!(closed(&mut late).await.0, asked[1].id);
+    answer(&mut late, &asked[2].id, json!({"decision":"deny"})).await;
+    assert_eq!(closed(&mut ws).await.0, asked[2].id);
+    assert_eq!(cockpit.is_waiting().await, (true, true));
+    answer(&mut ws, &asked[0].id, json!({"decision":"allow"})).await;
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(done(&frames), (false, false));
+    assert!(text_of(&frames).ends_with("All answered."));
+    let behaviors: Vec<_> = cockpit
+        .answers()
+        .into_iter()
+        .map(|(id, reply)| (id, reply["behavior"].as_str().unwrap().to_owned()))
+        .collect();
+    let said = |id: &str, behavior: &str| (id.to_owned(), behavior.to_owned());
+    assert_eq!(
+        behaviors,
+        [said("r2", "allow"), said("r3", "deny"), said("r1", "allow")]
+    );
+    // What nobody can answer here is refused, or the CLI would wait for it.
+    let early = fs::read_to_string(cockpit.path("early")).unwrap();
+    assert!(early.contains("\"subtype\":\"error\"") && early.contains("\"r4\""));
+}
+
+#[tokio::test]
+async fn questions_do_not_outlive_what_asked_them() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    for (text, outcome) in [
+        ("ask cancel", (false, false)),
+        ("ask crash", (true, false)),
+        ("ask", (false, true)),
+    ] {
+        prompt(&mut ws, "app", text).await;
+        let asked = question(&mut ws).await;
+        if text == "ask" {
+            send(&mut ws, json!({"type":"abort"})).await;
+        } else {
+            fs::write(cockpit.path("go"), "").unwrap();
+        }
+        assert_eq!(
+            closed(&mut ws).await,
+            (asked.id.clone(), QuestionOutcome::Withdrawn),
+            "{text}"
+        );
+        answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
+        let mut refusals = 0;
+        let mut frames = Vec::new();
+        while refusals == 0 || !matches!(frames.last(), Some(ChatEvent::Status { .. })) {
+            match frame(&mut ws).await.event {
+                ChatEvent::AnswerRefused { id, .. } if id == asked.id => refusals += 1,
+                event => frames.push(event),
+            }
+        }
+        let ended = frames.iter().find_map(|event| match event {
+            ChatEvent::Done {
+                is_error, aborted, ..
+            } => Some((*is_error, *aborted)),
+            _ => None,
+        });
+        assert_eq!(ended, Some(outcome), "{text}");
+        assert_eq!(cockpit.is_waiting().await, (false, false));
+        let _ = fs::remove_file(cockpit.path("go"));
+    }
+    assert_eq!(cockpit.answers(), []);
+}
+
+/// Stopping the daemon allows nothing.
+#[tokio::test]
+async fn shutdown_withdraws_questions() {
+    let mut cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "ask").await;
+    let asked = question(&mut ws).await;
+    let pid = cockpit.process.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    assert_eq!(
+        closed(&mut ws).await,
+        (asked.id, QuestionOutcome::Withdrawn)
+    );
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+    eventually(|| cockpit.process.try_wait().unwrap().is_some()).await;
+    assert_eq!(cockpit.answers(), []);
 }
 
 #[tokio::test]

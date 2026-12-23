@@ -512,6 +512,7 @@ mod tests {
             session_count: 0,
             last_activity_ms: None,
             running: false,
+            waiting: false,
             git_branch: None,
             trusted: true,
             missing: false,
