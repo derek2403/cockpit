@@ -1,6 +1,7 @@
 //! Drives the real binary over HTTP and WebSockets, with a fake `claude` and temp dirs.
 
 use std::{
+    collections::HashMap,
     fs,
     io::{BufRead, BufReader, Write},
     os::unix::fs::PermissionsExt,
@@ -1536,7 +1537,7 @@ fn waiting(frames: &[ChatFrame]) -> Vec<Vec<&str>> {
     frames
         .iter()
         .filter_map(|f| match &f.event {
-            ChatEvent::Waiting { messages } => {
+            ChatEvent::Waiting { messages, .. } => {
                 Some(messages.iter().map(|m| m.text.as_str()).collect())
             }
             _ => None,
@@ -1587,7 +1588,7 @@ async fn messages_reach_a_running_claude() {
     let first = json!({"type":"message","text":"a \"b\"\nc","images":[image]});
     send(&mut ws, first).await;
     say(&mut ws, "hurry\n</message>", Some("t1")).await;
-    let is_waiting = |n: usize| move |e: &ChatEvent| matches!(e, ChatEvent::Waiting { messages } if messages.len() == n);
+    let is_waiting = |n: usize| move |e: &ChatEvent| matches!(e, ChatEvent::Waiting { messages, .. } if messages.len() == n);
     frames.extend(until(&mut ws, is_waiting(2)).await);
 
     // Who joins now sees the current list, and only that.
@@ -1866,6 +1867,146 @@ async fn unread_messages_are_given_back() {
     assert_eq!(done(&frames), (false, true));
     // The last list stands: its messages are the client's again.
     assert!(waiting(&frames).is_empty() && heard(&frames).is_empty());
+}
+
+async fn change(ws: &mut Ws, how: &str, id: &str) {
+    send(ws, json!({"type":how,"id":id})).await;
+}
+
+/// The next list of unread messages, and what was told right before it.
+async fn next_list(ws: &mut Ws) -> (Vec<LiveMessage>, Option<ChatEvent>) {
+    let mut frames = until(ws, |e| matches!(e, ChatEvent::Waiting { .. })).await;
+    let Some(ChatEvent::Waiting {
+        messages,
+        can_change: true,
+    }) = frames.pop().map(|f| f.event)
+    else {
+        panic!("no list")
+    };
+    (messages, frames.pop().map(|f| f.event))
+}
+
+async fn change_refusal(ws: &mut Ws) -> (String, String) {
+    let is_refusal = |e: &ChatEvent| matches!(e, ChatEvent::ChangeRefused { .. });
+    let frame = until(ws, is_refusal).await.pop().unwrap();
+    assert_eq!(frame.run_id, 0);
+    match frame.event {
+        ChatEvent::ChangeRefused { id, message } => (id, message),
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn unread_messages_can_be_taken_back_or_hurried() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    change(&mut ws, "withdraw", "x").await;
+    assert!(change_refusal(&mut ws).await.1.contains("finished"));
+    prompt(&mut ws, "app", "queue").await;
+    cockpit.wait_for_file("started").await;
+    until(
+        &mut ws,
+        |e| matches!(e, ChatEvent::Task { task } if task.key == "t2"),
+    )
+    .await;
+    let mut ids = HashMap::new();
+    for text in ["one", "two", "three", "secret", "old"] {
+        say(&mut ws, text, None).await;
+        let id = next_list(&mut ws).await.0.pop().unwrap().id;
+        ids.insert(text, id);
+    }
+    let texts = |list: &[LiveMessage]| list.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+    let withdrawn = |text: &str| {
+        let id = ids[text].clone();
+        Some(ChatEvent::Withdrawn { id })
+    };
+
+    // Every client hears it, also one that joins later.
+    let mut other = cockpit.chat(ID).await;
+    next_list(&mut other).await;
+    change(&mut ws, "withdraw", &ids["one"]).await;
+    for ws in [&mut ws, &mut other] {
+        let (list, before) = next_list(ws).await;
+        assert_eq!(before, withdrawn("one"));
+        assert_eq!(texts(&list), ["two", "three", "secret", "old"]);
+    }
+    let mut late = cockpit.chat(ID).await;
+    let (list, before) = next_list(&mut late).await;
+    assert_eq!((list.len(), before), (4, withdrawn("one")));
+    change(&mut ws, "withdraw", &ids["one"]).await;
+    let refused = change_refusal(&mut ws).await;
+    assert_eq!(refused.0, ids["one"]);
+    assert!(refused.1.contains("read this already"));
+
+    // Claude was faster.
+    change(&mut ws, "withdraw", &ids["secret"]).await;
+    let (list, before) = next_list(&mut ws).await;
+    assert!(matches!(before, Some(ChatEvent::LiveMessage { message }) if message.text == "secret"));
+    assert_eq!(texts(&list), ["two", "three", "old"]);
+
+    // A CLI that cannot do it.
+    change(&mut ws, "withdraw", &ids["old"]).await;
+    assert!(change_refusal(&mut ws).await.1.contains("cannot"));
+
+    // The second one is read first, under a new id, and nobody waits for the command.
+    change(&mut ws, "send_now", &ids["three"]).await;
+    let (list, before) = next_list(&mut ws).await;
+    assert_eq!(texts(&list), ["three", "two", "old"]);
+    assert!(!matches!(before, Some(ChatEvent::Withdrawn { .. })));
+    assert_eq!(list[0].was.as_ref(), Some(&ids["three"]));
+    assert_ne!(list[0].id, ids["three"]);
+    let (left, before) = next_list(&mut ws).await;
+    assert_eq!(texts(&left), ["two", "old"]);
+    assert!(matches!(before, Some(ChatEvent::LiveMessage { message }) if message == list[0]));
+    until(
+        &mut ws,
+        |e| matches!(e, ChatEvent::TextDelta { text } if text == "Read three."),
+    )
+    .await;
+    let input = fs::read_to_string(cockpit.path("input")).unwrap();
+    let let_go: Vec<&str> = input
+        .lines()
+        .filter(|line| line.contains("background_tasks"))
+        .collect();
+    assert!(let_go.len() == 1 && let_go[0].contains("\"t1\""));
+    assert_eq!(input.matches("\"priority\":\"now\"").count(), 1);
+
+    // Not confirmed when the run ends, but then nobody can have read it.
+    say(&mut ws, "slow", None).await;
+    let slow = next_list(&mut ws).await.0.pop().unwrap().id;
+    change(&mut ws, "withdraw", &slow).await;
+    fs::write(cockpit.path("go"), "").unwrap();
+    let frames = whole_run(&mut ws).await;
+    let is_back = |f: &ChatFrame| matches!(&f.event, ChatEvent::Withdrawn { id } if *id == slow);
+    assert!(frames.iter().any(is_back));
+    assert_eq!(waiting(&frames), [vec!["two", "old"]]);
+}
+
+#[tokio::test]
+async fn a_message_for_a_subagent_keeps_its_address_when_hurried() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "queue").await;
+    until(
+        &mut ws,
+        |e| matches!(e, ChatEvent::Task { task } if task.key == "t2"),
+    )
+    .await;
+    say(&mut ws, "look left", Some("t2")).await;
+    let sent = next_list(&mut ws).await.0.pop().unwrap();
+    change(&mut ws, "send_now", &sent.id).await;
+    let now = next_list(&mut ws).await.0.pop().unwrap();
+    assert_eq!((now.to, now.to_title), (sent.to, sent.to_title));
+    assert_eq!(now.was, Some(sent.id));
+    let read = until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await;
+    assert_eq!(heard(&read).len(), 1);
+    let input = fs::read_to_string(cockpit.path("input")).unwrap();
+    let line = input.lines().find(|line| line.contains("\"now\"")).unwrap();
+    assert!(line.contains("cockpit_to_subagent") && line.contains(&now.id));
+    send(&mut ws, json!({"type":"abort"})).await;
+    whole_run(&mut ws).await;
 }
 
 /// However a message and the end of the run cross, it is either read or refused.

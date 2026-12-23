@@ -20,6 +20,8 @@ pub struct Report {
     task_type: Option<String>,
     /// The subagent that started this one.
     parent_task_id: Option<String>,
+    /// So does a command of a subagent say it.
+    owned_by_subagent: Option<bool>,
     description: Option<String>,
     workflow_name: Option<String>,
     subagent_type: Option<String>,
@@ -223,7 +225,7 @@ impl Tasks {
             },
             id: report.task_id,
             is_local_agent: report.task_type.as_deref() == Some("local_agent"),
-            nested: report.parent_task_id.is_some(),
+            nested: report.parent_task_id.is_some() || report.owned_by_subagent == Some(true),
             run_id: None,
             hidden: kind == TaskKind::Command && !background,
             tools_seen: 0,
@@ -266,12 +268,20 @@ impl Tasks {
         }
     }
 
+    fn awaited(&self) -> impl Iterator<Item = &Task> {
+        let awaited = |t: &&Task| t.is_running() && !t.nested && !t.info.background;
+        self.tasks.iter().filter(awaited)
+    }
+
     /// The tool calls of subagents that Claude itself waits for.
     pub fn awaited_agents(&self) -> impl Iterator<Item = &str> {
-        self.tasks
-            .iter()
-            .filter(|t| t.is_running() && t.is_local_agent && !t.nested && !t.info.background)
-            .map(|t| t.info.key.as_str())
+        let agents = self.awaited().filter(|t| t.is_local_agent);
+        agents.map(|t| t.info.key.as_str())
+    }
+
+    /// Those and the commands that it waits for.
+    pub fn awaited_calls(&self) -> impl Iterator<Item = &str> {
+        self.awaited().map(|t| t.info.key.as_str())
     }
 
     /// Claude itself, or the subagent of the call `parent`, uses a tool.

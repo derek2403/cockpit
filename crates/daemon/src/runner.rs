@@ -1,7 +1,7 @@
 //! Runs `claude -p` on demand and fans its output out to the attached sockets.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
@@ -30,7 +30,7 @@ use crate::{
     activity::Turns,
     config::{Config, scrubbed_env},
     flags, folders, live,
-    messages::{self, Address},
+    messages::{self, Address, TakenBack},
     options, prompts, push,
     questions::{self, NOT_OPEN, Questions, Request},
     state::{AppState, Shared, lock, now_ms},
@@ -110,6 +110,11 @@ struct ActiveRun {
 /// still gets there, and nothing gets there twice.
 enum Word {
     Said(Said),
+    Changed {
+        message: String,
+        change: Change,
+        result: oneshot::Sender<Result<(), String>>,
+    },
     Answered {
         question: String,
         answer: Answer,
@@ -122,6 +127,49 @@ struct Said {
     /// As Claude is to read it, with the paths of the images.
     text: String,
     answer: oneshot::Sender<Result<(), String>>,
+}
+
+/// What the user wants of a message that Claude has not read yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Withdraw,
+    SendNow,
+}
+
+/// A message on the CLI's input.
+struct Unread {
+    message: LiveMessage,
+    text: String,
+    /// What `SendMessage` calls the subagent it is for.
+    agent: Option<String>,
+    /// Waits for the CLI to give the message back.
+    change: Option<Change>,
+}
+
+impl Unread {
+    /// Whether Claude is to read it at once.
+    fn is_urgent(&self) -> bool {
+        self.message.was.is_some()
+    }
+
+    fn line(&self) -> String {
+        let LiveMessage {
+            id, to, to_title, ..
+        } = &self.message;
+        let text = match (&self.agent, to) {
+            (Some(agent), Some(task)) => {
+                let address = Address {
+                    id: id.clone(),
+                    agent: agent.clone(),
+                    task: task.clone(),
+                    title: to_title.clone().unwrap_or_default(),
+                };
+                &messages::wrap(&address, &self.text)
+            }
+            _ => &self.text,
+        };
+        messages::message_line(id, text, self.is_urgent())
+    }
 }
 
 /// What a client needs to catch up on a run. Every frame is kept exactly as it was sent:
@@ -148,6 +196,8 @@ fn supersedes(event: &ChatEvent) -> Option<String> {
         ChatEvent::Context { .. } => Some("context".to_owned()),
         ChatEvent::UsageUpdate { .. } => Some("usage".to_owned()),
         ChatEvent::Waiting { .. } => Some("waiting".to_owned()),
+        // Whoever has asked for it may be connecting again.
+        ChatEvent::Withdrawn { id } => Some(format!("withdrawn {id}")),
         ChatEvent::Activity { .. } => Some("activity".to_owned()),
         // So a client that comes later sees those that are open.
         ChatEvent::Question { question } => Some(format!("question {}", question.id)),
@@ -470,6 +520,7 @@ pub async fn start(
         questions: Questions::default(),
         unread: Vec::new(),
         dropped: Vec::new(),
+        let_go: HashSet::new(),
         settled: Instant::now(),
         heard: Instant::now(),
         turns,
@@ -526,11 +577,27 @@ pub async fn say(
             images,
             to,
             to_title: None,
+            was: None,
         },
         answer,
     };
     inbox.send(Word::Said(message)).await.map_err(|_| OVER)?;
     answered.await.map_err(|_| OVER)?
+}
+
+/// Asks for a change of a message that has not been read, or says why it cannot be had. What
+/// becomes of it is told to all clients, as the CLI may have read the message meanwhile.
+pub async fn change(session: &Session, id: &str, change: Change) -> Result<(), String> {
+    const OVER: &str = "Claude has finished meanwhile";
+    let inbox = session.inbox().ok_or(OVER)?;
+    let (result, settled) = oneshot::channel();
+    let word = Word::Changed {
+        message: id.to_owned(),
+        change,
+        result,
+    };
+    inbox.send(word).await.map_err(|_| OVER)?;
+    settled.await.map_err(|_| OVER)?
 }
 
 /// Hands the answer to a question to the active run, or says why it does not count.
@@ -683,9 +750,12 @@ struct Run {
     /// Lines for the CLI. It ends by itself some time after this is closed.
     input: Option<mpsc::UnboundedSender<String>>,
     questions: Questions,
-    unread: Vec<LiveMessage>,
+    /// In the order in which Claude will read them.
+    unread: Vec<Unread>,
     /// Those that Claude will not read any more.
-    dropped: Vec<LiveMessage>,
+    dropped: Vec<Unread>,
+    /// The tool calls that Claude was told not to wait for.
+    let_go: HashSet<String>,
     /// Until then a turn may begin by itself.
     settled: Instant,
     /// When the CLI last said something.
@@ -797,7 +867,10 @@ impl Run {
                 () = at(close_at) => self.close_input(),
                 Some(word) = inbox.recv() => match word {
                     Word::Said(said) => {
-                        let _ = said.answer.send(self.pass_on(said.message, &said.text));
+                        let _ = said.answer.send(self.pass_on(said.message, said.text));
+                    }
+                    Word::Changed { message, change, result } => {
+                        let _ = result.send(self.change(&message, change));
                     }
                     Word::Answered { question, answer, result } => {
                         let _ = result.send(self.answer(&question, answer));
@@ -850,6 +923,10 @@ impl Run {
         }
         if had_agents || self.translator.tasks().has_agents() {
             self.settled = self.heard + SETTLE;
+        }
+        // Commands are reported only some time after they have started.
+        if self.unread.iter().any(Unread::is_urgent) {
+            self.let_go();
         }
         self.follow_turn();
     }
@@ -974,7 +1051,7 @@ impl Run {
 
     /// Everything up to the write happens here, in the task that also closes the input. So a
     /// message is either written before that or refused.
-    fn pass_on(&mut self, mut message: LiveMessage, text: &str) -> Result<(), String> {
+    fn pass_on(&mut self, mut message: LiveMessage, text: String) -> Result<(), String> {
         const CLOSED: &str =
             "Claude takes no more messages in this run; send this once it has ended";
         let input = self.input.as_ref().ok_or(CLOSED)?;
@@ -983,41 +1060,114 @@ impl Run {
                 "Claude has not read the last {MAX_UNREAD} messages yet"
             ));
         }
-        let line = match &message.to {
-            None => messages::message_line(&message.id, text),
-            Some(key) => {
-                let tasks = self.translator.tasks();
-                let (agent, title) = tasks
-                    .running_agent(key)
-                    .ok_or("That subagent is not running, so it cannot get a message")?;
-                // Claude reads nothing while it waits for a subagent.
-                for call in tasks.awaited_agents() {
-                    let _ = input.send(messages::background_line(call));
-                }
-                let address = Address {
-                    id: message.id.clone(),
-                    agent: agent.to_owned(),
-                    task: key.clone(),
-                    title: title.to_owned(),
-                };
-                message.to_title = Some(address.title.clone());
-                messages::message_line(&message.id, &messages::wrap(&address, text))
+        let mut agent = None;
+        if let Some(key) = &message.to {
+            let tasks = self.translator.tasks();
+            let (id, title) = tasks
+                .running_agent(key)
+                .ok_or("That subagent is not running, so it cannot get a message")?;
+            // Claude reads nothing while it waits for a subagent.
+            for call in tasks.awaited_agents() {
+                let _ = input.send(messages::background_line(call));
             }
+            message.to_title = Some(title.to_owned());
+            agent = Some(id.to_owned());
+        }
+        let unread = Unread {
+            message,
+            text,
+            agent,
+            change: None,
         };
-        input.send(line).map_err(|_| CLOSED)?;
-        self.unread.push(message);
+        input.send(unread.line()).map_err(|_| CLOSED)?;
+        self.unread.push(unread);
         self.publish_unread();
         Ok(())
     }
 
-    fn take_unread(&mut self, id: &str) -> Option<LiveMessage> {
-        let at = self.unread.iter().position(|m| m.id == id)?;
+    /// Whatever is wanted, the message first has to come back from the CLI: until that has
+    /// confirmed it, Claude may read it any time.
+    fn change(&mut self, id: &str, change: Change) -> Result<(), String> {
+        let is_it = |unread: &Unread| unread.message.id == id;
+        let input = self
+            .input
+            .as_ref()
+            .ok_or("This run is ending; what Claude has not read comes back by itself")?;
+        if let Some(at) = self.dropped.iter().position(is_it) {
+            // This one is back already.
+            let mut unread = self.dropped.remove(at);
+            unread.change = Some(change);
+            self.unread.push(unread);
+            self.taken_back(id);
+            return Ok(());
+        }
+        let unread = self.unread.iter_mut().find(|unread| is_it(unread));
+        let unread = unread.ok_or("Claude has read this already")?;
+        if change == Change::SendNow && unread.is_urgent() {
+            return Ok(());
+        }
+        match unread.change.replace(change) {
+            None => input
+                .send(messages::take_back_line(id))
+                .map_err(|_| "Claude has finished meanwhile".to_owned()),
+            // The later one counts, except that nothing brings a removed one back.
+            Some(Change::Withdraw) => {
+                unread.change = Some(Change::Withdraw);
+                Ok(())
+            }
+            Some(Change::SendNow) => Ok(()),
+        }
+    }
+
+    /// The CLI does not have this message any more, and Claude has not read it.
+    fn taken_back(&mut self, id: &str) {
+        let Some(mut unread) = self.take_unread(id) else {
+            return;
+        };
+        match unread.change.take() {
+            Some(Change::Withdraw) => {
+                self.flush();
+                self.publish(ChatEvent::Withdrawn { id: id.to_owned() });
+            }
+            Some(Change::SendNow) => {
+                // The CLI ignores an id that it has seen before.
+                let message = &mut unread.message;
+                let old = std::mem::replace(&mut message.id, Uuid::new_v4().to_string());
+                message.was.get_or_insert(old);
+                self.let_go();
+                if let Some(input) = &self.input {
+                    let _ = input.send(unread.line());
+                }
+                let at = self.unread.iter().take_while(|m| m.is_urgent()).count();
+                self.unread.insert(at, unread);
+            }
+            None => return self.dropped.push(unread),
+        }
+        self.publish_unread();
+    }
+
+    /// Moves what Claude waits for to the background, so that it can read. Interrupting it
+    /// would be as fast, but stops all of its subagents.
+    fn let_go(&mut self) {
+        let Some(input) = &self.input else { return };
+        for call in self.translator.tasks().awaited_calls() {
+            if self.let_go.insert(call.to_owned()) {
+                let _ = input.send(messages::background_line(call));
+            }
+        }
+    }
+
+    fn take_unread(&mut self, id: &str) -> Option<Unread> {
+        let at = self.unread.iter().position(|m| m.message.id == id)?;
         Some(self.unread.remove(at))
     }
 
     fn publish_unread(&self) {
-        let messages = [&self.dropped[..], &self.unread].concat();
-        self.publish(ChatEvent::Waiting { messages });
+        let unread = self.dropped.iter().chain(&self.unread);
+        self.publish(ChatEvent::Waiting {
+            messages: unread.map(|unread| unread.message.clone()).collect(),
+            can_change: true,
+        });
     }
 
     fn emit(&mut self, output: Output) {
@@ -1032,17 +1182,27 @@ impl Run {
                 }
             }
             Output::Read(id) => {
-                if let Some(message) = self.take_unread(&id) {
+                if let Some(Unread { message, .. }) = self.take_unread(&id) {
                     self.flush();
                     self.publish(ChatEvent::LiveMessage { message });
                     self.publish_unread();
                 }
             }
-            Output::Dropped(id) => {
-                if let Some(message) = self.take_unread(&id) {
-                    self.dropped.push(message);
+            Output::Dropped(id) => self.taken_back(&id),
+            Output::TakenBack(TakenBack { id, done }) => match done {
+                Ok(true) => self.taken_back(&id),
+                // Claude has it; the CLI may say so only later.
+                Ok(false) => self.emit(Output::Read(id)),
+                Err(reason) => {
+                    tracing::warn!("claude cannot give messages back: {reason}");
+                    let unread = self.unread.iter_mut().find(|m| m.message.id == id);
+                    if let Some(unread) = unread {
+                        unread.change = None;
+                    }
+                    let message = "This version of Claude Code cannot do that".to_owned();
+                    self.session.tell(ChatEvent::ChangeRefused { id, message });
                 }
-            }
+            },
             Output::Ask(request) => self.ask(request),
             Output::Withdrawn(request_id) => {
                 if let Some(id) = self.questions.withdraw(&request_id) {
@@ -1106,6 +1266,16 @@ impl Drop for Run {
     fn drop(&mut self) {
         self.close_input();
         self.flush();
+        // Nobody will read these now, so whoever wants them back gets them.
+        let withdrawn = |m: &mut Unread| m.change == Some(Change::Withdraw);
+        let withdrawn: Vec<_> = self.unread.extract_if(.., withdrawn).collect();
+        for Unread { message, .. } in &withdrawn {
+            let id = message.id.clone();
+            self.publish(ChatEvent::Withdrawn { id });
+        }
+        if !withdrawn.is_empty() {
+            self.publish_unread();
+        }
         for event in self.translator.finish_tasks(self.outcome.aborted) {
             self.publish(event);
         }

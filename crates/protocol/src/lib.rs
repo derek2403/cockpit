@@ -476,6 +476,16 @@ pub enum ChatCommand {
         #[serde(default)]
         to: Option<String>,
     },
+    /// Takes back a message that Claude has not read yet. Followed by
+    /// [`ChatEvent::Withdrawn`], or by [`ChatEvent::LiveMessage`] if Claude was faster.
+    Withdraw {
+        id: String,
+    },
+    /// Has Claude read a waiting message now instead of after its present step. The message
+    /// gets a new id by that, see [`LiveMessage::was`].
+    SendNow {
+        id: String,
+    },
     /// Answers the open [`Question`] with this id. The first answer from any client counts;
     /// every later one gets [`ChatEvent::AnswerRefused`].
     Answer {
@@ -630,6 +640,9 @@ pub struct LiveMessage {
     pub to: Option<String>,
     #[serde(default)]
     pub to_title: Option<String>,
+    /// The id under which it was sent first, if Claude was to read it at once after all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
 }
 
 /// `POST /api/sessions/{id}/btw`: a side question about a chat, which leaves no trace in it.
@@ -688,6 +701,19 @@ pub enum ChatEvent {
     /// on it when the run ends was never read.
     Waiting {
         messages: Vec<LiveMessage>,
+        /// Whether the daemon knows [`ChatCommand::Withdraw`] and [`ChatCommand::SendNow`].
+        #[serde(default)]
+        can_change: bool,
+    },
+    /// The message with this id was taken back: Claude has not read it and never will. Comes
+    /// before the list without it.
+    Withdrawn {
+        id: String,
+    },
+    /// Outside any run: the message with this id stays as it is, or is not there any more.
+    ChangeRefused {
+        id: String,
+        message: String,
     },
     /// Claude has read this one, at this point of the run.
     LiveMessage {
@@ -1010,6 +1036,39 @@ mod tests {
         .unwrap();
         assert!(choice.multi_select);
         assert_eq!(serde_json::to_value(&choice).unwrap()["multi_select"], true);
+    }
+
+    #[test]
+    fn queue_wire_shapes() {
+        let id = || "m".to_owned();
+        for (command, shape) in [
+            (
+                ChatCommand::Withdraw { id: id() },
+                json!({"type":"withdraw","id":"m"}),
+            ),
+            (
+                ChatCommand::SendNow { id: id() },
+                json!({"type":"send_now","id":"m"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&command).unwrap(), shape);
+            assert_eq!(
+                serde_json::from_value::<ChatCommand>(shape).unwrap(),
+                command
+            );
+        }
+        // As a daemon from before sends it.
+        let old = json!({"type":"waiting","messages":[{"id":"m","text":"a"}]});
+        let ChatEvent::Waiting {
+            messages,
+            can_change,
+        } = serde_json::from_value(old).unwrap()
+        else {
+            panic!()
+        };
+        assert!(!can_change && messages[0].was.is_none());
+        let message = serde_json::to_value(&messages[0]).unwrap();
+        assert!(message.get("was").is_none());
     }
 
     #[test]

@@ -401,6 +401,7 @@ fn live_message(id: String, content: Content) -> Option<LiveMessage> {
         images,
         to: None,
         to_title: None,
+        was: None,
     })
 }
 
@@ -792,6 +793,7 @@ mod tests {
             images: vec![],
             to: None,
             to_title: None,
+            was: None,
         };
         let live = |message| HistoryBody::LiveMessage { message };
         let block = |text: &str| json!({"type":"text","text":text});
@@ -813,6 +815,7 @@ mod tests {
             id: "0123456789".into(),
             to: Some("t".into()),
             to_title: Some("Look".into()),
+            was: None,
             ..plain("hurry")
         };
         assert_eq!(queued(json!([block(&wrapped)])), [live(passed_on.clone())]);

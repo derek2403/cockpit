@@ -15,27 +15,64 @@ const CLOSE: &str = "\n</cockpit_to_subagent>";
 
 /// The prompt that starts a run, as a line of input.
 pub fn prompt_line(text: &str) -> String {
-    line(&Uuid::new_v4().to_string(), text.into())
+    line(&Uuid::new_v4().to_string(), text.into(), false)
 }
 
 /// A message during a run. The CLI joins several that wait for the same turn; as blocks
-/// they stay apart in the transcript.
-pub fn message_line(id: &str, text: &str) -> String {
-    line(id, json!([{"type": "text", "text": text}]))
+/// they stay apart in the transcript. With `now` the CLI cuts the present turn short.
+pub fn message_line(id: &str, text: &str, now: bool) -> String {
+    line(id, json!([{"type": "text", "text": text}]), now)
 }
 
-fn line(id: &str, content: Value) -> String {
+fn line(id: &str, content: Value, now: bool) -> String {
     let message = json!({"role": "user", "content": content});
-    format!(
-        "{}\n",
-        json!({"type": "user", "uuid": id, "message": message})
-    )
+    let mut line = json!({"type": "user", "uuid": id, "message": message});
+    if now {
+        line["priority"] = "now".into();
+    }
+    format!("{line}\n")
 }
 
-/// Lets Claude carry on without waiting for the subagent of this tool call.
+/// Lets Claude carry on without waiting for the subagent or command of this tool call.
 pub fn background_line(tool_use_id: &str) -> String {
     let request = json!({"subtype": "background_tasks", "tool_use_id": tool_use_id});
-    let id = Uuid::new_v4().to_string();
+    request_line(&Uuid::new_v4().to_string(), request)
+}
+
+const TAKE_BACK: &str = "take-back-";
+
+/// Asks for a message that has not been read. [`TakenBack`] is the answer.
+pub fn take_back_line(id: &str) -> String {
+    let request = json!({"subtype": "cancel_async_message", "message_uuid": id});
+    request_line(&format!("{TAKE_BACK}{id}"), request)
+}
+
+/// Whether the CLI has given a message back. If not, it was read.
+#[derive(Debug, PartialEq)]
+pub struct TakenBack {
+    pub id: String,
+    /// Or it cannot do that at all.
+    pub done: Result<bool, String>,
+}
+
+impl TakenBack {
+    /// From a `control_response` line; `None` if that answers something else.
+    pub fn read(raw: &[u8]) -> Option<Self> {
+        let line: Value = serde_json::from_slice(raw).ok()?;
+        let response = &line["response"];
+        let id = response["request_id"].as_str()?.strip_prefix(TAKE_BACK)?;
+        let done = match response["response"]["cancelled"].as_bool() {
+            Some(done) if response["subtype"] == "success" => Ok(done),
+            _ => Err(response["error"].as_str().unwrap_or_default().to_owned()),
+        };
+        Some(Self {
+            id: id.to_owned(),
+            done,
+        })
+    }
+}
+
+fn request_line(id: &str, request: Value) -> String {
     format!(
         "{}\n",
         json!({"type": "control_request", "request_id": id, "request": request})
@@ -87,12 +124,33 @@ pub fn unwrap(text: &str) -> Option<LiveMessage> {
         images,
         to: Some(address.task),
         to_title: Some(address.title),
+        was: None,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_becomes_of_a_message_taken_back() {
+        let asked: Value = serde_json::from_str(&take_back_line("m1")).unwrap();
+        assert_eq!(asked["request"]["message_uuid"], "m1");
+        let read = |response: Value| {
+            let line = json!({"type": "control_response", "response": response});
+            TakenBack::read(line.to_string().as_bytes()).map(|answer| (answer.id, answer.done))
+        };
+        let id = &asked["request_id"];
+        for done in [true, false] {
+            let answer = json!({"subtype": "success", "request_id": id,
+                "response": {"cancelled": done}});
+            assert_eq!(read(answer), Some(("m1".into(), Ok(done))));
+        }
+        let answer = json!({"subtype": "error", "request_id": id, "error": "unknown"});
+        assert_eq!(read(answer), Some(("m1".into(), Err("unknown".into()))));
+        let other = json!({"subtype": "success", "request_id": "x", "response": {}});
+        assert_eq!(read(other), None);
+    }
 
     #[test]
     fn only_the_own_wrapping_is_removed() {

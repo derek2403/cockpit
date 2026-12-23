@@ -7,6 +7,7 @@ use serde::Deserialize;
 use tokio::time::Instant;
 
 use crate::{
+    messages::TakenBack,
     questions::Request,
     state::now_ms,
     tasks::Tasks,
@@ -27,6 +28,8 @@ pub enum Output {
     Read(String),
     /// Claude will not read the message with this id.
     Dropped(String),
+    /// What became of the request to give a message back.
+    TakenBack(TakenBack),
     Limits(RateLimitInfo),
     /// Claude waits for an answer to this.
     Ask(Request),
@@ -232,6 +235,10 @@ impl Translator {
             "control_cancel_request" => {
                 line.request_id.map(Output::Withdrawn).into_iter().collect()
             }
+            "control_response" => TakenBack::read(raw)
+                .map(Output::TakenBack)
+                .into_iter()
+                .collect(),
             "system" => self.system(line, raw),
             _ => Vec::new(),
         }
@@ -585,6 +592,9 @@ mod tests {
                     Output::Event(other) => out += &format!("<{other:?}>"),
                     Output::Read(id) => out += &format!("<read {id}>"),
                     Output::Dropped(id) => out += &format!("<dropped {id}>"),
+                    Output::TakenBack(TakenBack { id, done }) => {
+                        out += &format!("<taken back {id} {done:?}>");
+                    }
                     Output::Limits(_) => out += "<L>",
                     Output::Ask(request) => out += &format!("<ask {}>", request.request_id),
                     Output::Withdrawn(id) => out += &format!("<withdrawn {id}>"),

@@ -9,7 +9,7 @@ use crate::{
     activity,
     flags::Viewer,
     folders, outside,
-    runner::{self, Frame, Session, encode},
+    runner::{self, Change, Frame, Session, encode},
     state::Shared,
     working,
     ws::{Gone, Socket},
@@ -65,6 +65,14 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
                             Err(message) => reply(&mut socket, ChatEvent::Error { message }).await,
                         }
                     }
+                    Ok(ChatCommand::Withdraw { id }) => {
+                        let result = runner::change(&session, &id, Change::Withdraw).await;
+                        changed(&mut socket, id, result).await
+                    }
+                    Ok(ChatCommand::SendNow { id }) => {
+                        let result = runner::change(&session, &id, Change::SendNow).await;
+                        changed(&mut socket, id, result).await
+                    }
                     Ok(ChatCommand::Answer { id, answer }) => {
                         let result = match outside::answer(&state, session.id, &id, &answer) {
                             Some(result) => result,
@@ -97,6 +105,14 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
 /// A frame for this client only, outside any run.
 async fn reply(socket: &mut Socket, event: ChatEvent) -> Result<(), Gone> {
     socket.send(Message::Text(encode(0, 0, event))).await
+}
+
+/// If it was accepted, everybody hears what became of it.
+async fn changed(socket: &mut Socket, id: String, result: Result<(), String>) -> Result<(), Gone> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(message) => reply(socket, ChatEvent::ChangeRefused { id, message }).await,
+    }
 }
 
 /// On shutdown the run is being aborted and questions are withdrawn; lets the client see that.

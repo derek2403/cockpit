@@ -136,6 +136,56 @@ if [ "$prompt" = talk ]; then
     result "First."
     further_turns
 fi
+if [ "$prompt" = queue ]; then
+    # Waits for a command, reads only what is urgent, and gives the rest back if asked.
+    task started b1 '"tool_use_id":"t1","description":"Sleep","is_backgrounded":false,"task_type":"local_bash"'
+    task started a1 '"tool_use_id":"t2","description":"Look","is_backgrounded":true,"task_type":"local_agent"'
+    task started b2 '"tool_use_id":"t3","description":"Its own","is_backgrounded":false,"task_type":"local_bash","owned_by_subagent":true'
+    touch "$HOME/started"
+    while IFS= read -r line; do
+        printf '%s\n' "$line" >> "$HOME/input"
+        case $line in
+        *'"cancel_async_message"'*)
+            uuid=$(printf '%s' "$line" | sed 's/.*"message_uuid":"\([^"]*\)".*/\1/')
+            kept=$(sed -n "s/^$uuid //p" "$HOME/queue")
+            answer='"subtype":"success"'
+            case $kept in
+            "") answer="$answer"',"response":{"cancelled":false}' ;;
+            old) answer='"subtype":"error","error":"Unsupported"' ;;
+            slow) wait_for go; exit 0 ;;
+            *)
+                sed -i.bak "/^$uuid /d" "$HOME/queue"
+                lifecycle cancelled
+                answer="$answer"',"response":{"cancelled":true}'
+                ;;
+            esac
+            printf '{"type":"control_response","response":{"request_id":"take-back-%s",%s}}\n' "$uuid" "$answer"
+            continue
+            ;;
+        '{"message"'*) ;;
+        *) continue ;;
+        esac
+        uuid=$(printf '%s' "$line" | sed 's/.*"uuid":"\([^"]*\)"}$/\1/')
+        quoted=$(printf '%s' "$line" | sed 's/.*{"text":"\(.*\)","type":"text"}.*/\1/')
+        # An id counts only once, and this one is read without a word.
+        grep -q "$uuid" "$HOME/seen" 2>/dev/null && continue
+        echo "$uuid" >> "$HOME/seen"
+        touch "$HOME/queue"
+        [ "$quoted" = secret ] && continue
+        lifecycle queued
+        case $line in
+        *'"priority":"now"'*)
+            result ""
+            lifecycle started
+            init
+            replay
+            delta "Read $quoted."
+            ;;
+        *) printf '%s %s\n' "$uuid" "$quoted" >> "$HOME/queue" ;;
+        esac
+    done
+    exit 0
+fi
 # Asks for a permission: request id, tool, input and further fields.
 ask() { printf '{"type":"control_request","request_id":"%s","request":{"subtype":"can_use_tool","tool_name":"%s","input":%s%s}}\n' "$1" "$2" "$3" "$4"; }
 # Waits for one answer, and keeps it.
