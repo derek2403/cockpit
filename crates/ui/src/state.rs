@@ -14,6 +14,7 @@ use crate::chat::Chat;
 use crate::chime;
 use crate::composer::drafts;
 use crate::dom::{TRUSTED_MS, fragment, is_hidden, now_ms, on_wake, set_fragment, sleep};
+use crate::quick::Quick;
 use crate::route::Route;
 use crate::settings::Settings;
 use crate::terminal;
@@ -68,6 +69,7 @@ pub struct Deck {
     pub folders: RwSignal<Remote<Vec<FolderInfo>>>,
     /// Sessions of the selected folder, newest first.
     pub sessions: RwSignal<Remote<Vec<SessionSummary>>>,
+    pub quick: Quick,
     /// What the prompt box can offer; `None` with a daemon that offers no choice.
     pub options: RwSignal<Option<PromptOptions>>,
     /// How the chat on screen runs its prompts. The chat remembers what is set here.
@@ -225,6 +227,7 @@ impl Deck {
             usage: RwSignal::default(),
             folders: RwSignal::default(),
             sessions: RwSignal::default(),
+            quick: Quick::new(),
             options: RwSignal::new(None),
             choice: RwSignal::default(),
             now: RwSignal::new(now_ms()),
@@ -358,6 +361,7 @@ impl Deck {
                     self.refresh_all();
                     self.load_options();
                 }
+                Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
                 Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
                 Ok(DashboardEvent::FoldersChanged) => {
                     self.refresh_folders();
@@ -412,6 +416,7 @@ impl Deck {
     }
 
     fn refresh_all(self) {
+        self.quick.refresh(self);
         self.refresh_folders();
         self.refresh_sessions();
     }

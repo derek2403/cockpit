@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     config::{Config, scrubbed_env},
-    folders, live, options,
+    folders, live, options, prompts,
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
     transcript::{self, IMAGE_TITLE, title_from_prompt},
@@ -389,6 +389,7 @@ pub async fn start(
         context: None,
     };
     state.notify_session(&run.folder, session.id);
+    prompts::record(state, &text);
     let mut command = command(
         &state.config,
         session.id,

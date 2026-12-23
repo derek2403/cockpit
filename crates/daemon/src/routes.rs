@@ -5,7 +5,8 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::{
-        FromRequestParts, Path, Query, Request, State, WebSocketUpgrade, rejection::QueryRejection,
+        FromRequestParts, Path, Query, Request, State, WebSocketUpgrade,
+        rejection::{JsonRejection, QueryRejection},
         ws::rejection::WebSocketUpgradeRejection,
     },
     http::{HeaderValue, Method, StatusCode, header},
@@ -15,7 +16,7 @@ use axum::{
 };
 use protocol::{
     ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, NewSession,
-    PromptOptions, SessionSummary, UsageSnapshot, WS_PROTOCOL,
+    PromptOptions, Prompts, SavePrompts, SessionSummary, UsageSnapshot, WS_PROTOCOL,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tower_http::{
@@ -25,7 +26,9 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, chat, folders, live, sessions,
+    auth, chat, folders, live,
+    prompts::Refusal,
+    sessions,
     state::Shared,
     terminal::{self, Target},
     transcript::{self, HistoryError, Page},
@@ -62,6 +65,7 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/folders/{name}/trust", post(trust_folder))
         .route("/api/sessions/{id}/history", get(history))
+        .route("/api/prompts", get(prompts).put(save_prompts))
         .route("/api/uploads", post(uploads::create))
         .route(
             "/api/uploads/{id}",
@@ -106,7 +110,7 @@ fn cors(origins: &[String]) -> Option<CorsLayer> {
     Some(
         CorsLayer::new()
             .allow_origin(origins)
-            .allow_methods([Method::GET, Method::POST, Method::DELETE])
+            .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
             .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
             .allow_private_network(AllowPrivateNetwork::yes())
             .max_age(std::time::Duration::from_secs(3600)),
@@ -191,6 +195,44 @@ async fn trust_folder(State(state): State<Shared>, Path(name): Path<String>) -> 
     })?;
     state.notify(DashboardEvent::FoldersChanged);
     Ok(Json(info))
+}
+
+async fn prompts(State(state): State<Shared>) -> Reply<Prompts> {
+    blocking(move || state.prompts.snapshot()).await.map(Json)
+}
+
+async fn save_prompts(
+    State(state): State<Shared>,
+    body: Result<Json<SavePrompts>, JsonRejection>,
+) -> Reply<Prompts> {
+    // The reason in the rejection can quote the prompts.
+    let Json(wanted) = body.map_err(|e| {
+        ApiFailure(
+            e.status(),
+            "that is not a list of prompts, or too large".into(),
+        )
+    })?;
+    let store = Arc::clone(&state);
+    let (prompts, changed) = blocking(move || store.prompts.save(wanted))
+        .await?
+        .map_err(|refusal| match refusal {
+            Refusal::Invalid(reason) => bad_request(&reason),
+            Refusal::Conflict => ApiFailure(
+                StatusCode::CONFLICT,
+                "The saved prompts were changed on another device meanwhile".into(),
+            ),
+            Refusal::Io(e) => {
+                tracing::error!("cannot save prompts.json: {e}");
+                ApiFailure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "The prompts cannot be saved".into(),
+                )
+            }
+        })?;
+    if changed {
+        state.notify(DashboardEvent::PromptsChanged);
+    }
+    Ok(Json(prompts))
 }
 
 #[derive(Deserialize)]

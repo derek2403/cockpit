@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use leptos::prelude::window;
 use protocol::{
-    ApiError, FolderInfo, HistoryPage, NewSession, PromptOptions, SessionSummary, UsageSnapshot,
+    ApiError, FolderInfo, HistoryPage, NewSession, PromptOptions, Prompts, SavePrompts,
+    SessionSummary, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -28,6 +29,8 @@ pub enum Failure {
     /// The token was not accepted.
     Unauthorized,
     NotFound,
+    /// The data has changed since it was read.
+    Conflict,
     /// The daemon answered with an error.
     Refused(String),
     /// No answer, or the browser blocked it (CORS, mixed content).
@@ -39,6 +42,7 @@ impl Failure {
         match self {
             Failure::Unauthorized => "The daemon did not accept the token.".into(),
             Failure::NotFound => "The daemon could not find it.".into(),
+            Failure::Conflict => "It was changed on another device meanwhile.".into(),
             Failure::Refused(message) => message.clone(),
             Failure::Unreachable => "The Mac daemon did not answer.".into(),
         }
@@ -50,13 +54,14 @@ async fn request<T: DeserializeOwned>(
     method: &str,
     path: &str,
 ) -> Result<T, Failure> {
-    request_within(settings, method, path, REQUEST_TIMEOUT_MS).await
+    exchange(settings, method, path, None, REQUEST_TIMEOUT_MS).await
 }
 
-async fn request_within<T: DeserializeOwned>(
+async fn exchange<T: DeserializeOwned>(
     settings: &Settings,
     method: &str,
     path: &str,
+    json: Option<String>,
     timeout_ms: u32,
 ) -> Result<T, Failure> {
     let unreachable = |_: JsValue| Failure::Unreachable;
@@ -66,6 +71,12 @@ async fn request_within<T: DeserializeOwned>(
         .map_err(unreachable)?;
     let init = RequestInit::new();
     init.set_method(method);
+    if let Some(json) = json {
+        headers
+            .set("Content-Type", "application/json")
+            .map_err(unreachable)?;
+        init.set_body(&json.into());
+    }
     init.set_headers(&headers);
     init.set_cache(RequestCache::NoStore);
     init.set_signal(Some(&AbortSignal::timeout_with_u32(timeout_ms)));
@@ -86,6 +97,7 @@ async fn request_within<T: DeserializeOwned>(
         }),
         401 => Err(Failure::Unauthorized),
         404 => Err(Failure::NotFound),
+        409 => Err(Failure::Conflict),
         _ => Err(Failure::Refused(
             match serde_json::from_str::<ApiError>(&body) {
                 Ok(ApiError { error }) => error,
@@ -103,7 +115,7 @@ pub async fn folders(settings: &Settings) -> Result<Vec<FolderInfo>, Failure> {
 /// open sockets are dead too.
 pub async fn is_reachable(settings: &Settings) -> bool {
     let answer: Result<serde::de::IgnoredAny, _> =
-        request_within(settings, "GET", "/api/health", HEALTH_TIMEOUT_MS).await;
+        exchange(settings, "GET", "/api/health", None, HEALTH_TIMEOUT_MS).await;
     !matches!(answer, Err(Failure::Unreachable))
 }
 
@@ -114,6 +126,16 @@ pub async fn usage(settings: &Settings) -> Result<UsageSnapshot, Failure> {
 /// Daemons that predate the choice of a model answer with [`Failure::NotFound`].
 pub async fn options(settings: &Settings) -> Result<PromptOptions, Failure> {
     request(settings, "GET", "/api/options").await
+}
+
+/// Daemons that predate quick prompts answer with [`Failure::NotFound`].
+pub async fn prompts(settings: &Settings) -> Result<Prompts, Failure> {
+    request(settings, "GET", "/api/prompts").await
+}
+
+pub async fn save_prompts(settings: &Settings, wanted: &SavePrompts) -> Result<Prompts, Failure> {
+    let json = serde_json::to_string(wanted).ok();
+    exchange(settings, "PUT", "/api/prompts", json, REQUEST_TIMEOUT_MS).await
 }
 
 pub async fn sessions(settings: &Settings, folder: &str) -> Result<Vec<SessionSummary>, Failure> {

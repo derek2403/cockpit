@@ -290,6 +290,50 @@ impl ImageKind {
     }
 }
 
+// ---------------------------------------------------------------- quick prompts
+
+pub const MAX_SAVED_PROMPTS: usize = 5;
+pub const MAX_SAVED_PROMPT_BYTES: usize = 20 << 10;
+/// In characters.
+pub const MAX_PROMPT_LABEL: usize = 60;
+
+/// `GET /api/prompts`, also the answer to a `PUT`. Shared by all devices.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prompts {
+    /// Changes whenever `saved` does.
+    pub revision: u64,
+    pub saved: Vec<SavedPrompt>,
+    /// Distinct prompts sent in any folder, the latest first; no slash commands.
+    pub recent: Vec<RecentPrompt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPrompt {
+    /// Given by the daemon; send 0 for a new prompt.
+    #[serde(default)]
+    pub id: u64,
+    /// May be empty.
+    #[serde(default)]
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentPrompt {
+    pub text: String,
+    /// Only the start of a long prompt was kept.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// `PUT /api/prompts`: the whole new list, in order. Answered with 409 and no change
+/// unless `revision` is the current one, so that no device overwrites what it has not seen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavePrompts {
+    pub revision: u64,
+    pub saved: Vec<SavedPrompt>,
+}
+
 // ---------------------------------------------------------------- usage
 
 /// `GET /api/usage`. Windows are `None` until the first turn has reported them.
@@ -442,6 +486,8 @@ pub enum DashboardEvent {
         /// Stopped by the user or by the daemon shutting down.
         aborted: bool,
     },
+    /// The saved or recent prompts have changed; fetch them again.
+    PromptsChanged,
     Lagged,
 }
 

@@ -10,6 +10,7 @@ use crate::dom::{now_ms, storage};
 use crate::format::{duration, elapsed};
 use crate::icons::{Glyph, Icon};
 use crate::panel::{next_run, use_side};
+use crate::quick::{QuickPrompts, ShowQuickPrompts};
 use crate::state::use_deck;
 use crate::tasks::headline;
 
@@ -251,6 +252,11 @@ pub fn Composer(
             </Show>
             <AttachmentTray images=images disabled=no_images />
             <Show when=move || !untrusted.get() fallback=move || view! { <TrustPanel folder=name /> }>
+                <QuickPrompts
+                    field=field
+                    on_text=write
+                    disabled=Signal::derive(move || blocked() || chat.sending.get())
+                />
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
                     <textarea
                         node_ref=field
@@ -288,6 +294,7 @@ pub fn Composer(
                             {move || next.with(|next| next.2).then(|| view! { <span class="run-plan">"Plan mode"</span> })}
                         </button>
                         <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
+                        <ShowQuickPrompts />
                         <button
                             type="button"
                             class="send"

@@ -1,0 +1,339 @@
+/* Quick prompts: the row above the prompt box, and its editor. Loaded after app.css. */
+
+.quick {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  /* Kept while the prompts are on their way, so that nothing moves when they arrive. */
+  height: var(--control);
+}
+
+.quick-scroll {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  overflow: auto hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.quick-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.quick-tag {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--size-label);
+}
+
+.quick-list {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+}
+
+.quick-list:empty {
+  display: none;
+}
+
+/* The box is drawn smaller than what can be tapped. */
+.quick-item {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 84px;
+  max-width: 200px;
+}
+
+.quick-item::before {
+  content: "";
+  position: absolute;
+  inset: calc(50% - 14px) 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+
+.quick-item.is-recent::before {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  background: none;
+}
+
+.quick-item:has(button:enabled:hover)::before {
+  background: var(--hover);
+}
+
+.quick-use,
+.quick-pin,
+.quick-new {
+  position: relative;
+  height: 100%;
+  border: 0;
+  background: none;
+}
+
+.quick-use {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.quick-use span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-use small {
+  color: var(--muted);
+  font-size: var(--size-label);
+}
+
+.quick-use:disabled {
+  color: var(--muted);
+}
+
+.is-recent .quick-use {
+  padding-right: 2px;
+}
+
+.quick-pin {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  padding: 0;
+  color: var(--muted);
+}
+
+.quick-pin .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.quick-new {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.quick-new .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.quick-pin:hover,
+.quick-new:hover {
+  color: var(--text);
+}
+
+/* The row clips what sticks out of it. */
+.quick button:focus-visible {
+  border-radius: var(--radius);
+  outline-offset: -2px;
+}
+
+.quick > .icon-button:disabled {
+  opacity: 0.5;
+}
+
+.composer-box > .quick-show {
+  align-self: flex-end;
+  margin: 4px 0;
+}
+
+/* Editor */
+
+.quick-dialog {
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(var(--page-height, 100%) - 24px);
+}
+
+.has-keyboard .quick-dialog {
+  margin-top: 12px;
+}
+
+.quick-dialog > .error-box {
+  margin-bottom: 10px;
+}
+
+.quick-all {
+  display: grid;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+#quick-add {
+  margin-top: 8px;
+}
+
+.quick-saved {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  border-top: 1px solid var(--line);
+}
+
+.quick-saved .icon-button:disabled {
+  opacity: 0.35;
+}
+
+.quick-saved .button {
+  margin-left: 6px;
+}
+
+.quick-open {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control);
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+.quick-open:hover {
+  background: var(--hover);
+}
+
+.quick-open > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-open strong {
+  font-weight: 550;
+}
+
+.quick-open strong + span {
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.quick-form {
+  display: grid;
+  gap: 12px;
+}
+
+.quick-form label {
+  display: grid;
+  gap: 5px;
+  font-weight: 550;
+}
+
+.quick-form small {
+  color: var(--muted);
+  font-size: var(--size-meta);
+  font-weight: 400;
+}
+
+.quick-form input,
+.quick-form textarea {
+  width: 100%;
+  min-height: var(--control);
+  padding: 7px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: var(--size-text);
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.quick-form textarea {
+  max-height: 50dvh;
+  resize: vertical;
+}
+
+.quick-form h3 {
+  margin: 0 0 2px;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  font-weight: 550;
+}
+
+.quick-sent {
+  margin: 0 -8px;
+}
+
+.quick-theirs {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+
+.quick-theirs pre {
+  width: 100%;
+  max-height: 120px;
+  overflow: auto;
+  font: var(--size-meta) / 1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.quick-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .quick-item {
+    flex-shrink: 0;
+  }
+
+  .quick-item::before {
+    inset-block: calc(50% - 16px);
+  }
+
+  .quick-pin {
+    width: 44px;
+  }
+
+  /* iOS zooms into any field with smaller text. */
+  .quick-form input,
+  .quick-form textarea {
+    font-size: 1rem;
+  }
+
+  .composer-box > .quick-show {
+    margin: 0;
+  }
+}
+
+/* The editor can hide the row as well, which leaves more room for the prompts. */
+@media (max-width: 440px) {
+  .quick-hide {
+    display: none;
+  }
+}
+
+/* A phone held sideways has no room for the row above its keyboard. */
+@media (max-height: 500px) {
+  .has-keyboard .quick {
+    display: none;
+  }
+}

@@ -116,6 +116,11 @@ the `.key` files next to them: they are secrets.
   `--add-dir` lets it open them later in the chat too. The history turns the block back into
   image ids, so no path reaches the UI. The UI draws them from `data:` URLs, which the CSP
   allows, since an `<img>` cannot send the token.
+- **Quick prompts** live in the daemon (`prompts.json`, 0600), as all devices share them.
+  A `PUT` names the `revision` it is based on and gets 409 if another device was faster. The
+  UI then applies the same change to the new list, unless the other device changed that very
+  prompt: then it shows both versions. Recent prompts do not count as a revision. The text
+  is never logged. The row is absent with a daemon that lacks the route.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
 
 ## Working rules for this repo

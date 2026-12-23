@@ -19,6 +19,7 @@ mod icons;
 mod markdown;
 mod panel;
 mod picker;
+mod quick;
 mod route;
 mod settings;
 mod sidebar;

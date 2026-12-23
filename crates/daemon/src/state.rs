@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     config::Config,
     options::Settings,
+    prompts::PromptStore,
     runner::Runner,
     server::Guests,
     terminal::Terminals,
@@ -37,6 +38,7 @@ pub struct AppState {
     pub windows: WindowStore,
     pub settings: Settings,
     pub trust: TrustStore,
+    pub prompts: PromptStore,
     pub guests: Guests,
     pub transcripts: TranscriptCache,
     pub events: broadcast::Sender<DashboardEvent>,
@@ -57,6 +59,7 @@ impl AppState {
             windows: WindowStore::load(&config.state_dir),
             settings: Settings::new(&config.claude_dir),
             trust: TrustStore::new(&config),
+            prompts: PromptStore::load(&config.state_dir),
             guests: Guests::default(),
             runner: Runner::new(),
             terminals: Terminals::default(),

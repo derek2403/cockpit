@@ -13,7 +13,7 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo, HistoryBody, HistoryPage,
-    NewSession, PromptOptions, RunState, SessionSummary, TaskInfo, TaskKind, TaskState,
+    NewSession, PromptOptions, Prompts, RunState, SessionSummary, TaskInfo, TaskKind, TaskState,
     TerminalEvent, UsageSnapshot, WS_PROTOCOL,
 };
 use reqwest::{Method, StatusCode};
@@ -477,6 +477,8 @@ async fn every_route_needs_the_token() {
         (Method::GET, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/trust"),
+        (Method::GET, "/api/prompts"),
+        (Method::PUT, "/api/prompts"),
         (Method::GET, history.as_str()),
         (Method::POST, "/api/uploads"),
         (Method::GET, upload.as_str()),
@@ -551,6 +553,12 @@ async fn cross_origin_access() {
     assert_eq!(ok.status(), StatusCode::OK);
     assert_eq!(ok.headers()["access-control-allow-origin"], ORIGIN);
     assert_eq!(ok.headers()["access-control-allow-private-network"], "true");
+    assert!(
+        ok.headers()["access-control-allow-methods"]
+            .to_str()
+            .unwrap()
+            .contains("PUT")
+    );
     assert!(
         ok.headers()["access-control-allow-headers"]
             .to_str()
@@ -735,7 +743,9 @@ async fn a_run_streams_and_lands_in_history() {
                 assert_eq!((folder.as_str(), session_id.as_str()), ("app", ID));
                 session = true;
             }
-            DashboardEvent::RunFinished { .. } | DashboardEvent::Lagged => {}
+            DashboardEvent::RunFinished { .. }
+            | DashboardEvent::PromptsChanged
+            | DashboardEvent::Lagged => {}
         }
     }
 
@@ -1494,6 +1504,139 @@ async fn untrusted_folders_run_nothing() {
     // What the CLI records meanwhile counts at once, and so does what it takes back.
     trust_in_cli(deck.home.path(), &["app"]);
     assert_eq!(trusted().await, ["app", "cloned"]);
+}
+
+async fn put_prompts(deck: &Deck, body: Value) -> (StatusCode, Value) {
+    let res = deck
+        .http
+        .put(deck.url("/api/prompts"))
+        .bearer_auth(TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (res.status(), res.json().await.unwrap())
+}
+
+/// Waits for the event and returns the prompts as they are then.
+async fn changed_prompts(deck: &Deck, events: &mut Ws) -> Prompts {
+    loop {
+        let event = next(events).await;
+        let event: DashboardEvent = serde_json::from_str(event.to_text().unwrap()).unwrap();
+        if event == DashboardEvent::PromptsChanged {
+            return deck.json("/api/prompts").await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn saved_prompts_are_shared_and_never_overwritten_unseen() {
+    let mut deck = Deck::start();
+    let empty: Prompts = deck.json("/api/prompts").await;
+    assert_eq!(empty, Prompts::default());
+    let mut events = deck.ws("/ws/events").await;
+
+    let first = json!({"revision": 0, "saved": [
+        {"label": " Review ", "text": "PRIVATE one\ntwo"}, {"text": "PRIVATE three"}]});
+    let (status, body) = put_prompts(&deck, first.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let saved: Prompts = serde_json::from_value(body).unwrap();
+    assert_eq!(saved.saved[0].label, "Review");
+    assert_eq!(saved.saved[0].text, "PRIVATE one\ntwo");
+    assert!(saved.revision > 0 && saved.saved[0].id != saved.saved[1].id);
+    assert_eq!(changed_prompts(&deck, &mut events).await, saved);
+
+    // The other device still has the empty list.
+    let (status, body) = put_prompts(&deck, first).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("another device"));
+    assert_eq!(deck.json::<Prompts>("/api/prompts").await, saved);
+
+    // Of many at once with the same revision, one wins.
+    let racing = (0..8).map(|i| {
+        let body = json!({"revision": saved.revision, "saved": [{"text": format!("PRIVATE {i}")}]});
+        put_prompts(&deck, body)
+    });
+    let results = futures_util::future::join_all(racing).await;
+    let won = results.iter().filter(|(s, _)| *s == StatusCode::OK).count();
+    let lost = results.iter().filter(|(s, _)| *s == StatusCode::CONFLICT);
+    assert_eq!((won, lost.count()), (1, 7));
+
+    let now: Prompts = deck.json("/api/prompts").await;
+    for bad in [
+        json!({"revision": now.revision, "saved": vec![json!({"text": "PRIVATE"}); 6]}),
+        json!({"revision": now.revision, "saved": [{"text": "x".repeat((20 << 10) + 1)}]}),
+        json!({"revision": now.revision, "saved": [{"text": " "}]}),
+        json!({"revision": now.revision, "saved": [{"id": 1, "text": "PRIVATE"}]}),
+    ] {
+        assert_eq!(put_prompts(&deck, bad).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (status, body) = put_prompts(&deck, json!({"saved": "PRIVATE"})).await;
+    assert!(status.is_client_error() && !body.to_string().contains("PRIVATE"));
+    // The largest list that is allowed, at its largest on the wire.
+    let most = json!({"revision": now.revision, "saved":
+        vec![json!({"label": "x".repeat(60), "text": "\u{1}".repeat(20 << 10)}); 5]});
+    let (status, body) = put_prompts(&deck, most).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let file = deck.path("state/prompts.json");
+    let mode = fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(!deck.path("state/prompts.json.tmp").exists());
+    assert!(!deck.log.lock().unwrap().contains("PRIVATE"));
+
+    deck.process.kill().unwrap();
+    deck.process.wait().unwrap();
+    let home = std::mem::replace(&mut deck.home, tempfile::tempdir().unwrap());
+    let deck = Deck::start_in(home);
+    let after: Value = deck.json("/api/prompts").await;
+    assert_eq!(after, body);
+}
+
+#[tokio::test]
+async fn accepted_prompts_are_remembered() {
+    let deck = Deck::start();
+    let mut events = deck.ws("/ws/events").await;
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let texts = |prompts: &Prompts| -> Vec<String> {
+        prompts.recent.iter().map(|p| p.text.clone()).collect()
+    };
+    for (folder, text) in [("missing", "PRIVATE refused"), ("app", "  ")] {
+        prompt(&mut ws, folder, text).await;
+        assert!(matches!(
+            frame(&mut ws).await.event,
+            ChatEvent::Error { .. }
+        ));
+    }
+    prompt(&mut ws, "app", "PRIVATE one").await;
+    whole_run(&mut ws).await;
+    assert_eq!(
+        texts(&changed_prompts(&deck, &mut events).await),
+        ["PRIVATE one"]
+    );
+    // Neither of these changes the list.
+    for text in ["PRIVATE one", "/compact PRIVATE"] {
+        prompt(&mut ws, "app", text).await;
+        whole_run(&mut ws).await;
+    }
+
+    let other = "5b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10";
+    let mut ws2 = deck.chat(other).await;
+    idle_hello(&mut ws2).await;
+    let long = "y".repeat(5000);
+    prompt(&mut ws2, "my_app", &long).await;
+    whole_run(&mut ws2).await;
+    let prompts = changed_prompts(&deck, &mut events).await;
+    assert_eq!(texts(&prompts), ["y".repeat(4096), "PRIVATE one".into()]);
+    assert!(prompts.recent[0].truncated && !prompts.recent[1].truncated);
+    prompt(&mut ws, "app", "PRIVATE one").await;
+    whole_run(&mut ws).await;
+    let prompts = changed_prompts(&deck, &mut events).await;
+    assert_eq!(texts(&prompts)[0], "PRIVATE one");
+    // Sending a prompt does not get in the way of someone editing the saved ones.
+    assert_eq!((prompts.recent.len(), prompts.revision), (2, 0));
+    assert!(!deck.log.lock().unwrap().contains("PRIVATE"));
 }
 
 /// A connection that never finishes its request.
