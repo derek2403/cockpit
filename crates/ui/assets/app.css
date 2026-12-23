@@ -119,9 +119,23 @@
   box-sizing: border-box;
 }
 
-/* The reserved room already clears the home indicator. */
-:root.has-panel {
+/* Below the prompt box and the terminal, for the floating shortcut panel of iPadOS. That
+   room already clears the home indicator. */
+.has-panel .stage {
   --bottom: 0px;
+
+  padding-bottom: var(--panel-room);
+}
+
+/* On a narrower screen the panel reaches over the columns at the sides as well. */
+@media (max-width: 1100px) {
+  .has-panel .sidebar-foot {
+    padding-bottom: calc(8px + var(--panel-room));
+  }
+
+  .has-panel .side-body {
+    padding-bottom: calc(16px + var(--panel-room));
+  }
 }
 
 html {

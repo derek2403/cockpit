@@ -80,9 +80,11 @@ fn cover(layout: f64, visible: f64, scale: f64) -> Cover {
 const PANEL_KEY: &str = "cockpit.keyboard-panel";
 
 /// iOS lays the page out behind the keyboard and behind the shortcut panel of a hardware
-/// keyboard. Shrinking the page to the visible part keeps the composer and the terminal
-/// above both. The panel comes and goes with the focus, so its room, once needed, stays
-/// reserved until an on-screen keyboard shows that the hardware one is gone.
+/// keyboard. The page shrinks to the part above the former. The latter floats in the middle,
+/// so only the composer and the terminal stay above it, and the columns beside them go on to
+/// the bottom of the screen. The panel comes and goes with the focus, so its room, once needed, stays
+/// reserved until an on-screen keyboard shows that the hardware one is gone, or until the
+/// prompt box has the focus without a panel.
 fn fit_to_keyboard(key_row: KeyRow) {
     let Some(viewport) = window().visual_viewport() else {
         return;
@@ -109,24 +111,26 @@ fn fit_to_keyboard(key_row: KeyRow) {
     let apply = {
         let viewport = viewport.clone();
         move |cover: Cover| {
-            let height = match (cover, panel.get_value()) {
-                (Cover::Keyboard(height), _) => Some(format!("{height}px")),
-                (_, Some(panel)) => Some(format!("calc(100% - {panel}px)")),
-                _ => None,
+            let (height, room) = match (cover, panel.get_value()) {
+                (Cover::Keyboard(height), _) => (Some(format!("{height}px")), None),
+                (_, Some(panel)) => (None, Some(format!("{panel}px"))),
+                _ => (None, None),
             };
             let classes = root.class_list();
             let keyboard = matches!(cover, Cover::Keyboard(_));
             key_row.covered(keyboard);
             let _ = classes.toggle_with_force("has-keyboard", keyboard);
-            let _ = classes.toggle_with_force("has-panel", !keyboard && height.is_some());
+            let _ = classes.toggle_with_force("has-panel", room.is_some());
             let style = web_sys::HtmlElement::style(&root);
-            let _ = match &height {
-                Some(height) => style.set_property("--page-height", height),
-                None => style.remove_property("--page-height").map(drop),
-            };
+            for (name, value) in [("--page-height", &height), ("--panel-room", &room)] {
+                let _ = match value {
+                    Some(value) => style.set_property(name, value),
+                    None => style.remove_property(name).map(drop),
+                };
+            }
             // iOS scrolls the page to the focused field, though it already is in view.
             // Somebody who zoomed in is panning around; leave that alone.
-            if height.is_some() && viewport.scale() < 1.01 {
+            if (height.is_some() || room.is_some()) && viewport.scale() < 1.01 {
                 window().scroll_to_with_x_and_y(0.0, 0.0);
             }
         }
@@ -144,7 +148,7 @@ fn fit_to_keyboard(key_row: KeyRow) {
         // lasts counts as a panel, or as proof that there is none.
         let (id, measure, apply) = (latest.get_value(), measure.clone(), apply.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            sleep(250).await;
+            sleep(400).await;
             if latest.get_value() != id {
                 return;
             }
@@ -155,6 +159,8 @@ fn fit_to_keyboard(key_row: KeyRow) {
                     Some(height)
                 }
                 Cover::Keyboard(_) => None,
+                // Without the focus the panel is only away. With it, there is none any more.
+                Cover::Nothing if types_prompt() => None,
                 Cover::Nothing => return,
             };
             if room != panel.get_value() {
@@ -165,7 +171,19 @@ fn fit_to_keyboard(key_row: KeyRow) {
         });
     };
     listen(&viewport, "resize", update.clone());
-    listen(&viewport, "scroll", update);
+    listen(&viewport, "scroll", update.clone());
+    // No panel means no event of the viewport either.
+    listen(&window(), "focusin", move |event| {
+        if types_prompt() {
+            update(event);
+        }
+    });
+}
+
+fn types_prompt() -> bool {
+    document()
+        .active_element()
+        .is_some_and(|field| field.matches(".composer textarea").unwrap_or_default())
 }
 
 #[component]
