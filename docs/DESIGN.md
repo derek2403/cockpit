@@ -67,6 +67,16 @@ and results. The run ends when the **process exits**, not at `result`.
 (`idle`/`busy`...), `entrypoint`. Files outlive crashes, so check the pid is alive. Ignore
 the `.key` files next to them: they are secrets.
 
+**Tasks on disk**, in `<uuid>/` beside the transcript: `subagents/agent-<id>.jsonl` and
+`.meta.json` (`finished` once it is), and for a workflow `subagents/workflows/<runId>/` with
+the same files and a `journal.jsonl` of `started` and `result` or `failed` lines.
+- A new attempt at the same work has the same `key`; its predecessor gets no line. Neither
+  does an agent that gave up after an API error: its transcript ends with that error.
+- `workflows/<runId>.json` appears when a workflow ends. A resumed one keeps its `runId`,
+  the old file and the old `started` lines, but has a new tool call and task id.
+- Tasks stopped with `TaskStop` get no notification. The end of others is in the transcript
+  first as a `queue-operation`, and as a message only when Claude gets to it.
+
 ## Decisions
 
 - **Auth**: a bearer token is required everywhere except `/api/health` and the static UI,
@@ -119,6 +129,13 @@ the `.key` files next to them: they are secrets.
 - **Long chats** are rendered in groups of about 50 entries (`chunks.rs`), as Safari lays out
   thousands of siblings slowly. Groups out of view are skipped (`content-visibility`), but
   only once their height is known. On every entry instead, it makes typing slow in Safari.
+- **What is at work** is not taken from the pages of the history, which may not reach back
+  far enough. The daemon sends the whole list (`working`) to each chat socket: from our run
+  itself, else from the transcript as a whole, which is read once and then only where it
+  grows, and only while a live process holds the session. The files above tell which agents
+  of a workflow are at work; only the end of an agent's transcript is read. File events of
+  the session trigger it, at most twice a second and only for sessions that somebody
+  watches. Agents that other subagents start are listed for our own runs only.
 - **Chime**: the UI rings only on `run_finished` from `/ws/events`, which the daemon sends
   once per run and never replays. Chat frames are replayed, so they must not ring.
 - **Images in prompts** are uploaded first, to `uploads/` in the state directory, and go away
