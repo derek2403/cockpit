@@ -1565,7 +1565,7 @@ async fn saved_prompts_are_shared_and_never_overwritten_unseen() {
     let now: Prompts = deck.json("/api/prompts").await;
     for bad in [
         json!({"revision": now.revision, "saved": vec![json!({"text": "PRIVATE"}); 6]}),
-        json!({"revision": now.revision, "saved": [{"text": "x".repeat((20 << 10) + 1)}]}),
+        json!({"revision": now.revision, "saved": [{"text": "x".repeat((1 << 20) + 1)}]}),
         json!({"revision": now.revision, "saved": [{"text": " "}]}),
         json!({"revision": now.revision, "saved": [{"id": 1, "text": "PRIVATE"}]}),
     ] {
@@ -1575,7 +1575,7 @@ async fn saved_prompts_are_shared_and_never_overwritten_unseen() {
     assert!(status.is_client_error() && !body.to_string().contains("PRIVATE"));
     // The largest list that is allowed, at its largest on the wire.
     let most = json!({"revision": now.revision, "saved":
-        vec![json!({"label": "x".repeat(60), "text": "\u{1}".repeat(20 << 10)}); 5]});
+        vec![json!({"label": "x".repeat(60), "text": "\u{1}".repeat(1 << 20)}); 5]});
     let (status, body) = put_prompts(&deck, most).await;
     assert_eq!(status, StatusCode::OK);
 

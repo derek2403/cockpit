@@ -13,7 +13,9 @@ use std::{
 };
 
 use axum::extract::ws::Utf8Bytes;
-use protocol::{ChatEvent, ChatFrame, ContextUsage, DashboardEvent, RunOptions, RunState};
+use protocol::{
+    ChatEvent, ChatFrame, ContextUsage, DashboardEvent, MAX_PROMPT_BYTES, RunOptions, RunState,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -32,7 +34,6 @@ use crate::{
     uploads,
 };
 
-const MAX_PROMPT: usize = 1 << 20;
 /// How long an aborted CLI may take to wind down.
 const ABORT_GRACE: Duration = Duration::from_secs(5);
 /// How long to read on after the CLI has exited, in case a child of it holds the pipe.
@@ -328,7 +329,7 @@ pub async fn start(
     if text.trim().is_empty() && images.is_empty() {
         return Err("The prompt is empty".into());
     }
-    if text.len() > MAX_PROMPT {
+    if text.len() > MAX_PROMPT_BYTES {
         return Err("The prompt is larger than 1 MB".into());
     }
     options::check(&options)?;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::{
-        FromRequestParts, Path, Query, Request, State, WebSocketUpgrade,
+        DefaultBodyLimit, FromRequestParts, Path, Query, Request, State, WebSocketUpgrade,
         rejection::{JsonRejection, QueryRejection},
         ws::rejection::WebSocketUpgradeRejection,
     },
@@ -15,8 +15,9 @@ use axum::{
     routing::{any, get, post},
 };
 use protocol::{
-    ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, NewSession,
-    PromptOptions, Prompts, SavePrompts, SessionSummary, UsageSnapshot, WS_PROTOCOL,
+    ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, MAX_PROMPT_BYTES,
+    MAX_SAVED_PROMPTS, NewSession, PromptOptions, Prompts, SavePrompts, SessionSummary,
+    UsageSnapshot, WS_PROTOCOL,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tower_http::{
@@ -40,6 +41,8 @@ const MAX_PAGE: usize = 1000;
 /// Room for a 1 MB prompt with JSON escapes; the runner enforces the real limit.
 const MAX_CHAT_MESSAGE: usize = 8 << 20;
 const MAX_TERMINAL_MESSAGE: usize = 4 << 20;
+/// Room for all saved prompts with JSON escapes, which can take six bytes for one.
+const MAX_PROMPTS_BODY: usize = 6 * MAX_SAVED_PROMPTS * MAX_PROMPT_BYTES + (1 << 20);
 
 /// An error response with an [`ApiError`] body.
 #[derive(Debug)]
@@ -65,7 +68,12 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/folders/{name}/trust", post(trust_folder))
         .route("/api/sessions/{id}/history", get(history))
-        .route("/api/prompts", get(prompts).put(save_prompts))
+        .route(
+            "/api/prompts",
+            get(prompts)
+                .put(save_prompts)
+                .layer(DefaultBodyLimit::max(MAX_PROMPTS_BODY)),
+        )
         .route("/api/uploads", post(uploads::create))
         .route(
             "/api/uploads/{id}",

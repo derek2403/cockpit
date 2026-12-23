@@ -9,8 +9,8 @@ use std::{
 };
 
 use protocol::{
-    DashboardEvent, MAX_PROMPT_LABEL, MAX_SAVED_PROMPT_BYTES, MAX_SAVED_PROMPTS, Prompts,
-    RecentPrompt, SavePrompts, SavedPrompt,
+    DashboardEvent, MAX_PROMPT_BYTES, MAX_PROMPT_LABEL, MAX_SAVED_PROMPTS, Prompts, RecentPrompt,
+    SavePrompts, SavedPrompt,
 };
 
 use crate::state::{Shared, lock, now_ms, write_private};
@@ -159,10 +159,10 @@ fn checked(
         if prompt.text.trim().is_empty() {
             return Err("A saved prompt needs some text".into());
         }
-        if prompt.text.len() > MAX_SAVED_PROMPT_BYTES {
+        if prompt.text.len() > MAX_PROMPT_BYTES {
             return Err(format!(
-                "A saved prompt can have at most {} KB",
-                MAX_SAVED_PROMPT_BYTES >> 10
+                "A saved prompt can have at most {} MB, as when it is sent",
+                MAX_PROMPT_BYTES >> 20
             ));
         }
         if prompt.label.chars().count() > MAX_PROMPT_LABEL {
@@ -243,7 +243,7 @@ mod tests {
         assert!(ok[0].id > 7 && ok[2].id > ok[0].id);
         for bad in [
             vec![new("", " \n")],
-            vec![new("", &"x".repeat(MAX_SAVED_PROMPT_BYTES + 1))],
+            vec![new("", &"x".repeat(MAX_PROMPT_BYTES + 1))],
             vec![new(&"x".repeat(MAX_PROMPT_LABEL + 1), "a")],
             vec![new("a\nb", "a")],
             vec![new("", "a"); MAX_SAVED_PROMPTS + 1],

@@ -6,8 +6,8 @@ use leptos::html;
 use leptos::portal::Portal;
 use leptos::prelude::*;
 use protocol::{
-    MAX_PROMPT_LABEL, MAX_SAVED_PROMPT_BYTES, MAX_SAVED_PROMPTS, Prompts, RecentPrompt,
-    SavePrompts, SavedPrompt,
+    MAX_PROMPT_BYTES, MAX_PROMPT_LABEL, MAX_SAVED_PROMPTS, Prompts, RecentPrompt, SavePrompts,
+    SavedPrompt,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -238,11 +238,10 @@ fn check(text: &str) -> Option<String> {
     if text.trim().is_empty() {
         return Some("Write the prompt first.".into());
     }
-    (text.len() > MAX_SAVED_PROMPT_BYTES).then(|| {
+    (text.len() > MAX_PROMPT_BYTES).then(|| {
         format!(
-            "This prompt has {} KB; at most {} KB can be saved.",
-            text.len().div_ceil(1024),
-            MAX_SAVED_PROMPT_BYTES >> 10
+            "This prompt is longer than {} MB, the most that can be sent.",
+            MAX_PROMPT_BYTES >> 20
         )
     })
 }
@@ -1103,8 +1102,8 @@ mod tests {
     #[test]
     fn limits_are_explained() {
         assert!(check(" \n").is_some());
-        assert_eq!(check(&"x".repeat(MAX_SAVED_PROMPT_BYTES)), None);
-        let long = "x".repeat(MAX_SAVED_PROMPT_BYTES + 1);
-        assert!(check(&long).unwrap().contains("21 KB"));
+        assert_eq!(check(&"x".repeat(MAX_PROMPT_BYTES)), None);
+        let long = "x".repeat(MAX_PROMPT_BYTES + 1);
+        assert!(check(&long).unwrap().contains("1 MB"));
     }
 }

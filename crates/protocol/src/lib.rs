@@ -290,10 +290,12 @@ impl ImageKind {
     }
 }
 
+/// The longest prompt that can be sent or saved.
+pub const MAX_PROMPT_BYTES: usize = 1 << 20;
+
 // ---------------------------------------------------------------- quick prompts
 
 pub const MAX_SAVED_PROMPTS: usize = 5;
-pub const MAX_SAVED_PROMPT_BYTES: usize = 20 << 10;
 /// In characters.
 pub const MAX_PROMPT_LABEL: usize = 60;
 
