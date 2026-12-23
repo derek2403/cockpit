@@ -3,10 +3,13 @@
 //! The result is assigned to `innerHTML` on a page that can open a shell, so the only
 //! tags in it are ones written here or by pulldown-cmark for Markdown syntax: raw HTML
 //! becomes text, and only absolute http, https and mailto links become anchors.
+//! Code goes through [`highlight::to_html`], which escapes it.
 
 use pulldown_cmark::{
     CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html,
 };
+
+use crate::highlight;
 
 fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_STRIKETHROUGH
@@ -153,19 +156,26 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
                     CodeBlockKind::Fenced(info) => info.split([' ', ',']).next().unwrap_or(""),
                     CodeBlockKind::Indented => "",
                 };
+                let head = format!(
+                    concat!(
+                        r#"<div class="code"><div class="code-head"><span>{}</span>"#,
+                        r#"<button type="button" class="copy" data-copy>Copy</button></div>"#,
+                        r#"<pre tabindex="0"><code>"#
+                    ),
+                    escape(language)
+                );
+                let mut code = String::new();
+                for event in self.events.by_ref() {
+                    match event {
+                        Event::End(TagEnd::CodeBlock) => break,
+                        Event::Text(text) => code += &text,
+                        _ => {}
+                    }
+                }
                 Event::Html(
-                    format!(
-                        concat!(
-                            r#"<div class="code"><div class="code-head"><span>{}</span>"#,
-                            r#"<button type="button" class="copy" data-copy>Copy</button></div>"#,
-                            r#"<pre tabindex="0"><code>"#
-                        ),
-                        escape(language)
-                    )
-                    .into(),
+                    (head + &highlight::to_html(language, &code) + "</code></pre></div>\n").into(),
                 )
             }
-            Event::End(TagEnd::CodeBlock) => Event::Html("</code></pre></div>\n".into()),
             event => event,
         })
     }
@@ -357,6 +367,41 @@ mod tests {
         assert!(html.contains("&lt;b&gt;"));
         assert_inert(&html);
         assert_inert(&to_html("    <script>indented</script>"));
+    }
+
+    #[test]
+    fn code_is_escaped_inside_its_colours() {
+        let evil = "</span></code></pre><script>alert(1)</script><img src=x onerror=\"a()\">";
+        for lang in [
+            "bash", "console", "rust", "js", "python", "json", "toml", "yaml", "html", "css",
+            "diff", "go", "sql", "none", "",
+        ] {
+            for code in [
+                evil.to_owned(),
+                format!("# {evil}\n// {evil}\n/* {evil} */"),
+                format!("echo \"{evil}\" '{evil}' `{evil}` ${{{evil}}} --x={evil}"),
+                format!("cat <<{evil}\n{evil}\n<!-- {evil} -->"),
+                format!("{evil}: {evil}\n+{evil}\n-{evil}\n@@{evil}"),
+            ] {
+                let html = to_html(&format!("```{lang}\n{code}\n```\n\nafter *it*"));
+                assert_inert(&html);
+                assert!(
+                    !html.contains("<script") && !html.contains("<img"),
+                    "{lang}"
+                );
+                assert_eq!(html.matches("</pre>").count(), 1, "{lang}");
+                assert!(
+                    html.ends_with("<p>after <em>it</em></p>\n"),
+                    "{lang}: {html}"
+                );
+            }
+        }
+        let html = to_html("```bash\nls -l | wc\n```");
+        assert!(html.contains(r#"<code><span class="tk-command">ls</span>"#));
+        assert!(html.contains(r#"<span class="tk-flag">-l</span>"#));
+        assert!(to_html("    ls -l").contains("<code>ls -l"));
+        // A fence that is still being written, also inside a list.
+        assert!(to_html("- a\n  ```sh\n  ls").contains(r#"<span class="tk-command">ls</span>"#));
     }
 
     #[test]

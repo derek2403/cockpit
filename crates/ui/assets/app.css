@@ -19,6 +19,14 @@
   --added-text: #23602a;
   --removed: #fbe7e5;
   --removed-text: #9a2119;
+  --tk-command: #0a56b5;
+  --tk-flag: #0b6a74;
+  --tk-string: #2b6b1f;
+  --tk-variable: #8f4b00;
+  --tk-operator: #a62d68;
+  --tk-keyword: #7738b8;
+  --tk-number: #8f4b00;
+  --tk-comment: #666666;
   --shadow: 0 8px 28px rgb(20 30 25 / 16%), 0 1px 3px rgb(20 30 25 / 12%);
 
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -60,6 +68,14 @@
     --added-text: #a6dba4;
     --removed: #3a1f1d;
     --removed-text: #f7a49c;
+    --tk-command: #80b8ff;
+    --tk-flag: #7cc9d2;
+    --tk-string: #a8cd8c;
+    --tk-variable: #e8b878;
+    --tk-operator: #ec9dbd;
+    --tk-keyword: #c9a4f3;
+    --tk-number: #e8b878;
+    --tk-comment: #9a9a9a;
     --shadow: 0 10px 32px rgb(0 0 0 / 50%), 0 0 0 1px rgb(255 255 255 / 4%);
   }
 }
@@ -1989,4 +2005,39 @@ kbd {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Highlighted code */
+
+.tk-command {
+  color: var(--tk-command);
+  font-weight: 600;
+}
+
+.tk-flag {
+  color: var(--tk-flag);
+}
+
+.tk-string {
+  color: var(--tk-string);
+}
+
+.tk-variable {
+  color: var(--tk-variable);
+}
+
+.tk-operator {
+  color: var(--tk-operator);
+}
+
+.tk-keyword {
+  color: var(--tk-keyword);
+}
+
+.tk-number {
+  color: var(--tk-number);
+}
+
+.tk-comment {
+  color: var(--tk-comment);
 }

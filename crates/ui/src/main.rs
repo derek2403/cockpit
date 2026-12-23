@@ -10,6 +10,7 @@ mod dom;
 mod entry;
 mod format;
 mod header;
+mod highlight;
 mod icons;
 mod markdown;
 mod picker;
