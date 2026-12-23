@@ -1,13 +1,13 @@
 # Claude Deck: design notes
 
-`build.md` is the product spec. This file records what was verified against Claude Code
-2.1.302 on macOS and the decisions that follow. Where the two differ, this file wins.
+This file records what was verified against Claude Code
+2.1.302 on macOS and the decisions that follow.
 `crates/protocol/src/lib.rs` is the wire contract.
 
 ## Verified facts
 
 **History directories.** The absolute path with every non-alphanumeric ASCII character
-replaced by `-` (`liew_qijian` -> `-Users-derek-Developer-liew-qijian`). Encoding is
+replaced by `-` (`my_project` -> `-Users-me-Developer-my-project`). Encoding is
 lossy, so two folders can share a directory; the `cwd` field inside records disambiguates.
 Only top-level `<uuid>.jsonl` files are sessions; `<uuid>/subagents/**` is not.
 

@@ -169,7 +169,7 @@ if [ "$LOAD" -eq 1 ]; then
     fi
 fi
 for tool in cargo trunk openssl; do
-    command -v "$tool" >/dev/null || die "$tool is not installed (see Requirements in README.md)"
+    command -v "$tool" >/dev/null || die "$tool is not installed (cargo from rustup.rs, trunk from brew)"
 done
 if command -v rustup >/dev/null &&
     ! (cd "$REPO" && rustup target list --installed) | grep -x wasm32-unknown-unknown >/dev/null; then

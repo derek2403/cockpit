@@ -247,8 +247,8 @@ mod tests {
     #[test]
     fn encoding_matches_the_cli() {
         assert_eq!(
-            encode(Path::new("/Users/derek/Developer/liew_qijian")),
-            "-Users-derek-Developer-liew-qijian"
+            encode(Path::new("/Users/me/Developer/my_project")),
+            "-Users-me-Developer-my-project"
         );
         assert_eq!(encode(Path::new("/a/b.c d-é😀")), "-a-b-c-d----");
     }

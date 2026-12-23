@@ -1,8 +1,8 @@
-# Hosting the page at claude.derek2403.win
+# Hosting the page at cockpit.example.com
 
 Cloudflare Pages serves the static page, and Cloudflare Access decides who can open it.
 First finish steps 1 to 3 of "Cloud mode" in the [main README](../../README.md). You need
-the `derek2403.win` zone in your Cloudflare account, and Node for `npx wrangler`.
+the `example.com` zone in your Cloudflare account, and Node for `npx wrangler`.
 
 ## 1. Build
 
@@ -49,19 +49,19 @@ The project's own addresses bypass a rule on your domain, so protect them first.
 
 1. **Zero Trust** > **Access controls** > **Applications** > **Create new application** >
    **Self-hosted and private**.
-2. **Add public hostname**: subdomain `claude`, domain `derek2403.win`, no path.
+2. **Add public hostname**: subdomain `cockpit`, domain `example.com`, no path.
 3. Attach a policy with action **Allow** and an **Include** rule of **Emails** with your
    address. Do not use **Everyone** or "all valid emails". Access denies everyone else.
 4. Choose how you sign in and the session duration, then **Create**.
 5. **Workers & Pages** > the project > **Custom domains** > **Set up a custom domain** >
-   `claude.derek2403.win`, and confirm the DNS record.
+   `cockpit.example.com`, and confirm the DNS record.
 
 ## 5. Check
 
 These should redirect to a `cloudflareaccess.com` login, not return the page:
 
 ```sh
-curl -sI https://claude.derek2403.win | grep -iE '^(HTTP|location)'
+curl -sI https://cockpit.example.com | grep -iE '^(HTTP|location)'
 curl -sI https://claude-deck.pages.dev | grep -iE '^(HTTP|location)'
 ```
 
