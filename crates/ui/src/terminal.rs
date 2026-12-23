@@ -6,7 +6,7 @@ use std::rc::Rc;
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{TerminalControl, TerminalEvent};
+use protocol::{TerminalControl, TerminalEvent, TerminalInfo};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
@@ -20,6 +20,7 @@ use crate::icons::{Glyph, Icon};
 use crate::route::encode;
 use crate::settings::Settings;
 use crate::state::{Drawer, use_cockpit};
+use crate::terminals::TerminalList;
 
 #[wasm_bindgen]
 extern "C" {
@@ -380,6 +381,10 @@ pub fn TerminalDrawer() -> impl IntoView {
             None => place.with_untracked(|place| place.resume.clone()),
         })
     };
+    let on_screen = Signal::derive(move || match state.get() {
+        State::Starting | State::Running | State::Reconnecting => terminal_id(),
+        _ => None,
+    });
     // Only what the user asks for ends a shell. Anything else that takes this component
     // away, such as a reload, leaves it running.
     let end_shell = move || {
@@ -519,6 +524,7 @@ pub fn TerminalDrawer() -> impl IntoView {
                     </button>
                 </Show>
                 <span class="spacer"></span>
+                <TerminalList current=on_screen on_open=move |t: TerminalInfo| switch(t.folder, Some(t.id)) />
                 <button type="button" class="icon-button" aria-label="Minimise terminal" title="Minimise, keeps the shell running"
                     on:click=move |_| cockpit.drawer.set(Drawer::Minimised)
                 >

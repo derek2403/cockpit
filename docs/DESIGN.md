@@ -103,6 +103,8 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   - *One client*: the latest takes over; the other is told and does not reconnect by itself.
   - *The id* is kept in `localStorage`, as iPadOS drops `sessionStorage` with a discarded
     app. It is never logged and gives no access without the token.
+  - *The list* (`GET /api/terminals`) leaves out exits. `TerminalsChanged` says when to fetch
+    it again, which the UI does only while its drawer is there.
 - **No duplicate output**: while a run is active, `/history` stops at the transcript length
   recorded when the run started; the socket replays the rest. See `HistoryPage`.
 - **Open elsewhere**: sessions held by another live Claude process are flagged, and prompts

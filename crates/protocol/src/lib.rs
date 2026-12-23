@@ -351,6 +351,21 @@ pub struct SavePrompts {
     pub saved: Vec<SavedPrompt>,
 }
 
+// ---------------------------------------------------------------- terminals
+
+/// One entry of `GET /api/terminals`, oldest first. `DELETE /api/terminals/{id}` ends the
+/// shell and what runs in it, and answers with the terminals that are left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalInfo {
+    /// For `/ws/terminal?id=`.
+    pub id: String,
+    /// Where it was started; `None` for the directory that holds all folders.
+    pub folder: Option<String>,
+    pub opened_at_ms: u64,
+    /// A client shows it now.
+    pub attached: bool,
+}
+
 // ---------------------------------------------------------------- usage
 
 /// `GET /api/usage`. Windows are `None` until the first turn has reported them.
@@ -557,6 +572,8 @@ pub enum DashboardEvent {
     },
     /// The saved or recent prompts have changed; fetch them again.
     PromptsChanged,
+    /// A terminal was opened, ended, or gained or lost its client; fetch the list again.
+    TerminalsChanged,
     Lagged,
 }
 

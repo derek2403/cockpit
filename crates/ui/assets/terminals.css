@@ -1,0 +1,61 @@
+/* The list of terminals. Loaded after app.css. */
+
+.terminals {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.terminals li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 4px 0;
+}
+
+.terminals li + li {
+  border-top: 1px solid var(--line);
+}
+
+.terminals div {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.terminals strong {
+  overflow: hidden;
+  font: 500 var(--size-meta) var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminals span {
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.terminals .button {
+  min-width: 44px;
+}
+
+/* The header of the drawer keeps its icons on screen, however long the names are. */
+.drawer-bar > .button {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drawer-bar:has(> .button) .drawer-place {
+  min-width: 6ch;
+}
+
+@media (max-width: 440px) {
+  .drawer-bar:has(> .button) h2 {
+    display: none;
+  }
+}

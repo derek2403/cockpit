@@ -19,7 +19,7 @@ use axum::{
     extract::ws::{Message, WebSocket, close_code},
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use protocol::{TerminalControl, TerminalEvent};
+use protocol::{DashboardEvent, TerminalControl, TerminalEvent, TerminalInfo};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     time::{Instant, sleep, sleep_until, timeout},
@@ -31,7 +31,7 @@ use crate::{
     config::scrubbed_env,
     runner::signal,
     scrollback::Scrollback,
-    state::{Shared, lock},
+    state::{Shared, lock, now_ms},
     ws::{Gone, Socket},
 };
 
@@ -64,6 +64,8 @@ struct Output {
 
 struct Terminal {
     id: Uuid,
+    folder: Option<String>,
+    opened_at_ms: u64,
     master: Mutex<Box<dyn MasterPty + Send>>,
     /// The shell leads its own session, so this is also its pid.
     group: Option<i32>,
@@ -88,7 +90,11 @@ struct Processes {
 
 impl Terminal {
     /// Blocking.
-    fn spawn(cwd: PathBuf, size: PtySize) -> Result<(Arc<Self>, Processes), String> {
+    fn spawn(
+        cwd: PathBuf,
+        folder: Option<String>,
+        size: PtySize,
+    ) -> Result<(Arc<Self>, Processes), String> {
         let fail = |e: &dyn std::fmt::Display| format!("Cannot open a terminal: {e}");
         let pair = native_pty_system().openpty(size).map_err(|e| fail(&e))?;
 
@@ -150,6 +156,8 @@ impl Terminal {
         });
         let terminal = Arc::new(Self {
             id: Uuid::new_v4(),
+            folder,
+            opened_at_ms: now_ms(),
             master: Mutex::new(pair.master),
             group,
             input,
@@ -263,9 +271,33 @@ impl Terminals {
         })
     }
 
+    /// The terminals whose shell still runs, oldest first.
+    pub fn list(&self) -> Vec<TerminalInfo> {
+        let mut list: Vec<_> = lock(&self.open)
+            .values()
+            .filter(|(terminal, _)| terminal.output().exit.is_none())
+            .map(|(terminal, _)| TerminalInfo {
+                id: terminal.id.to_string(),
+                folder: terminal.folder.clone(),
+                opened_at_ms: terminal.opened_at_ms,
+                attached: *terminal.holder.borrow() != 0,
+            })
+            .collect();
+        list.sort_by(|a, b| (a.opened_at_ms, &a.id).cmp(&(b.opened_at_ms, &b.id)));
+        list
+    }
+
+    /// Ends a terminal; false if there is none with this id.
+    pub fn end(&self, id: Uuid) -> bool {
+        let removed = lock(&self.open).remove(&id);
+        if let Some((terminal, _)) = &removed {
+            terminal.removed.cancel();
+        }
+        removed.is_some()
+    }
+
     fn remove(&self, terminal: &Terminal) {
-        lock(&self.open).remove(&terminal.id);
-        terminal.removed.cancel();
+        self.end(terminal.id);
     }
 
     /// Removes a terminal unless a client has come back to it.
@@ -281,14 +313,20 @@ impl Terminals {
 }
 
 /// Starts a shell, attached to its first client.
-async fn open(state: &Shared, cwd: PathBuf, size: PtySize) -> Result<Client, String> {
+async fn open(
+    state: &Shared,
+    cwd: PathBuf,
+    folder: Option<String>,
+    size: PtySize,
+) -> Result<Client, String> {
     let slot = state.terminals.slot().ok_or_else(|| {
         format!("{MAX_TERMINALS} terminals are already running. Close one of them first.")
     })?;
-    let (terminal, processes) = tokio::task::spawn_blocking(move || Terminal::spawn(cwd, size))
-        .await
-        .unwrap_or_else(|_| Err("Cannot open a terminal".to_owned()))
-        .inspect_err(|message| tracing::warn!("{message}"))?;
+    let (terminal, processes) =
+        tokio::task::spawn_blocking(move || Terminal::spawn(cwd, folder, size))
+            .await
+            .unwrap_or_else(|_| Err("Cannot open a terminal".to_owned()))
+            .inspect_err(|message| tracing::warn!("{message}"))?;
     let client = terminal.attach();
     lock(&state.terminals.open).insert(terminal.id, (Arc::clone(&terminal), slot));
     state
@@ -303,8 +341,13 @@ async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) 
     let mut holder = terminal.holder.subscribe();
     let mut expiry = None;
     let mut exited = false;
+    let mut attached = None;
     loop {
-        expiry = match *holder.borrow_and_update() {
+        let client = *holder.borrow_and_update();
+        if attached.replace(client != 0) != Some(client != 0) {
+            state.notify(DashboardEvent::TerminalsChanged);
+        }
+        expiry = match client {
             0 => expiry.or_else(|| Some(Instant::now() + state.config.terminal_keep)),
             _ => None,
         };
@@ -328,11 +371,13 @@ async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) 
                 }
                 terminal.output().exit = Some(code.ok().and_then(Result::ok).flatten());
                 terminal.news.send_replace(());
+                state.notify(DashboardEvent::TerminalsChanged);
                 tracing::info!("terminal ended by the shell");
             }
         }
     }
     if !exited {
+        state.notify(DashboardEvent::TerminalsChanged);
         terminal.hang_up(&mut processes.exit).await;
         tracing::info!("terminal closed");
     }
@@ -489,7 +534,10 @@ impl Client {
 
 /// What a client asked for.
 pub enum Target {
-    Start(PathBuf),
+    Start {
+        cwd: PathBuf,
+        folder: Option<String>,
+    },
     /// `None` if it cannot be the id of any terminal.
     Reattach(Option<Uuid>),
 }
@@ -497,7 +545,7 @@ pub enum Target {
 pub async fn serve(state: Shared, socket: WebSocket, target: Target, size: PtySize) {
     let mut socket = Socket::new(socket);
     let client = match target {
-        Target::Start(cwd) => open(&state, cwd, size)
+        Target::Start { cwd, folder } => open(&state, cwd, folder, size)
             .await
             .map_err(|message| TerminalEvent::Error { message }),
         Target::Reattach(id) => match id.and_then(|id| state.terminals.attach(id)) {

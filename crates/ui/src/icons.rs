@@ -24,6 +24,7 @@ pub enum Glyph {
     Settings,
     Stop,
     Terminal,
+    Windows,
 }
 
 impl Glyph {
@@ -56,6 +57,7 @@ impl Glyph {
             }
             Glyph::Stop => "M4.5 4.5h7v7h-7z",
             Glyph::Terminal => "M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10h3",
+            Glyph::Windows => "M5.5 5.5h8.5v7.5H5.5zM3.5 10.5H2V3h8.5v.5",
         }
     }
 }

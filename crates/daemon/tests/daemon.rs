@@ -14,7 +14,7 @@ use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo, HistoryBody, HistoryPage,
     LiveMessage, NewSession, PromptOptions, Prompts, RunState, SessionSummary, TaskInfo, TaskKind,
-    TaskState, TerminalEvent, UsageSnapshot, WS_PROTOCOL, WorkingTask,
+    TaskState, TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL, WorkingTask,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -496,6 +496,8 @@ async fn every_route_needs_the_token() {
         (Method::POST, "/api/folders/app/trust"),
         (Method::GET, "/api/prompts"),
         (Method::PUT, "/api/prompts"),
+        (Method::GET, "/api/terminals"),
+        (Method::DELETE, "/api/terminals/x"),
         (Method::GET, history.as_str()),
         (Method::POST, btw.as_str()),
         (Method::POST, "/api/uploads"),
@@ -774,6 +776,7 @@ async fn a_run_streams_and_lands_in_history() {
             }
             DashboardEvent::RunFinished { .. }
             | DashboardEvent::PromptsChanged
+            | DashboardEvent::TerminalsChanged
             | DashboardEvent::Lagged => {}
         }
     }
@@ -2594,6 +2597,75 @@ async fn a_flood_blocks_nothing_and_stays_bounded() {
         }
     }
     assert!(skipped);
+}
+
+impl Cockpit {
+    async fn terminals(&self) -> Vec<TerminalInfo> {
+        self.json("/api/terminals").await
+    }
+
+    async fn end_terminal(&self, id: &str) -> reqwest::Response {
+        self.http
+            .delete(self.url(&format!("/api/terminals/{id}")))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+/// Reads events until the list, fetched again after each change, is as wanted.
+async fn terminals_become(cockpit: &Cockpit, events: &mut Ws, wanted: &[(&str, bool)]) {
+    loop {
+        let event = next(events).await;
+        let event: DashboardEvent = serde_json::from_str(event.to_text().unwrap()).unwrap();
+        if event == DashboardEvent::TerminalsChanged {
+            let list = cockpit.terminals().await;
+            let list: Vec<_> = list.iter().map(|t| (t.id.as_str(), t.attached)).collect();
+            if list == wanted {
+                return;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn terminals_are_listed_and_ended_from_anywhere() {
+    let cockpit = Cockpit::start();
+    let mut events = cockpit.ws("/ws/events").await;
+    assert_eq!(cockpit.terminals().await, []);
+    let (mut first, one) = cockpit.terminal().await;
+    terminals_become(&cockpit, &mut events, &[(&one, true)]).await;
+    let mut second = cockpit.ws("/ws/terminal").await;
+    let (two, _) = attached(&mut second).await;
+    terminals_become(&cockpit, &mut events, &[(&one, true), (&two, true)]).await;
+    let list = cockpit.terminals().await;
+    assert_eq!(list[0].folder.as_deref(), Some("app"));
+    assert_eq!(list[1].folder, None);
+    assert!(list[0].opened_at_ms > 0 && list[0].opened_at_ms <= list[1].opened_at_ms);
+
+    let pid = cockpit.run_in(&mut first, "sleep 1000").await;
+    drop(first);
+    terminals_become(&cockpit, &mut events, &[(&one, false), (&two, true)]).await;
+    let answer = cockpit.end_terminal(&one).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let left: Vec<TerminalInfo> = answer.json().await.unwrap();
+    assert_eq!(left, list[1..]);
+    terminals_become(&cockpit, &mut events, &[(&two, true)]).await;
+    eventually(|| !alive(&pid)).await;
+    for unknown in [one.as_str(), ID, "x"] {
+        let answer = cockpit.end_terminal(unknown).await;
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{unknown}");
+    }
+
+    // The client that shows it is told. An exit is no longer listed, confirmed or not.
+    cockpit.end_terminal(&two).await;
+    assert_eq!(event(&mut second).await, TerminalEvent::Exit { code: None });
+    terminals_become(&cockpit, &mut events, &[]).await;
+    let (mut third, three) = cockpit.terminal().await;
+    terminals_become(&cockpit, &mut events, &[(&three, true)]).await;
+    type_in(&mut third, "exit\r").await;
+    terminals_become(&cockpit, &mut events, &[]).await;
 }
 
 #[tokio::test]

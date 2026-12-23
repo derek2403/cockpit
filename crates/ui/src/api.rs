@@ -6,7 +6,7 @@ use std::rc::Rc;
 use leptos::prelude::window;
 use protocol::{
     ApiError, FolderInfo, HistoryPage, NewSession, PromptOptions, Prompts, SavePrompts,
-    SessionSummary, SideAnswer, SideQuestion, UsageSnapshot,
+    SessionSummary, SideAnswer, SideQuestion, TerminalInfo, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -148,6 +148,17 @@ pub async fn prompts(settings: &Settings) -> Result<Prompts, Failure> {
 pub async fn save_prompts(settings: &Settings, wanted: &SavePrompts) -> Result<Prompts, Failure> {
     let json = serde_json::to_string(wanted).ok();
     exchange(settings, "PUT", "/api/prompts", json, REQUEST_TIMEOUT_MS).await
+}
+
+/// Daemons that predate the list answer with [`Failure::NotFound`].
+pub async fn terminals(settings: &Settings) -> Result<Vec<TerminalInfo>, Failure> {
+    request(settings, "GET", "/api/terminals").await
+}
+
+/// Answers with the terminals that are left.
+pub async fn end_terminal(settings: &Settings, id: &str) -> Result<Vec<TerminalInfo>, Failure> {
+    let path = format!("/api/terminals/{}", encode(id));
+    request(settings, "DELETE", &path).await
 }
 
 pub async fn sessions(settings: &Settings, folder: &str) -> Result<Vec<SessionSummary>, Failure> {

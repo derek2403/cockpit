@@ -18,6 +18,7 @@ use crate::quick::Quick;
 use crate::route::Route;
 use crate::settings::Settings;
 use crate::terminal;
+use crate::terminals::Terminals;
 
 /// Decides between the connection screen and the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,7 @@ pub struct Cockpit {
     /// Sessions of the selected folder, newest first.
     pub sessions: RwSignal<Remote<Vec<SessionSummary>>>,
     pub quick: Quick,
+    pub terminals: Terminals,
     /// What the prompt box can offer; `None` with a daemon that offers no choice.
     pub options: RwSignal<Option<PromptOptions>>,
     /// How the chat on screen runs its prompts. The chat remembers what is set here.
@@ -228,6 +230,7 @@ impl Cockpit {
             folders: RwSignal::default(),
             sessions: RwSignal::default(),
             quick: Quick::new(),
+            terminals: Terminals::new(),
             options: RwSignal::new(None),
             choice: RwSignal::default(),
             now: RwSignal::new(now_ms()),
@@ -362,6 +365,7 @@ impl Cockpit {
                     self.load_options();
                 }
                 Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
+                Ok(DashboardEvent::TerminalsChanged) => self.terminals.refresh(self),
                 Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
                 Ok(DashboardEvent::FoldersChanged) => {
                     self.refresh_folders();
@@ -417,6 +421,7 @@ impl Cockpit {
 
     fn refresh_all(self) {
         self.quick.refresh(self);
+        self.terminals.refresh(self);
         self.refresh_folders();
         self.refresh_sessions();
     }

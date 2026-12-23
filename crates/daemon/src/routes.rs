@@ -12,12 +12,12 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, get, post},
+    routing::{any, delete, get, post},
 };
 use protocol::{
     ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, MAX_PROMPT_BYTES,
     MAX_SAVED_PROMPTS, NewSession, PromptOptions, Prompts, SavePrompts, SessionSummary,
-    UsageSnapshot, WS_PROTOCOL,
+    TerminalInfo, UsageSnapshot, WS_PROTOCOL,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tower_http::{
@@ -75,6 +75,8 @@ pub fn router(state: Shared) -> Router {
                 .put(save_prompts)
                 .layer(DefaultBodyLimit::max(MAX_PROMPTS_BODY)),
         )
+        .route("/api/terminals", get(terminals))
+        .route("/api/terminals/{id}", delete(end_terminal))
         .route("/api/uploads", post(uploads::create))
         .route(
             "/api/uploads/{id}",
@@ -244,6 +246,20 @@ async fn save_prompts(
     Ok(Json(prompts))
 }
 
+async fn terminals(State(state): State<Shared>) -> Json<Vec<TerminalInfo>> {
+    Json(state.terminals.list())
+}
+
+async fn end_terminal(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+) -> Reply<Vec<TerminalInfo>> {
+    if !id.parse().is_ok_and(|id| state.terminals.end(id)) {
+        return Err(ApiFailure(StatusCode::NOT_FOUND, "no such terminal".into()));
+    }
+    Ok(Json(state.terminals.list()))
+}
+
 #[derive(Deserialize)]
 struct HistoryQuery {
     limit: Option<usize>,
@@ -349,8 +365,14 @@ async fn terminal_socket(
     let query = parsed(query)?;
     let target = match (query.id, query.folder.filter(|f| !f.is_empty())) {
         (Some(id), _) => Target::Reattach(id.parse().ok()),
-        (None, Some(name)) => Target::Start(resolve(&state, &name).await?),
-        (None, None) => Target::Start(state.config.watch_root.clone()),
+        (None, Some(name)) => Target::Start {
+            cwd: resolve(&state, &name).await?,
+            folder: Some(name),
+        },
+        (None, None) => Target::Start {
+            cwd: state.config.watch_root.clone(),
+            folder: None,
+        },
     };
     let size = terminal::size(query.cols.unwrap_or(80), query.rows.unwrap_or(24));
     Ok(ws
