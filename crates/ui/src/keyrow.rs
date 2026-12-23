@@ -126,6 +126,11 @@ pub fn KeyRowButton(
     ctrl: RwSignal<bool>,
 ) -> impl IntoView {
     let row = expect_context::<KeyRow>();
+    Effect::new(move || {
+        if !row.is_shown() {
+            ctrl.set(false);
+        }
+    });
     let title = move || {
         if row.is_shown() {
             "Hide the terminal keys"
@@ -138,10 +143,7 @@ pub fn KeyRowButton(
         <button type="button" class="icon-button keys-button" aria-label=title title=title
             aria-expanded=move || row.is_shown().to_string()
             on:pointerdown=|event| event.prevent_default()
-            on:click=move |_| {
-                ctrl.set(false);
-                row.toggle();
-            }
+            on:click=move |_| row.toggle()
         >
             <Icon glyph=Glyph::Keyboard />
         </button>
