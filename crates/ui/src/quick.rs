@@ -701,16 +701,16 @@ pub fn QuickPrompts(
                         {move || saved.get().into_iter().map(saved_box).collect_view()}
                         {move || recent.get().into_iter().map(recent_box).collect_view()}
                     </ul>
-                    <Show when=has_room>
-                        <button type="button" class="quick-new" aria-label="Add prompt" title="Add prompt" on:click=move |_| quick.open_form(Form::default(), true)>
-                            <Icon glyph=Glyph::Plus /> <span>"Add prompt"</span>
-                        </button>
-                    </Show>
                     {move || failed.get().map(|reason| view! {
                         <span class="quick-tag" title=reason>"Quick prompts could not be loaded"</span>
                         <button type="button" class="quick-new" on:click=move |_| quick.refresh(cockpit)>"Try again"</button>
                     })}
                 </div>
+                <Show when=has_room>
+                    <button type="button" class="icon-button" aria-label="Add prompt" title="Add prompt" on:click=move |_| quick.open_form(Form::default(), true)>
+                        <Icon glyph=Glyph::Plus />
+                    </button>
+                </Show>
                 <button type="button" class="icon-button" id="quick-edit" aria-label="Edit quick prompts" title="Edit quick prompts" disabled=move || !ready.get() on:click=move |_| quick.open_editor()>
                     <Mark path=PENCIL />
                 </button>

@@ -4,7 +4,6 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  container-type: inline-size;
   /* Kept while the prompts are on their way, so that nothing moves when they arrive. */
   height: var(--control);
 }
@@ -123,26 +122,11 @@
 }
 
 .quick-new {
-  display: inline-flex;
   flex: none;
-  align-items: center;
-  gap: 4px;
   padding: 0 8px;
   border-radius: var(--radius);
   color: var(--muted);
   white-space: nowrap;
-}
-
-.quick-new .icon {
-  width: 14px;
-  height: 14px;
-}
-
-/* Leaves the room to the prompts. */
-@container (max-width: 660px) {
-  .quick-list:not(:empty) ~ .quick-new span {
-    display: none;
-  }
 }
 
 .quick-pin:hover,
