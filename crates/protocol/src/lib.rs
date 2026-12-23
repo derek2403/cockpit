@@ -403,6 +403,9 @@ pub struct SavePrompts {
 
 // ---------------------------------------------------------------- terminals
 
+/// How many terminals can be open at a time, in all folders together.
+pub const MAX_TERMINALS: usize = 8;
+
 /// One entry of `GET /api/terminals`, oldest first. `DELETE /api/terminals/{id}` ends the
 /// shell and what runs in it, and answers with the terminals that are left.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,8 +415,15 @@ pub struct TerminalInfo {
     /// Where it was started; `None` for the directory that holds all folders.
     pub folder: Option<String>,
     pub opened_at_ms: u64,
-    /// A client shows it now.
+    /// A client has it now.
     pub attached: bool,
+    /// Tells the terminals of a folder apart, from 1, and is the same on all devices. 0 with
+    /// a daemon that does not number them.
+    #[serde(default)]
+    pub number: u32,
+    /// The program that the shell waits for, if any.
+    #[serde(default)]
+    pub program: Option<String>,
 }
 
 // ---------------------------------------------------------------- usage
@@ -684,7 +694,8 @@ pub enum DashboardEvent {
     },
     /// The saved or recent prompts have changed; fetch them again.
     PromptsChanged,
-    /// A terminal was opened, ended, or gained or lost its client; fetch the list again.
+    /// A terminal was opened, ended, gained or lost its client, or runs another program;
+    /// fetch the list again.
     TerminalsChanged,
     Lagged,
 }

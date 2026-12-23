@@ -13,6 +13,7 @@ pub mod live;
 pub mod messages;
 pub mod opened;
 pub mod options;
+pub mod process;
 pub mod prompts;
 pub mod push;
 pub mod routes;

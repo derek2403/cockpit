@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -19,7 +19,7 @@ use axum::{
     extract::ws::{Message, WebSocket, close_code},
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use protocol::{DashboardEvent, TerminalControl, TerminalEvent, TerminalInfo};
+use protocol::{DashboardEvent, MAX_TERMINALS, TerminalControl, TerminalEvent, TerminalInfo};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     time::{Instant, sleep, sleep_until, timeout},
@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::{
     config::scrubbed_env,
+    process,
     runner::signal,
     scrollback::Scrollback,
     state::{Shared, lock, now_ms},
@@ -39,12 +40,13 @@ const SHELL: &str = "/bin/zsh";
 const READ_SIZE: usize = 16 << 10;
 /// Most output sent in one message, apart from a replay.
 const SEND_SIZE: usize = 64 << 10;
-const MAX_TERMINALS: usize = 8;
 /// How much typed or pasted input may wait for a program that is not reading.
 const MAX_INPUT: usize = 8 << 20;
 const HANGUP_GRACE: Duration = Duration::from_secs(2);
 /// How long a program gets to notice the first of two size changes.
 const REDRAW_PAUSE: Duration = Duration::from_millis(100);
+/// How long after output to look which program runs. Shorter ones are not worth telling.
+const LOOK_AFTER: Duration = Duration::from_millis(400);
 
 pub fn size(cols: u16, rows: u16) -> PtySize {
     PtySize {
@@ -66,6 +68,10 @@ struct Terminal {
     id: Uuid,
     folder: Option<String>,
     opened_at_ms: u64,
+    /// See [`TerminalInfo::number`]. Set when the terminal is added to the others.
+    number: AtomicU32,
+    /// The program that the shell waits for, as last seen.
+    program: Mutex<Option<String>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     /// The shell leads its own session, so this is also its pid.
     group: Option<i32>,
@@ -158,6 +164,8 @@ impl Terminal {
             id: Uuid::new_v4(),
             folder,
             opened_at_ms: now_ms(),
+            number: AtomicU32::new(0),
+            program: Mutex::default(),
             master: Mutex::new(pair.master),
             group,
             input,
@@ -203,6 +211,15 @@ impl Terminal {
         lock(&self.master)
             .process_group_leader()
             .filter(|&g| Some(g) != self.group)
+    }
+
+    /// Looks up which program runs; true if that has changed.
+    fn look(&self) -> bool {
+        let program = self.foreground().and_then(process::name);
+        let mut known = lock(&self.program);
+        let changed = *known != program;
+        *known = program;
+        changed
     }
 
     /// Hangs up as if the window had been closed, and makes sure the shell is gone.
@@ -256,6 +273,21 @@ impl Terminals {
             .map(|(terminal, _)| terminal.attach())
     }
 
+    /// Adds a terminal, under the lowest number that is free in its folder.
+    fn insert(&self, terminal: &Arc<Terminal>, slot: OwnedSemaphorePermit) {
+        let mut open = lock(&self.open);
+        let taken: Vec<_> = open
+            .values()
+            .filter(|(other, _)| other.folder == terminal.folder)
+            .map(|(other, _)| other.number.load(Ordering::Relaxed))
+            .collect();
+        let number = (1..).find(|number| !taken.contains(number));
+        terminal
+            .number
+            .store(number.unwrap_or_default(), Ordering::Relaxed);
+        open.insert(terminal.id, (Arc::clone(terminal), slot));
+    }
+
     fn slot(&self) -> Option<OwnedSemaphorePermit> {
         let free = || Arc::clone(&self.slots).try_acquire_owned().ok();
         free().or_else(|| {
@@ -281,6 +313,8 @@ impl Terminals {
                 folder: terminal.folder.clone(),
                 opened_at_ms: terminal.opened_at_ms,
                 attached: *terminal.holder.borrow() != 0,
+                number: terminal.number.load(Ordering::Relaxed),
+                program: lock(&terminal.program).clone(),
             })
             .collect();
         list.sort_by(|a, b| (a.opened_at_ms, &a.id).cmp(&(b.opened_at_ms, &b.id)));
@@ -328,7 +362,7 @@ async fn open(
             .unwrap_or_else(|_| Err("Cannot open a terminal".to_owned()))
             .inspect_err(|message| tracing::warn!("{message}"))?;
     let client = terminal.attach();
-    lock(&state.terminals.open).insert(terminal.id, (Arc::clone(&terminal), slot));
+    state.terminals.insert(&terminal, slot);
     state
         .tasks
         .spawn(keep(Arc::clone(state), terminal, processes));
@@ -339,6 +373,8 @@ async fn open(
 /// Looks after one terminal until it is removed, and then ends whatever still runs in it.
 async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) {
     let mut holder = terminal.holder.subscribe();
+    let mut news = terminal.news.subscribe();
+    let mut look = None;
     let mut expiry = None;
     let mut exited = false;
     let mut attached = None;
@@ -358,6 +394,16 @@ async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) 
             }
             () = terminal.removed.cancelled() => break,
             _ = holder.changed() => {}
+            // Programs start and end with some output, if only the typed line and a prompt.
+            _ = news.changed(), if look.is_none() && !exited => {
+                look = Some(Instant::now() + LOOK_AFTER);
+            }
+            () = sleep_until(look.unwrap_or_else(Instant::now)), if look.is_some() => {
+                look = None;
+                if !exited && terminal.look() {
+                    state.notify(DashboardEvent::TerminalsChanged);
+                }
+            }
             () = sleep_until(expiry.unwrap_or_else(Instant::now)), if expiry.is_some() => {
                 if state.terminals.expire(&terminal) {
                     break;

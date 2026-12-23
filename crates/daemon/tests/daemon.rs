@@ -2905,6 +2905,41 @@ async fn the_latest_client_takes_over() {
 }
 
 #[tokio::test]
+async fn terminals_have_numbers_and_tell_what_runs() {
+    let cockpit = Cockpit::start();
+    let mut events = cockpit.ws("/ws/events").await;
+    let (mut first, one) = cockpit.terminal().await;
+    let (_second, _) = cockpit.terminal().await;
+    let mut other = cockpit.ws("/ws/terminal").await;
+    attached(&mut other).await;
+    let numbers = async || -> Vec<u32> {
+        let list = cockpit.terminals().await;
+        list.iter().map(|t| t.number).collect()
+    };
+    assert_eq!(numbers().await, [1, 2, 1]);
+
+    let program = async |events: &mut Ws, wanted: Option<&str>| loop {
+        if cockpit.terminals().await[0].program.as_deref() == wanted {
+            break;
+        }
+        // Without an event nobody would know that there is something new.
+        while serde_json::from_str::<DashboardEvent>(next(events).await.to_text().unwrap()).unwrap()
+            != DashboardEvent::TerminalsChanged
+        {}
+    };
+    // Prints nothing, and has an argument that must stay private.
+    type_in(&mut first, "sleep 1000\r").await;
+    program(&mut events, Some("sleep")).await;
+    type_in(&mut first, "\x03").await;
+    program(&mut events, None).await;
+
+    // The lowest free number is given out again.
+    cockpit.end_terminal(&one).await;
+    let _third = cockpit.terminal().await;
+    assert_eq!(numbers().await, [2, 1, 1]);
+}
+
+#[tokio::test]
 async fn closing_ends_everything_at_once() {
     let cockpit = Cockpit::start();
     for (script, slowest) in [
