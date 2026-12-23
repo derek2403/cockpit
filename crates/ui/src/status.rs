@@ -1,7 +1,9 @@
 //! The line at the end of the chat that says what Claude is doing, and for how long.
 
 use leptos::prelude::*;
-use protocol::{Activity, ActivityState, ChatEvent, ChatFrame, RunState, TaskKind, WorkingTask};
+use protocol::{
+    Activity, ActivityState, ChatEvent, ChatFrame, Question, RunState, TaskKind, WorkingTask,
+};
 
 use crate::chat::{Chat, Phase};
 use crate::state::use_cockpit;
@@ -202,6 +204,11 @@ pub fn StatusLine(chat: Chat) -> impl IntoView {
         let is_known = chat.connected.get() && doing.heard.get();
         if !is_known || chat.phase.get() != Phase::Ready || chat.stopping.get() {
             return None;
+        }
+        let asks = |open: &Vec<Question>| open.iter().any(|question| question.agent.is_none());
+        if chat.questions.with(asks) {
+            // It can be answered right here, wherever the session runs.
+            return Some(Line::Waiting { elsewhere: false });
         }
         let running = chat.running.get();
         let activity = if running {
