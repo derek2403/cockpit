@@ -950,6 +950,8 @@ impl Timeline {
                     self.settle(tool_use_id, outcome, now_ms);
                 }
             }
+            // See `status`.
+            ChatEvent::Activity { .. } => {}
             ChatEvent::Model { model } => self.set_model(model, Some(run_id), changes),
             ChatEvent::Context { context } => {
                 // Sent once a request has been answered.

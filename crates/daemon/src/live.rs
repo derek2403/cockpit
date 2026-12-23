@@ -19,7 +19,19 @@ pub struct LiveSession {
     #[serde(default)]
     status: Option<String>,
     #[serde(default)]
+    status_updated_at: Option<u64>,
+    #[serde(default)]
     started_at: Option<u64>,
+}
+
+/// What the CLI says about itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Idle,
+    /// Claude or a subagent works.
+    Busy,
+    /// The user has to answer a question or a request for a permission.
+    Waiting,
 }
 
 impl LiveSession {
@@ -34,6 +46,20 @@ impl LiveSession {
     /// Zero if the CLI has not said.
     pub fn started_ms(&self) -> u64 {
         self.started_at.unwrap_or(0)
+    }
+
+    pub fn status(&self) -> Status {
+        match self.status.as_deref() {
+            // With `shell`, only commands in the background go on.
+            None | Some("idle" | "shell") => Status::Idle,
+            Some("waiting") => Status::Waiting,
+            Some(_) => Status::Busy,
+        }
+    }
+
+    /// When the status last changed, or was confirmed.
+    pub fn status_since(&self) -> Option<u64> {
+        self.status_updated_at
     }
 
     /// The file outlives a crash, and the pid may since have gone to another program,

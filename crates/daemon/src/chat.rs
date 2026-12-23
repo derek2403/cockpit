@@ -6,6 +6,7 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 use uuid::Uuid;
 
 use crate::{
+    activity,
     flags::Viewer,
     folders,
     runner::{self, Frame, Session, encode},
@@ -24,6 +25,7 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
         }
     }
     let mut working = working::follow(&state, &session);
+    let mut elsewhere = activity::elsewhere(&state, id);
     loop {
         let sent = tokio::select! {
             () = state.shutdown.cancelled() => {
@@ -40,6 +42,9 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
             Ok(()) = working.changed() => {
                 let tasks = working.borrow_and_update().clone().unwrap_or_default();
                 reply(&mut socket, ChatEvent::Working { tasks }).await
+            }
+            Some(activity) = elsewhere.recv() => {
+                reply(&mut socket, ChatEvent::Activity { activity }).await
             }
             message = socket.recv() => {
                 let Some(message) = message else { return };

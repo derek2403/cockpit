@@ -16,6 +16,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 use crate::{
+    activity::Stir,
     btw::SideQuestions,
     config::Config,
     flags::FlagStore,
@@ -51,6 +52,7 @@ pub struct AppState {
     pub guests: Guests,
     pub transcripts: TranscriptCache,
     pub events: broadcast::Sender<DashboardEvent>,
+    pub stir: Stir,
     /// Cancelled once when the daemon stops.
     pub shutdown: CancellationToken,
     /// Runs, terminals and other work that shutdown waits for.
@@ -78,6 +80,7 @@ impl AppState {
             terminals: Terminals::default(),
             transcripts: TranscriptCache::default(),
             events: broadcast::channel(256).0,
+            stir: Stir::default(),
             shutdown: CancellationToken::new(),
             tasks: TaskTracker::new(),
             script_hashes: ScriptHashes::default(),

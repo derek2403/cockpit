@@ -12,10 +12,10 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
-    ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo, HistoryBody, HistoryPage,
-    Listing, LiveMessage, NewSession, Place, PromptOptions, Prompts, RunFlag, RunState,
-    SessionSummary, TaskInfo, TaskKind, TaskState, TerminalEvent, TerminalInfo, UsageSnapshot,
-    WS_PROTOCOL, WorkingTask,
+    Activity, ActivityState, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo,
+    HistoryBody, HistoryPage, Listing, LiveMessage, NewSession, Place, PromptOptions, Prompts,
+    RunFlag, RunState, SessionSummary, TaskInfo, TaskKind, TaskState, TerminalEvent, TerminalInfo,
+    UsageSnapshot, WS_PROTOCOL, WorkingTask,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -755,13 +755,14 @@ async fn a_run_streams_and_lands_in_history() {
             images: vec![]
         }
     );
+    assert!(matches!(frames[2].event, ChatEvent::Activity { .. }));
     assert_eq!(
-        frames[2].event,
+        frames[3].event,
         ChatEvent::Model {
             model: "claude-test-1".into()
         }
     );
-    assert_eq!(frames[3].event, ChatEvent::TextStart);
+    assert_eq!(frames[4].event, ChatEvent::TextStart);
     assert_eq!(text_of(&frames), "Hello there");
     assert_eq!(done(&frames), (false, false));
     let count = |f: fn(&ChatEvent) -> bool| frames.iter().filter(|x| f(&x.event)).count();
@@ -1661,6 +1662,160 @@ async fn messages_reach_a_running_claude() {
     assert!(refusal(&mut ws).await.contains("new prompt"));
 }
 
+fn now_ms() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_millis() as u64
+}
+
+fn activities(frames: &[ChatFrame]) -> Vec<Activity> {
+    let activity = |f: &ChatFrame| match f.event {
+        ChatEvent::Activity { activity } => Some(activity),
+        _ => None,
+    };
+    frames.iter().filter_map(activity).collect()
+}
+
+/// The next frame about a Claude process outside the daemon.
+async fn elsewhere(ws: &mut Ws) -> (ActivityState, Option<u64>) {
+    let frame = frame(ws).await;
+    match frame.event {
+        ChatEvent::Activity { activity } if frame.run_id == 0 => {
+            (activity.state, activity.since_ms)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_run_tells_what_claude_is_doing() {
+    use ActivityState::*;
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    fs::write(cockpit.path("noted"), "").unwrap();
+    fs::write(cockpit.path("go"), "").unwrap();
+    let start = now_ms();
+    prompt(&mut ws, "app", "talk").await;
+    cockpit.wait_for_file("started").await;
+    let is = |state| move |e: &ChatEvent| matches!(e, ChatEvent::Activity { activity } if activity.state == state);
+    let mut frames = until(&mut ws, is(Working)).await;
+    say(&mut ws, "enough", None).await;
+    frames.extend(until(&mut ws, is(Background)).await);
+
+    // Who joins now sees the present state, and only that.
+    let mut late = cockpit.chat(ID).await;
+    let replayed = until(&mut late, is(Background)).await;
+    assert_eq!(activities(&replayed).len(), 1);
+
+    let second = now_ms();
+    say(&mut ws, "agent done", None).await;
+    frames.extend(whole_run(&mut ws).await);
+    let activities = activities(&frames);
+    let states: Vec<_> = activities.iter().map(|a| a.state).collect();
+    // The message, and then what the subagent has reported.
+    assert_eq!(
+        states,
+        [
+            Working, Background, Working, Background, Working, Background
+        ]
+    );
+    // The note about the subagent of before has not started the clock anew.
+    let since = activities[0].since_ms.unwrap();
+    assert!(start <= since && since <= second);
+    assert_eq!(activities[1].since_ms, None);
+    assert!(activities[2].since_ms.unwrap() >= second);
+
+    prompt(&mut ws, "app", "short").await;
+    let frames = whole_run(&mut ws).await;
+    let states: Vec<_> = self::activities(&frames).iter().map(|a| a.state).collect();
+    assert_eq!(states, [Working, Idle]);
+}
+
+/// A process that is not Claude stands for one, with its session file and transcript.
+#[tokio::test]
+async fn work_elsewhere_is_followed() {
+    use ActivityState::*;
+    let cockpit = Cockpit::start();
+    let mut events = cockpit.ws("/ws/events").await;
+    let mut process = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let started = now_ms();
+    let session = cockpit.path(&format!("cc/sessions/{}.json", process.id()));
+    fs::create_dir_all(session.parent().unwrap()).unwrap();
+    let status = |status: &str| {
+        let content = json!({"pid":process.id(),"sessionId":ID,"cwd":cockpit.path("Developer/app"),
+            "status":status,"startedAt":started,"statusUpdatedAt":now_ms()});
+        fs::write(&session, content.to_string()).unwrap();
+    };
+    let stamp = |second: u64| format!("2026-12-24T00:00:{second:02}.000Z");
+    let mut user = cockpit.user("app", "Fix it");
+    user["timestamp"] = stamp(5).into();
+    let began = Some(1_798_070_405_000);
+    let path = cockpit.write_transcript("app", ID, &[user]);
+    let append = |record: Value| {
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{record}\n").as_bytes()).unwrap();
+    };
+
+    status("idle");
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    status("busy");
+    assert_eq!(elsewhere(&mut ws).await, (Working, began));
+    append(
+        json!({"type":"user","timestamp":stamp(9),"message":{"content":[
+        {"type":"tool_result","tool_use_id":"t","content":"x"}]}}),
+    );
+    append(
+        json!({"type":"attachment","timestamp":stamp(9),"attachment":{
+        "type":"queued_command","commandMode":"prompt","prompt":"faster"}}),
+    );
+    status("waiting");
+    assert_eq!(elsewhere(&mut ws).await, (Waiting, None));
+    status("busy");
+    assert_eq!(elsewhere(&mut ws).await, (Working, began));
+    // Another device gets the same at once.
+    let mut other = cockpit.chat(ID).await;
+    idle_hello(&mut other).await;
+    assert_eq!(elsewhere(&mut other).await, (Working, began));
+
+    append(
+        json!({"type":"assistant","timestamp":stamp(20),"message":{"stop_reason":"end_turn",
+        "content":[{"type":"text","text":"Later"}]}}),
+    );
+    append(
+        json!({"type":"system","subtype":"turn_duration","timestamp":stamp(20),
+        "pendingBackgroundAgentCount":1}),
+    );
+    assert_eq!(elsewhere(&mut ws).await, (Background, None));
+    status("shell");
+    assert_eq!(elsewhere(&mut ws).await, (Idle, None));
+    status("busy");
+    assert_eq!(elsewhere(&mut ws).await, (Background, None));
+    let mut user = cockpit.user("app", "Next");
+    user["timestamp"] = stamp(30).into();
+    append(user);
+    let next = Some(1_798_070_430_000);
+    assert_eq!(elsewhere(&mut ws).await, (Working, next));
+
+    // A crash leaves the file behind.
+    while timeout(Duration::from_millis(1500), events.next())
+        .await
+        .is_ok()
+    {}
+    process.kill().unwrap();
+    process.wait().unwrap();
+    let crashed = Instant::now();
+    assert_eq!(elsewhere(&mut ws).await, (Idle, None));
+    assert!(crashed.elapsed() < Duration::from_secs(4));
+    let event = next_event(&mut events).await;
+    assert_eq!(event, DashboardEvent::FoldersChanged);
+    assert!(session.exists());
+}
+
+async fn next_event(events: &mut Ws) -> DashboardEvent {
+    serde_json::from_str(next(events).await.to_text().unwrap()).unwrap()
+}
+
 #[tokio::test]
 async fn unread_messages_are_given_back() {
     let cockpit = Cockpit::start();
@@ -1905,10 +2060,11 @@ async fn slow_clients_do_not_block_a_run() {
     assert_eq!(done(&frames), (false, false));
     assert_ordered(&frames);
     assert!(matches!(frames[1].event, ChatEvent::UserMessage { .. }));
-    // Only the latest model matters, so it is not cut.
-    assert!(matches!(frames[2].event, ChatEvent::Model { .. }));
-    assert!(matches!(&frames[3].event, ChatEvent::Notice { text } if text.contains("left out")));
-    assert_eq!(frames[4].seq, frames[3].seq + 1);
+    // Only the latest activity and model matter, so they are not cut.
+    assert!(matches!(frames[2].event, ChatEvent::Activity { .. }));
+    assert!(matches!(frames[3].event, ChatEvent::Model { .. }));
+    assert!(matches!(&frames[4].event, ChatEvent::Notice { text } if text.contains("left out")));
+    assert_eq!(frames[5].seq, frames[4].seq + 1);
     assert!(
         frames.len() > 1000 && frames.len() < 3000,
         "{}",

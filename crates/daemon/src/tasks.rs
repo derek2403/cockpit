@@ -244,6 +244,11 @@ impl Tasks {
             .any(|t| t.is_running() && (t.is_local_agent || t.info.kind == TaskKind::Workflow))
     }
 
+    /// Whether anything runs that the user gets to see as a task.
+    pub fn has_any(&self) -> bool {
+        self.tasks.iter().any(|t| t.is_running() && !t.hidden)
+    }
+
     /// The id and title of the subagent `key`, if it runs and can get messages.
     pub fn running_agent(&self, key: &str) -> Option<(&str, &str)> {
         let task = self.tasks.iter().rfind(|t| t.info.key == key)?;

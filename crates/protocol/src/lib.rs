@@ -566,6 +566,12 @@ pub enum ChatEvent {
     Working {
         tasks: Vec<WorkingTask>,
     },
+    /// What Claude is doing now; replaces the earlier one. Within a run it is about the run.
+    /// With `run_id == 0` it is about a Claude process outside this daemon that has the
+    /// session open; it is then sent on connect too, unless that process is idle.
+    Activity {
+        activity: Activity,
+    },
     UsageUpdate {
         usage: UsageSnapshot,
     },
@@ -581,6 +587,25 @@ pub enum ChatEvent {
         aborted: bool,
         duration_ms: u64,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    pub state: ActivityState,
+    /// When the present turn began, while Claude works on it. `None` if that is not known.
+    #[serde(default)]
+    pub since_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityState {
+    Idle,
+    Working,
+    /// For an answer or a permission from the user.
+    Waiting,
+    /// The turn is over, and what Claude has started in the background goes on.
+    Background,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

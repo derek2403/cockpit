@@ -1,6 +1,7 @@
 //! The cockpit daemon: HTTP and WebSocket access to the Claude Code sessions, runs
 //! and a terminal on this Mac.
 
+pub mod activity;
 pub mod auth;
 pub mod browse;
 pub mod btw;

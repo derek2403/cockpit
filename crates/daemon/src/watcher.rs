@@ -260,6 +260,7 @@ async fn refresh(
             // What has been written there before went unnoticed.
             state.runner.touch_all();
         }
+        state.stir.now();
         if batch.lost || changed && previous.is_some() {
             state.notify(DashboardEvent::Lagged);
         }

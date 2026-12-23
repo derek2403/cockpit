@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
+    activity::Turns,
     config::{Config, scrubbed_env},
     flags, folders, live,
     messages::{self, Address},
@@ -134,6 +135,7 @@ fn supersedes(event: &ChatEvent) -> Option<String> {
         ChatEvent::Context { .. } => Some("context".to_owned()),
         ChatEvent::UsageUpdate { .. } => Some("usage".to_owned()),
         ChatEvent::Waiting { .. } => Some("waiting".to_owned()),
+        ChatEvent::Activity { .. } => Some("activity".to_owned()),
         _ => None,
     }
 }
@@ -387,6 +389,8 @@ pub async fn start(
     };
 
     let abort = state.shutdown.child_token();
+    let started_ms = now_ms();
+    let (turns, activity) = Turns::begin(started_ms);
     let (said, inbox) = mpsc::channel(1);
     {
         let mut session_state = lock(&session.state);
@@ -394,7 +398,7 @@ pub async fn start(
             run_id: state.runner.next_run_id(),
             folder: folder.clone(),
             title: title_from_prompt(&text).or((!images.is_empty()).then(|| IMAGE_TITLE.into())),
-            started_ms: now_ms(),
+            started_ms,
             transcript_len: transcript.as_deref().map_or(0, file_len),
             transcript: transcript.clone(),
             process_group: None,
@@ -410,6 +414,7 @@ pub async fn start(
             text: text.clone(),
             images,
         });
+        session_state.publish(ChatEvent::Activity { activity });
     }
     session.open_tasks.send_replace(Some(Vec::new()));
     let run = Run {
@@ -430,6 +435,7 @@ pub async fn start(
         dropped: Vec::new(),
         settled: Instant::now(),
         heard: Instant::now(),
+        turns,
     };
     state.notify_session(&run.folder, session.id);
     prompts::record(state, &text);
@@ -631,6 +637,7 @@ struct Run {
     settled: Instant,
     /// When the CLI last said something.
     heard: Instant,
+    turns: Turns,
 }
 
 impl Run {
@@ -785,6 +792,18 @@ impl Run {
         }
         if had_agents || self.translator.tasks().has_agents() {
             self.settled = self.heard + SETTLE;
+        }
+        self.follow_turn();
+    }
+
+    fn follow_turn(&mut self) {
+        let is_over = self.translator.is_idle() && self.translator.has_answered();
+        let has_tasks = self.translator.tasks().has_any();
+        let has_unread = !self.unread.is_empty();
+        let activity = self.turns.follow(is_over, has_unread, has_tasks, now_ms());
+        if let Some(activity) = activity {
+            self.flush();
+            self.publish(ChatEvent::Activity { activity });
         }
     }
 
