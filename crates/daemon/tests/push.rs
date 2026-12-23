@@ -159,6 +159,9 @@ fn prepare() -> TempDir {
     let folder = home.path().canonicalize().unwrap().join("Developer/app");
     let trusted = json!({"projects": {folder.to_str().unwrap(): {"hasTrustDialogAccepted": true}}});
     fs::write(home.path().join("cc/.claude.json"), trusted.to_string()).unwrap();
+    let open = json!({"folders": [{"name": "app", "path": folder, "open": true}]});
+    fs::create_dir_all(home.path().join("state")).unwrap();
+    fs::write(home.path().join("state/folders.json"), open.to_string()).unwrap();
     // The fake CLI looks for its files in $HOME, which is not the test's own.
     let cli = home.path().join("claude.sh");
     let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh");

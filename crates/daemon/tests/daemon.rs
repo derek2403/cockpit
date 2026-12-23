@@ -3008,6 +3008,8 @@ fn session_ids() -> impl Iterator<Item = String> {
 #[tokio::test]
 async fn side_questions_leave_no_trace() {
     let cockpit = Cockpit::start();
+    // Not the first process of the CLI ever, whose directory is news of its own.
+    fs::create_dir_all(cockpit.path("cc/sessions")).unwrap();
     let transcript = cockpit.write_chat("app", ID);
     let before = fs::read(&transcript).unwrap();
     let sessions = "/api/folders/app/sessions";
@@ -3043,11 +3045,8 @@ async fn side_questions_leave_no_trace() {
         cockpit.json::<Vec<FolderInfo>>("/api/folders").await,
         folders
     );
-    assert!(
-        timeout(Duration::from_secs(1), events.next())
-            .await
-            .is_err()
-    );
+    let event = timeout(Duration::from_secs(1), events.next()).await;
+    assert!(event.is_err(), "{event:?}");
     slow.abort();
 
     assert_eq!(fs::read(&transcript).unwrap(), before);
@@ -3090,8 +3089,18 @@ async fn side_questions_while_claude_works() {
 #[tokio::test]
 async fn refused_and_failed_side_questions() {
     let home = prepare();
-    fs::create_dir_all(home.path().join("Developer/cloned")).unwrap();
+    let cloned = home.path().canonicalize().unwrap().join("Developer/cloned");
+    fs::create_dir_all(&cloned).unwrap();
     let cockpit = Cockpit::start_in(home);
+    let response = cockpit
+        .http
+        .post(cockpit.url("/api/folders"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"path": cloned}))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
     let refused = async |folder: &str, question: &str, reason: &str| {
         let (status, error) = cockpit.btw(folder, ID, question).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -3106,7 +3115,7 @@ async fn refused_and_failed_side_questions() {
     refused("app", &"x".repeat(20 * 1024 + 1), "20 KB").await;
     refused("cloned", "why", "not trusted").await;
     refused("my_app", "why", "different folder").await;
-    refused("../outside", "why", "no such folder").await;
+    refused("../outside", "why", "not open here").await;
     assert!(!cockpit.path("btw-why.args").exists());
 
     let failed = StatusCode::INTERNAL_SERVER_ERROR;
