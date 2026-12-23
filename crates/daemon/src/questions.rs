@@ -290,19 +290,20 @@ fn check_length(bytes: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// What Claude reads as the result of the call. It must not look for a way around a no.
+/// What Claude reads as the result of the call, in the words of the CLI itself. They matter:
+/// Claude distrusts what other tool results tell it to do, and with any other wording it does
+/// not follow what the user wrote.
 fn denial(about: &About, instead: &str) -> String {
-    let what = match about {
-        About::Tool { .. } => {
-            "The user has denied this, so it was not run. Do not try to get the same effect in \
-             another way."
+    const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use \
+         was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+    match (about, instead) {
+        (About::Choices { .. }, "") => {
+            "The user has skipped these questions. Go on with your best judgement.".to_owned()
         }
-        About::Plan { .. } => "The user has not approved this plan. Stay in plan mode.",
-        About::Choices { .. } => "The user has chosen not to answer these questions.",
-    };
-    match instead {
-        "" => format!("{what} If you cannot go on without it, stop and say so."),
-        text => format!("{what} The user says what to do instead:\n{text}"),
+        (_, "") => format!(
+            "{REJECTED} STOP what you are doing and wait for the user to tell you how to proceed."
+        ),
+        (_, text) => format!("{REJECTED} To tell you how to proceed, the user said:\n{text}"),
     }
 }
 
@@ -426,7 +427,7 @@ mod tests {
         assert_eq!(reply["request_id"], "r2");
         assert_eq!(reply["response"]["behavior"], "deny");
         let message = reply["response"]["message"].as_str().unwrap();
-        assert!(message.ends_with("instead:\nUse mv"), "{message}");
+        assert!(message.ends_with("the user said:\nUse mv"), "{message}");
 
         let refused = |questions: &mut Questions, id: &str| {
             questions
