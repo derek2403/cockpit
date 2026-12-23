@@ -13,15 +13,14 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlElement;
 
 use crate::api::{Link, LinkEvent};
-use crate::dom::{
-    idle, listen, load_script, media, on_resize, on_wake, page_origin, sleep, storage,
-};
+use crate::dom::{idle, load_script, media, on_resize, on_wake, page_origin, sleep, storage};
 use crate::icons::{Glyph, Icon};
 use crate::keyrow::{KeyRow, KeyRowButton};
 use crate::route::encode;
 use crate::settings::Settings;
 use crate::state::{Drawer, use_cockpit};
 use crate::terminals::TerminalList;
+use crate::theme;
 
 #[wasm_bindgen]
 extern "C" {
@@ -82,7 +81,6 @@ extern "C" {
 }
 
 const HEIGHT_KEY: &str = "cockpit.terminal-height";
-const DARK: &str = "(prefers-color-scheme: dark)";
 const MIN_HEIGHT: i32 = 140;
 const PRELOAD_AFTER_MS: u32 = 3_000;
 /// Resets a terminal. Unlike `reset()` it takes its turn behind output still being parsed.
@@ -101,7 +99,7 @@ pub async fn preload() {
     let _ = load_xterm().await;
 }
 
-fn theme(dark: bool) -> JsValue {
+fn colors(dark: bool) -> JsValue {
     // Background, foreground, cursor, selection, then the 16 ANSI colours.
     const NAMES: [&str; 20] = [
         "background",
@@ -318,7 +316,7 @@ impl Shell {
     }
 
     fn set_theme(&self, dark: bool) {
-        let _ = js_sys::Reflect::set(&self.term.options(), &"theme".into(), &theme(dark));
+        let _ = js_sys::Reflect::set(&self.term.options(), &"theme".into(), &colors(dark));
     }
 
     fn close(&self) {
@@ -748,15 +746,13 @@ fn Screen(
             link.kick(force);
         }
     });
-    if let Ok(Some(scheme)) = window().match_media(DARK) {
-        listen(&scheme, "change", move |_| {
-            shell.with_value(|shell| {
-                if let Some(shell) = shell {
-                    shell.set_theme(media(DARK));
-                }
-            });
+    theme::on_change(move || {
+        shell.with_value(|shell| {
+            if let Some(shell) = shell {
+                shell.set_theme(theme::is_dark());
+            }
         });
-    }
+    });
     on_cleanup(move || {
         let old = shell.try_update_value(Option::take).flatten();
         if let Some(old) = old {
@@ -769,7 +765,7 @@ fn Screen(
 
 fn start(host: &HtmlElement, ctrl: RwSignal<bool>) -> Shell {
     let term = XTerm::new(&object(&[
-        ("theme", theme(media(DARK))),
+        ("theme", colors(theme::is_dark())),
         (
             "fontFamily",
             "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace".into(),

@@ -32,6 +32,7 @@ mod state;
 mod tasks;
 mod terminal;
 mod terminals;
+mod theme;
 mod timeline;
 mod tools;
 mod working;
