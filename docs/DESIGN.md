@@ -233,9 +233,11 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   - *Runs of the daemon* send `activity` frames with the start of each turn, so the time is
     right after a reload and on every device. The word follows from that start too.
   - *Processes elsewhere* are followed per chat socket: the session file gives the status, and
-    the transcript, of which only new lines are read, the start of the turn. If that is not
-    known, no time is shown. After a crash no file changes, so while such a process is at work
-    its pid is checked every 2 s.
+    the transcript, of which only new lines are read, the start of the turn. The prompt is
+    written a moment after the status, so the daemon waits up to 0.7 s for it, and then takes
+    the time of the status (`/compact` writes none). If neither is known, no time is shown.
+    After a crash no file changes, so while such a process is at work its pid is checked
+    every 2 s.
   - The space for the line is always taken, so that nothing moves.
 - **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
 

@@ -1746,10 +1746,10 @@ async fn work_elsewhere_is_followed() {
             "status":status,"startedAt":started,"statusUpdatedAt":now_ms()});
         fs::write(&session, content.to_string()).unwrap();
     };
-    let stamp = |second: u64| format!("2026-12-24T00:00:{second:02}.000Z");
+    let stamp = |second: u64| format!("2026-12-20T00:00:{second:02}.000Z");
     let mut user = cockpit.user("app", "Fix it");
     user["timestamp"] = stamp(5).into();
-    let began = Some(1_798_070_405_000);
+    let began = Some(1_797_724_805_000);
     let path = cockpit.write_transcript("app", ID, &[user]);
     let append = |record: Value| {
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
@@ -1794,8 +1794,23 @@ async fn work_elsewhere_is_followed() {
     let mut user = cockpit.user("app", "Next");
     user["timestamp"] = stamp(30).into();
     append(user);
-    let next = Some(1_798_070_430_000);
+    let next = Some(1_797_724_830_000);
     assert_eq!(elsewhere(&mut ws).await, (Working, next));
+
+    append(
+        json!({"type":"assistant","timestamp":stamp(40),"message":{"stop_reason":"end_turn",
+        "content":[{"type":"text","text":"Done"}]}}),
+    );
+    status("idle");
+    assert_eq!(elsewhere(&mut ws).await, (Idle, None));
+    // The prompt is written a moment after the status: no other time is told before.
+    status("busy");
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let mut user = cockpit.user("app", "Again");
+    user["timestamp"] = stamp(50).into();
+    append(user);
+    let again = Some(1_797_724_850_000);
+    assert_eq!(elsewhere(&mut ws).await, (Working, again));
 
     // A crash leaves the file behind.
     while timeout(Duration::from_millis(1500), events.next())
