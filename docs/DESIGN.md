@@ -285,11 +285,15 @@ told why it asks, nor the id of the call.
   - *Unread* ones are listed in `Waiting`. What is still there when the run ends was not
     read, and the device that sent it puts it back into the prompt box. If the page is gone by
     then, so is the text.
+  - *Too late for the run*: once the input is closed, messages are held and start the next run
+    as soon as this one ends, whose end then is no news. After a failure or a stop they go
+    back to the prompt box. A subagent cannot get any then. *Send now* ends the run.
   - *Edit and Remove* take a message back with `cancel_async_message`. Until the CLI confirms
     that, Claude may read it, so nothing is put back or sent again before. All clients see it
     go; only the one that pressed Edit gets the text.
   - *Send now* takes it back and sends it with `priority: "now"` and a new id, as the CLI
-    ignores one that it has seen. What Claude waits for moves to the background. An interrupt
+    ignores one that it has seen. What Claude waits for moves to the background, and what was
+    moved keeps the input open. An interrupt
     would stop its subagents.
 - **Notifications** (Web Push, `push.rs`) are sent at the same event as `run_finished`, except
   for stopped runs. A run never waits for them, and a failed one is not repeated.

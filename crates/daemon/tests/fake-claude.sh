@@ -136,6 +136,14 @@ if [ "$prompt" = talk ]; then
     result "First."
     further_turns
 fi
+if [ "$prompt" = late ]; then
+    # Has answered and reads no more, but takes its time to end.
+    result "First."
+    while read -r line; do :; done
+    touch "$HOME/closed"
+    wait_for go
+    exit 0
+fi
 if [ "$prompt" = queue ]; then
     # Waits for a command, reads only what is urgent, and gives the rest back if asked.
     task started b1 '"tool_use_id":"t1","description":"Sleep","is_backgrounded":false,"task_type":"local_bash"'

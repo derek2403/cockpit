@@ -4,6 +4,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
+    pin::Pin,
     process::{ExitStatus, Stdio},
     sync::{
         Arc, Mutex,
@@ -150,6 +151,12 @@ impl Unread {
     /// Whether Claude is to read it at once.
     fn is_urgent(&self) -> bool {
         self.message.was.is_some()
+    }
+
+    fn hurry(&mut self) {
+        let id = Uuid::new_v4().to_string();
+        let old = std::mem::replace(&mut self.message.id, id);
+        self.message.was.get_or_insert(old);
     }
 
     fn line(&self) -> String {
@@ -507,6 +514,7 @@ pub async fn start(
         state: Arc::clone(state),
         session: Arc::clone(session),
         folder,
+        options: options.clone(),
         started: Instant::now(),
         outcome: Outcome {
             is_error: true,
@@ -520,6 +528,9 @@ pub async fn start(
         questions: Questions::default(),
         unread: Vec::new(),
         dropped: Vec::new(),
+        held: Vec::new(),
+        ending: Ending::ByItself,
+        continues: false,
         let_go: HashSet::new(),
         settled: Instant::now(),
         heard: Instant::now(),
@@ -733,12 +744,23 @@ struct Outcome {
     aborted: bool,
 }
 
+/// How a run gets out of the way of the next one.
+#[derive(PartialEq)]
+enum Ending {
+    ByItself,
+    /// What is held is wanted now, so nobody waits for the end.
+    Hurried,
+    /// The CLI has been told.
+    Interrupted,
+}
+
 /// The task driving one CLI process. Dropping it ends the run, so not even a panic can
 /// leave a session marked as running.
 struct Run {
     state: Shared,
     session: Arc<Session>,
     folder: String,
+    options: RunOptions,
     started: Instant,
     outcome: Outcome,
     /// Text not yet sent.
@@ -754,6 +776,11 @@ struct Run {
     unread: Vec<Unread>,
     /// Those that Claude will not read any more.
     dropped: Vec<Unread>,
+    /// Said once the input was closed. The next run starts with them.
+    held: Vec<Unread>,
+    ending: Ending,
+    /// The next run follows at once, so the end of this one is no news.
+    continues: bool,
     /// The tool calls that Claude was told not to wait for.
     let_go: HashSet<String>,
     /// Until then a turn may begin by itself.
@@ -786,7 +813,7 @@ impl Run {
         match self.drive(&mut child, group, prompt, inbox, &abort).await {
             Ok(status) => {
                 self.outcome.is_error |= !status.success();
-                if self.outcome.aborted {
+                if self.outcome.aborted || self.ending == Ending::Interrupted {
                     self.outcome.is_error = false;
                 }
             }
@@ -804,6 +831,30 @@ impl Run {
             seconds = self.started.elapsed().as_secs(),
             "run ended"
         );
+        let next = self.follow_up();
+        let (state, session) = (Arc::clone(&self.state), Arc::clone(&self.session));
+        let (folder, options) = (self.folder.clone(), self.options.clone());
+        // Ends the run.
+        drop(self);
+        if let Some((text, images)) = next {
+            go_on(state, session, folder, text, options, images).await;
+        }
+    }
+
+    /// What was said too late for this run and shall start the next one. After a failure, or
+    /// if the user has stopped Claude, it goes back to the client instead.
+    fn follow_up(&mut self) -> Option<(String, Vec<String>)> {
+        let is_cut_off = self.outcome.aborted || self.state.shutdown.is_cancelled();
+        if self.held.is_empty() || is_cut_off || self.outcome.is_error {
+            return None;
+        }
+        let held: Vec<_> = self.held.drain(..).map(|unread| unread.message).collect();
+        self.publish_unread();
+        self.continues = true;
+        let texts = held.iter().map(|message| message.text.trim());
+        let texts: Vec<_> = texts.filter(|text| !text.is_empty()).collect();
+        let text = texts.join("\n\n");
+        Some((text, held.into_iter().flat_map(|m| m.images).collect()))
     }
 
     async fn drive(
@@ -871,6 +922,11 @@ impl Run {
                     }
                     Word::Changed { message, change, result } => {
                         let _ = result.send(self.change(&message, change));
+                        if self.ending == Ending::Hurried && status.is_none() {
+                            self.ending = Ending::Interrupted;
+                            signal(group, libc::SIGINT);
+                            deadline = Some(Instant::now() + ABORT_GRACE);
+                        }
                     }
                     Word::Answered { question, answer, result } => {
                         let _ = result.send(self.answer(&question, answer));
@@ -894,12 +950,13 @@ impl Run {
         }
         self.flush();
         let status = status.ok_or_else(|| io::Error::other("no exit status"))?;
-        if self.outcome.aborted {
+        let is_stopped = self.outcome.aborted || self.ending == Ending::Interrupted;
+        if is_stopped {
             // Whatever the CLI left behind; the group is gone if there is nothing.
             signal(group, libc::SIGKILL);
         }
         self.outcome.is_error = self.translator.failed();
-        if !status.success() && !self.outcome.aborted && !self.translator.has_shown_error() {
+        if !status.success() && !is_stopped && !self.translator.has_shown_error() {
             let tail = timeout(Duration::from_secs(1), stderr).await;
             let tail = tail.ok().and_then(Result::ok).unwrap_or_default();
             let message = match tail.trim() {
@@ -944,14 +1001,16 @@ impl Run {
 
     /// When to close the input. While Claude works or a subagent runs, it stays open, so that
     /// both can still be told something. Commands in the background do not keep it open: the
-    /// CLI then waits a while for them and stops them, as it does for a plain prompt.
+    /// CLI then waits a while for them and stops them, as it does for a plain prompt. Those
+    /// that only a message has moved there do.
     fn input_ends(&self) -> Option<Instant> {
         // A question has no time limit, and its answer needs the input.
         if self.input.is_none() || !self.translator.is_idle() || !self.questions.is_empty() {
             return None;
         }
         let is_done = self.translator.has_answered() && self.unread.is_empty();
-        if is_done && !self.translator.tasks().has_agents() {
+        let tasks = self.translator.tasks();
+        if is_done && !tasks.has_agents() && !tasks.runs_any(&self.let_go) {
             return Some(self.settled);
         }
         Some(self.heard + SILENCE)
@@ -1054,12 +1113,24 @@ impl Run {
     fn pass_on(&mut self, mut message: LiveMessage, text: String) -> Result<(), String> {
         const CLOSED: &str =
             "Claude takes no more messages in this run; send this once it has ended";
-        let input = self.input.as_ref().ok_or(CLOSED)?;
-        if self.unread.len() >= MAX_UNREAD {
+        if self.unread.len() + self.held.len() >= MAX_UNREAD {
             return Err(format!(
                 "Claude has not read the last {MAX_UNREAD} messages yet"
             ));
         }
+        let Some(input) = &self.input else {
+            if message.to.is_some() {
+                return Err(CLOSED.into());
+            }
+            self.held.push(Unread {
+                message,
+                text,
+                agent: None,
+                change: None,
+            });
+            self.publish_unread();
+            return Ok(());
+        };
         let mut agent = None;
         if let Some(key) = &message.to {
             let tasks = self.translator.tasks();
@@ -1089,6 +1160,25 @@ impl Run {
     /// confirmed it, Claude may read it any time.
     fn change(&mut self, id: &str, change: Change) -> Result<(), String> {
         let is_it = |unread: &Unread| unread.message.id == id;
+        if let Some(at) = self.held.iter().position(is_it) {
+            // The CLI does not know of it.
+            match change {
+                Change::Withdraw => {
+                    self.held.remove(at);
+                    self.flush();
+                    self.publish(ChatEvent::Withdrawn { id: id.to_owned() });
+                }
+                Change::SendNow => {
+                    self.held[at].hurry();
+                    self.held[..=at].rotate_right(1);
+                    if self.ending == Ending::ByItself {
+                        self.ending = Ending::Hurried;
+                    }
+                }
+            }
+            self.publish_unread();
+            return Ok(());
+        }
         let input = self
             .input
             .as_ref()
@@ -1131,9 +1221,7 @@ impl Run {
             }
             Some(Change::SendNow) => {
                 // The CLI ignores an id that it has seen before.
-                let message = &mut unread.message;
-                let old = std::mem::replace(&mut message.id, Uuid::new_v4().to_string());
-                message.was.get_or_insert(old);
+                unread.hurry();
                 self.let_go();
                 if let Some(input) = &self.input {
                     let _ = input.send(unread.line());
@@ -1163,7 +1251,7 @@ impl Run {
     }
 
     fn publish_unread(&self) {
-        let unread = self.dropped.iter().chain(&self.unread);
+        let unread = self.dropped.iter().chain(&self.unread).chain(&self.held);
         self.publish(ChatEvent::Waiting {
             messages: unread.map(|unread| unread.message.clone()).collect(),
             can_change: true,
@@ -1297,12 +1385,12 @@ impl Drop for Run {
         };
         // Nobody asked for the end that a stopping daemon brings about.
         let is_cut_off = self.outcome.aborted && self.state.shutdown.is_cancelled();
-        if !self.outcome.aborted || is_cut_off {
+        if (!self.outcome.aborted || is_cut_off) && !self.continues {
             let is_error = self.outcome.is_error || is_cut_off;
             flags::raise(&self.state, self.session.id, is_error);
         }
         self.state.notify_session(&self.folder, self.session.id);
-        if let Some(run) = ended {
+        if let Some(run) = ended.filter(|_| !self.continues) {
             // Not for a run the user stopped, nor while the daemon shuts down.
             if !self.outcome.aborted && !self.state.shutdown.is_cancelled() {
                 let failed = self.outcome.is_error;
@@ -1317,6 +1405,37 @@ impl Drop for Run {
             });
         }
     }
+}
+
+/// Starts the next run with what was said too late for the last one. Not an `async fn`, as
+/// a run is part of this and this is part of a run.
+fn go_on(
+    state: Shared,
+    session: Arc<Session>,
+    folder: String,
+    text: String,
+    options: RunOptions,
+    images: Vec<String>,
+) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        let started = start(
+            &state,
+            &session,
+            folder,
+            text.clone(),
+            options,
+            images.clone(),
+        );
+        let Err(reason) = started.await else { return };
+        // Somebody else may have been faster.
+        if say(&state, &session, text.clone(), images, None)
+            .await
+            .is_err()
+        {
+            let message = format!("This was not sent: {reason}\n\n{text}");
+            session.tell(ChatEvent::Error { message });
+        }
+    })
 }
 
 async fn at(deadline: Option<Instant>) {

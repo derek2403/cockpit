@@ -246,6 +246,12 @@ impl Tasks {
             .any(|t| t.is_running() && (t.is_local_agent || t.info.kind == TaskKind::Workflow))
     }
 
+    /// Whether one of these tool calls still runs.
+    pub fn runs_any(&self, calls: &HashSet<String>) -> bool {
+        let is_one = |t: &Task| t.is_running() && calls.contains(&t.info.key);
+        self.tasks.iter().any(is_one)
+    }
+
     /// Whether anything runs that the user gets to see as a task.
     pub fn has_any(&self) -> bool {
         self.tasks.iter().any(|t| t.is_running() && !t.hidden)

@@ -1869,6 +1869,65 @@ async fn unread_messages_are_given_back() {
     assert!(waiting(&frames).is_empty() && heard(&frames).is_empty());
 }
 
+#[tokio::test]
+async fn messages_too_late_for_a_run_start_the_next() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let next_prompt = |frames: &[ChatFrame]| match &frames.last().unwrap().event {
+        ChatEvent::UserMessage { text, .. } => text.clone(),
+        _ => unreachable!(),
+    };
+    let is_prompt = |e: &ChatEvent| matches!(e, ChatEvent::UserMessage { .. });
+
+    prompt(&mut ws, "app", "late").await;
+    until(&mut ws, is_prompt).await;
+    cockpit.wait_for_file("closed").await;
+    let mut ids = Vec::new();
+    for text in ["one", "two", "three"] {
+        say(&mut ws, text, None).await;
+        ids.push(next_list(&mut ws).await.0.pop().unwrap().id);
+    }
+    change(&mut ws, "withdraw", &ids[1]).await;
+    let (list, before) = next_list(&mut ws).await;
+    assert!(list.len() == 2 && matches!(before, Some(ChatEvent::Withdrawn { .. })));
+    fs::write(cockpit.path("go"), "").unwrap();
+    let frames = whole_run(&mut ws).await;
+    // The client does not get them back as well.
+    assert_eq!(waiting(&frames).last().unwrap().len(), 0);
+    let frames = until(&mut ws, is_prompt).await;
+    assert_eq!(next_prompt(&frames), "one\n\nthree");
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+
+    // Wanted now: nobody waits for the end.
+    for file in ["closed", "go"] {
+        fs::remove_file(cockpit.path(file)).unwrap();
+    }
+    prompt(&mut ws, "app", "late").await;
+    until(&mut ws, is_prompt).await;
+    cockpit.wait_for_file("closed").await;
+    say(&mut ws, "hurry", None).await;
+    let id = next_list(&mut ws).await.0.pop().unwrap().id;
+    change(&mut ws, "send_now", &id).await;
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(done(&frames), (false, false));
+    let frames = until(&mut ws, is_prompt).await;
+    assert_eq!(next_prompt(&frames), "hurry");
+    whole_run(&mut ws).await;
+
+    // The user has stopped Claude: the message is the client's again.
+    fs::remove_file(cockpit.path("closed")).unwrap();
+    prompt(&mut ws, "app", "late").await;
+    until(&mut ws, is_prompt).await;
+    cockpit.wait_for_file("closed").await;
+    say(&mut ws, "back", None).await;
+    next_list(&mut ws).await;
+    send(&mut ws, json!({"type":"abort"})).await;
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(done(&frames), (false, true));
+    assert!(waiting(&frames).is_empty());
+}
+
 async fn change(ws: &mut Ws, how: &str, id: &str) {
     send(ws, json!({"type":how,"id":id})).await;
 }
@@ -2009,13 +2068,14 @@ async fn a_message_for_a_subagent_keeps_its_address_when_hurried() {
     whole_run(&mut ws).await;
 }
 
-/// However a message and the end of the run cross, it is either read or refused.
+/// However a message and the end of the run cross, it is read, refused or starts the
+/// next run, and only one of these.
 #[tokio::test]
 async fn no_message_gets_lost_at_the_end() {
     let cockpit = Cockpit::start();
     let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
-    let (mut read, mut refused) = (0, 0);
+    let (mut read, mut later) = (0, 0);
     for round in 0..12 {
         let _ = fs::remove_file(cockpit.path("go"));
         prompt(&mut ws, "app", "hold").await;
@@ -2030,23 +2090,35 @@ async fn no_message_gets_lost_at_the_end() {
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
         end.await.unwrap();
-        let answered = |frames: &[ChatFrame]| {
+        // How many were read, start another run and were refused.
+        let settled = |frames: &[ChatFrame]| {
+            let prompts = frames.iter().filter_map(|f| match &f.event {
+                ChatEvent::UserMessage { text, .. } if text != "hold" => Some(text),
+                _ => None,
+            });
+            let later = prompts
+                .map(|text| text.split("\n\n").count())
+                .sum::<usize>();
             let errors = frames.iter().filter(|f| f.run_id == 0).count();
-            (heard(frames).len(), errors)
+            (heard(frames).len(), later, errors)
         };
-        let idle = ChatEvent::Status {
-            state: RunState::Idle,
+        let is_over = |frames: &[ChatFrame]| {
+            let states = |wanted: RunState| {
+                let wanted = ChatEvent::Status { state: wanted };
+                frames.iter().filter(|f| f.event == wanted).count()
+            };
+            states(RunState::Idle) > 0 && states(RunState::Idle) == states(RunState::Running)
         };
-        let is_over = |frames: &[ChatFrame]| frames.iter().any(|f| f.event == idle);
-        while !is_over(&frames) || answered(&frames).0 + answered(&frames).1 < 4 {
+        let sum = |(a, b, c): (usize, usize, usize)| a + b + c;
+        while !is_over(&frames) || sum(settled(&frames)) < 4 {
             frames.push(frame(&mut ws).await);
         }
-        let (r, e) = answered(&frames);
-        assert_eq!(r + e, 4);
-        read += r;
-        refused += e;
+        let all = settled(&frames);
+        assert_eq!(sum(all), 4);
+        read += all.0;
+        later += all.1;
     }
-    assert!(read > 0 && refused > 0, "{read} read, {refused} refused");
+    assert!(read > 0 && later > 0, "{read} read, {later} later");
 }
 
 /// The next question on this socket.
