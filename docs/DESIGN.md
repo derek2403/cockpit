@@ -95,7 +95,8 @@ told why it asks, nor the id of the call.
   the `answers` in it) and `ExitPlanMode`. With any other tool it is harmful: the CLI checks
   the input anew and asks on (`ask rule overrides` in its debug log).
 - No output, any exit code, a missing program or a timeout leave everything as it is without
-  the hook. `onFailure: "block"` would deny, so it is never set. A `timeout` of 12 hours works.
+  the hook. `onFailure: "block"` would deny, so it is never set. With a `timeout` of 12 hours a
+  wait of 11 minutes worked, which is beyond the default of 10; longer ones are not tested.
 - The dialog is there meanwhile, and whoever is first counts. Two exceptions: for a subagent in
   a terminal, the dialog only comes up once the hook is done. In the editor with
   `bypassPermissions` there is none, and what it finds dangerous is denied unless a hook allows.
