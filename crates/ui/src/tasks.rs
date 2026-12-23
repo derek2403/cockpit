@@ -19,51 +19,10 @@ pub fn run_time(task: &TaskInfo, now: impl FnOnce() -> u64) -> Option<u64> {
     Some(end.saturating_sub(task.started_at_ms?))
 }
 
-/// Whether a task is listed. A command that Claude waits for is in the chat anyway.
-fn is_listed(task: &TaskInfo) -> bool {
-    task.kind != TaskKind::Command || task.background
-}
-
-pub fn is_running(task: &TaskInfo) -> bool {
-    task.state == TaskState::Running && is_listed(task)
-}
-
 /// Whether Claude can pass a message on to it.
 pub fn takes_messages(task: &TaskInfo) -> bool {
     // Until the task has reported, its card has no key.
     task.kind == TaskKind::Agent && task.state == TaskState::Running && !task.key.is_empty()
-}
-
-/// `3 subagents running`, or `2 subagents, 1 command running`; empty without any.
-pub fn headline(tasks: &[TaskInfo]) -> String {
-    let kinds = [
-        (TaskKind::Agent, "subagent"),
-        (TaskKind::Workflow, "workflow"),
-        (TaskKind::Command, "command"),
-        (TaskKind::Other, "task"),
-    ];
-    let parts = kinds.iter().filter_map(|(kind, noun)| {
-        let of_kind = |task: &&TaskInfo| is_running(task) && task.kind == *kind;
-        let count = tasks.iter().filter(of_kind).count();
-        (count > 0).then(|| plural(count as u32, noun))
-    });
-    let parts = parts.collect::<Vec<_>>().join(", ");
-    if parts.is_empty() {
-        parts
-    } else {
-        parts + " running"
-    }
-}
-
-/// What the panel lists: running ones in the order they started, then the latest others.
-pub fn listed(tasks: &[TaskInfo]) -> (Vec<TaskInfo>, Vec<TaskInfo>) {
-    let (running, mut ended): (Vec<_>, Vec<_>) = tasks
-        .iter()
-        .filter(|task| is_listed(task))
-        .cloned()
-        .partition(is_running);
-    ended.reverse();
-    (running, ended)
 }
 
 /// The facts below a title, such as `Explore · Opus 5.6 · 14 tools`.
@@ -194,21 +153,6 @@ mod tests {
     }
 
     #[test]
-    fn running_ones_come_first_and_the_rest_latest_first() {
-        let tasks = [
-            task("old", TaskKind::Agent, TaskState::Completed, 0, Some(10)),
-            task("a", TaskKind::Agent, TaskState::Running, 20, None),
-            task("b", TaskKind::Agent, TaskState::Failed, 21, Some(30)),
-            task("c", TaskKind::Workflow, TaskState::Running, 22, None),
-            task("ls", TaskKind::Command, TaskState::Running, 31, None),
-        ];
-        let keys = |tasks: Vec<TaskInfo>| tasks.into_iter().map(|t| t.key).collect::<Vec<_>>();
-        let (running, ended) = listed(&tasks);
-        assert_eq!(keys(running), ["a", "c"]);
-        assert_eq!(keys(ended), ["b", "old"]);
-    }
-
-    #[test]
     fn only_running_subagents_take_messages() {
         let mut agent = task("a", TaskKind::Agent, TaskState::Running, 0, None);
         assert!(takes_messages(&agent));
@@ -223,22 +167,6 @@ mod tests {
                 None
             )));
         }
-    }
-
-    #[test]
-    fn headlines() {
-        let agent = task("a", TaskKind::Agent, TaskState::Running, 0, None);
-        let mut command = task("c", TaskKind::Command, TaskState::Running, 0, None);
-        assert_eq!(headline(&[]), "");
-        assert_eq!(
-            headline(&[agent.clone(), command.clone()]),
-            "1 subagent running"
-        );
-        command.background = true;
-        assert_eq!(
-            headline(&[agent.clone(), command, agent]),
-            "2 subagents, 1 command running"
-        );
     }
 
     #[test]

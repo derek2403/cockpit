@@ -1143,6 +1143,26 @@ button:disabled {
   font-weight: 500;
 }
 
+.workflow {
+  display: grid;
+  gap: 8px;
+}
+
+.workflow-head {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  line-height: 16px;
+}
+
+.workflow-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .task-facts,
 .task-now {
   grid-column: 2 / -1;

@@ -5,7 +5,7 @@
 
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{ContextUsage, SessionSummary, TaskInfo, UsageWindow};
+use protocol::{ContextUsage, SessionSummary, UsageWindow};
 
 use crate::chat::{Aim, Chat};
 use crate::copy::{Copier, CopyIcon};
@@ -13,11 +13,10 @@ use crate::dom::{listen, media};
 use crate::format::{self, Level, model_label, tokens};
 use crate::icons::{Glyph, Icon};
 use crate::state::{Cockpit, use_cockpit};
-use crate::tasks::{TaskRow, listed};
+use crate::working::Working;
 
 /// Where the panel covers the chat instead of standing beside it.
 const COVERS: &str = "(max-width: 1100px)";
-const RECENT: usize = 4;
 
 /// What the panel shares with the header and the prompt box.
 #[derive(Clone, Copy)]
@@ -214,7 +213,7 @@ pub fn SidePanel() -> impl IntoView {
                 </section>
                 <Show when=has_chat>
                     <section class="group" aria-label="Subagents and background tasks" node_ref=tasks>
-                        <Tasks />
+                        <Working />
                     </section>
                     <Details />
                 </Show>
@@ -529,54 +528,6 @@ pub fn CompactLimits() -> impl IntoView {
             {figure("5-hour limit", "5h", false)}
             {figure("Weekly limit", "Week", true)}
         </div>
-    }
-}
-
-#[component]
-fn Tasks() -> impl IntoView {
-    let side = use_side();
-    let all = RwSignal::new(false);
-    let tasks = Memo::new(move |_| {
-        side.read(|chat| chat.tasks.try_with(|tasks| listed(tasks)))
-            .unwrap_or_default()
-    });
-    let rows = Memo::new(move |_| {
-        tasks.with(|(running, ended)| {
-            let recent = if all.get() { ended.len() } else { RECENT };
-            let ended = ended.iter().take(recent);
-            running.iter().chain(ended).cloned().collect::<Vec<_>>()
-        })
-    });
-    let keys = move || rows.with(|rows| rows.iter().map(|t| t.key.clone()).collect::<Vec<_>>());
-    let running = move || tasks.with(|(running, _)| running.len());
-    let hidden = move || tasks.with(|(_, ended)| ended.len().saturating_sub(RECENT));
-    view! {
-        <h3>
-            "Subagents"
-            {move || (running() > 0).then(|| view! { <span class="count">{running} " running"</span> })}
-        </h3>
-        <Show when=move || rows.with(Vec::is_empty)>
-            <p class="group-note">"None in this chat"</p>
-        </Show>
-        <ul class="tasks">
-            <For each=keys key=String::clone let:key>
-                {
-                    let task = Memo::new(move |last: Option<&Option<TaskInfo>>| {
-                        let found = rows.with(|rows| rows.iter().find(|t| t.key == key).cloned());
-                        found.or_else(|| last.cloned().flatten())
-                    });
-                    task.get_untracked().map(|first| view! {
-                        <TaskRow task=Signal::derive(move || task.get().unwrap_or_else(|| first.clone())) />
-                    })
-                }
-            </For>
-        </ul>
-        <Show when=move || hidden() != 0>
-            <button type="button" class="more" aria-expanded=move || all.get().to_string() on:click=move |_| all.update(|all| *all = !*all)>
-                {move || if all.get() { "Show fewer".to_owned() } else { format!("Show {} more", hidden()) }}
-                <Icon glyph=Glyph::Chevron />
-            </button>
-        </Show>
     }
 }
 

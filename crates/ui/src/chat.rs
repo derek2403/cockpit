@@ -7,7 +7,8 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use protocol::{
-    ChatCommand, ChatFrame, ContextUsage, HistoryPage, LiveMessage, RunOptions, TaskInfo,
+    ChatCommand, ChatEvent, ChatFrame, ContextUsage, HistoryPage, LiveMessage, RunOptions,
+    TaskInfo, WorkingTask,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -94,6 +95,8 @@ pub struct Chat {
     chunks: RwSignal<Vec<Chunk>>,
     /// Subagents, workflows and background commands, in the order they started.
     pub tasks: RwSignal<Vec<TaskInfo>>,
+    /// Those that are at work now, as the daemon sees it.
+    pub working: RwSignal<Vec<WorkingTask>>,
     /// The model that wrote the last reply; none before the first.
     pub replied: RwSignal<Option<String>>,
     /// How full the context window is, once known.
@@ -170,6 +173,7 @@ impl Chat {
             entries: RwSignal::default(),
             chunks: RwSignal::default(),
             tasks: RwSignal::default(),
+            working: RwSignal::default(),
             replied: RwSignal::new(None),
             context: RwSignal::new(None),
             phase: RwSignal::new(Phase::Loading),
@@ -256,6 +260,10 @@ impl Chat {
                 let Ok(frame) = serde_json::from_str::<ChatFrame>(&text) else {
                     return;
                 };
+                if let ChatEvent::Working { tasks } = frame.event {
+                    self.working.set(tasks);
+                    return;
+                }
                 // The first frame proves the daemon has subscribed this socket, so
                 // nothing can fall between the history response and the live frames.
                 let first = self.with(|inner| {

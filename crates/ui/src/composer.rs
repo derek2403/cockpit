@@ -13,7 +13,7 @@ use crate::icons::{Glyph, Icon};
 use crate::panel::{next_run, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
 use crate::state::use_cockpit;
-use crate::tasks::headline;
+use crate::working::headline;
 
 /// Drafts live in `localStorage`, one per session. A chat that has not been sent is not
 /// on the Mac, so each folder also remembers which of its sessions have a draft.
@@ -288,7 +288,7 @@ pub fn Composer(
             None => status,
         }
     });
-    let tasks = Memo::new(move |_| chat.tasks.with(|tasks| headline(tasks)));
+    let tasks = Memo::new(move |_| chat.working.with(|tasks| headline(tasks)));
     let untrusted = Memo::new(move |_| {
         cockpit.folders.with(|folders| {
             let folder = folders.value.as_ref()?.iter();

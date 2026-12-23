@@ -29,6 +29,7 @@ mod tasks;
 mod terminal;
 mod timeline;
 mod tools;
+mod working;
 
 fn main() {
     console_error_panic_hook::set_once();
