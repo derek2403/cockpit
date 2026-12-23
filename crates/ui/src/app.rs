@@ -5,7 +5,7 @@ use wasm_bindgen::JsCast;
 
 use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
-use crate::dom::{fragment, is_hidden, listen, media, now_ms, set_fragment, sleep};
+use crate::dom::{fragment, is_hidden, listen, media, now_ms, set_fragment, sleep, storage};
 use crate::header::Header;
 use crate::picker::ChatBar;
 use crate::route::{Route, token_from};
@@ -62,43 +62,108 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// Height of the visible part of the page while an on-screen keyboard covers the rest.
-/// Zooming in shrinks the visual viewport as well, which `scale` undoes.
-fn height_above_keyboard(layout: f64, visible: f64, scale: f64) -> Option<f64> {
-    let visible = visible * scale;
-    (layout - visible > 120.0).then_some(visible)
+/// What covers the bottom of the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cover {
+    Nothing,
+    /// The slim shortcut panel iPadOS shows with a hardware keyboard, and its height.
+    Panel(f64),
+    /// An on-screen keyboard, and the height left above it.
+    Keyboard(f64),
 }
 
-/// iOS lays the page out behind the on-screen keyboard. Shrinking the page to the
-/// visible part keeps the composer and the terminal above it.
+/// Zooming in shrinks the visual viewport as well, which `scale` undoes.
+fn cover(layout: f64, visible: f64, scale: f64) -> Cover {
+    let visible = visible * scale;
+    match layout - visible {
+        covered if covered > 120.0 => Cover::Keyboard(visible),
+        covered if covered >= 8.0 => Cover::Panel(covered.ceil()),
+        _ => Cover::Nothing,
+    }
+}
+
+const PANEL_KEY: &str = "cockpit.keyboard-panel";
+
+/// iOS lays the page out behind the keyboard and behind the shortcut panel of a hardware
+/// keyboard. Shrinking the page to the visible part keeps the composer and the terminal
+/// above both. The panel comes and goes with the focus, so its room, once needed, stays
+/// reserved until an on-screen keyboard shows that the hardware one is gone.
 fn fit_to_keyboard() {
     let Some(viewport) = window().visual_viewport() else {
         return;
     };
-    let update = {
+    let Some(root) = document().document_element() else {
+        return;
+    };
+    let root: web_sys::HtmlElement = root.unchecked_into();
+    let touch = media("(any-pointer: coarse)");
+    let stored = storage::get(PANEL_KEY).and_then(|v| v.parse().ok());
+    let panel = StoredValue::new(stored.filter(|h| touch && (8.0..=120.0).contains(h)));
+    let latest = StoredValue::new(0_u32);
+
+    let measure = {
+        let (root, viewport) = (root.clone(), viewport.clone());
+        move || {
+            cover(
+                root.client_height().into(),
+                viewport.height(),
+                viewport.scale(),
+            )
+        }
+    };
+    let apply = {
         let viewport = viewport.clone();
-        move |_| {
-            let Some(root) = document().document_element() else {
-                return;
+        move |cover: Cover| {
+            let height = match (cover, panel.get_value()) {
+                (Cover::Keyboard(height), _) => Some(format!("{height}px")),
+                (_, Some(panel)) => Some(format!("calc(100% - {panel}px)")),
+                _ => None,
             };
-            let root: web_sys::HtmlElement = root.unchecked_into();
-            let scale = viewport.scale();
-            let height =
-                height_above_keyboard(root.client_height().into(), viewport.height(), scale);
-            let _ = root
-                .class_list()
-                .toggle_with_force("has-keyboard", height.is_some());
+            let classes = root.class_list();
+            let keyboard = matches!(cover, Cover::Keyboard(_));
+            let _ = classes.toggle_with_force("has-keyboard", keyboard);
+            let _ = classes.toggle_with_force("has-panel", !keyboard && height.is_some());
             let style = web_sys::HtmlElement::style(&root);
-            if let Some(height) = height {
-                let _ = style.set_property("--page-height", &format!("{height}px"));
-                // Somebody who zoomed in is panning around; leave that alone.
-                if scale < 1.01 {
-                    window().scroll_to_with_x_and_y(0.0, 0.0);
-                }
-            } else {
-                let _ = style.remove_property("--page-height");
+            let _ = match &height {
+                Some(height) => style.set_property("--page-height", height),
+                None => style.remove_property("--page-height").map(drop),
+            };
+            // iOS scrolls the page to the focused field, though it already is in view.
+            // Somebody who zoomed in is panning around; leave that alone.
+            if height.is_some() && viewport.scale() < 1.01 {
+                window().scroll_to_with_x_and_y(0.0, 0.0);
             }
         }
+    };
+    apply(measure());
+
+    let update = move |_| {
+        let now = measure();
+        apply(now);
+        latest.update_value(|n| *n = n.wrapping_add(1));
+        if !touch {
+            return;
+        }
+        // A keyboard sliding in or out passes through every height, so only a size that
+        // lasts counts as a panel, or as proof that there is none.
+        let (id, measure, apply) = (latest.get_value(), measure.clone(), apply.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            sleep(250).await;
+            if latest.get_value() != id {
+                return;
+            }
+            let settled = measure();
+            let room = match settled {
+                Cover::Panel(height) => Some(height),
+                Cover::Keyboard(_) => None,
+                Cover::Nothing => return,
+            };
+            if room != panel.get_value() {
+                panel.set_value(room);
+                storage::set(PANEL_KEY, &room.unwrap_or_default().to_string());
+                apply(settled);
+            }
+        });
     };
     listen(&viewport, "resize", update.clone());
     listen(&viewport, "scroll", update);
@@ -221,12 +286,12 @@ mod tests {
 
     #[test]
     fn keyboard_height() {
-        assert_eq!(height_above_keyboard(746.0, 746.0, 1.0), None);
+        assert_eq!(cover(746.0, 746.0, 1.0), Cover::Nothing);
         // The bar above a hardware keyboard is no keyboard.
-        assert_eq!(height_above_keyboard(746.0, 691.0, 1.0), None);
-        assert_eq!(height_above_keyboard(746.0, 326.0, 1.0), Some(326.0));
+        assert_eq!(cover(746.0, 691.0, 1.0), Cover::Panel(55.0));
+        assert_eq!(cover(746.0, 326.0, 1.0), Cover::Keyboard(326.0));
         // Zoomed in, without and with a keyboard.
-        assert_eq!(height_above_keyboard(746.0, 373.0, 2.0), None);
-        assert_eq!(height_above_keyboard(746.0, 163.0, 2.0), Some(326.0));
+        assert_eq!(cover(746.0, 373.0, 2.0), Cover::Nothing);
+        assert_eq!(cover(746.0, 163.0, 2.0), Cover::Keyboard(326.0));
     }
 }
