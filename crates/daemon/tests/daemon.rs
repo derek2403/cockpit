@@ -2183,6 +2183,21 @@ async fn finished_runs_are_flagged_until_seen() {
     eventually(|| fs::read_to_string(&path).is_ok_and(|text| text.contains("failed"))).await;
     let mode = fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
+    let mut cockpit = cockpit.restart();
+    assert_eq!(flags(&cockpit).await, failed);
+
+    // A run that the daemon takes down with it was not stopped by the user.
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hi").await;
+    whole_run(&mut ws).await;
+    assert_eq!(flags(&cockpit).await, finished);
+    fs::remove_file(cockpit.path("started")).unwrap();
+    prompt(&mut ws, "app", "hold").await;
+    cockpit.wait_for_file("started").await;
+    let pid = cockpit.process.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    assert!(cockpit.process.wait().unwrap().success());
     let cockpit = cockpit.restart();
     assert_eq!(flags(&cockpit).await, failed);
 }

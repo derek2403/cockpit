@@ -948,8 +948,11 @@ impl Drop for Run {
             state.live.take_if(|live| live.receiver_count() == 0);
             ended
         };
-        if !self.outcome.aborted {
-            flags::raise(&self.state, self.session.id, self.outcome.is_error);
+        // Nobody asked for the end that a stopping daemon brings about.
+        let is_cut_off = self.outcome.aborted && self.state.shutdown.is_cancelled();
+        if !self.outcome.aborted || is_cut_off {
+            let is_error = self.outcome.is_error || is_cut_off;
+            flags::raise(&self.state, self.session.id, is_error);
         }
         self.state.notify_session(&self.folder, self.session.id);
         if let Some(run) = ended {
