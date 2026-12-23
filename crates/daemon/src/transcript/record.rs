@@ -655,7 +655,7 @@ pub fn trim_input(mut input: Value) -> Value {
 }
 
 /// Parses `2026-12-24T01:02:03.456Z`, the only form the CLI writes, to epoch milliseconds.
-fn parse_timestamp(text: &str) -> Option<u64> {
+pub fn parse_timestamp(text: &str) -> Option<u64> {
     let text = text.strip_suffix('Z')?;
     let (date, time) = text.split_once('T')?;
     let mut date = date.splitn(3, '-').map(|p| p.parse::<u64>().ok());

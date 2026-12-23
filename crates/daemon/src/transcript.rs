@@ -9,6 +9,7 @@ mod record;
 mod subagent;
 mod summary;
 mod task;
+mod turn;
 
 pub use history::{HistoryError, Page, page};
 pub use json::{has_messages, parse};
@@ -20,3 +21,4 @@ pub use record::{
 pub use subagent::{Meta, Started, Step, last_step};
 pub use summary::{Summary, TranscriptCache, title_from_prompt};
 pub use task::{ToolUseResult, end_state, short};
+pub use turn::{End, Turn, TurnScan, has_running_agents};
