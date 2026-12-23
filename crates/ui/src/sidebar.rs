@@ -7,7 +7,6 @@ use crate::chime;
 use crate::format::{age, age_words, plural};
 use crate::icons::{Glyph, Icon};
 use crate::state::{Remote, use_cockpit};
-use crate::theme::ThemeButton;
 
 #[component]
 pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
@@ -78,7 +77,6 @@ pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                     <Icon glyph=Glyph::Settings />
                     <span>"Settings"</span>
                 </button>
-                <ThemeButton />
             </div>
         </nav>
     }

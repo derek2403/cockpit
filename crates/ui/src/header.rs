@@ -6,6 +6,7 @@ use crate::icons::{Glyph, Icon, Logo};
 use crate::panel::{CompactLimits, use_side};
 use crate::picker::ChatBar;
 use crate::state::{Connection, Drawer, use_cockpit};
+use crate::theme::ThemeButton;
 
 #[component]
 pub fn Header() -> impl IntoView {
@@ -65,6 +66,7 @@ pub fn Header() -> impl IntoView {
             >
                 <Icon glyph=Glyph::Panel />
             </button>
+            <ThemeButton />
         </header>
     }
 }
