@@ -119,6 +119,40 @@ pub enum HistoryBody {
     },
 }
 
+// ---------------------------------------------------------------- run options
+
+/// How to run a prompt. Whatever is left out follows the user's Claude settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunOptions {
+    /// An alias or full model name, passed to `claude --model`.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// One of [`PromptOptions::efforts`], passed to `claude --effort`.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// Plan only, without changing anything. There is deliberately no way to ask for
+    /// more permissions than the daemon's own setting.
+    #[serde(default)]
+    pub plan: bool,
+}
+
+/// `GET /api/options`: what the prompt box can offer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PromptOptions {
+    pub models: Vec<ModelOption>,
+    pub efforts: Vec<String>,
+    /// From the user's Claude settings, if set there.
+    pub default_model: Option<String>,
+    pub default_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelOption {
+    /// For [`RunOptions::model`].
+    pub value: String,
+    pub label: String,
+}
+
 // ---------------------------------------------------------------- usage
 
 /// `GET /api/usage`. Windows are `None` until the first turn has reported them.
@@ -142,7 +176,12 @@ pub struct UsageWindow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChatCommand {
-    Prompt { folder: String, text: String },
+    Prompt {
+        folder: String,
+        text: String,
+        #[serde(default)]
+        options: RunOptions,
+    },
     Abort,
 }
 
@@ -305,7 +344,8 @@ mod tests {
             c,
             ChatCommand::Prompt {
                 folder: "agave".into(),
-                text: "hi".into()
+                text: "hi".into(),
+                options: RunOptions::default()
             }
         );
         let c: ChatCommand = serde_json::from_value(json!({"type":"abort"})).unwrap();

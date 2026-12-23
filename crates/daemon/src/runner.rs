@@ -13,7 +13,7 @@ use std::{
 };
 
 use axum::extract::ws::Utf8Bytes;
-use protocol::{ChatEvent, ChatFrame, DashboardEvent, RunState};
+use protocol::{ChatEvent, ChatFrame, DashboardEvent, RunOptions, RunState};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     config::{Config, scrubbed_env},
-    folders, live,
+    folders, live, options,
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
     transcript::{self, title_from_prompt},
@@ -298,6 +298,7 @@ pub async fn start(
     session: &Arc<Session>,
     folder: String,
     text: String,
+    options: RunOptions,
 ) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("The prompt is empty".into());
@@ -305,6 +306,7 @@ pub async fn start(
     if text.len() > MAX_PROMPT {
         return Err("The prompt is larger than 1 MB".into());
     }
+    options::check(&options)?;
     if state.shutdown.is_cancelled() {
         return Err("The daemon is shutting down".into());
     }
@@ -352,7 +354,13 @@ pub async fn start(
         last_flush: None,
     };
     state.notify_session(&run.folder, session.id);
-    let command = command(&state.config, session.id, &cwd, transcript.is_some());
+    let command = command(
+        &state.config,
+        session.id,
+        &cwd,
+        transcript.is_some(),
+        &options,
+    );
     state.tasks.spawn(run.execute(command, text, abort));
     Ok(())
 }
@@ -398,7 +406,8 @@ fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<Pa
     Ok((cwd, transcript))
 }
 
-fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool) -> Command {
+/// `options` must have passed [`options::check`].
+fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool, options: &RunOptions) -> Command {
     let mut command = Command::new(&config.claude_bin);
     for key in scrubbed_env() {
         command.env_remove(key);
@@ -424,7 +433,18 @@ fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool) -> Command {
             "--verbose",
             "--include-partial-messages",
         ]);
-    if let Some(mode) = &config.permission_mode {
+    if let Some(model) = &options.model {
+        command.args(["--model", model]);
+    }
+    if let Some(effort) = &options.effort {
+        command.args(["--effort", effort]);
+    }
+    let mode = if options.plan {
+        Some("plan")
+    } else {
+        config.permission_mode.as_deref()
+    };
+    if let Some(mode) = mode {
         command.args(["--permission-mode", mode]);
     }
     command

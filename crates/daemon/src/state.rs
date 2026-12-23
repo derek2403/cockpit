@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     config::Config,
+    options::Settings,
     runner::Runner,
     server::Guests,
     terminal::Terminals,
@@ -32,6 +33,7 @@ pub struct AppState {
     pub runner: Runner,
     pub terminals: Terminals,
     pub usage: UsageStore,
+    pub settings: Settings,
     pub trust: TrustStore,
     pub guests: Guests,
     pub transcripts: TranscriptCache,
@@ -50,6 +52,7 @@ impl AppState {
     pub fn new(config: Config) -> Self {
         Self {
             usage: UsageStore::load(&config.state_dir),
+            settings: Settings::new(&config.claude_dir),
             trust: TrustStore::new(&config),
             guests: Guests::default(),
             runner: Runner::new(),

@@ -14,8 +14,8 @@ use axum::{
     routing::{any, get, post},
 };
 use protocol::{
-    ApiError, DashboardEvent, FolderInfo, Health, HistoryPage, NewSession, SessionSummary,
-    UsageSnapshot, WS_PROTOCOL,
+    ApiError, DashboardEvent, FolderInfo, Health, HistoryPage, NewSession, PromptOptions,
+    SessionSummary, UsageSnapshot, WS_PROTOCOL,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tower_http::{
@@ -54,6 +54,7 @@ pub fn router(state: Shared) -> Router {
     let api = Router::new()
         .route("/api/health", get(health))
         .route("/api/usage", get(usage))
+        .route("/api/options", get(prompt_options))
         .route("/api/folders", get(list_folders))
         .route(
             "/api/folders/{name}/sessions",
@@ -131,6 +132,12 @@ async fn health(State(state): State<Shared>) -> Json<Health> {
 
 async fn usage(State(state): State<Shared>) -> Json<UsageSnapshot> {
     Json(state.usage.snapshot())
+}
+
+async fn prompt_options(State(state): State<Shared>) -> Reply<PromptOptions> {
+    blocking(move || state.settings.prompt_options())
+        .await
+        .map(Json)
 }
 
 async fn list_folders(State(state): State<Shared>) -> Reply<Vec<FolderInfo>> {

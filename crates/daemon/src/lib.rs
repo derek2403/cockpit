@@ -6,6 +6,7 @@ pub mod chat;
 pub mod config;
 pub mod folders;
 pub mod live;
+pub mod options;
 pub mod routes;
 pub mod runner;
 pub mod scrollback;

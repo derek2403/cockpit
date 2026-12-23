@@ -451,6 +451,7 @@ impl Chat {
         let command = ChatCommand::Prompt {
             folder,
             text: text.clone(),
+            options: Default::default(),
         };
         self.rejected.set(None);
         if !self.send_command(&command) {

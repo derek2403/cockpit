@@ -13,7 +13,7 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     ChatEvent, ChatFrame, DashboardEvent, FolderInfo, HistoryBody, HistoryPage, NewSession,
-    RunState, SessionSummary, TerminalEvent, UsageSnapshot, WS_PROTOCOL,
+    PromptOptions, RunState, SessionSummary, TerminalEvent, UsageSnapshot, WS_PROTOCOL,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -466,6 +466,7 @@ async fn every_route_needs_the_token() {
     for (method, path) in [
         (Method::GET, "/api"),
         (Method::GET, "/api/usage"),
+        (Method::GET, "/api/options"),
         (Method::GET, "/api/folders"),
         (Method::GET, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/sessions"),
@@ -748,6 +749,68 @@ async fn a_run_streams_and_lands_in_history() {
             ChatEvent::Error { .. }
         ));
     }
+}
+
+#[tokio::test]
+async fn prompt_options_reach_the_cli() {
+    let deck = Deck::start();
+    let options: PromptOptions = deck.json("/api/options").await;
+    let values: Vec<_> = options.models.iter().map(|m| m.value.as_str()).collect();
+    assert_eq!(values, ["fable", "opus", "sonnet", "haiku"]);
+    assert_eq!(options.efforts, ["low", "medium", "high", "xhigh", "max"]);
+    assert_eq!(
+        (options.default_model, options.default_effort),
+        (None, None)
+    );
+    let settings = json!({"model":"claude-opus-5-6","effortLevel":"high","env":{"KEY":"hush"}});
+    fs::write(deck.path("cc/settings.json"), settings.to_string()).unwrap();
+    let text = deck.get("/api/options").await.text().await.unwrap();
+    assert!(!text.contains("hush") && !text.contains("env"));
+    let options: PromptOptions = serde_json::from_str(&text).unwrap();
+    assert_eq!(options.default_model.as_deref(), Some("claude-opus-5-6"));
+    assert_eq!(options.default_effort.as_deref(), Some("high"));
+    assert_eq!(options.models[4].label, "Opus 5.6");
+
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let ask =
+        |options: Value| json!({"type":"prompt","folder":"app","text":"hi","options":options});
+    for bad in [
+        json!({"model":"--dangerously-skip-permissions"}),
+        json!({"model":"opus --x"}),
+        json!({"model":""}),
+        json!({"model":"x".repeat(101)}),
+        json!({"effort":"extreme"}),
+    ] {
+        send(&mut ws, ask(bad.clone())).await;
+        let refusal = frame(&mut ws).await;
+        assert_eq!(refusal.run_id, 0, "{bad}");
+        assert!(matches!(refusal.event, ChatEvent::Error { .. }), "{bad}");
+    }
+    assert!(!deck.path("args").exists());
+
+    let args = async |ws: &mut Ws, options: Value| {
+        send(ws, ask(options)).await;
+        assert_eq!(done(&whole_run(ws).await), (false, false));
+        fs::read_to_string(deck.path("args")).unwrap()
+    };
+    let got = args(
+        &mut ws,
+        json!({"model":"opus[1m]","effort":"max","plan":true}),
+    )
+    .await;
+    assert!(
+        got.trim_end()
+            .ends_with("--model opus[1m] --effort max --permission-mode plan"),
+        "{got}"
+    );
+    assert!(!got.contains("acceptEdits"));
+    let got = args(&mut ws, json!({})).await;
+    assert!(
+        got.trim_end().ends_with("--permission-mode acceptEdits"),
+        "{got}"
+    );
+    assert!(!got.contains("--model") && !got.contains("--effort"));
 }
 
 #[tokio::test]
