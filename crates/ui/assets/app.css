@@ -641,6 +641,11 @@ button:disabled {
   white-space: nowrap;
 }
 
+.chatbar .spacer {
+  flex: 1;
+}
+
+.copy-command,
 .new-chat {
   flex: none;
   padding: 0 10px 0 7px;
@@ -1759,11 +1764,20 @@ kbd {
     max-width: 34%;
   }
 
+  .copy-command,
   .new-chat {
     width: 44px;
     padding: 0;
     border: 0;
     background: none;
+  }
+
+  .copy-command span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .new-chat span,

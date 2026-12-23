@@ -7,12 +7,68 @@ use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, Node};
 
 use crate::composer::drafts;
-use crate::dom::listen;
+use crate::dom::{copy_text, listen, sleep};
 use crate::format::{age, plural};
 use crate::icons::{Glyph, Icon};
 use crate::state::{unsent, use_deck};
 
 const UNTITLED: &str = "New chat";
+
+/// Continues a chat in a terminal. The CLI leaves chats started here out of its own
+/// list, so the id is needed.
+fn cli_command(folder_path: &str, session: &str) -> String {
+    let path = folder_path.replace('\'', r"'\''");
+    format!("cd '{path}' && claude --resume {session}")
+}
+
+/// Shown once the chat exists on disk; before that there is nothing to resume.
+#[component]
+fn CopyCommand() -> impl IntoView {
+    let deck = use_deck();
+    let copied = RwSignal::new(None::<bool>);
+    let command = Memo::new(move |_| {
+        let route = deck.route.get();
+        let session = route.session?;
+        let saved = deck.sessions.with(|sessions| {
+            let list = sessions.value.as_ref()?;
+            list.iter().any(|s| s.session_id == session).then_some(())
+        });
+        saved?;
+        Some(cli_command(&deck.folder_path(&route.folder?)?, &session))
+    });
+    let label = move || match copied.get() {
+        None => "Copy CLI command",
+        Some(true) => "Copied",
+        Some(false) => "Copy failed",
+    };
+    let copy = move |_| {
+        let Some(command) = command.get_untracked() else {
+            return;
+        };
+        copy_text(command, move |done| {
+            copied.try_set(Some(done));
+            wasm_bindgen_futures::spawn_local(async move {
+                sleep(1_500).await;
+                copied.try_set(None);
+            });
+        });
+    };
+    view! {
+        <Show when=move || command.with(Option::is_some)>
+            <button
+                type="button"
+                class="button copy-command"
+                title="Copy the command that continues this chat in a terminal"
+                on:click=copy
+            >
+                {move || view! {
+                    <Icon glyph=if copied.get() == Some(true) { Glyph::Check } else { Glyph::Copy } />
+                }}
+                <span aria-live="polite">{label}</span>
+            </button>
+        </Show>
+    }
+}
 
 #[component]
 pub fn ChatBar() -> impl IntoView {
@@ -190,6 +246,8 @@ pub fn ChatBar() -> impl IntoView {
                 <span class="picker-title">{title}</span>
                 <Icon glyph=Glyph::Chevron />
             </button>
+            <span class="spacer"></span>
+            <CopyCommand />
             <button type="button" class="button new-chat" title="New chat" on:click=move |_| deck.new_chat()>
                 <Icon glyph=Glyph::Plus /><span>"New chat"</span>
             </button>
@@ -200,5 +258,18 @@ pub fn ChatBar() -> impl IntoView {
         <Show when=move || deck.sessions.with(|s| s.value.is_some() && s.error.is_some())>
             <p class="bar-error" role="alert">{move || deck.sessions.with(|s| s.error.clone())}</p>
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_survives_the_shell() {
+        assert_eq!(
+            cli_command("/a/it's $HOME", "7f-1"),
+            r"cd '/a/it'\''s $HOME' && claude --resume 7f-1"
+        );
     }
 }
