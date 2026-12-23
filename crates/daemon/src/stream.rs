@@ -6,7 +6,7 @@ use protocol::ChatEvent;
 use serde::Deserialize;
 
 use crate::{
-    transcript::{Block, Content, tag_body, trim_input, trim_output},
+    transcript::{self, Block, Content, tag_body, trim_input, trim_output},
     usage::RateLimitInfo,
 };
 
@@ -83,7 +83,7 @@ impl Translator {
 
     /// Lines that are not JSON, or of an unknown type, give nothing.
     pub fn line(&mut self, line: &[u8]) -> Vec<Output> {
-        let Ok(line) = serde_json::from_slice::<Line>(line) else {
+        let Ok(line) = transcript::parse::<Line>(line) else {
             return Vec::new();
         };
         match line.kind.as_str() {
@@ -211,6 +211,8 @@ impl Translator {
             .unwrap_or_default()
             .trim();
         if !self.failed {
+            // A later failure is news again.
+            self.shown_error = None;
             // Slash commands answer only here.
             if had_text || result.is_empty() {
                 return Vec::new();
@@ -334,6 +336,18 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn success_clears_an_earlier_error() {
+        let mut t = Translator::default();
+        let failed = json!({"type":"result","is_error":true,"errors":["boom"]}).to_string();
+        let fine = json!({"type":"result","is_error":false,"result":"ok"}).to_string();
+        assert_eq!(t.line(failed.as_bytes()).len(), 1);
+        assert_eq!(t.line(failed.as_bytes()).len(), 0);
+        t.line(fine.as_bytes());
+        assert!(!t.has_shown_error());
+        assert_eq!(t.line(failed.as_bytes()).len(), 1);
     }
 
     fn event(e: Value) -> Value {

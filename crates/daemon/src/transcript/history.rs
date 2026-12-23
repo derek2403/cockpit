@@ -68,7 +68,7 @@ fn parse_line(lines: &Backward<'_>, start: u64, end: u64) -> io::Result<Vec<Hist
         }]);
     }
     let line = lines.read(start, end)?;
-    Ok(serde_json::from_slice::<Record>(&line)
+    Ok(super::parse::<Record>(&line)
         .map(|r| r.into_items(start))
         .unwrap_or_default())
 }

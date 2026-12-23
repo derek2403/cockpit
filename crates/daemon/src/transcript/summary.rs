@@ -68,7 +68,7 @@ impl Scan {
             size,
             |class| class == LineClass::Candidate,
             |line| {
-                if let Ok(record) = serde_json::from_slice(line) {
+                if let Ok(record) = super::parse(line) {
                     self.add(record);
                 }
                 true

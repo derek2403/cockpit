@@ -28,7 +28,7 @@ use crate::{
     folders, live,
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
-    transcript::title_from_prompt,
+    transcript::{self, title_from_prompt},
 };
 
 const MAX_PROMPT: usize = 1 << 20;
@@ -372,6 +372,15 @@ fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<Pa
                 .path,
         ),
     };
+    if let Some(path) = &transcript
+        && !transcript::has_messages(path).map_err(|e| format!("Cannot read this chat: {e}"))?
+    {
+        return Err(
+            "This chat was stopped before Claude saved anything, so it cannot be continued; \
+             start a new chat"
+                .into(),
+        );
+    }
     let open_elsewhere = live::list(&config.live_sessions_dir(), &[])
         .iter()
         .any(|s| s.session_id == id.to_string());
