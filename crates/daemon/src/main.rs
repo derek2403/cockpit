@@ -1,6 +1,6 @@
 use std::{path::PathBuf, process::ExitCode};
 
-use cockpit::{Daemon, config::Config, hook, server};
+use cockpit::{Daemon, config::Config, hook, hooks, server};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
@@ -8,11 +8,20 @@ const HELP: &str = "\
 Web control plane for Claude Code on this Mac
 
 Usage: cockpit [--env-file <path>]
+       cockpit hooks install|uninstall [--dry-run] [--env-file <path>]
+                                           [--settings <path>]
 
 Options:
       --env-file <path>  Read settings from this file instead of ./.env
   -h, --help             Print help
   -V, --version          Print version
+
+hooks install lets you answer in the web UI, too, when Claude Code in an editor or a
+terminal asks for permission. It adds one hook to Claude Code's settings and keeps a copy
+of the file; hooks uninstall removes the hook.
+      --dry-run          Only print what would change
+      --settings <path>  The file to change [settings.json in Claude Code's directory]
+      --env-file <path>  Where the hook finds the token [the installed daemon's file]
 
 Settings (environment variables win over the file):
   AGENT_AUTH_TOKEN        Required bearer token, 32 or more characters
@@ -33,6 +42,7 @@ enum Action {
     Run {
         env_file: Option<PathBuf>,
     },
+    Hooks(hooks::Request),
     /// What Claude Code runs. Not in the help, as it is of no use by hand.
     Ask {
         env_file: PathBuf,
@@ -40,12 +50,32 @@ enum Action {
 }
 
 fn parse_hooks_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
-    match (args.next().as_deref(), args.next().as_deref(), args.next()) {
-        (Some("ask"), Some("--env-file"), Some(path)) => Ok(Action::Ask {
-            env_file: path.into(),
-        }),
-        _ => Err("hooks ask needs --env-file".into()),
+    let action = args.next().unwrap_or_default();
+    let (mut env_file, mut settings, mut dry_run) = (None, None, false);
+    while let Some(arg) = args.next() {
+        let mut path = |name: &str| args.next().ok_or(format!("{name} needs a path"));
+        match arg.as_str() {
+            "--env-file" => env_file = Some(PathBuf::from(path("--env-file")?)),
+            "--settings" => settings = Some(PathBuf::from(path("--settings")?)),
+            "--dry-run" => dry_run = true,
+            other => return Err(format!("unknown argument {other:?}; see --help")),
+        }
     }
+    let change = match action.as_str() {
+        "ask" => {
+            let env_file = env_file.ok_or("hooks ask needs --env-file")?;
+            return Ok(Action::Ask { env_file });
+        }
+        "install" => hooks::Change::Install,
+        "uninstall" => hooks::Change::Uninstall,
+        _ => return Err("hooks needs install or uninstall; see --help".into()),
+    };
+    Ok(Action::Hooks(hooks::Request {
+        change,
+        settings,
+        env_file,
+        dry_run,
+    }))
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
@@ -77,6 +107,18 @@ fn main() -> ExitCode {
         Ok(Action::Print(text)) => {
             println!("{text}");
             return ExitCode::SUCCESS;
+        }
+        Ok(Action::Hooks(request)) => {
+            return match hooks::run(request) {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("cockpit: {e}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         // Always a success: the failure of a hook could show up in the user's chat.
         Ok(Action::Ask { env_file }) => {

@@ -2604,6 +2604,94 @@ async fn own_runs_are_not_asked_about_twice() {
     assert_eq!(frames.iter().filter(is_question).count(), 0);
 }
 
+#[test]
+fn the_hook_is_installed_only_on_request() {
+    let home = prepare();
+    let root = home.path().canonicalize().unwrap();
+    let settings = root.join("cc/settings.json");
+    let env_file = root.join("env");
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_cockpit"))
+            .arg("hooks")
+            .args(args)
+            .env_clear()
+            .env("HOME", &root)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8(text).unwrap();
+        assert!(!text.contains(TOKEN));
+        (output.status.success(), text)
+    };
+    let before = "{\n  \"z\": 1,\n  \"a\": {\"API_KEY\": \"hidden\"}\n}\n";
+    fs::write(&settings, before).unwrap();
+    fs::set_permissions(&settings, fs::Permissions::from_mode(0o640)).unwrap();
+    let link = root.join("link.json");
+    std::os::unix::fs::symlink(&settings, &link).unwrap();
+    let files = || {
+        let names = fs::read_dir(root.join("cc")).unwrap();
+        let names = names.map(|e| e.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<_> = names.filter(|n| n.starts_with("settings")).collect();
+        names.sort();
+        names
+    };
+
+    assert!(!run(&["install"]).0, "without an env file");
+    fs::write(
+        &env_file,
+        format!("AGENT_AUTH_TOKEN={TOKEN}\nCLAUDE_DIR=~/cc\n"),
+    )
+    .unwrap();
+    let env = env_file.to_str().unwrap();
+    let (ok, dry) = run(&["install", "--env-file", env, "--dry-run"]);
+    assert!(ok && dry.contains("hooks ask --env-file"), "{dry}");
+    assert!(!dry.contains("hidden"));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), before);
+    assert_eq!(files(), ["settings.json"]);
+
+    // The path in the env file and the option lead to the same file.
+    let (ok, text) = run(&["install", "--env-file", env]);
+    assert!(ok && !text.contains("hidden"), "{text}");
+    let installed = fs::read_to_string(&settings).unwrap();
+    let value: Value = serde_json::from_str(&installed).unwrap();
+    let hook = &value["hooks"]["PermissionRequest"][0]["hooks"][0];
+    assert!(hook["command"].as_str().unwrap().contains(env));
+    assert!(!installed.contains(TOKEN) && hook.get("onFailure").is_none());
+    let names = files();
+    assert_eq!(names.len(), 2, "{names:?}");
+    let backup = root.join("cc").join(&names[1]);
+    assert_eq!(fs::read_to_string(&backup).unwrap(), before);
+    for file in [&settings, &backup] {
+        let mode = fs::metadata(file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+    }
+    let link = link.to_str().unwrap();
+    assert!(run(&["install", "--env-file", env, "--settings", link]).0);
+    assert_eq!(fs::read_to_string(&settings).unwrap(), installed);
+    assert_eq!(files().len(), 2);
+
+    let (ok, dry) = run(&["uninstall", "--settings", link, "--dry-run"]);
+    assert!(ok && dry.contains("would change"), "{dry}");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), installed);
+    assert!(run(&["uninstall", "--settings", link]).0);
+    assert_eq!(fs::read_to_string(&settings).unwrap(), before);
+    assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    assert!(
+        run(&["uninstall", "--settings", link])
+            .1
+            .contains("no hook")
+    );
+
+    fs::write(&settings, "{ // mine\n}").unwrap();
+    let (ok, text) = run(&["install", "--env-file", env]);
+    assert!(!ok && text.contains("Nothing was changed"), "{text}");
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "{ // mine\n}");
+    for odd in [&["install", "--force"][..], &["remove"], &[], &["ask"]] {
+        assert!(!run(odd).0, "{odd:?}");
+    }
+}
+
 /// Stopping the daemon allows nothing.
 #[tokio::test]
 async fn shutdown_withdraws_questions() {

@@ -10,6 +10,7 @@ pub mod config;
 pub mod flags;
 pub mod folders;
 pub mod hook;
+pub mod hooks;
 pub mod live;
 pub mod messages;
 pub mod opened;
