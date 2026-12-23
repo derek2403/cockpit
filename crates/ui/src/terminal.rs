@@ -1,4 +1,4 @@
-//! The terminal drawer. No shell is started until it is opened.
+//! The terminal drawer and the terminals in it. No shell is started until it is opened.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -6,19 +6,20 @@ use std::rc::Rc;
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{TerminalControl, TerminalEvent, TerminalInfo};
-use serde::{Deserialize, Serialize};
+use protocol::{TerminalControl, TerminalEvent};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlElement;
 
 use crate::api::{Link, LinkEvent};
-use crate::dom::{idle, load_script, media, on_resize, on_wake, page_origin, sleep, storage};
+use crate::dom::{idle, load_script, media, now_ms, on_resize, on_wake, sleep, storage};
 use crate::icons::{Glyph, Icon};
 use crate::keyrow::{KeyRow, KeyRowButton};
 use crate::route::encode;
 use crate::settings::Settings;
-use crate::state::{Drawer, use_cockpit};
+use crate::state::{Cockpit, Drawer, use_cockpit};
+use crate::tabbar::{ConfirmClose, NoTerminal, Notice, PANEL, TabBar};
+use crate::tabs::{State, Tab, Tabs, Want, shortcut};
 use crate::terminals::TerminalList;
 use crate::theme;
 
@@ -83,6 +84,8 @@ extern "C" {
 const HEIGHT_KEY: &str = "cockpit.terminal-height";
 const MIN_HEIGHT: i32 = 140;
 const PRELOAD_AFTER_MS: u32 = 3_000;
+/// How much of the last output is remembered to compare it.
+const TAIL: u32 = 64;
 /// Resets a terminal. Unlike `reset()` it takes its turn behind output still being parsed.
 const RESET: &[u8] = b"\x1bc";
 
@@ -181,47 +184,6 @@ fn is_reply(text: &str) -> bool {
     }
 }
 
-/// The terminal to return to after a reload. iPadOS discards apps in the background along
-/// with their session storage, hence local storage.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Saved {
-    id: String,
-    folder: Option<String>,
-    /// Whether the drawer was open.
-    open: bool,
-}
-
-impl Saved {
-    fn key(settings: &Settings) -> String {
-        format!("cockpit.terminal:{}", settings.origin(&page_origin()))
-    }
-
-    fn load(settings: &Settings) -> Option<Self> {
-        serde_json::from_str(&storage::get(&Self::key(settings))?).ok()
-    }
-
-    fn store(&self, settings: &Settings) {
-        if let Ok(json) = serde_json::to_string(self) {
-            storage::set(&Self::key(settings), &json);
-        }
-    }
-
-    /// Forgets terminal `id`, but not one that another tab has opened since.
-    fn forget(settings: &Settings, id: &str) {
-        if Self::load(settings).is_some_and(|saved| saved.id == id) {
-            storage::set(&Self::key(settings), "");
-        }
-    }
-}
-
-pub fn drawer_at_start(settings: &Settings) -> Drawer {
-    match Saved::load(settings) {
-        Some(Saved { open: true, .. }) => Drawer::Open,
-        Some(_) => Drawer::Minimised,
-        None => Drawer::Closed,
-    }
-}
-
 /// What a link's events need to know, also after the drawer has gone.
 #[derive(Default)]
 struct Session {
@@ -234,13 +196,38 @@ struct Session {
     parsed: Cell<u32>,
     /// The next output is a replay.
     replay_next: Cell<bool>,
+    /// When the shell was last connected, or 0.
+    attached_at: Cell<u64>,
+    /// The last output, which tells whether a replay has more.
+    tail: RefCell<Vec<u8>>,
 }
 
 impl Session {
-    fn path(&self, cols: u16, rows: u16) -> Option<String> {
+    fn path(&self, cols: u16, rows: u16, take: bool) -> Option<String> {
         let id = self.id.borrow();
         let id = encode(id.as_deref()?);
-        Some(format!("/ws/terminal?id={id}&cols={cols}&rows={rows}"))
+        let caller = Tabs::caller(take);
+        Some(format!(
+            "/ws/terminal?id={id}&cols={cols}&rows={rows}{caller}"
+        ))
+    }
+
+    /// Whether output is worth telling the user about. What a program prints right after a
+    /// connection is most likely only its screen, drawn again.
+    fn is_new(&self, bytes: &js_sys::Uint8Array, replay: bool) -> bool {
+        const REDRAW_MS: u64 = 1_000;
+        let last = bytes.subarray(bytes.length().saturating_sub(TAIL), bytes.length());
+        let mut tail = self.tail.borrow_mut();
+        if replay {
+            let last = last.to_vec();
+            let known = tail.is_empty() || last.ends_with(&tail);
+            *tail = last;
+            return !known;
+        }
+        tail.extend(last.to_vec());
+        let excess = tail.len().saturating_sub(TAIL as usize);
+        tail.drain(..excess);
+        bytes.length() > 0 && now_ms().saturating_sub(self.attached_at.get()) > REDRAW_MS
     }
 
     /// Handles the events of a link whose shell is to be ended.
@@ -255,7 +242,7 @@ impl Session {
                 Ok(_) => link.close(),
                 Err(_) => {}
             },
-            LinkEvent::Down { .. } => match self.path(80, 24) {
+            LinkEvent::Down { .. } => match self.path(80, 24, false) {
                 Some(path) => link.retarget(settings, &path),
                 None => link.close(),
             },
@@ -263,38 +250,90 @@ impl Session {
     }
 }
 
-struct Shell {
+/// Where a terminal is, and the state of the row of keys.
+#[derive(Clone, Copy)]
+struct Front {
+    cockpit: Cockpit,
+    key: u32,
+    ctrl: RwSignal<bool>,
+}
+
+pub struct Shell {
+    host: HtmlElement,
     session: Rc<Session>,
     term: XTerm,
     fit: Fitter,
     link: RefCell<Option<Link>>,
-    ctrl: RwSignal<bool>,
+    front: Front,
+    early: RefCell<Vec<u8>>,
+    /// Out of sight, where xterm does not draw.
+    asleep: Cell<bool>,
     handlers: RefCell<Vec<Box<dyn std::any::Any>>>,
 }
 
 impl Shell {
     fn send(&self, bytes: &[u8]) {
+        if self.session.attached_at.get() == 0 {
+            return self.early.borrow_mut().extend(bytes);
+        }
         if let Some(link) = &*self.link.borrow() {
             link.send_bytes(bytes);
         }
     }
 
-    /// Shows output. The first after an `Attached` event replaces what is on screen.
-    fn print(&self, bytes: &js_sys::Uint8Array) {
+    /// Sends what was typed before the shell was there.
+    fn send_early(&self, link: &Link) {
+        let early = self.early.take();
+        if !early.is_empty() {
+            link.send_bytes(&early);
+        }
+    }
+
+    /// Shows output, and tells whether it is new. The first after an `Attached` event replaces
+    /// what is on screen.
+    fn print(&self, bytes: &js_sys::Uint8Array) -> bool {
+        let replay = self.session.replay_next.take();
+        let is_new = self.session.is_new(bytes, replay);
         // xterm refuses data only when flooded far beyond what it can show.
-        if !self.session.replay_next.take() {
+        if !replay {
             let _ = self.term.write(bytes);
-            return;
+            return is_new;
         }
         let session = self.session.clone();
         let replay = session.replays.get();
         let parsed = Closure::once_into_js(move || session.parsed.set(replay));
         let _ = self.term.write(&RESET.into());
         let _ = self.term.write_then(bytes, &parsed);
+        is_new
+    }
+
+    /// Adopts the size of its place, which has just changed.
+    fn refit(self: &Rc<Self>) {
+        if self.host.client_height() == 0 {
+            // The shell keeps its size while the terminal is out of sight.
+            self.asleep.set(true);
+        } else if self.asleep.get() {
+            // Back in sight, xterm draws only from the next frame on. If it got another size
+            // before that, it would go on scrolling by the old height, and never quite reach
+            // the end.
+            let shell = Rc::downgrade(self);
+            request_animation_frame(move || {
+                request_animation_frame(move || {
+                    if let Some(shell) = shell.upgrade()
+                        && shell.host.client_height() > 0
+                    {
+                        shell.asleep.set(false);
+                        shell.fit.fit();
+                    }
+                });
+            });
+        } else {
+            self.fit.fit();
+        }
     }
 
     /// Ends the shell for good, now or as soon as the daemon can be reached again.
-    fn end(&self) {
+    pub fn end(&self) {
         self.session.ending.set(true);
         if let Some(link) = self.link.take() {
             send_control(&link, &TerminalControl::Close);
@@ -306,8 +345,10 @@ impl Shell {
         if self.session.parsed.get() != self.session.replays.get() && is_reply(text) {
             return;
         }
-        if self.ctrl.get_untracked() {
-            self.ctrl.set(false);
+        // A terminal out of sight types too, when it answers a program.
+        let Front { cockpit, key, ctrl } = self.front;
+        if ctrl.get_untracked() && untrack(|| cockpit.tabs.is_front(cockpit, key)) {
+            ctrl.set(false);
             if let Some(byte) = with_ctrl(text) {
                 return self.send(&[byte]);
             }
@@ -328,94 +369,21 @@ impl Shell {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum State {
-    Starting,
-    Running,
-    Reconnecting,
-    /// Another device or tab has the terminal now.
-    Replaced,
-    Ended(String),
-    /// xterm.js could not be fetched.
-    NotLoaded,
-}
-
-/// Where the current shell was started; changing it starts another one, or returns to the
-/// one in `resume`.
-#[derive(Clone, PartialEq)]
-struct Place {
-    folder: Option<String>,
-    resume: Option<String>,
-    generation: u32,
-}
-
 #[component]
 pub fn TerminalDrawer() -> impl IntoView {
     let cockpit = use_cockpit();
-    let current = move || cockpit.route.with(|route| route.folder.clone());
-    let saved = cockpit.settings.with_value(Saved::load);
-    let place = RwSignal::new(Place {
-        folder: match &saved {
-            Some(saved) => saved.folder.clone(),
-            None => untrack(current),
-        },
-        resume: saved.map(|saved| saved.id),
-        generation: 0,
-    });
-    let state = RwSignal::new(State::Starting);
+    let tabs = cockpit.tabs;
     let ctrl = RwSignal::new(false);
-    let shell = StoredValue::new_local(None::<Rc<Shell>>);
-    let switch = move |folder: Option<String>, resume: Option<String>| {
-        place.update(|place| {
-            *place = Place {
-                folder,
-                resume,
-                generation: place.generation + 1,
-            }
-        });
-    };
-    let terminal_id = move || {
-        shell.with_value(|shell| match shell {
-            Some(shell) => shell.session.id.borrow().clone(),
-            None => place.with_untracked(|place| place.resume.clone()),
-        })
-    };
-    let on_screen = Signal::derive(move || match state.get() {
-        State::Starting | State::Running | State::Reconnecting => terminal_id(),
-        _ => None,
-    });
-    // Only what the user asks for ends a shell. Anything else that takes this component
-    // away, such as a reload, leaves it running.
-    let end_shell = move || {
-        if state.get_untracked() == State::Replaced {
-            return;
-        }
-        shell.with_value(|shell| {
-            if let Some(shell) = shell {
-                if let Some(id) = &*shell.session.id.borrow() {
-                    cockpit
-                        .settings
-                        .with_value(|settings| Saved::forget(settings, id));
-                }
-                shell.end();
-            }
-        });
-    };
-    let restart = move |folder: Option<String>| {
-        // Without a shell on screen, xterm.js failed to load and the old one still waits.
-        let waiting = shell.with_value(Option::is_none);
-        let resume = terminal_id().filter(|_| waiting);
-        end_shell();
-        switch(folder, resume);
-    };
+    cockpit.terminals.forget();
+    Effect::new(move || tabs.follow(cockpit));
+    Effect::new(move || tabs.save_drawer(cockpit, cockpit.drawer.get() == Drawer::Open));
+    let front = Memo::new(move |_| tabs.front(cockpit));
+    // The keys go with the tab that shows, and so must Ctrl.
     Effect::new(move || {
-        let open = cockpit.drawer.get() == Drawer::Open;
-        cockpit.settings.with_value(|settings| {
-            if let Some(saved) = Saved::load(settings).filter(|saved| saved.open != open) {
-                Saved { open, ..saved }.store(settings);
-            }
-        });
+        front.track();
+        ctrl.set(false);
     });
+    on_cleanup(move || tabs.clear());
 
     let height = RwSignal::new(
         storage::get(HEIGHT_KEY)
@@ -463,12 +431,16 @@ pub fn TerminalDrawer() -> impl IntoView {
     };
 
     let with_shell = move |f: &dyn Fn(&Shell)| {
-        shell.with_value(|shell| {
-            if let Some(shell) = shell {
-                f(shell);
-                shell.term.focus();
-            }
-        });
+        let Some(tab) = front.get_untracked() else {
+            return;
+        };
+        let shell = tabs
+            .shells
+            .with_value(|shells| shells.get(&tab.key).cloned());
+        if let Some(shell) = shell {
+            f(&shell);
+            shell.term.focus();
+        }
     };
     let key = move |label: &'static str, name: &'static str, bytes: &'static [u8]| {
         // Keeping the focus where it is keeps the on-screen keyboard open.
@@ -488,8 +460,6 @@ pub fn TerminalDrawer() -> impl IntoView {
         }
     };
     let key_row = expect_context::<KeyRow>();
-    let elsewhere =
-        move || current().is_some_and(|folder| place.with(|p| p.folder.as_ref() != Some(&folder)));
 
     view! {
         <section
@@ -514,68 +484,20 @@ pub fn TerminalDrawer() -> impl IntoView {
                 on:keydown=on_resize_key
             ></div>
             <div class="drawer-bar">
-                <h2>"Terminal"</h2>
-                <span class="drawer-place">{move || place.with(|p| p.folder.clone()).unwrap_or_else(|| "All projects".into())}</span>
-                <Show when=elsewhere>
-                    <button type="button" class="button is-small" on:click=move |_| restart(current())
-                        title="Ends this shell and starts one in the selected folder"
-                    >
-                        "Open in " {current}
-                    </button>
-                </Show>
-                <span class="spacer"></span>
-                <TerminalList current=on_screen on_open=move |t: TerminalInfo| switch(t.folder, Some(t.id)) />
+                <TabBar front=front />
+                <TerminalList />
                 <KeyRowButton ctrl=ctrl />
-                <button type="button" class="icon-button" aria-label="Minimise terminal" title="Minimise, keeps the shell running"
-                    on:click=move |_| cockpit.drawer.set(Drawer::Minimised)
+                <button type="button" class="icon-button" aria-label="Hide terminals" title="Hide, keeps the shells running (Ctrl `)"
+                    on:click=move |_| tabs.hide(cockpit)
                 >
                     <Icon glyph=Glyph::Minus />
                 </button>
-                <button type="button" class="icon-button" aria-label="Close terminal" title="Close and end the shell"
-                    on:click=move |_| {
-                        end_shell();
-                        cockpit.drawer.set(Drawer::Closed);
-                    }
-                >
-                    <Icon glyph=Glyph::Close />
-                </button>
             </div>
-            <div class="screen-wrap">
-                {move || view! { <Screen place=place.get() state=state ctrl=ctrl shell=shell /> }}
-                {move || match state.get() {
-                    State::Ended(reason) => view! {
-                        <div class="ended" role="status">
-                            <span>{reason}</span>
-                            <button type="button" class="button is-primary" on:click=move |_| restart(place.get_untracked().folder)>
-                                <Icon glyph=Glyph::Restart /> "Restart"
-                            </button>
-                        </div>
-                    }.into_any(),
-                    State::Reconnecting => view! {
-                        <div class="ended" role="status">
-                            <span>"The connection was lost. The shell keeps running while this page reconnects."</span>
-                        </div>
-                    }.into_any(),
-                    State::Replaced => view! {
-                        <div class="ended" role="status">
-                            <span>"This terminal was opened on another device or in another tab."</span>
-                            <button type="button" class="button is-primary" on:click=move |_| switch(place.get_untracked().folder, terminal_id())>
-                                "Use it here"
-                            </button>
-                        </div>
-                    }.into_any(),
-                    State::NotLoaded => view! {
-                        <div class="ended" role="status">
-                            <span>"The terminal could not be loaded. Your sign-in may have expired: reload the page to sign in again."</span>
-                            <button type="button" class="button" on:click=move |_| restart(place.get_untracked().folder)>
-                                "Try again"
-                            </button>
-                            <button type="button" class="button is-primary" on:click=|_| { let _ = window().location().reload(); }>
-                                <Icon glyph=Glyph::Restart /> "Reload page"
-                            </button>
-                        </div>
-                    }.into_any(),
-                    State::Starting | State::Running => ().into_any(),
+            <div class="screen-wrap" id=PANEL role="tabpanel" aria-label=move || front.get().map(|tab| tab.name())>
+                <For each=move || tabs.all() key=|tab| tab.key children=move |tab| view! { <Screen tab=tab ctrl=ctrl /> } />
+                {move || match front.get() {
+                    Some(tab) => view! { <Notice tab=tab /> }.into_any(),
+                    None => view! { <NoTerminal /> }.into_any(),
                 }}
             </div>
             <div class="keys" role="toolbar" aria-label="Terminal keys" hidden=move || !key_row.is_shown()>
@@ -592,153 +514,111 @@ pub fn TerminalDrawer() -> impl IntoView {
                 {arrow_key("\u{2191}", "Up", 'A')}
                 {arrow_key("\u{2192}", "Right", 'C')}
             </div>
+            <ConfirmClose />
         </section>
     }
 }
 
+/// The xterm of one tab. It stays while the tab does, also when another one shows.
 #[component]
-fn Screen(
-    place: Place,
-    state: RwSignal<State>,
-    ctrl: RwSignal<bool>,
-    shell: StoredValue<Option<Rc<Shell>>, LocalStorage>,
-) -> impl IntoView {
+fn Screen(tab: Tab, ctrl: RwSignal<bool>) -> impl IntoView {
     let cockpit = use_cockpit();
+    let tabs = cockpit.tabs;
+    let key = tab.key;
     let host = NodeRef::<html::Div>::new();
     let alive = StoredValue::new(());
     let loaded = RwSignal::new(false);
-    let started = StoredValue::new(false);
-    state.set(State::Starting);
-    ctrl.set(false);
+    let shell = move || {
+        let shells = tabs
+            .shells
+            .try_with_value(|shells| shells.get(&key).cloned());
+        shells.flatten()
+    };
 
-    spawn_local(async move {
-        let result = load_xterm().await;
-        if alive.try_get_value().is_none() {
-            return;
-        }
-        match result {
-            Ok(()) => loaded.set(true),
-            Err(()) => state.set(State::NotLoaded),
+    // xterm.js, once there is something to show.
+    Effect::new({
+        let tab = tab.clone();
+        move || {
+            if tab.want.with(Option::is_none) || loaded.get_untracked() {
+                return;
+            }
+            let tab = tab.clone();
+            spawn_local(async move {
+                let result = load_xterm().await;
+                if alive.try_get_value().is_none() {
+                    return;
+                }
+                match result {
+                    Ok(()) => loaded.set(true),
+                    Err(()) => {
+                        tab.want.set(None);
+                        tab.state.set(State::NotLoaded);
+                    }
+                }
+            });
         }
     });
 
-    on_cleanup(move || {
-        let _ = cockpit.terminal.try_set_value(None);
-    });
-
-    let settings = cockpit.settings.get_value();
+    // Runs after the one below has shown or hidden the host.
+    let focus = move || {
+        if tabs.focus.get_value()
+            && untrack(|| tabs.is_shown(cockpit, key))
+            && let Some(shell) = shell()
+        {
+            tabs.focus.set_value(false);
+            shell.term.focus();
+        }
+    };
+    let shown = Memo::new(move |_| tabs.is_shown(cockpit, key));
     Effect::new(move || {
         let Some(host) = host.get() else { return };
-        if !loaded.get() || started.get_value() {
-            return;
+        host.set_hidden(!tabs.is_front(cockpit, key));
+        if shown.get() {
+            focus();
         }
-        // Hidden after a reload: there is no size to give the shell yet.
-        if cockpit.drawer.get() != Drawer::Open {
-            return;
-        }
-        started.set_value(true);
-        let new = Rc::new(start(&host, ctrl));
-        wire(&new);
-        shell.set_value(Some(new.clone()));
+    });
 
-        let session = new.session.clone();
-        session.id.replace(place.resume.clone());
-        let (cols, rows) = (new.term.cols(), new.term.rows());
-        let mut path = format!("/ws/terminal?cols={cols}&rows={rows}");
-        if let Some(folder) = &place.folder {
-            path += &format!("&folder={}", encode(folder));
+    let connect_to = tab.clone();
+    Effect::new(move || {
+        let tab = &connect_to;
+        let Some(host) = host.get() else { return };
+        // While the drawer is hidden there is no size to give the shell.
+        if !loaded.get() || cockpit.drawer.get() != Drawer::Open {
+            return;
         }
-        let path = session.path(cols, rows).unwrap_or(path);
-        let folder = place.folder.clone();
-        let output = Rc::downgrade(&new);
-        let daemon = settings.clone();
-        let link = Link::open(&settings, &path, true, move |link, event| {
-            if session.ending.get() {
-                return session.finish(link, &daemon, event);
-            }
-            let Some(shell) = output.upgrade() else {
-                return;
-            };
-            let end = |reason: String| {
-                link.close();
-                cockpit.terminal.set_value(None);
-                if let Some(id) = &*session.id.borrow() {
-                    Saved::forget(&daemon, id);
-                }
-                state.set(State::Ended(reason));
-            };
-            match event {
-                LinkEvent::Open => send_size(link, shell.term.cols(), shell.term.rows()),
-                LinkEvent::Binary(bytes) => shell.print(&bytes),
-                LinkEvent::Text(text) => match serde_json::from_str(&text) {
-                    Ok(TerminalEvent::Attached { id }) => {
-                        session.replays.set(session.replays.get() + 1);
-                        session.replay_next.set(true);
-                        let folder = folder.clone();
-                        let open = cockpit.drawer.get_untracked() == Drawer::Open;
-                        session.id.replace(Some(id.clone()));
-                        Saved { id, folder, open }.store(&daemon);
-                        cockpit.terminal.set_value(Some(link.clone()));
-                        state.set(State::Running);
-                    }
-                    Ok(TerminalEvent::Exit { code: Some(code) }) if code != 0 => {
-                        end(format!("The shell exited with code {code}."));
-                    }
-                    Ok(TerminalEvent::Exit { .. }) => end("The shell exited.".into()),
-                    Ok(TerminalEvent::Unknown) => {
-                        end("That shell is no longer running. Restart opens a new one.".into());
-                    }
-                    Ok(TerminalEvent::Replaced) => {
-                        link.close();
-                        cockpit.terminal.set_value(None);
-                        state.set(State::Replaced);
-                    }
-                    Ok(TerminalEvent::Error { message }) => end(message),
-                    Err(_) => {}
-                },
-                // Tries again by itself, but only to return to a shell known to exist.
-                LinkEvent::Down { .. } => {
-                    match session.path(shell.term.cols(), shell.term.rows()) {
-                        Some(path) => {
-                            link.retarget(&daemon, &path);
-                            state.set(State::Reconnecting);
-                        }
-                        None => end("The Mac did not open a shell.".into()),
-                    }
-                }
-            }
+        let Some(want) = tab.want.get() else { return };
+        tab.want.set(None);
+        if let Some(old) = shell() {
+            old.close();
+        }
+        // Out of sight, it is measured like the one on screen, unseen and for just a moment.
+        let hidden = host.hidden();
+        let _ = host.class_list().toggle_with_force("is-measured", hidden);
+        host.set_hidden(false);
+        let new = Rc::new(start(&host, Front { cockpit, key, ctrl }));
+        host.set_hidden(hidden);
+        new.asleep.set(hidden);
+        let _ = host.class_list().remove_1("is-measured");
+        wire(&new);
+        tabs.shells.update_value(|shells| {
+            shells.insert(key, new.clone());
         });
+        let link = connect(cockpit, tab, &new, want);
         new.link.replace(Some(link));
-        new.term.focus();
+        focus();
     });
 
     Effect::new(move || {
         if let Some(host) = host.get() {
-            let element = host.clone();
-            on_resize(&[&element], move || {
-                shell.with_value(|shell| {
-                    // A minimised drawer has no size; the shell keeps its last one.
-                    if let Some(shell) = shell.as_ref().filter(|_| host.client_height() > 0) {
-                        shell.fit.fit();
-                    }
-                });
-            });
-        }
-    });
-    Effect::new(move |was: Option<Drawer>| {
-        let now = cockpit.drawer.get();
-        if now == Drawer::Open && was == Some(Drawer::Minimised) {
-            shell.with_value(|shell| {
-                if let Some(shell) = shell {
-                    shell.term.focus();
+            on_resize(&[&host], move || {
+                if let Some(shell) = shell() {
+                    shell.refit();
                 }
             });
         }
-        now
     });
     on_wake(move |force| {
-        let link = shell.with_value(|shell| {
-            let shell = shell.as_ref()?;
+        let link = shell().and_then(|shell| {
             shell.session.id.borrow().as_ref()?;
             shell.link.borrow().clone()
         });
@@ -747,23 +627,95 @@ fn Screen(
         }
     });
     theme::on_change(move || {
-        shell.with_value(|shell| {
-            if let Some(shell) = shell {
-                shell.set_theme(theme::is_dark());
-            }
-        });
+        if let Some(shell) = shell() {
+            shell.set_theme(theme::is_dark());
+        }
     });
     on_cleanup(move || {
-        let old = shell.try_update_value(Option::take).flatten();
-        if let Some(old) = old {
+        if let Some(old) = shell() {
             old.close();
         }
+        tabs.dropped(key);
     });
 
     view! { <div class="screen" node_ref=host></div> }
 }
 
-fn start(host: &HtmlElement, ctrl: RwSignal<bool>) -> Shell {
+/// Connects the terminal `shell` of `tab` to a new shell or to one on the Mac.
+fn connect(cockpit: Cockpit, tab: &Tab, shell: &Rc<Shell>, want: Want) -> Link {
+    let tabs = cockpit.tabs;
+    let settings = cockpit.settings.get_value();
+    let session = shell.session.clone();
+    let (cols, rows) = (shell.term.cols(), shell.term.rows());
+    let mut path = format!(
+        "/ws/terminal?cols={cols}&rows={rows}{}",
+        Tabs::caller(false)
+    );
+    if let Some(folder) = &tab.folder {
+        path += &format!("&folder={}", encode(folder));
+    }
+    if let Want::Return { take } = want {
+        session.id.replace(tab.id.get_untracked());
+        path = session.path(cols, rows, take).unwrap_or(path);
+    }
+    let tab = tab.clone();
+    let output = Rc::downgrade(shell);
+    let daemon = settings.clone();
+    Link::open(&settings, &path, true, move |link, event| {
+        if session.ending.get() {
+            return session.finish(link, &daemon, event);
+        }
+        let Some(shell) = output.upgrade() else {
+            return;
+        };
+        let leave = |state: State| {
+            link.close();
+            tabs.detached(cockpit, &tab, state);
+        };
+        let end = |reason: String| leave(State::Ended(reason));
+        match event {
+            LinkEvent::Open => send_size(link, shell.term.cols(), shell.term.rows()),
+            LinkEvent::Binary(bytes) => {
+                let is_new = shell.print(&bytes);
+                if is_new && !untrack(|| tabs.is_shown(cockpit, tab.key)) {
+                    tab.news.set(true);
+                }
+            }
+            LinkEvent::Text(text) => match serde_json::from_str(&text) {
+                Ok(TerminalEvent::Attached { id }) => {
+                    session.replays.set(session.replays.get() + 1);
+                    session.replay_next.set(true);
+                    session.attached_at.set(now_ms());
+                    session.id.replace(Some(id.clone()));
+                    shell.send_early(link);
+                    tabs.attached(cockpit, &tab, &id, link);
+                }
+                Ok(TerminalEvent::Exit { code: Some(code) }) if code != 0 => {
+                    end(format!("The shell exited with code {code}."));
+                }
+                Ok(TerminalEvent::Exit { .. }) => end("The shell exited.".into()),
+                Ok(TerminalEvent::Unknown) => {
+                    end("That shell is no longer running. Restart opens a new one.".into());
+                }
+                Ok(TerminalEvent::Replaced | TerminalEvent::InUse) => leave(State::Elsewhere),
+                Ok(TerminalEvent::Error { message }) => end(message),
+                Err(_) => {}
+            },
+            // Tries again by itself, but only to return to a shell known to exist.
+            LinkEvent::Down { .. } => {
+                match session.path(shell.term.cols(), shell.term.rows(), false) {
+                    Some(path) => {
+                        link.retarget(&daemon, &path);
+                        tab.state.set(State::Reconnecting);
+                    }
+                    None => end("The Mac did not open a shell.".into()),
+                }
+            }
+        }
+    })
+}
+
+fn start(host: &HtmlElement, front: Front) -> Shell {
     let term = XTerm::new(&object(&[
         ("theme", colors(theme::is_dark())),
         (
@@ -784,11 +736,14 @@ fn start(host: &HtmlElement, ctrl: RwSignal<bool>) -> Shell {
     term.open(host);
     fit.fit();
     Shell {
+        host: host.clone(),
         session: Rc::default(),
         term,
         fit,
         link: RefCell::new(None),
-        ctrl,
+        front,
+        early: RefCell::default(),
+        asleep: Cell::new(false),
         handlers: RefCell::default(),
     }
 }
@@ -822,9 +777,9 @@ fn wire(shell: &Rc<Shell>) {
     });
     shell.term.on_resize(&on_size);
 
-    // Ctrl+` belongs to the page: it is the way out of the terminal by keyboard.
+    // These belong to the page: Ctrl+` is the way out of the terminal by keyboard.
     let on_key = Closure::<dyn FnMut(web_sys::KeyboardEvent) -> bool>::new(
-        |event: web_sys::KeyboardEvent| !is_toggle(&event),
+        |event: web_sys::KeyboardEvent| !is_toggle(&event) && shortcut(&event).is_none(),
     );
     shell.term.attach_key_handler(&on_key);
     shell.handlers.replace(vec![
@@ -836,7 +791,7 @@ fn wire(shell: &Rc<Shell>) {
 }
 
 pub fn is_toggle(event: &web_sys::KeyboardEvent) -> bool {
-    event.ctrl_key() && event.code() == "Backquote"
+    event.ctrl_key() && !event.shift_key() && event.code() == "Backquote"
 }
 
 fn send_size(link: &Link, cols: u16, rows: u16) {

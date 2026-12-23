@@ -41,25 +41,6 @@
   min-width: 44px;
 }
 
-/* The header of the drawer keeps its icons on screen, however long the names are. */
-.drawer-bar > .button {
-  display: block;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.drawer-bar:has(> .button) .drawer-place {
-  min-width: 6ch;
-}
-
-@media (max-width: 440px) {
-  .drawer-bar:has(> .button) h2 {
-    display: none;
-  }
-}
-
 /* The row of keys for touch */
 
 .drawer-bar .keys-button {

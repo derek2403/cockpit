@@ -20,6 +20,7 @@ use crate::quick::Quick;
 use crate::route::Route;
 use crate::seen;
 use crate::settings::Settings;
+use crate::tabs::{Tabs, drawer_at_start};
 use crate::terminal;
 use crate::terminals::Terminals;
 
@@ -76,6 +77,7 @@ pub struct Cockpit {
     pub quick: Quick,
     pub terminals: Terminals,
     pub opener: Opener,
+    pub tabs: Tabs,
     /// What the prompt box can offer; `None` with a daemon that offers no choice.
     pub options: RwSignal<Option<PromptOptions>>,
     /// How the chat on screen runs its prompts. The chat remembers what is set here.
@@ -95,8 +97,6 @@ pub struct Cockpit {
     pub title: RwSignal<String>,
     /// The chat on screen, which receives transcript changes.
     pub chat: StoredValue<Option<Chat>, LocalStorage>,
-    /// The socket of a shell that can be returned to.
-    pub terminal: StoredValue<Option<Link>, LocalStorage>,
     folder_refresh: StoredValue<Rc<Coalesce>, LocalStorage>,
     session_refresh: StoredValue<Rc<Coalesce>, LocalStorage>,
 }
@@ -227,7 +227,7 @@ mod panel {
 
 impl Cockpit {
     pub fn new(gate: RwSignal<Gate>, settings: Settings) -> Self {
-        let drawer = crate::terminal::drawer_at_start(&settings);
+        let drawer = drawer_at_start(&settings);
         Self {
             settings: StoredValue::new(settings),
             gate,
@@ -239,6 +239,7 @@ impl Cockpit {
             quick: Quick::new(),
             terminals: Terminals::new(),
             opener: Opener::new(),
+            tabs: Tabs::new(),
             options: RwSignal::new(None),
             choice: RwSignal::default(),
             now: RwSignal::new(now_ms()),
@@ -249,7 +250,6 @@ impl Cockpit {
             unseen: RwSignal::new(0),
             title: RwSignal::new("cockpit".to_owned()),
             chat: StoredValue::new_local(None),
-            terminal: StoredValue::new_local(None),
             folder_refresh: StoredValue::new_local(Rc::default()),
             session_refresh: StoredValue::new_local(Rc::default()),
         }
@@ -306,8 +306,8 @@ impl Cockpit {
         let links = move || {
             let chat = self.chat.try_get_value().flatten();
             let chat = chat.and_then(Chat::link);
-            let terminal = self.terminal.try_get_value().flatten();
-            std::iter::once(events.clone()).chain(chat).chain(terminal)
+            let terminals = self.tabs.links();
+            std::iter::once(events.clone()).chain(chat).chain(terminals)
         };
         Effect::new(move || {
             let now = self.now.get();
@@ -588,14 +588,12 @@ impl Cockpit {
     }
 
     pub fn toggle_drawer(self) {
-        self.sidebar_open.set(false);
-        self.drawer.update(|drawer| {
-            *drawer = if *drawer == Drawer::Open {
-                Drawer::Minimised
-            } else {
-                Drawer::Open
-            };
-        });
+        if self.drawer.get_untracked() == Drawer::Open {
+            self.sidebar_open.set(false);
+            self.tabs.hide(self);
+        } else {
+            self.tabs.open(self);
+        }
     }
 
     pub fn folder_path(self, name: &str) -> Option<String> {

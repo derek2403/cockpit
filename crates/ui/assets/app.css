@@ -2439,19 +2439,6 @@ kbd {
   background: var(--side);
 }
 
-.drawer-bar h2 {
-  font-size: var(--size-meta);
-  font-weight: 600;
-}
-
-.drawer-place {
-  overflow: hidden;
-  color: var(--muted);
-  font: var(--size-meta) var(--mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .drawer-bar .icon-button {
   width: 28px;
   height: 28px;

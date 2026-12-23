@@ -17,6 +17,7 @@ use crate::settings::Settings;
 use crate::sidebar::Sidebar;
 use crate::signin::{self, Link, ReplaceToken};
 use crate::state::{Cockpit, Connection, Drawer, Gate};
+use crate::tabs::shortcut;
 use crate::terminal::{TerminalDrawer, is_toggle};
 
 const NARROW: &str = "(max-width: 800px)";
@@ -211,6 +212,10 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
         if is_toggle(&event) {
             event.prevent_default();
             cockpit.toggle_drawer();
+        } else if let Some(shortcut) = shortcut(&event) {
+            if cockpit.tabs.run(cockpit, shortcut) {
+                event.prevent_default();
+            }
         } else if event.key() == "Escape" && cockpit.sidebar_open.get_untracked() {
             cockpit.sidebar_open.set(false);
         } else if event.key() == "Escape" && untrack(|| side.is_covering()) {

@@ -112,11 +112,30 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
     waiting to be parsed. Until the replay is parsed it drops what looks like xterm's own
     answers to queries, but not typing. The daemon changes the size twice if it would stay
     the same, since `less` and others redraw only for a real change.
-  - *One client*: the latest takes over; the other is told and does not reconnect by itself.
-  - *The id* is kept in `localStorage`, as iPadOS drops `sessionStorage` with a discarded
-    app. It is never logged and gives no access without the token.
+  - *One client*: a page gives itself a name (`&client=`) and gets a terminal that is in use
+    under another name only with `&take=true`, which it sends when the user asks for that.
+    Its own dead connection does not stand in its way. The one that loses a terminal is told,
+    and does not reconnect by itself. A client without a name always takes over.
+  - *The ids* are kept in `localStorage`, as iPadOS drops `sessionStorage` with a discarded
+    app. They are never logged and give no access without the token.
   - *The list* (`GET /api/terminals`) leaves out exits. `TerminalsChanged` says when to fetch
-    it again, which the UI does only while its drawer is there.
+    it again, which the UI does only while its drawer is there. It names the program that a
+    shell waits for, but not its arguments, which may hold secrets. The daemon looks once,
+    0.4 s after output, as programs start and end with some; there is no timer without it.
+- **Terminal tabs** (`tabs.rs`): the drawer shows the terminals of the folder on screen, and
+  those of others that were opened here from the list.
+  - *Free terminals* are taken only while somebody is using the page: when it loads, when the
+    drawer opens, and when another folder is chosen. Otherwise a Mac left open would take
+    those of an iPad each time that sleeps.
+  - *Hidden tabs* keep their xterm and connection, also while another folder is on screen, so
+    nothing is lost and the 30 minutes without a client do not begin. Out of sight xterm only
+    parses. Eight tabs with 5,000 full lines of 116 columns took 57 MB in Chromium. Trimming
+    hidden ones would lose their scroll position.
+  - *Sizes*: a hidden terminal keeps its size, so that programs in it do not redraw all the
+    time. Back in sight it is fitted two frames later: xterm learns its height only when it
+    draws again, and one resized before that never scrolls to its last lines.
+  - *Shortcuts*: Ctrl+Shift with `` ` ``, `[` and `]`. xterm sends nothing for them, and
+    browsers do not use them.
 - **Terminal keys for touch** (`keyrow.rs`): hidden while a hardware keyboard is in use, which
   shows in keys that have a `code` and in the slim iPadOS panel. An on-screen keyboard brings
   them back. A choice made with the button in the terminal's header wins, until a second tap

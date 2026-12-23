@@ -2,13 +2,14 @@
 
 use leptos::html;
 use leptos::prelude::*;
-use protocol::TerminalInfo;
+use protocol::{MAX_TERMINALS, TerminalInfo};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure};
 use crate::format::age;
 use crate::icons::{Glyph, Icon};
 use crate::state::{Cockpit, Drawer, use_cockpit};
+use crate::tabs::{State, Tab, name};
 
 /// Kept up to date while the drawer is there.
 #[derive(Clone, Copy)]
@@ -18,6 +19,8 @@ pub struct Terminals {
     error: RwSignal<Option<String>>,
     /// Counts requests, as only the answer to the latest one matters.
     turn: StoredValue<u32>,
+    /// Counts the times that something other than its button opened the list.
+    asked: RwSignal<u32>,
 }
 
 impl Terminals {
@@ -26,7 +29,26 @@ impl Terminals {
             list: RwSignal::new(None),
             error: RwSignal::new(None),
             turn: StoredValue::new(0),
+            asked: RwSignal::new(0),
         }
+    }
+
+    pub fn list(self) -> Option<Vec<TerminalInfo>> {
+        self.list.get()
+    }
+
+    pub fn count(self) -> usize {
+        self.list.with(|list| list.as_ref().map_or(0, Vec::len))
+    }
+
+    /// Drops a list that was not kept up to date.
+    pub fn forget(self) {
+        self.list.set(None);
+    }
+
+    /// Opens the list, for somebody who has to end a terminal first.
+    pub fn show(self) {
+        self.asked.update(|asked| *asked += 1);
     }
 
     pub fn refresh(self, cockpit: Cockpit) {
@@ -37,7 +59,7 @@ impl Terminals {
         }
     }
 
-    fn end(self, cockpit: Cockpit, id: String) {
+    pub fn end(self, cockpit: Cockpit, id: String) {
         spawn_local(async move {
             self.request(cockpit, Some(id)).await;
             // It may have been gone already, or an event may have overtaken the answer.
@@ -60,41 +82,55 @@ impl Terminals {
             return;
         }
         match result {
-            Ok(list) if self.turn.get_value() == turn => {
-                self.error.set(None);
-                self.list.set(Some(list));
+            Ok(list) => {
+                if self.turn.get_value() == turn {
+                    self.error.set(None);
+                    self.list.set(Some(list));
+                }
+                if let Some(id) = end {
+                    cockpit.tabs.close_ended(cockpit, &id);
+                }
             }
-            Ok(_) | Err(Failure::NotFound) => {}
+            // A daemon without the list. Its terminals open, but cannot be found again.
+            Err(Failure::NotFound) if end.is_none() => self.list.set(Some(Vec::new())),
+            Err(Failure::NotFound) => {}
             Err(failure) => {
                 cockpit.check(&failure);
-                if end.is_some() {
+                if let Some(id) = end {
+                    cockpit.tabs.not_ended(&id);
                     self.error.set(Some(failure.message()));
+                    self.show();
                 }
             }
         }
     }
 }
 
-fn describe(terminal: &TerminalInfo, now_ms: u64, here: bool) -> String {
+/// How this page has a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Here {
+    Shown,
+    Tab,
+    No,
+}
+
+fn describe(terminal: &TerminalInfo, now_ms: u64, here: Here) -> String {
     let open = match age(now_ms, terminal.opened_at_ms).as_str() {
         "now" => "Just opened".into(),
         age => format!("Open for {age}"),
     };
     let shown = match (here, terminal.attached) {
-        (true, _) => "shown here",
+        (Here::Shown, _) => "shown here",
+        (Here::Tab, _) => "in another tab here",
         (_, true) => "in use on another device or tab",
         _ => "no device attached",
     };
     format!("{open}, {shown}")
 }
 
-/// The button in the header of the drawer, and the list it opens. `current` is the terminal
-/// on screen.
+/// The button in the header of the drawer, and the list it opens.
 #[component]
-pub fn TerminalList(
-    current: Signal<Option<String>>,
-    #[prop(into)] on_open: Callback<TerminalInfo>,
-) -> impl IntoView {
+pub fn TerminalList() -> impl IntoView {
     let cockpit = use_cockpit();
     let terminals = cockpit.terminals;
     terminals.refresh(cockpit);
@@ -110,13 +146,23 @@ pub fn TerminalList(
             close();
         }
     });
-    let show = move |_| {
-        terminals.error.set(None);
+    let open = move || {
         terminals.refresh(cockpit);
-        if let Some(dialog) = dialog.get_untracked() {
+        if let Some(dialog) = dialog.get_untracked().filter(|dialog| !dialog.open()) {
             let _ = dialog.show_modal();
         }
     };
+    let show = move |_| {
+        terminals.error.set(None);
+        open();
+    };
+    Effect::new(move |before: Option<u32>| {
+        let asked = terminals.asked.get();
+        if before.is_some_and(|before| before != asked) {
+            open();
+        }
+        asked
+    });
     let row = move |terminal: TerminalInfo| {
         let id = StoredValue::new(terminal.id.clone());
         let place = terminal
@@ -130,7 +176,28 @@ pub fn TerminalList(
                 list.find(|t| id.with_value(|id| t.id == *id)).cloned()
             })
         });
-        let here = Memo::new(move |_| current.get() == Some(id.get_value()));
+        let here = Memo::new(move |_| {
+            let tabs = cockpit.tabs;
+            let is_it = |tab: &Tab| {
+                tab.id
+                    .with(|own| id.with_value(|id| own.as_ref() == Some(id)))
+            };
+            if tabs.front(cockpit).as_ref().is_some_and(is_it) {
+                Here::Shown
+            } else if tabs
+                .all()
+                .iter()
+                .any(|tab| is_it(tab) && tab.state.with(State::is_held))
+            {
+                Here::Tab
+            } else {
+                Here::No
+            }
+        });
+        let title = move || {
+            let name = latest.with(|latest| latest.as_ref().map(name));
+            name.map(|name| format!("{name} \u{b7} "))
+        };
         let state = move || {
             latest.with(|latest| {
                 latest
@@ -143,16 +210,14 @@ pub fn TerminalList(
         view! {
             <li>
                 <div>
-                    <strong>{place}</strong>
+                    <strong>{title} {place}</strong>
                     <span>{state}</span>
                 </div>
-                <Show when=move || !here.get()>
+                <Show when=move || here.get() != Here::Shown>
                     <button type="button" class="button is-small" aria-label=open_label.clone()
                         on:click=move |_| {
                             close();
-                            if let Some(terminal) = latest.get_untracked() {
-                                on_open.run(terminal);
-                            }
+                            id.with_value(|id| cockpit.tabs.show(cockpit, id));
                         }
                     >
                         "Open"
@@ -188,6 +253,11 @@ pub fn TerminalList(
                     <span>{move || terminals.error.get()}</span>
                 </div>
             </Show>
+            <Show when=move || cockpit.tabs.is_full(cockpit)>
+                <p class="terminals-full" role="status">
+                    {format!("{MAX_TERMINALS} terminals are open, and the Mac allows no more. End one to open another.")}
+                </p>
+            </Show>
             <ul class="terminals">
                 <For each=move || terminals.list.get().unwrap_or_default() key=|t| t.id.clone() children=row />
             </ul>
@@ -206,20 +276,23 @@ mod tests {
     fn descriptions() {
         let minute = 60_000;
         for (minutes, attached, here, wanted) in [
-            (0, true, true, "Just opened, shown here"),
+            (0, true, Here::Shown, "Just opened, shown here"),
+            (5, true, Here::Tab, "Open for 5m, in another tab here"),
             (
                 12,
                 true,
-                false,
+                Here::No,
                 "Open for 12m, in use on another device or tab",
             ),
-            (185, false, false, "Open for 3h, no device attached"),
+            (185, false, Here::No, "Open for 3h, no device attached"),
         ] {
             let terminal = TerminalInfo {
                 id: "x".into(),
                 folder: None,
                 opened_at_ms: minute,
                 attached,
+                number: 1,
+                program: None,
             };
             assert_eq!(describe(&terminal, minute + minutes * minute, here), wanted);
         }
