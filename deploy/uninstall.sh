@@ -48,6 +48,12 @@ case $PREFIX in
 esac
 PREFIX=${PREFIX%/}
 
+# Without the program the hook could not be removed as easily, and would fail each time.
+if [ -x "$PREFIX/bin/cockpit" ] &&
+    "$PREFIX/bin/cockpit" hooks uninstall --dry-run 2>/dev/null | grep "would change" >/dev/null; then
+    die "Claude Code's settings still have the hook; run this first: $PREFIX/bin/cockpit hooks uninstall"
+fi
+
 # With a scratch HOME the loaded agent is somebody else's: the real installation.
 SERVICE=gui/$(id -u)/$LABEL
 if [ "$HOME" = "$(eval "printf '%s' ~$(id -un)")" ] && launchctl print "$SERVICE" >/dev/null 2>&1; then

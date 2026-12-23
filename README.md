@@ -10,6 +10,8 @@ one IDE window at a time.
   a flag waits for you when it is done.
 - **Work as it happens**: replies, highlighted commands, diffs and subagents with their
   running time.
+- **Asked where you are**: allow, deny or redirect what Claude wants to do. With an optional
+  hook, that also works for sessions in your editor or terminal.
 - **Your settings at hand**: model, effort, plan mode, context window and usage limits in
   a side panel.
 - **Made for quick prompting**: paste images and keep the prompts you use most one tap away.

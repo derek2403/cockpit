@@ -1,7 +1,7 @@
 # cockpit: design notes
 
 This file records what was verified against Claude Code 2.1.302 on macOS (what is said about
-messages during a run: 2.1.357) and the decisions that follow.
+messages during a run, questions and hooks: 2.1.357) and the decisions that follow.
 `crates/protocol/src/lib.rs` is the wire contract.
 
 ## Verified facts
@@ -67,7 +67,8 @@ and results. The run ends when the **process exits**, not at `result`.
 (`idle`/`busy`...), `entrypoint`. Files outlive crashes, so check the pid is alive. Ignore
 the `.key` files next to them: they are secrets. Seen with 2.1.357:
 - `busy` while Claude works, and also while only its background subagents do.
-- `waiting` for the user, with `waitingFor` (`permission prompt`, `input needed`).
+- `waiting` for the user, with `waitingFor` (`permission prompt`, `input needed`),
+  in the terminal and in the panel of the editor. It ends within 0.1 s of the answer.
 - `shell` when only commands in the background go on.
 - `statusUpdatedAt` moves with each change, so it is not the start of the turn. Nor is
   `promptedAt`, which is missing without a terminal and moves with messages during a turn.
@@ -85,6 +86,21 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   the old file and the old `started` lines, but has a new tool call and task id.
 - Tasks stopped with `TaskStop` get no notification. The end of others is in the transcript
   first as a `queue-operation`, and as a message only when Claude gets to it.
+
+**`PermissionRequest` hooks** run whenever Claude Code asks for permission, also about
+dangerous commands in `bypassPermissions` and for calls of subagents (`agent_id`). They are not
+told why it asks, nor the id of the call.
+- `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`
+  allows, `deny` with a `message` denies. `updatedInput` is a must for `AskUserQuestion` (with
+  the `answers` in it) and `ExitPlanMode`. With any other tool it is harmful: the CLI checks
+  the input anew and asks on (`ask rule overrides` in its debug log).
+- No output, any exit code, a missing program or a timeout leave everything as it is without
+  the hook. `onFailure: "block"` would deny, so it is never set. A `timeout` of 12 hours works.
+- The dialog is there meanwhile, and whoever is first counts. Two exceptions: for a subagent in
+  a terminal, the dialog only comes up once the hook is done. In the editor with
+  `bypassPermissions` there is none, and what it finds dangerous is denied unless a hook allows.
+- After a no in the dialog the hook gets SIGTERM. After a yes it is left to run on.
+- `CLAUDE_CODE_ENTRYPOINT` is `cli`, `claude-vscode` (Cursor too) or, for `claude -p`, `sdk-cli`.
 
 ## Decisions
 
@@ -187,10 +203,30 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   - *A no with words* uses the CLI's own sentence around them. With any other, Claude takes
     the words for tool output and does not follow them (haiku: 0 of 8, against 4 of 4).
   - An open question keeps the input open, also beyond the 15 min of silence.
-  - `Question` in the protocol does not say where a session runs, so others can use it.
   - *The card* shows all that would run: also fields such as `run_in_background`, invisible
     characters as `[U+202E]`, and a note if it scrolls or was cut (beyond 1 MB). It never
     takes the focus, and its buttons rest for 0.7 s, as it can come up under a finger.
+- **Questions of sessions elsewhere** (`outside.rs`) come through a `PermissionRequest` hook,
+  `cockpit hooks ask` (`hook.rs`), and use the same card. They are `run_id` 0 frames, as
+  they belong to no run.
+  - *Opt-in*: only `cockpit hooks install` adds the hook to Claude Code's settings, and
+    `uninstall` removes it; both have `--dry-run`. The change is cut into the text, so that the
+    rest stays to the byte, checked against the parsed settings, and swapped in after a copy
+    has been made. What it cannot read, it leaves alone.
+  - *The hook never decides.* It prints only what came whole from the daemon, and always exits
+    0. The daemon sends the head of its response at once and the decision as the body, so a
+    dead daemon costs nothing and one that hangs 2 s.
+  - *The token* is read from the env file of the daemon, never from the environment, which
+    belongs to the project of the session, and only goes to a loopback address. It is neither in
+    the settings nor in the arguments.
+  - *How long it waits*: 12 hours where the dialog is there as well. Where the hook is in the
+    way of it (a subagent in a terminal) 20 s, where nothing else asks (the editor with
+    `bypassPermissions`) 10 minutes, and in both cases only if a page is connected.
+  - *Answered there*: the hook ends (no), the session is no longer `waiting`, the call has a
+    result, or the process is gone. The daemon looks twice a second, only while a question is
+    open. If the session still waits 3 s after an answer from here, the chat says so.
+  - *Not twice*: sessions with a run of the daemon and all `claude -p` are left out, and so are
+    chats that no folder here lists.
 - **Rendered Markdown is untrusted** and shares a page with a shell: no raw HTML, only
   http/https/mailto links, and a strict CSP. xterm.js is vendored, with no CDN.
 - **Cloud mode transport**: an https page cannot call `http://100.x.y.z` (mixed content), so

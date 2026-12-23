@@ -334,4 +334,9 @@ browser's address bar:
 
 It has the form http://$bind_addr/#token=... The part after # is never sent to a
 server, so it does not reach any log. Treat the URL like a password.
+
+Optional: also answer here when Claude Code asks for permission in an editor or a
+terminal. This adds a hook to Claude Code's settings; see first what it would change:
+
+    $BIN hooks install --dry-run
 EOF
