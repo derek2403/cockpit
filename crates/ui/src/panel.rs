@@ -10,10 +10,11 @@ use protocol::{ContextUsage, SessionSummary, UsageWindow};
 use crate::chat::{Aim, Chat};
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::{listen, media};
+use crate::fold::{Fold, Folds};
 use crate::format::{self, Level, model_label, tokens};
 use crate::icons::{Glyph, Icon};
 use crate::state::{Cockpit, use_cockpit};
-use crate::working::Working;
+use crate::working::{Working, at_work};
 
 /// Where the panel covers the chat instead of standing beside it.
 const COVERS: &str = "(max-width: 1100px)";
@@ -25,6 +26,7 @@ pub struct Side {
     /// The chat on screen, set by its prompt box.
     pub chat: RwSignal<Option<Chat>>,
     covers: RwSignal<bool>,
+    folds: Folds,
     /// Counts requests to show the tasks.
     tasks_wanted: RwSignal<u32>,
     /// What gets the focus when a panel over the page closes.
@@ -37,6 +39,7 @@ impl Side {
             cockpit,
             chat: RwSignal::new(None),
             covers: RwSignal::new(media(COVERS)),
+            folds: expect_context(),
             tasks_wanted: RwSignal::new(0),
             before: StoredValue::new_local(None),
         };
@@ -77,6 +80,7 @@ impl Side {
 
     pub fn show_tasks(self) {
         self.cockpit.panel_open.set(true);
+        self.folds.set_open("tasks", true);
         self.tasks_wanted.update(|n| *n += 1);
     }
 
@@ -191,6 +195,20 @@ pub fn SidePanel() -> impl IntoView {
 
     let five_hour = Signal::derive(move || cockpit.usage.with(|usage| usage.five_hour.clone()));
     let weekly = Signal::derive(move || cockpit.usage.with(|usage| usage.seven_day.clone()));
+    let limits = Signal::derive(move || {
+        let figure = |window: Option<UsageWindow>| {
+            format::meter("", window.as_ref(), cockpit.now.get()).value
+        };
+        format!(
+            "5h {} \u{b7} Week {}",
+            figure(five_hour.get()),
+            figure(weekly.get())
+        )
+    });
+    let working = Signal::derive(move || {
+        let tasks = side.read(|chat| chat.working.try_get());
+        at_work(&tasks.unwrap_or_default())
+    });
     let has_chat = move || side.chat.with(Option::is_some);
 
     view! {
@@ -206,15 +224,14 @@ pub fn SidePanel() -> impl IntoView {
                     <RunSettings />
                     <Context />
                 </Show>
-                <section class="group" aria-label="Usage limits">
-                    <h3>"Usage limits"</h3>
+                <Fold id="limits" title="Usage limits" value=limits>
                     <Limit name="5-hour limit" short="5 hours" window=five_hour />
                     <Limit name="Weekly limit" short="Week" window=weekly />
-                </section>
+                </Fold>
                 <Show when=has_chat>
-                    <section class="group" aria-label="Subagents and background tasks" node_ref=tasks>
+                    <Fold id="tasks" title="Subagents" value=working note=working node_ref=tasks>
                         <Working />
-                    </section>
+                    </Fold>
                     <Details />
                 </Show>
             </div>
@@ -263,20 +280,36 @@ fn RunSettings() -> impl IntoView {
     };
     let plan = move || choice.with(|choice| choice.plan);
     let replied = Memo::new(move |_| side.read(|chat| chat.replied.try_get().flatten()));
+    let model_now = Signal::derive(move || {
+        let chosen = model.get().map(|value| {
+            models.with(|models| {
+                let known = models.iter().find(|offer| offer.0.as_ref() == Some(&value));
+                known.map_or_else(|| model_label(&value), |offer| offer.1.clone())
+            })
+        });
+        let replied = replied.get().map(|model| reply_label(&model));
+        model_in_words(chosen, default_model(), replied)
+    });
+    let effort_now = Signal::derive(move || {
+        let chosen = effort.get().as_deref().map(effort_label);
+        chosen.or_else(default_effort).unwrap_or("Default".into())
+    });
     view! {
         <Show when=move || cockpit.options.with(Option::is_some)>
-            <section class="group" aria-label="Next prompt">
-                <h3>"Model" <DefaultNote label=Signal::derive(default_model) /></h3>
+            <Fold id="model" title="Model" value=model_now note=Signal::derive(move || default_note(default_model()))>
                 <Choices name="Model" offers=models current=model
                     choose=move |value| choice.update(|choice| choice.model = value) />
                 {move || replied.get().map(|model| view! {
                     <p class="group-note last-reply" title=model.clone()>"Last reply: " {reply_label(&model)}</p>
                 })}
-                <Show when=move || efforts.with(|efforts| !efforts.is_empty())>
-                    <h3>"Effort" <DefaultNote label=Signal::derive(default_effort) /></h3>
+            </Fold>
+            <Show when=move || efforts.with(|efforts| !efforts.is_empty())>
+                <Fold id="effort" title="Effort" value=effort_now note=Signal::derive(move || default_note(default_effort()))>
                     <Choices name="Effort" offers=efforts current=effort
                         choose=move |value| choice.update(|choice| choice.effort = value) />
-                </Show>
+                </Fold>
+            </Show>
+            <section class="group" aria-label="Plan mode">
                 <button
                     type="button"
                     class="switch-row"
@@ -316,12 +349,25 @@ fn reply_label(model: &str) -> String {
 }
 
 /// What the default stands for.
-#[component]
-fn DefaultNote(label: Signal<Option<String>>) -> impl IntoView {
-    view! {
-        <span class="count">
-            {move || label.get().map_or("Default: as in Claude Code".to_owned(), |label| format!("Default: {label}"))}
-        </span>
+fn default_note(label: Option<String>) -> String {
+    format!(
+        "Default: {}",
+        label.as_deref().unwrap_or("as in Claude Code")
+    )
+}
+
+/// The model of the next prompt. The last reply tells the version that `Opus` stands for,
+/// or, with nothing chosen or set, what the default was then.
+fn model_in_words(
+    chosen: Option<String>,
+    default: Option<String>,
+    replied: Option<String>,
+) -> String {
+    match (chosen.or(default), replied) {
+        (Some(model), Some(replied)) if replied.starts_with(&format!("{model} ")) => replied,
+        (Some(model), _) => model,
+        (None, Some(replied)) => format!("Default \u{b7} last {replied}"),
+        (None, None) => "Default".into(),
     }
 }
 
@@ -430,9 +476,13 @@ fn Context() -> impl IntoView {
         Some(80..) => "gauge is-high",
         _ => "gauge",
     };
+    let value = Signal::derive(move || match usage.get() {
+        None => "Not known yet".to_owned(),
+        Some((text, None)) => text,
+        Some((text, Some(percent))) => format!("{text} \u{b7} {percent}%"),
+    });
     view! {
-        <section class="group" aria-label="Context window">
-            <h3>"Context window"</h3>
+        <Fold id="context" title="Context window" value=value>
             {move || match usage.get() {
                 None => view! { <p class="group-note">"Known after the first reply"</p> }.into_any(),
                 Some((text, None)) => view! { <p class="gauge-line"><span>{text}</span></p> }.into_any(),
@@ -443,7 +493,7 @@ fn Context() -> impl IntoView {
                     </div>
                 }.into_any(),
             }}
-        </section>
+        </Fold>
     }
 }
 
@@ -560,17 +610,18 @@ fn Details() -> impl IntoView {
     let summary = Memo::new(move |_| summary(cockpit));
     let path = move || folder.with(|f| f.as_ref().map(|f| f.path.clone()));
     let branch = move || folder.with(|f| f.as_ref()?.git_branch.clone());
+    let messages = move || summary.with(|s| s.as_ref().map_or(0, |s| s.message_count));
+    let value = Signal::derive(move || format::plural(messages(), "message"));
     view! {
-        <section class="group" aria-label="This chat">
-            <h3>"This chat"</h3>
+        <Fold id="chat" title="This chat" value=value>
             <dl class="facts">
                 {move || path().map(|path| view! { <dt>"Folder"</dt><dd title=path.clone()>{tidy_path(&path)}</dd> })}
                 {move || branch().map(|branch| view! { <dt>"Branch"</dt><dd title=branch.clone()>{branch.clone()}</dd> })}
                 <dt>"Messages"</dt>
-                <dd>{move || summary.with(|s| s.as_ref().map_or(0, |s| s.message_count))}</dd>
+                <dd>{messages}</dd>
             </dl>
             <CopyCommand />
-        </section>
+        </Fold>
     }
 }
 
@@ -641,5 +692,19 @@ mod tests {
         assert_eq!(effort_label("high"), "High");
         assert_eq!(effort_label("xhigh"), "Extra high");
         assert_eq!(reply_label("claude-opus-5-6[1m]"), "Opus 5.6");
+    }
+
+    #[test]
+    fn the_model_in_one_line() {
+        let some = |text: &str| Some(text.to_owned());
+        let opus = || some("Opus 5.6");
+        assert_eq!(model_in_words(some("Opus"), None, opus()), "Opus 5.6");
+        assert_eq!(model_in_words(None, some("Opus"), opus()), "Opus 5.6");
+        assert_eq!(model_in_words(some("Haiku"), some("Opus"), opus()), "Haiku");
+        assert_eq!(
+            model_in_words(None, None, opus()),
+            "Default \u{b7} last Opus 5.6"
+        );
+        assert_eq!(model_in_words(None, None, None), "Default");
     }
 }

@@ -13,6 +13,7 @@ mod connect;
 mod copy;
 mod dom;
 mod entry;
+mod fold;
 mod format;
 mod header;
 mod highlight;

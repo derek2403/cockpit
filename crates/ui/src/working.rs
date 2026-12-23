@@ -35,11 +35,26 @@ pub fn headline(tasks: &[WorkingTask]) -> String {
     }
 }
 
+/// The same for the heading of the list: `3 running`, or `1 running, 2 commands`.
+pub fn at_work(tasks: &[WorkingTask]) -> String {
+    let (agents, commands) = (
+        agent_count(tasks),
+        tasks.iter().filter(|task| is_command(task)).count(),
+    );
+    let commands = (commands > 0).then(|| plural(commands as u32, "command"));
+    let agents = (agents > 0).then(|| format!("{agents} running"));
+    let parts: Vec<_> = agents.into_iter().chain(commands).collect();
+    if parts.is_empty() {
+        "None working".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
 #[component]
 pub fn Working() -> impl IntoView {
     let side = use_side();
     let tasks = Memo::new(move |_| side.read(|chat| chat.working.try_get()).unwrap_or_default());
-    let count = Memo::new(move |_| tasks.with(|tasks| agent_count(tasks)));
     let split = move |commands: bool| {
         Memo::new(move |_| {
             let mut tasks = tasks.get();
@@ -49,14 +64,7 @@ pub fn Working() -> impl IntoView {
     };
     let (agents, commands) = (split(false), split(true));
     view! {
-        <h3>
-            "Subagents"
-            {move || (count.get() > 0).then(|| view! { <span class="count">{count} " running"</span> })}
-        </h3>
-        <Show
-            when=move || agents.with(|agents| !agents.is_empty())
-            fallback=|| view! { <p class="group-note">"None working"</p> }
-        >
+        <Show when=move || agents.with(|agents| !agents.is_empty())>
             <Rows tasks=agents />
         </Show>
         <Show when=move || commands.with(|commands| !commands.is_empty())>
@@ -149,6 +157,12 @@ mod tests {
         let agent = task(TaskKind::Agent, 0);
         let command = task(TaskKind::Command, 0);
         assert_eq!(headline(&[]), "");
+        assert_eq!(at_work(&[]), "None working");
+        assert_eq!(at_work(&[task(TaskKind::Workflow, 2)]), "2 running");
+        assert_eq!(
+            at_work(&[task(TaskKind::Agent, 0), task(TaskKind::Command, 0)]),
+            "1 running, 1 command"
+        );
         assert_eq!(headline(&[task(TaskKind::Workflow, 0)]), "");
         assert_eq!(
             headline(&[

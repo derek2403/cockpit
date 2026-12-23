@@ -1,0 +1,69 @@
+/* Sections of the side panel that fold up. Loaded after app.css. */
+
+.group.fold {
+  gap: 0;
+  padding: 6px 0;
+}
+
+.fold-head {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: var(--control);
+  margin: 0 -8px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.fold-head:hover {
+  background: var(--hover);
+}
+
+.fold-head .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.fold:not(.is-closed) .fold-head .icon {
+  transform: rotate(90deg);
+}
+
+.fold-head span {
+  flex: none;
+}
+
+.fold-head .fold-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-weight: 400;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* What it is set to, not an aside. */
+.fold.is-closed .fold-value {
+  color: var(--text);
+}
+
+.fold-body {
+  display: grid;
+  gap: 8px;
+  padding: 2px 0 10px;
+}
+
+.fold-body:empty,
+.fold-body[hidden] {
+  display: none;
+}

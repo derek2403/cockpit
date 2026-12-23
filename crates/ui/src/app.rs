@@ -6,6 +6,7 @@ use wasm_bindgen::JsCast;
 use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
 use crate::dom::{fragment, is_hidden, listen, media, now_ms, sleep, storage};
+use crate::fold::Folds;
 use crate::header::Header;
 use crate::keyrow::KeyRow;
 use crate::panel::{Side, SidePanel};
@@ -191,6 +192,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     let cockpit = Cockpit::new(gate, Settings::load());
     provide_context(cockpit);
     cockpit.start();
+    provide_context(Folds::load());
     let side = Side::new(cockpit);
     provide_context(side);
 
