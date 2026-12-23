@@ -930,6 +930,8 @@ impl Drop for Run {
         for event in self.translator.finish_tasks(self.outcome.aborted) {
             self.publish(event);
         }
+        // Before the session is free, as the next run sets it again.
+        self.session.open_tasks.send_replace(None);
         let ended = {
             let mut state = lock(&self.session.state);
             state.publish(ChatEvent::Done {
@@ -944,7 +946,6 @@ impl Drop for Run {
             state.live.take_if(|live| live.receiver_count() == 0);
             ended
         };
-        self.session.open_tasks.send_replace(None);
         self.state.notify_session(&self.folder, self.session.id);
         if let Some(run) = ended {
             self.state.notify(DashboardEvent::RunFinished {
