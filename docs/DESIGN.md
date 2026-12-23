@@ -105,6 +105,10 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
     app. It is never logged and gives no access without the token.
   - *The list* (`GET /api/terminals`) leaves out exits. `TerminalsChanged` says when to fetch
     it again, which the UI does only while its drawer is there.
+- **Terminal keys for touch** (`keyrow.rs`): hidden while a hardware keyboard is in use, which
+  shows in keys that have a `code` and in the slim iPadOS panel. An on-screen keyboard brings
+  them back. A choice made with the button in the terminal's header wins, until a second tap
+  makes it automatic again. Both are remembered per device.
 - **No duplicate output**: while a run is active, `/history` stops at the transcript length
   recorded when the run started; the socket replays the rest. See `HistoryPage`.
 - **Open elsewhere**: sessions held by another live Claude process are flagged, and prompts

@@ -7,6 +7,7 @@ use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
 use crate::dom::{fragment, is_hidden, listen, media, now_ms, set_fragment, sleep, storage};
 use crate::header::Header;
+use crate::keyrow::KeyRow;
 use crate::panel::{Side, SidePanel};
 use crate::picker::SessionsError;
 use crate::route::{Route, token_from};
@@ -55,7 +56,9 @@ pub fn App() -> impl IntoView {
             Gate::Ready
         });
     });
-    fit_to_keyboard();
+    let key_row = KeyRow::new();
+    provide_context(key_row);
+    fit_to_keyboard(key_row);
 
     move || match gate.get() {
         Gate::Ready => view! { <Dashboard gate=gate on_change=on_change /> }.into_any(),
@@ -89,7 +92,7 @@ const PANEL_KEY: &str = "cockpit.keyboard-panel";
 /// keyboard. Shrinking the page to the visible part keeps the composer and the terminal
 /// above both. The panel comes and goes with the focus, so its room, once needed, stays
 /// reserved until an on-screen keyboard shows that the hardware one is gone.
-fn fit_to_keyboard() {
+fn fit_to_keyboard(key_row: KeyRow) {
     let Some(viewport) = window().visual_viewport() else {
         return;
     };
@@ -122,6 +125,7 @@ fn fit_to_keyboard() {
             };
             let classes = root.class_list();
             let keyboard = matches!(cover, Cover::Keyboard(_));
+            key_row.covered(keyboard);
             let _ = classes.toggle_with_force("has-keyboard", keyboard);
             let _ = classes.toggle_with_force("has-panel", !keyboard && height.is_some());
             let style = web_sys::HtmlElement::style(&root);
@@ -155,7 +159,10 @@ fn fit_to_keyboard() {
             }
             let settled = measure();
             let room = match settled {
-                Cover::Panel(height) => Some(height),
+                Cover::Panel(height) => {
+                    key_row.has_panel();
+                    Some(height)
+                }
                 Cover::Keyboard(_) => None,
                 Cover::Nothing => return,
             };

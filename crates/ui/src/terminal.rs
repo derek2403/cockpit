@@ -17,6 +17,7 @@ use crate::dom::{
     idle, listen, load_script, media, on_resize, on_wake, page_origin, sleep, storage,
 };
 use crate::icons::{Glyph, Icon};
+use crate::keyrow::{KeyRow, KeyRowButton};
 use crate::route::encode;
 use crate::settings::Settings;
 use crate::state::{Drawer, use_cockpit};
@@ -488,6 +489,7 @@ pub fn TerminalDrawer() -> impl IntoView {
             </button>
         }
     };
+    let key_row = expect_context::<KeyRow>();
     let elsewhere =
         move || current().is_some_and(|folder| place.with(|p| p.folder.as_ref() != Some(&folder)));
 
@@ -525,6 +527,7 @@ pub fn TerminalDrawer() -> impl IntoView {
                 </Show>
                 <span class="spacer"></span>
                 <TerminalList current=on_screen on_open=move |t: TerminalInfo| switch(t.folder, Some(t.id)) />
+                <KeyRowButton ctrl=ctrl />
                 <button type="button" class="icon-button" aria-label="Minimise terminal" title="Minimise, keeps the shell running"
                     on:click=move |_| cockpit.drawer.set(Drawer::Minimised)
                 >
@@ -577,7 +580,7 @@ pub fn TerminalDrawer() -> impl IntoView {
                     State::Starting | State::Running => ().into_any(),
                 }}
             </div>
-            <div class="keys" role="toolbar" aria-label="Terminal keys">
+            <div class="keys" role="toolbar" aria-label="Terminal keys" hidden=move || !key_row.is_shown()>
                 {key("Esc", "Escape", b"\x1b")}
                 {key("Tab", "Tab", b"\t")}
                 <button type="button" aria-label="Control" aria-pressed=move || ctrl.get().to_string()

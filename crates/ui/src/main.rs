@@ -17,6 +17,7 @@ mod format;
 mod header;
 mod highlight;
 mod icons;
+mod keyrow;
 mod markdown;
 mod panel;
 mod picker;

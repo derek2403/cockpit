@@ -59,3 +59,20 @@
     display: none;
   }
 }
+
+/* The row of keys for touch */
+
+.drawer-bar .keys-button {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .drawer-bar .keys-button {
+    display: inline-grid;
+  }
+
+  /* Without the row, the screen itself keeps clear of the home indicator. */
+  :root:not(.has-keyboard) .drawer:has(> .keys[hidden]) {
+    padding-bottom: var(--bottom);
+  }
+}
