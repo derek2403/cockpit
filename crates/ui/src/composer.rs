@@ -386,12 +386,12 @@ pub fn Composer(
                 <Questions chat=chat />
                 <TrustPanel folder=name />
             }>
+                <Waiting chat=chat />
                 <QuickPrompts
                     field=field
                     on_text=write
                     disabled=Signal::derive(move || blocked() || chat.sending.get())
                 />
-                <Waiting chat=chat />
                 <Questions chat=chat />
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
                     <div class="aim" role="status">
