@@ -10,6 +10,7 @@ use std::{
 };
 
 use protocol::{DashboardEvent, UsageSnapshot};
+use serde::de::DeserializeOwned;
 use tokio::sync::{Semaphore, broadcast};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
@@ -126,6 +127,24 @@ impl AppState {
 /// No critical section here leaves data half-updated, so a poisoned lock is still usable.
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Reads a file of the state directory. One that cannot be read is set aside rather than
+/// overwritten later. Its content can be private, so the reason is not logged.
+pub fn read_private<T: Default + DeserializeOwned>(path: &Path) -> T {
+    let loaded = match fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw).ok(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(T::default()),
+        Err(_) => None,
+    };
+    loaded.unwrap_or_else(|| {
+        let aside = path.with_extension("unreadable.json");
+        tracing::warn!("cannot read {}; starting afresh", path.display());
+        if let Err(e) = fs::rename(path, &aside) {
+            tracing::warn!("cannot set it aside as {}: {e}", aside.display());
+        }
+        T::default()
+    })
 }
 
 /// Replaces a file of the state directory in one step, readable by this user only.

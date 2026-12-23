@@ -3,7 +3,7 @@
 //! never log it, nor a parse error, which can quote it.
 
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -13,7 +13,7 @@ use protocol::{
     SavePrompts, SavedPrompt,
 };
 
-use crate::state::{Shared, lock, now_ms, write_private};
+use crate::state::{Shared, lock, now_ms, read_private, write_private};
 
 const MAX_RECENT: usize = 20;
 const MAX_RECENT_BYTES: usize = 4 << 10;
@@ -33,25 +33,11 @@ pub enum Refusal {
 }
 
 impl PromptStore {
-    /// A file that cannot be read is set aside rather than overwritten later.
     pub fn load(state_dir: &Path) -> Self {
         let path = state_dir.join("prompts.json");
-        let loaded = match fs::read(&path) {
-            Ok(raw) => serde_json::from_slice(&raw).ok(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Prompts::default()),
-            Err(_) => None,
-        };
-        let current = loaded.unwrap_or_else(|| {
-            let aside = path.with_extension("unreadable.json");
-            tracing::warn!("cannot read {}; starting afresh", path.display());
-            if let Err(e) = fs::rename(&path, &aside) {
-                tracing::warn!("cannot set it aside as {}: {e}", aside.display());
-            }
-            Prompts::default()
-        });
         Self {
+            current: Mutex::new(read_private(&path)),
             path,
-            current: Mutex::new(current),
         }
     }
 
@@ -187,6 +173,7 @@ fn checked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn new(label: &str, text: &str) -> SavedPrompt {
         SavedPrompt {
