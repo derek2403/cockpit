@@ -85,6 +85,14 @@ the `.key` files next to them: they are secrets.
   recorded when the run started; the socket replays the rest. See `HistoryPage`.
 - **Open elsewhere**: sessions held by another live Claude process are flagged, and prompts
   to them are rejected by the daemon.
+- **Folder trust**: `claude -p` skips the CLI's workspace trust dialog, so a cloned repo's
+  hooks would run on the first prompt. The daemon refuses prompts in a folder until Claude
+  Code itself has recorded trust for that exact path (`.claude.json`, only ever read), or the
+  user confirms it here (`POST /api/folders/{name}/trust`, kept in `trusted.json`). A trusted
+  parent does not count.
+- **Connection limits** (`server.rs`): 20 s to send request headers, 5 min without write
+  progress, and at most 64 connections that have not shown the token, so that nobody can use
+  up the daemon's file descriptors.
 - **Permissions** follow the user's own Claude settings; `CLAUDE_PERMISSION_MODE` overrides.
   `-p` cannot ask, so anything that would prompt is denied and shows as a tool error.
 - **Rendered Markdown is untrusted** and shares a page with a shell: no raw HTML, only
