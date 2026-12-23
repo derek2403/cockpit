@@ -28,6 +28,7 @@ pub enum Glyph {
     Stop,
     Sun,
     Terminal,
+    Trash,
     Windows,
 }
 
@@ -67,6 +68,7 @@ impl Glyph {
                 "M8 10.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6ZM8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"
             }
             Glyph::Terminal => "M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10h3",
+            Glyph::Trash => "M2.5 4.5h11M6 4.5v-2h4v2M4 4.5l.7 9h6.6l.7-9M6.7 7v4M9.3 7v4",
             Glyph::Windows => "M5.5 5.5h8.5v7.5H5.5zM3.5 10.5H2V3h8.5v.5",
         }
     }

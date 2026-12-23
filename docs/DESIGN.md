@@ -269,6 +269,12 @@ told why it asks, nor the id of the call.
   prompt. It gets a live session file, under an id of its own, which the daemon leaves out by
   process group. The question ends with its HTTP request. Without the tools the prompt cache
   of the chat does not apply, so a question about a long chat costs its whole context.
+  - *The section* (`btw.rs` in the UI) stands in place of the side panel, or over the page
+    where there is no room beside the chat. It leaves `panel_open` alone, so the panel comes
+    back as it was. It belongs to one chat and is out of sight in others.
+  - *The thread* of each chat lives only in the page. A follow-up sends it along (`earlier`),
+    without what failed or was stopped, and the daemon puts the latest 64 KB of it into the
+    prompt. An answer goes to the thread that asked, whatever is on screen by then.
 - **Messages during a run** go to the CLI's input, which stays open while Claude works or a
   subagent or workflow runs. The task of the run both writes and closes it, so a message is
   either written before or refused, and then the UI keeps the text. Commands in the

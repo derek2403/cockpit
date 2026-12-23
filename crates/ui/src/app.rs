@@ -3,6 +3,7 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::btw::SideQuestions;
 use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
 use crate::dom::{fragment, is_hidden, listen, media, now_ms, sleep, storage};
@@ -184,9 +185,11 @@ fn fit_to_keyboard(key_row: KeyRow) {
 }
 
 fn types_prompt() -> bool {
-    document()
-        .active_element()
-        .is_some_and(|field| field.matches(".composer textarea").unwrap_or_default())
+    document().active_element().is_some_and(|field| {
+        field
+            .matches(".composer textarea, .btw textarea")
+            .unwrap_or_default()
+    })
 }
 
 #[component]
@@ -319,8 +322,9 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                         <TerminalDrawer />
                     </Show>
                 </main>
-                <div class="scrim side-scrim" on:click=move |_| side.close()></div>
+                <div class="scrim side-scrim" on:click=move |_| side.dismiss()></div>
                 <SidePanel />
+                <SideQuestions />
             </div>
             <SettingsDialog open=settings_open on_change=on_change />
             <OpenFolderDialog />

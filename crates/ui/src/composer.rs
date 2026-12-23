@@ -6,7 +6,7 @@ use protocol::LiveMessage;
 
 use crate::ask::Questions;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
-use crate::btw::{self, Btw, BtwButton, SideQuestion};
+use crate::btw::{self, BtwButton};
 use crate::chat::{Chat, Phase};
 use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
@@ -121,7 +121,6 @@ pub fn Composer(
     let draft = RwSignal::new(drafts::get(&session));
     let name = StoredValue::new(folder.clone());
     let images = Attachments::new(&folder, &session);
-    let btw = Btw::new(&folder, &session);
     let asks = Memo::new(move |_| draft.with(|draft| btw::question(draft).is_some()));
     let place = StoredValue::new((folder, session));
     let field = chat.field;
@@ -188,21 +187,14 @@ pub fn Composer(
             && chat.phase.get() != Phase::Loading
             && images.can_send(draft.with(|text| !text.trim().is_empty()))
     };
-    let can_ask = move || {
-        online.get() && draft.with(|draft| btw::question(draft).is_some_and(|q| !q.is_empty()))
-    };
-    let can_submit = move || {
-        if asks.get() { can_ask() } else { can_send() }
-    };
+    let can_submit = move || asks.get() || can_send();
     let submit = move || {
         // First of all, so that a side question never goes into the chat.
         if untrack(|| asks.get()) {
-            if untrack(can_ask) {
-                let question =
-                    draft.with_untracked(|draft| btw::question(draft).map(str::to_owned));
-                btw.ask(question.unwrap_or_default());
-                write(String::new());
-            }
+            let question = draft.get_untracked();
+            write(String::new());
+            side.btw
+                .open_with(btw::question(&question).unwrap_or_default());
             return;
         }
         if untrack(can_send)
@@ -215,6 +207,13 @@ pub fn Composer(
             } else {
                 chat.send(text, images);
             }
+        }
+    };
+    let open_btw = move || {
+        if untrack(|| asks.get()) {
+            submit()
+        } else {
+            side.btw.open()
         }
     };
     images.on_ready(submit);
@@ -341,7 +340,6 @@ pub fn Composer(
                 <Waiting messages=chat.waiting />
                 <Questions chat=chat />
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
-                    <SideQuestion btw=btw field=field />
                     <div class="aim" role="status">
                         {move || {
                             let to = chat.aim.get().filter(|_| !asks.get()).map(|aim| view! {
@@ -375,14 +373,14 @@ pub fn Composer(
                         }
                         enterkeyhint="send"
                         prop:value=draft
-                        disabled=move || blocked() && !asks.get()
+                        disabled=blocked
                         readonly=move || chat.sending.get()
                         on:input=move |event| write(event_target_value(&event))
                         on:keydown=on_keydown
                     ></textarea>
                     <div class="composer-foot">
                         <AttachButton images=images disabled=no_images />
-                        <BtwButton field=field on_text=write disabled=chat.sending.into() />
+                        <BtwButton on_click=open_btw />
                         <button
                             type="button"
                             class="run-options"

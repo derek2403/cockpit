@@ -7,6 +7,7 @@ use leptos::html;
 use leptos::prelude::*;
 use protocol::{ContextUsage, SessionSummary, UsageWindow};
 
+use crate::btw::{self, Btw};
 use crate::chat::{Aim, Chat};
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::{listen, media};
@@ -25,6 +26,8 @@ pub struct Side {
     cockpit: Cockpit,
     /// The chat on screen, set by its prompt box.
     pub chat: RwSignal<Option<Chat>>,
+    /// The side questions, whose section takes the place of the panel.
+    pub btw: Btw,
     covers: RwSignal<bool>,
     folds: Folds,
     /// Counts requests to show the tasks.
@@ -38,6 +41,7 @@ impl Side {
         let side = Self {
             cockpit,
             chat: RwSignal::new(None),
+            btw: Btw::new(cockpit),
             covers: RwSignal::new(media(COVERS)),
             folds: expect_context(),
             tasks_wanted: RwSignal::new(0),
@@ -57,28 +61,58 @@ impl Side {
                 }
             });
         }
+        // Nor on the way back to a chat.
+        Effect::new(move || {
+            cockpit.route.track();
+            if side.covers.get_untracked() {
+                untrack(|| side.btw.leave());
+            }
+        });
         side
     }
 
     pub fn is_open(self) -> bool {
-        self.cockpit.panel_open.get()
+        self.cockpit.panel_open.get() && !self.btw.is_open()
     }
 
-    /// Whether it lies over the page, which then cannot be used.
+    /// Whether it or the side questions lie over the page, which then cannot be used.
     pub fn is_covering(self) -> bool {
-        self.is_open() && self.covers.get()
+        (self.is_open() || self.btw.is_open()) && self.covers.get()
     }
 
     pub fn toggle(self) {
         self.cockpit.sidebar_open.set(false);
-        self.cockpit.panel_open.update(|open| *open = !*open);
+        let open = untrack(|| self.is_open());
+        self.btw.close(None);
+        self.cockpit.panel_open.set(!open);
     }
 
+    /// Closes what is on screen: the side questions, or else the panel.
     pub fn close(self) {
-        self.cockpit.panel_open.set(false);
+        if untrack(|| self.btw.is_open()) {
+            let field = self
+                .chat
+                .get_untracked()
+                .and_then(|c| c.field.get_untracked());
+            self.btw
+                .close(btw::way_back(field.map(|field| (*field).clone())));
+        } else {
+            self.cockpit.panel_open.set(false);
+        }
+    }
+
+    /// The same by mouse or finger.
+    pub fn dismiss(self) {
+        if untrack(|| self.btw.is_open()) {
+            // Not to the prompt box: that would bring up the keyboard of an iPad.
+            self.btw.close(btw::button());
+        } else {
+            self.close();
+        }
     }
 
     pub fn show_tasks(self) {
+        self.btw.close(None);
         self.cockpit.panel_open.set(true);
         self.folds.set_open("tasks", true);
         self.tasks_wanted.update(|n| *n += 1);
@@ -164,7 +198,7 @@ pub fn SidePanel() -> impl IntoView {
     let before = side.before;
     Effect::new(move |was: Option<bool>| {
         use wasm_bindgen::JsCast;
-        let covering = side.is_covering();
+        let covering = side.is_open() && side.is_covering();
         if covering && was != Some(true) {
             let focused = document().active_element();
             before.set_value(focused.and_then(|e| e.dyn_into().ok()));

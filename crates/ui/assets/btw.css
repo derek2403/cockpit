@@ -1,57 +1,46 @@
-/* Side questions: the panel above the prompt box, and its button. Loaded after app.css. */
+/* Side questions: their section, in place of the side panel, and the button for it. Loaded
+   after app.css. The widths are those of the panel. */
 
-.composer-box {
-  position: relative;
+.btw {
+  display: none;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding-right: var(--right);
+  border-left: 1px solid var(--line);
+  background: var(--side);
 }
 
-/* Over the chat, so that nothing moves when it opens, grows and closes. */
-.btw {
-  position: absolute;
-  z-index: 1;
-  right: -1px;
-  bottom: calc(100% + 7px);
-  left: -1px;
+.btw.is-open {
   display: flex;
-  flex-direction: column;
-  max-height: min(360px, calc(var(--page-height, 100dvh) * 0.45));
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: var(--bg);
-  box-shadow: var(--shadow);
 }
 
 .btw-head {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
-  padding: 4px 4px 0 14px;
+  min-height: var(--bar);
+  padding: 0 8px 0 16px;
 }
 
-.btw-label {
+.btw-head h2 {
   flex: 1;
-  min-width: 0;
-  overflow: hidden;
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.btw-head .icon-button:disabled {
+  background: none;
   color: var(--muted);
-  font-size: var(--size-label);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  opacity: 0.45;
 }
 
-.btw-head .copy-button {
-  position: relative;
-  top: auto;
-  right: auto;
-}
-
+/* Positioned, for the offsets of the questions. */
 .btw-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-auto-rows: max-content;
-  gap: 8px;
+  position: relative;
+  flex: 1;
   min-height: 0;
-  padding: 0 14px 12px;
-  border-radius: 0 0 9px 9px;
+  padding: 4px 16px 16px;
   overflow: hidden auto;
   overscroll-behavior: contain;
 }
@@ -60,16 +49,39 @@
   outline-offset: -2px;
 }
 
+.btw-empty {
+  color: var(--muted);
+}
+
+.btw-thread {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+
+.btw-turn {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 10px;
+}
+
+.btw-turn > .markdown,
+.btw-turn > .error-box {
+  width: 100%;
+}
+
 .btw-question {
-  display: -webkit-box;
-  overflow: hidden;
+  justify-self: end;
+  max-width: 88%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--selected);
   color: var(--strong);
   font-size: var(--size-text);
-  font-weight: 550;
+  line-height: 20px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
 }
 
 .btw-waiting {
@@ -79,8 +91,49 @@
   color: var(--muted);
 }
 
-.btw .error-box + .button {
-  margin-top: 8px;
+.btw-turn > .copy-button {
+  position: relative;
+  top: auto;
+  right: auto;
+  margin: -6px 0 -6px -7px;
+}
+
+.btw-foot {
+  flex: none;
+  padding: 0 12px calc(16px + var(--bottom));
+}
+
+.btw-box {
+  display: flex;
+  align-items: flex-end;
+  padding: 0 6px 6px 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--field);
+}
+
+.btw-box:focus-within {
+  border-color: var(--edge);
+}
+
+.btw-box textarea {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  max-height: min(30dvh, 240px);
+  padding: 10px 8px 4px 14px;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: var(--size-text);
+  line-height: 22px;
+  resize: none;
+}
+
+/* The slim shortcut panel of iPadOS floats over the end of the page. */
+.has-panel .btw-foot {
+  padding-bottom: calc(12px + var(--panel-room));
 }
 
 .btw-button {
@@ -95,17 +148,79 @@
   font-weight: 500;
 }
 
-.btw-button:enabled:hover {
+.btw-button:hover {
   background: var(--hover);
   color: var(--strong);
 }
 
-.btw-button:disabled {
-  opacity: 0.5;
+@media (min-width: 1101px) {
+  .body:has(> .btw.is-open) {
+    grid-template-columns:
+      calc(248px + var(--left)) minmax(0, 1fr)
+      calc(clamp(320px, 28vw, 440px) + var(--right));
+  }
+
+  .app .body:has(> .btw.is-open) .chat {
+    padding-right: 0;
+  }
+}
+
+@media (max-width: 1100px) {
+  .btw {
+    position: absolute;
+    z-index: 13;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: calc(400px + var(--right));
+    padding-top: var(--top);
+    background: var(--bg);
+  }
+
+  .body:has(> .btw.is-open) > .side-scrim {
+    position: absolute;
+    z-index: 12;
+    display: block;
+    inset: 0;
+    background: var(--veil);
+  }
+}
+
+/* The whole page. */
+@media (max-width: 600px) {
+  .btw {
+    left: 0;
+    width: auto;
+    padding-left: var(--left);
+    border: 0;
+  }
 }
 
 @media (max-width: 800px), (pointer: coarse) {
   .btw-button {
     min-width: 44px;
+  }
+
+  .btw-foot {
+    padding-bottom: calc(8px + var(--bottom));
+  }
+
+  .has-keyboard .btw-foot {
+    padding-bottom: 8px;
+  }
+
+  .btw-box {
+    padding: 0;
+  }
+
+  /* iOS zooms into any field with smaller text. */
+  .btw-box textarea {
+    min-height: 44px;
+    padding-bottom: 12px;
+    font-size: 1rem;
+  }
+
+  .btw-turn > .copy-button {
+    margin: -10px 0 -10px -15px;
   }
 }

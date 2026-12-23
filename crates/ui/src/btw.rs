@@ -1,25 +1,32 @@
-//! `/btw`: a side question about the chat, also while Claude works. The answer shows above
-//! the prompt box until it is closed, and neither it nor the question enters the chat.
+//! `/btw`: side questions about the chat, also while Claude works. They have a section of
+//! their own beside the chat, and neither they nor their answers enter it.
+
+use std::collections::HashMap;
 
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use protocol::SideQuestion as Question;
+use protocol::{SideExchange, SideQuestion as Question};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{AbortController, Element};
+use web_sys::{AbortController, HtmlElement};
 
 use crate::api::{self, Failure};
 use crate::chat::on_copy_click;
 use crate::copy::CopyButton;
-use crate::dom::{listen, sleep};
+use crate::dom::{on_resize, sleep};
 use crate::icons::{Glyph, Icon};
 use crate::markdown;
-use crate::state::{Cockpit, use_cockpit};
+use crate::panel::use_side;
+use crate::state::{Cockpit, Connection};
 
 const COMMAND: &str = "/btw";
 /// The daemon gives up earlier and says so.
 const TIMEOUT_MS: u32 = 135_000;
+/// The daemon has a limit for their size.
+const MAX_EARLIER: usize = 20;
+/// Closer to the end than this counts as there.
+const NEAR_END: i32 = 40;
 
 /// The question in a draft like `/btw why?`, which is empty right after the command.
 /// `None` for any other draft.
@@ -33,74 +40,217 @@ pub fn question(draft: &str) -> Option<&str> {
     is_command.then(|| rest.trim_start())
 }
 
-/// Turns a draft into a side question.
-fn as_question(draft: &str) -> String {
-    match question(draft) {
-        Some("") => format!("{COMMAND} "),
-        Some(_) => draft.to_owned(),
-        None => format!("{COMMAND} {}", draft.trim_start()),
-    }
-}
-
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Stage {
     Waiting,
     Answered(String),
     Failed(String),
+    Stopped,
 }
 
-/// The side question of the chat on screen.
+#[derive(Debug, Clone, PartialEq)]
+struct Turn {
+    id: u32,
+    question: String,
+    stage: Stage,
+}
+
+/// The side questions of one chat.
+#[derive(Debug, Clone, Default)]
+struct Thread {
+    turns: Vec<Turn>,
+    draft: String,
+}
+
+impl Thread {
+    fn is_waiting(&self) -> bool {
+        self.turns.iter().any(|turn| turn.stage == Stage::Waiting)
+    }
+
+    /// What a follow-up can refer to.
+    fn earlier(&self) -> Vec<SideExchange> {
+        let answered = self.turns.iter().filter_map(|turn| match &turn.stage {
+            Stage::Answered(answer) => Some(SideExchange {
+                question: turn.question.clone(),
+                answer: answer.clone(),
+            }),
+            _ => None,
+        });
+        let answered: Vec<_> = answered.collect();
+        answered[answered.len().saturating_sub(MAX_EARLIER)..].to_vec()
+    }
+
+    /// Late news about a question that was stopped or cleared is dropped.
+    fn settle(&mut self, id: u32, stage: Stage) {
+        let turn = self.turns.iter_mut().find(|turn| turn.id == id);
+        if let Some(turn) = turn.filter(|turn| turn.stage == Stage::Waiting) {
+            turn.stage = stage;
+        }
+    }
+
+    fn add_to_draft(&mut self, text: &str) {
+        if !self.draft.trim().is_empty() && !text.is_empty() {
+            self.draft += "\n\n";
+        }
+        self.draft += text;
+    }
+}
+
+/// Folder and session.
+type Place = (String, String);
+
+/// The side questions of all chats, as long as the page lives.
 #[derive(Clone, Copy)]
 pub struct Btw {
     cockpit: Cockpit,
-    /// Folder and session.
-    place: StoredValue<(String, String)>,
-    asked: RwSignal<Option<String>>,
-    stage: RwSignal<Stage>,
-    request: StoredValue<Option<AbortController>, LocalStorage>,
-    /// Changes with every question and when one is closed; late answers are dropped.
-    turn: StoredValue<u32>,
+    /// The chat whose section is open, also while another one is on screen.
+    open: RwSignal<Option<Place>>,
+    threads: RwSignal<HashMap<Place, Thread>>,
+    requests: StoredValue<HashMap<Place, AbortController>, LocalStorage>,
+    last_id: StoredValue<u32>,
+    root: NodeRef<html::Aside>,
+    field: NodeRef<html::Textarea>,
 }
 
 impl Btw {
-    pub fn new(folder: &str, session: &str) -> Self {
+    pub fn new(cockpit: Cockpit) -> Self {
         let btw = Self {
-            cockpit: use_cockpit(),
-            place: StoredValue::new((folder.to_owned(), session.to_owned())),
-            asked: RwSignal::new(None),
-            stage: RwSignal::new(Stage::Waiting),
-            request: StoredValue::new_local(None),
-            turn: StoredValue::new(0),
+            cockpit,
+            open: RwSignal::new(None),
+            threads: RwSignal::default(),
+            requests: StoredValue::new_local(HashMap::new()),
+            last_id: StoredValue::new(0),
+            root: NodeRef::new(),
+            field: NodeRef::new(),
         };
-        on_cleanup(move || btw.stop());
+        on_cleanup(move || {
+            let requests = btw.requests.try_update_value(std::mem::take);
+            for request in requests.unwrap_or_default().into_values() {
+                request.abort();
+            }
+        });
         btw
     }
 
-    /// Replaces an earlier question. The daemon stops working on one that is given up.
-    pub fn ask(self, question: String) {
-        self.stop();
-        let Ok(controller) = AbortController::new() else {
+    /// The chat on screen.
+    fn place(self) -> Option<Place> {
+        self.cockpit
+            .route
+            .with(|route| Some((route.folder.clone()?, route.session.clone()?)))
+    }
+
+    pub fn is_open(self) -> bool {
+        self.open.with(Option::is_some) && self.open.get() == self.place()
+    }
+
+    /// Forgets that it was open for a chat that is no longer on screen.
+    pub fn leave(self) {
+        if self.open.with(Option::is_some) && !self.is_open() {
+            self.open.set(None);
+        }
+    }
+
+    /// Opens the section with the cursor in its box.
+    pub fn open(self) {
+        let Some(place) = untrack(|| self.place()) else {
+            return;
+        };
+        self.open.set(Some(place));
+        // At once, as iPadOS brings up its keyboard only during the tap.
+        if let Some(root) = self.root.get_untracked() {
+            let _ = root.class_list().add_1("is-open");
+        }
+        if let Some(field) = self.field.get_untracked() {
+            let _ = field.focus();
+        }
+    }
+
+    /// Opens the section and asks. What cannot be asked now waits in its box.
+    pub fn open_with(self, question: &str) {
+        self.open();
+        if question.is_empty() {
+            return;
+        }
+        if untrack(|| self.can_ask()) {
+            self.ask(question.to_owned());
+        } else {
+            self.write(|thread| thread.add_to_draft(question));
+        }
+    }
+
+    /// Focuses `back`, unless the focus is somewhere else already.
+    pub fn close(self, back: Option<HtmlElement>) {
+        let focused = document().active_element();
+        let is_ours = focused.is_none_or(|focused| {
+            focused.matches("body") == Ok(true) || matches!(focused.closest(".btw"), Ok(Some(_)))
+        });
+        self.open.set(None);
+        if is_ours && let Some(back) = back {
+            // The page behind can be used again only once the effects have run.
+            request_animation_frame(move || {
+                let _ = back.focus();
+            });
+        }
+    }
+
+    fn read<T: Default>(self, f: impl FnOnce(&Thread) -> T) -> T {
+        let place = self.place();
+        self.threads
+            .with(|threads| place.and_then(|place| threads.get(&place)).map(f))
+            .unwrap_or_default()
+    }
+
+    fn write(self, f: impl FnOnce(&mut Thread)) {
+        if let Some(place) = untrack(|| self.place()) {
+            self.threads
+                .update(|threads| f(threads.entry(place).or_default()));
+        }
+    }
+
+    fn can_ask(self) -> bool {
+        self.cockpit.connection.get() == Connection::Online && !self.read(Thread::is_waiting)
+    }
+
+    fn ask(self, question: String) {
+        let (Some(place), Ok(controller)) = (untrack(|| self.place()), AbortController::new())
+        else {
             return;
         };
         let signal = controller.signal();
-        self.request.set_value(Some(controller.clone()));
-        self.asked.set(Some(question.clone()));
-        self.stage.set(Stage::Waiting);
-        let turn = self.turn.get_value();
+        self.requests.update_value(|requests| {
+            requests.insert(place.clone(), controller.clone());
+        });
+        self.last_id.update_value(|id| *id += 1);
+        let id = self.last_id.get_value();
+        let earlier = untrack(|| self.read(Thread::earlier));
+        self.write(|thread| {
+            thread.turns.push(Turn {
+                id,
+                question: question.clone(),
+                stage: Stage::Waiting,
+            });
+        });
         let settings = self.cockpit.settings.get_value();
-        let (folder, session) = self.place.get_value();
         spawn_local(async move {
-            let question = Question { folder, question };
+            let (folder, session) = place.clone();
+            let question = Question {
+                folder,
+                question,
+                earlier,
+            };
             let answer = api::side_question(&settings, &session, &question, &signal).await;
-            if self.turn.try_get_value() == Some(turn) {
-                self.stage.set(match answer {
-                    Ok(answer) => Stage::Answered(answer.text),
-                    Err(Failure::NotFound) => Stage::Failed(
-                        "The daemon on this Mac is too old for side questions.".into(),
-                    ),
-                    Err(failure) => Stage::Failed(failure.message()),
-                });
-            }
+            let stage = match answer {
+                Ok(answer) => Stage::Answered(answer.text),
+                Err(Failure::NotFound) => {
+                    Stage::Failed("The daemon on this Mac is too old for side questions.".into())
+                }
+                Err(failure) => Stage::Failed(failure.message()),
+            };
+            let _ = self.threads.try_update(|threads| {
+                if let Some(thread) = threads.get_mut(&place) {
+                    thread.settle(id, stage);
+                }
+            });
         });
         spawn_local(async move {
             sleep(TIMEOUT_MS).await;
@@ -108,135 +258,274 @@ impl Btw {
         });
     }
 
-    fn stop(self) {
-        let _ = self.turn.try_update_value(|turn| *turn += 1);
-        let request = self.request.try_update_value(Option::take).flatten();
+    fn ask_again(self, id: u32) {
+        let question = untrack(|| {
+            self.read(|thread| {
+                let turn = thread.turns.iter().find(|turn| turn.id == id);
+                turn.map(|turn| turn.question.clone())
+            })
+        });
+        if let Some(question) = question.filter(|_| untrack(|| self.can_ask())) {
+            self.write(|thread| thread.turns.retain(|turn| turn.id != id));
+            self.ask(question);
+        }
+    }
+
+    /// The daemon stops working on a question whose request ends.
+    fn abort(self) {
+        let place = untrack(|| self.place());
+        let request = self
+            .requests
+            .try_update_value(|requests| requests.remove(&place?))
+            .flatten();
         if let Some(request) = request {
             request.abort();
         }
     }
 
-    fn close(self) {
-        self.stop();
-        self.asked.set(None);
+    fn stop(self) {
+        self.write(|thread| {
+            for turn in &mut thread.turns {
+                if turn.stage == Stage::Waiting {
+                    turn.stage = Stage::Stopped;
+                }
+            }
+        });
+        self.abort();
     }
-}
 
-/// The question and its answer, right above the prompt box. Goes inside of that box and
-/// lies over the chat, so that nothing on the page moves.
-#[component]
-pub fn SideQuestion(btw: Btw, field: NodeRef<html::Textarea>) -> impl IntoView {
-    view! {
-        <Show when=move || btw.asked.with(Option::is_some)>
-            <Panel btw=btw field=field />
-        </Show>
-    }
-}
-
-#[component]
-fn Panel(btw: Btw, field: NodeRef<html::Textarea>) -> impl IntoView {
-    // Only for the keyboard: on an iPad the focus would bring up the one on the screen.
-    let close_by_key = move || {
-        btw.close();
-        if let Some(field) = field.get_untracked() {
+    fn clear(self) {
+        self.write(|thread| thread.turns.clear());
+        self.abort();
+        if let Some(field) = self.field.get_untracked() {
             let _ = field.focus();
         }
+    }
+}
+
+/// The section with the side questions of the chat on screen.
+#[component]
+pub fn SideQuestions() -> impl IntoView {
+    let side = use_side();
+    let btw = side.btw;
+    let field = btw.field;
+    let scroller = NodeRef::<html::Div>::new();
+    let is_open = Memo::new(move |_| btw.is_open());
+    let has_turns = Memo::new(move |_| btw.read(|thread| !thread.turns.is_empty()));
+    let is_empty = move || !has_turns.get();
+    let is_waiting = Memo::new(move |_| btw.read(Thread::is_waiting));
+    let draft = Memo::new(move |_| btw.read(|thread| thread.draft.clone()));
+    let can_ask = move || btw.can_ask() && draft.with(|draft| !draft.trim().is_empty());
+
+    let at_end = StoredValue::new(true);
+    let on_scroll = move |_| {
+        if let Some(scroller) = scroller.get_untracked() {
+            let end = scroller.scroll_height() - scroller.client_height();
+            at_end.set_value(scroller.scroll_top() >= end - NEAR_END);
+        }
     };
-    listen(&document(), "keydown", move |event| {
-        let event: web_sys::KeyboardEvent = event.unchecked_into();
-        let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
-        // Not that of a dialog, the terminal or the side panel.
-        let is_ours = target.is_some_and(|target| {
-            target.matches("body") == Ok(true) || matches!(target.closest(".composer"), Ok(Some(_)))
+    // The last question while the section is open, and whether it still waits.
+    let latest = Memo::new(move |_| {
+        let last = btw.read(|thread| {
+            let last = thread.turns.last();
+            last.map(|turn| (turn.id, turn.stage == Stage::Waiting))
         });
-        if event.key() == "Escape" && is_ours && !event.is_composing() {
-            event.prevent_default();
-            event.stop_propagation();
-            close_by_key();
+        last.filter(|_| is_open.get())
+    });
+    Effect::new(move |before: Option<Option<u32>>| {
+        let id = latest.get().map(|last| last.0);
+        // A long answer starts at its question, a short one ends at the box.
+        if id.is_some() && (before != Some(id) || at_end.get_value()) {
+            request_animation_frame(move || {
+                let last = scroller.get_untracked().and_then(|scroller| {
+                    let last = scroller.query_selector(".btw-turn:last-child").ok()??;
+                    Some((scroller, last.dyn_into::<HtmlElement>().ok()?))
+                });
+                if let Some((scroller, last)) = last {
+                    scroller.set_scroll_top(last.offset_top() - 12);
+                }
+            });
+        }
+        id
+    });
+    Effect::new(move || {
+        if let Some(scroller) = scroller.get() {
+            let element = scroller.clone();
+            on_resize(&[&scroller], move || {
+                if at_end.get_value() {
+                    element.set_scroll_top(element.scroll_height());
+                }
+            });
         }
     });
-    let on_close = move |event: ev::MouseEvent| {
-        if event.detail() == 0 {
-            close_by_key();
-        } else {
-            btw.close();
-        }
-    };
-    let ask_again = move |_| {
-        if let Some(question) = btw.asked.get_untracked() {
+    Effect::new(move || {
+        is_open.track();
+        let text = draft.get();
+        request_animation_frame(move || {
+            let Some(field) = field.get_untracked() else {
+                return;
+            };
+            if field.value() != text && draft.with_untracked(|draft| *draft == text) {
+                field.set_value(&text);
+            }
+            let style = web_sys::HtmlElement::style(&field);
+            let _ = style.set_property("height", "auto");
+            let _ = style.set_property("height", &format!("{}px", field.scroll_height()));
+        });
+    });
+
+    let submit = move || {
+        if untrack(can_ask) {
+            let question = draft.with_untracked(|draft| draft.trim().to_owned());
+            btw.write(|thread| thread.draft.clear());
             btw.ask(question);
         }
     };
+    let on_field_key = move |event: ev::KeyboardEvent| {
+        // 229 is how Safari reports the Enter that ends an IME composition.
+        let composing = event.is_composing() || event.key_code() == 229;
+        if event.key() == "Enter" && !event.shift_key() && !composing {
+            event.prevent_default();
+            submit();
+        }
+    };
+    let on_key = move |event: ev::KeyboardEvent| {
+        let composing = event.is_composing() || event.key_code() == 229;
+        if event.key() == "Escape" && !composing {
+            event.prevent_default();
+            event.stop_propagation();
+            side.close();
+        }
+    };
+    let on_close = move |event: ev::MouseEvent| {
+        if event.detail() == 0 {
+            side.close();
+        } else {
+            side.dismiss();
+        }
+    };
 
     view! {
-        <section class="btw" aria-label="Side question">
-            // The buttons leave the focus, and with it the keyboard of an iPad, where it is.
-            <div class="btw-head" on:mousedown=|event| event.prevent_default()>
-                <span class="btw-label">"Side question, not part of the chat"</span>
-                {move || match btw.stage.get() {
-                    Stage::Answered(text) => Some(view! { <CopyButton text=text label="Copy the answer" /> }),
-                    _ => None,
-                }}
-                <button type="button" class="icon-button" aria-label="Close the side question" title="Close (Esc)" on:click=on_close>
+        <aside class="btw" aria-labelledby="btw-title" node_ref=btw.root class:is-open=is_open on:keydown=on_key>
+            <div class="btw-head">
+                <h2 id="btw-title">"Side question"</h2>
+                <button type="button" class="icon-button" aria-label="Clear the side questions" title="Clear" disabled=is_empty on:click=move |_| btw.clear()>
+                    <Icon glyph=Glyph::Trash />
+                </button>
+                <button type="button" class="icon-button" aria-label="Close the side questions" title="Close (Esc)" on:click=on_close>
                     <Icon glyph=Glyph::Close />
                 </button>
             </div>
-            <div class="btw-body" tabindex="0" role="region" aria-label="Question and answer">
-                <p class="btw-question">{move || btw.asked.get()}</p>
-                <div aria-live="polite" on:click=on_copy_click>
-                    {move || match btw.stage.get() {
-                        Stage::Waiting => view! {
-                            <p class="btw-waiting">
-                                <i class="dot is-running" aria-hidden="true"></i>
-                                "Claude is answering\u{2026}"
-                            </p>
-                        }
-                        .into_any(),
-                        Stage::Answered(text) => view! {
-                            <div class="markdown" inner_html=markdown::to_html(&text)></div>
-                        }
-                        .into_any(),
-                        Stage::Failed(reason) => view! {
-                            <div class="error-box"><span>{reason}</span></div>
-                            <button type="button" class="button is-small" on:mousedown=|event| event.prevent_default() on:click=ask_again>
-                                "Ask again"
-                            </button>
-                        }
-                        .into_any(),
-                    }}
+            <div class="btw-body" node_ref=scroller tabindex="0" role="region" aria-label="Side questions and answers" on:scroll=on_scroll>
+                <Show when=is_empty>
+                    <p class="btw-empty">"Ask about this chat, also while Claude works. Claude knows the conversation, and nothing from here goes into it."</p>
+                </Show>
+                <div class="btw-thread" role="log" on:click=on_copy_click>
+                    <For each=move || btw.read(|thread| thread.turns.clone()) key=|turn| (turn.id, turn.stage == Stage::Waiting, turn.stage == Stage::Stopped) let:turn>
+                        <TurnView btw=btw turn=turn />
+                    </For>
                 </div>
             </div>
-        </section>
+            <form class="btw-foot" aria-label="Side question" on:submit=move |event| { event.prevent_default(); submit() }>
+                <div class="btw-box">
+                    <textarea
+                        node_ref=field
+                        rows="1"
+                        aria-label="Side question"
+                        placeholder="Ask a side question"
+                        enterkeyhint="send"
+                        prop:value=draft
+                        on:input=move |event| {
+                            let text = event_target_value(&event);
+                            btw.write(|thread| thread.draft = text);
+                        }
+                        on:keydown=on_field_key
+                    ></textarea>
+                    <Show
+                        when=move || is_waiting.get()
+                        fallback=move || view! {
+                            <button type="submit" class="send" aria-label="Ask" title="Ask" disabled=move || !can_ask()>
+                                <Icon glyph=Glyph::Send />
+                            </button>
+                        }
+                    >
+                        <button type="button" class="send is-stop" aria-label="Stop the answer" title="Stop" on:click=move |_| btw.stop()>
+                            <Icon glyph=Glyph::Stop />
+                        </button>
+                    </Show>
+                </div>
+            </form>
+        </aside>
     }
 }
 
-/// Puts `/btw` in front of the draft. `on_text` receives the new text of `field`.
 #[component]
-pub fn BtwButton(
-    field: NodeRef<html::Textarea>,
-    #[prop(into)] on_text: Callback<String>,
-    disabled: Signal<bool>,
-) -> impl IntoView {
-    let on_click = move |_| {
-        let Some(field) = field.get_untracked() else {
-            return;
-        };
-        let text = as_question(&field.value());
-        let end = text.encode_utf16().count() as u32;
-        // It cannot be typed in while the chat is open elsewhere, but this may be asked.
-        field.set_disabled(false);
-        field.set_value(&text);
-        on_text.run(text);
-        let _ = field.focus();
-        let _ = field.set_selection_range(end, end);
+fn TurnView(btw: Btw, turn: Turn) -> impl IntoView {
+    let Turn {
+        id,
+        question,
+        stage,
+    } = turn;
+    let again = move || {
+        view! {
+            <button type="button" class="button is-small" disabled=move || !btw.can_ask() on:click=move |_| btw.ask_again(id)>
+                "Ask again"
+            </button>
+        }
     };
+    let answer = match stage {
+        Stage::Waiting => view! {
+            <p class="btw-waiting">
+                <i class="dot is-running" aria-hidden="true"></i>
+                "Claude is answering\u{2026}"
+            </p>
+        }
+        .into_any(),
+        Stage::Answered(text) => view! {
+            <div class="markdown" inner_html=markdown::to_html(&text)></div>
+            <CopyButton text=text label="Copy the answer" />
+        }
+        .into_any(),
+        Stage::Failed(reason) => view! {
+            <div class="error-box"><span>{reason}</span></div>
+            {again()}
+        }
+        .into_any(),
+        Stage::Stopped => view! {
+            <p class="muted">"Stopped"</p>
+            {again()}
+        }
+        .into_any(),
+    };
+    view! {
+        <div class="btw-turn">
+            <p class="btw-question"><span class="visually-hidden">"You asked: "</span>{question}</p>
+            {answer}
+        </div>
+    }
+}
+
+pub fn button() -> Option<HtmlElement> {
+    let button = document().query_selector(".btw-button").ok()??;
+    button.dyn_into().ok()
+}
+
+/// What gets the focus after the section was closed with the keyboard.
+pub fn way_back(field: Option<HtmlElement>) -> Option<HtmlElement> {
+    field
+        .filter(|field| field.matches(":enabled") == Ok(true))
+        .or_else(button)
+}
+
+/// Opens the section.
+#[component]
+pub fn BtwButton(on_click: impl Fn() + 'static) -> impl IntoView {
     view! {
         <button
             type="button"
             class="btw-button"
             title="Ask a side question about this chat, also while Claude works. It stays out of the chat."
-            disabled=disabled
-            on:click=on_click
+            on:click=move |_| on_click()
         >
             "btw"
             <span class="visually-hidden">": ask a side question"</span>
@@ -263,13 +552,42 @@ mod tests {
         ] {
             assert_eq!(question(draft), expected, "{draft:?}");
         }
-        for (draft, expected) in [
-            ("", "/btw "),
-            ("/btw", "/btw "),
-            ("why", "/btw why"),
-            ("/btw why ", "/btw why "),
-        ] {
-            assert_eq!(as_question(draft), expected);
-        }
+    }
+
+    #[test]
+    fn threads() {
+        let turn = |id, stage| Turn {
+            id,
+            question: format!("q{id}"),
+            stage,
+        };
+        let mut thread = Thread {
+            turns: vec![
+                turn(1, Stage::Answered("a1".into())),
+                turn(2, Stage::Failed("no".into())),
+                turn(3, Stage::Stopped),
+                turn(4, Stage::Waiting),
+            ],
+            draft: String::new(),
+        };
+        assert!(thread.is_waiting());
+        // Too late, and for a question that was cleared.
+        thread.settle(3, Stage::Answered("a3".into()));
+        thread.settle(9, Stage::Answered("a9".into()));
+        assert_eq!(thread.earlier().len(), 1);
+        thread.settle(4, Stage::Answered("a4".into()));
+        assert!(!thread.is_waiting());
+        let answers: Vec<_> = thread.earlier().into_iter().map(|e| e.answer).collect();
+        assert_eq!(answers, ["a1", "a4"]);
+        thread.turns = (0..30)
+            .map(|id| turn(id, Stage::Answered(String::new())))
+            .collect();
+        assert_eq!(thread.earlier().len(), MAX_EARLIER);
+        assert_eq!(thread.earlier()[0].question, "q10");
+
+        thread.add_to_draft("a");
+        thread.add_to_draft("");
+        thread.add_to_draft("b");
+        assert_eq!(thread.draft, "a\n\nb");
     }
 }
