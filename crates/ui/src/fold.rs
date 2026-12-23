@@ -6,31 +6,38 @@ use leptos::prelude::*;
 use crate::dom::storage;
 use crate::icons::{Glyph, Icon};
 
-const CLOSED_KEY: &str = "cockpit.panel-closed";
+const KEY: &str = "cockpit.panel-sections";
 
-/// Which sections are closed on this device.
+/// The sections that start open: what Claude works on is worth seeing without a click.
+const OPEN_AT_FIRST: [&str; 1] = ["tasks"];
+
+/// The sections that are not as they were at first on this device.
 #[derive(Clone, Copy)]
 pub struct Folds(RwSignal<Vec<String>>);
 
 impl Folds {
     pub fn load() -> Self {
-        let stored = storage::get(CLOSED_KEY).unwrap_or_default();
+        let stored = storage::get(KEY).unwrap_or_default();
         Self(RwSignal::new(parse(&stored)))
     }
 
     fn is_open(self, id: &str) -> bool {
-        self.0.with(|closed| closed.iter().all(|other| other != id))
+        self.0.with(|changed| is_open(changed, id))
     }
 
     pub fn set_open(self, id: &str, open: bool) {
-        self.0.update(|closed| {
-            closed.retain(|other| other != id);
-            if !open {
-                closed.push(id.to_owned());
+        self.0.update(|changed| {
+            changed.retain(|other| other != id);
+            if open != OPEN_AT_FIRST.contains(&id) {
+                changed.push(id.to_owned());
             }
         });
-        storage::set(CLOSED_KEY, &self.0.get_untracked().join(","));
+        storage::set(KEY, &self.0.get_untracked().join(","));
     }
+}
+
+fn is_open(changed: &[String], id: &str) -> bool {
+    OPEN_AT_FIRST.contains(&id) != changed.iter().any(|other| other == id)
 }
 
 fn parse(stored: &str) -> Vec<String> {
@@ -84,5 +91,14 @@ mod tests {
     fn stored_sections() {
         assert!(parse("").is_empty());
         assert_eq!(parse("model,,limits"), ["model", "limits"]);
+    }
+
+    #[test]
+    fn only_the_subagents_start_open() {
+        assert!(is_open(&[], "tasks"));
+        assert!(!is_open(&[], "model"));
+        let changed = parse("tasks,model");
+        assert!(!is_open(&changed, "tasks"));
+        assert!(is_open(&changed, "model"));
     }
 }
