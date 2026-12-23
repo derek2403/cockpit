@@ -66,7 +66,7 @@ pub async fn serve_chat(state: Shared, socket: WebSocket, id: Uuid) {
                         }
                     }
                     Ok(ChatCommand::Answer { id, answer }) => {
-                        let result = match outside::answer(&state, &id, &answer) {
+                        let result = match outside::answer(&state, session.id, &id, &answer) {
                             Some(result) => result,
                             None => runner::answer(&session, id.clone(), answer).await,
                         };

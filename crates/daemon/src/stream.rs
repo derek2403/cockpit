@@ -222,11 +222,13 @@ impl Translator {
                 .map(Output::Limits)
                 .into_iter()
                 .collect(),
-            "control_request" => transcript::parse(raw)
-                .map(Output::Ask)
-                .inspect_err(|error| tracing::warn!("unreadable request of claude: {error}"))
-                .into_iter()
-                .collect(),
+            "control_request" => {
+                let request = transcript::parse(raw)
+                    .inspect_err(|error| tracing::warn!("unreadable request of claude: {error}"))
+                    .ok()
+                    .or_else(|| line.request_id.map(Request::unreadable));
+                request.map(Output::Ask).into_iter().collect()
+            }
             "control_cancel_request" => {
                 line.request_id.map(Output::Withdrawn).into_iter().collect()
             }

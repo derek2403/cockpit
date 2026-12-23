@@ -2103,7 +2103,7 @@ async fn a_no_can_say_what_to_do_instead() {
     // Plans, and questions of Claude itself.
     prompt(&mut ws, "app", "ask plan").await;
     let asked = question(&mut ws).await;
-    assert!(matches!(&asked.about, About::Plan { plan } if plan.starts_with("# The plan\n")));
+    assert!(matches!(&asked.about, About::Plan { plan, .. } if plan.starts_with("# The plan\n")));
     answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
     assert!(went_on(&whole_run(&mut ws).await));
     let approved = &cockpit.answers()[1].1;

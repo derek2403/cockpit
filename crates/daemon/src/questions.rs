@@ -20,6 +20,8 @@ use crate::{
 
 /// Larger inputs are shown in part, which the question then says.
 const MAX_SHOWN: usize = 1 << 20;
+const SHORT_FIELD: usize = 4 << 10;
+const MAX_SHORT_FIELDS: usize = 32;
 
 /// A `control_request` line. The CLI does nothing else in that place until it is answered.
 #[derive(Debug, Deserialize)]
@@ -27,6 +29,16 @@ pub struct Request {
     pub request_id: String,
     #[serde(default)]
     request: Option<Body>,
+}
+
+impl Request {
+    /// For one that is not understood. Without an answer, the CLI would wait forever.
+    pub fn unreadable(request_id: String) -> Self {
+        Self {
+            request_id,
+            request: None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -231,10 +243,38 @@ fn about(name: String, input: Value, description: Option<String>, reason: Option
     if name == "ExitPlanMode"
         && let Some(plan) = input.get("plan").and_then(Value::as_str)
     {
-        let plan = plan.to_owned();
-        return About::Plan { plan };
+        let fields = input.as_object().into_iter().flatten();
+        let others = fields.filter(|(key, _)| *key != "plan" && *key != "planFilePath");
+        let as_text = |value: &Value| {
+            let text = value.as_str().map(str::to_owned);
+            text.unwrap_or_else(|| value.to_string())
+        };
+        return About::Plan {
+            plan: plan.to_owned(),
+            others: others
+                .map(|(key, value)| (key.clone(), as_text(value)))
+                .collect(),
+        };
     }
-    let (input, is_cut) = trim_input_to(input, MAX_SHOWN);
+    // What is short is always there, such as the path of a file with too much in it.
+    let short: Vec<(String, Value)> = match &input {
+        Value::Object(fields) => {
+            let short = fields.iter().filter(|(key, value)| {
+                key.len()
+                    + value
+                        .as_str()
+                        .map_or_else(|| value.to_string().len(), str::len)
+                    <= SHORT_FIELD
+            });
+            let short = short.map(|(key, value)| (key.clone(), value.clone()));
+            short.take(MAX_SHORT_FIELDS).collect()
+        }
+        _ => Vec::new(),
+    };
+    let (mut input, is_cut) = trim_input_to(input, MAX_SHOWN);
+    if is_cut && let Value::Object(fields) = &mut input {
+        fields.extend(short);
+    }
     About::Tool {
         name,
         input,
@@ -521,9 +561,14 @@ mod tests {
     #[test]
     fn plans_and_odd_requests() {
         let mut questions = Questions::default();
-        let plan = request("r1", "ExitPlanMode", r##"{"plan":"# Do it"}"##);
-        let question = ask(&mut questions, plan);
-        assert!(matches!(&question.about, About::Plan { plan } if plan == "# Do it"));
+        let plan = r##"{"plan":"# Do it","planFilePath":"/p","allowedPrompts":["push"]}"##;
+        let question = ask(&mut questions, request("r1", "ExitPlanMode", plan));
+        let About::Plan { plan, others } = &question.about else {
+            panic!("{question:?}")
+        };
+        assert_eq!(plan, "# Do it");
+        assert_eq!(others.len(), 1);
+        assert_eq!(others["allowedPrompts"], r#"["push"]"#);
         assert!(
             questions
                 .answer(&question.id, allow(&[("a", "b")]))
@@ -553,9 +598,13 @@ mod tests {
     fn a_large_input_is_shown_in_part_and_says_so() {
         let command = "x".repeat(MAX_SHOWN + 10);
         let mut questions = Questions::default();
-        let input = json!({ "command": command }).to_string();
+        let input = json!({ "command": command, "run_in_background": true }).to_string();
         let question = ask(&mut questions, request("r1", "Bash", &input));
-        assert!(matches!(question.about, About::Tool { is_cut: true, .. }));
+        let About::Tool { input, is_cut, .. } = &question.about else {
+            panic!("{question:?}")
+        };
+        assert!(is_cut);
+        assert_eq!(input["run_in_background"], true);
         assert!(summary(&question).len() < 400);
         let settled = questions.answer(&question.id, allow(&[])).unwrap();
         assert!(settled.line.contains(&command));

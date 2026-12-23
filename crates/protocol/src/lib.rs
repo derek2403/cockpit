@@ -559,7 +559,12 @@ pub enum About {
         reason: Option<String>,
     },
     /// May Claude carry out this plan, in Markdown?
-    Plan { plan: String },
+    Plan {
+        plan: String,
+        /// What a yes accepts besides, by its name, such as permissions that go with the plan.
+        #[serde(default)]
+        others: BTreeMap<String, String>,
+    },
     /// Claude wants to know something.
     Choices { questions: Vec<Choice> },
 }

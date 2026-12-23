@@ -427,11 +427,17 @@ fn announce_closed(
 }
 
 /// Decides a question, or says why the answer does not count. `None` if it is not one of
-/// these.
-pub fn answer(state: &Shared, id: &str, answer: &Answer) -> Option<Result<(), String>> {
-    let (outcome, session, question) = {
+/// these, or not of this session.
+pub fn answer(
+    state: &Shared,
+    session: Uuid,
+    id: &str,
+    answer: &Answer,
+) -> Option<Result<(), String>> {
+    let (outcome, question) = {
         let mut book = lock(&state.outside.0);
-        let Some(at) = book.position(id) else {
+        let at = book.position(id);
+        let Some(at) = at.filter(|at| book.open[*at].session_id == session) else {
             let (_, outcome) = book.closed.iter().find(|(closed, _)| closed == id)?;
             return Some(Err(questions::too_late(outcome).into()));
         };
@@ -446,7 +452,7 @@ pub fn answer(state: &Shared, id: &str, answer: &Answer) -> Option<Result<(), St
                 }
                 // Whoever waits for it only stops after having closed the question.
                 let _ = open.decision.send(reply);
-                (outcome, open.session_id, open.asked.question)
+                (outcome, open.asked.question)
             }
         }
     };

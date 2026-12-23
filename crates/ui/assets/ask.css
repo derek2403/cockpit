@@ -92,6 +92,15 @@
   white-space: pre-wrap;
 }
 
+/* In the order in which it is read by the machine: letters written from right to left would
+   move the signs between them, and a command could look like another one. */
+.ask-code:not(.diff),
+.ask-path,
+.ask-extra {
+  direction: ltr;
+  unicode-bidi: isolate-override;
+}
+
 .ask-code.diff {
   padding: 6px 0;
 }
@@ -274,7 +283,7 @@
 .ask-buttons {
   display: flex;
   flex: none;
-  justify-content: flex-end;
+  flex-direction: row-reverse;
   margin-left: auto;
   gap: 8px;
 }

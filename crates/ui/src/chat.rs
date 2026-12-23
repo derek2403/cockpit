@@ -622,10 +622,19 @@ impl Chat {
         if let Some(questions) = questions {
             self.questions.set(questions);
         }
-        if let Some(refused) = changes.refused.last() {
-            self.refused.set(Some(refused.clone()));
-        }
         self.report_closed(&changes.closed);
+        for (id, reason) in &changes.refused {
+            // Then its end is news on this device, too.
+            self.with(|inner| inner.answered.remove(id));
+            let open = self
+                .questions
+                .with_untracked(|open| open.iter().any(|question| question.id == *id));
+            if open {
+                self.refused.set(Some((id.clone(), reason.clone())));
+            } else {
+                self.tell(format!("Your answer did not count: {reason}"));
+            }
+        }
         self.confirm(&changes);
         self.take_back(changes.unread);
         if self.running.get_untracked() != running {
@@ -680,11 +689,15 @@ impl Chat {
             QuestionOutcome::Denied => "Denied on another device",
             QuestionOutcome::Withdrawn => "That question is not open here any more",
         };
-        self.note.set(Some(news.into()));
+        self.tell(news.to_owned());
+    }
+
+    fn tell(self, news: String) {
+        self.note.set(Some(news.clone()));
         spawn_local(async move {
             sleep(NEWS_MS).await;
             let _ = self.note.try_maybe_update(|note| {
-                let same = note.as_deref() == Some(news);
+                let same = note.as_ref() == Some(&news);
                 if same {
                     *note = None;
                 }

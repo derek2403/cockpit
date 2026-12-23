@@ -1367,6 +1367,7 @@ mod tests {
             elsewhere: None,
             about: protocol::About::Plan {
                 plan: String::new(),
+                others: Default::default(),
             },
         }
     }

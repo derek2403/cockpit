@@ -177,25 +177,39 @@ pub fn detail(name: &str, input: &Value) -> Detail {
 /// What [`detail`] leaves out, such as `run_in_background`. Whoever is to allow a call has
 /// to see all of it. The description is not part of what runs.
 pub fn extras(name: &str, input: &Value) -> Vec<(String, String)> {
+    if name == "MultiEdit"
+        && let Some(edits) = input.get("edits").and_then(Value::as_array)
+    {
+        let of_edits = edits.iter().enumerate().flat_map(|(at, edit)| {
+            let fields = fields_besides(edit, &["old_string", "new_string"]);
+            fields.map(move |(key, value)| (format!("{key} in change {}", at + 1), value))
+        });
+        let others = fields_besides(input, &["file_path"]).filter(|(key, _)| key != "edits");
+        return others.chain(of_edits).collect();
+    }
     let shown: &[&str] = match name {
         "Bash" => &["command", "description"],
         "Workflow" if !text(input, "script").is_empty() => &["script"],
         "Task" | "Agent" if !text(input, "prompt").is_empty() => &["prompt", "description"],
         "Edit" => &["file_path", "old_string", "new_string"],
-        "MultiEdit" if input.get("edits").is_some_and(Value::is_array) => &["file_path", "edits"],
         "Write" => &["file_path", "content"],
         _ => return Vec::new(),
     };
+    fields_besides(input, shown).collect()
+}
+
+/// What is not text cannot have been shown either.
+fn fields_besides<'a>(
+    input: &'a Value,
+    shown: &'a [&str],
+) -> impl Iterator<Item = (String, String)> + use<'a> {
     let fields = input.as_object().into_iter().flatten();
     fields
-        .filter(|(key, _)| !shown.contains(&key.as_str()))
+        .filter(|(key, value)| !(shown.contains(&key.as_str()) && value.is_string()))
         .map(|(key, value)| {
-            let value = value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_owned);
-            (key.clone(), value)
+            let text = value.as_str().map(str::to_owned);
+            (key.clone(), text.unwrap_or_else(|| value.to_string()))
         })
-        .collect()
 }
 
 /// Spells out characters that do not show or that change the order of others, so that a
@@ -203,19 +217,31 @@ pub fn extras(name: &str, input: &Value) -> Vec<(String, String)> {
 pub fn spelled_out(text: &str) -> String {
     let is_hidden = |c: char| {
         (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{e0000}'..='\u{e007f}')
+            // Spaces that are no spaces to a shell, and letters without a shape.
+            || matches!(c, '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}'
+                | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{2800}'
+                | '\u{3164}' | '\u{ffa0}')
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}'
+                | '\u{feff}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
     };
     if !text.contains(is_hidden) {
         return text.to_owned();
     }
     let mut out = String::with_capacity(text.len() + 16);
+    let mut before = None;
     for c in text.chars() {
-        if is_hidden(c) {
+        // These two only shape the symbol before them.
+        let in_symbol = matches!(c, '\u{fe0f}' | '\u{200d}')
+            && before.is_some_and(|b: char| {
+                b == '\u{fe0f}' || matches!(b, '\u{2100}'..='\u{27bf}' | '\u{1f000}'..='\u{1faff}')
+            });
+        if is_hidden(c) && !in_symbol {
             out += &format!("[U+{:04X}]", c as u32);
+            before = None;
         } else {
             out.push(c);
+            before = Some(c);
         }
     }
     out
@@ -409,6 +435,15 @@ mod tests {
         let edit =
             json!({"file_path": "a", "old_string": "", "new_string": "b", "replace_all": true});
         assert_eq!(extras("Edit", &edit), [field("replace_all", "true")]);
+        let edits = json!({"file_path": "a", "edits": [{"old_string": "a", "new_string": "b"},
+            {"old_string": "", "new_string": "b", "replace_all": true}]});
+        assert_eq!(
+            extras("MultiEdit", &edits),
+            [field("replace_all in change 2", "true")]
+        );
+        // Nothing to show under its own heading, so it is listed.
+        let odd = json!({"command": ["rm", "x"]});
+        assert_eq!(extras("Bash", &odd), [field("command", "[\"rm\",\"x\"]")]);
         // Shown as a whole.
         assert!(extras("WebFetch", &json!({"url": "x"})).is_empty());
         assert!(extras("Bash", &Value::Null).is_empty());
@@ -420,6 +455,17 @@ mod tests {
         assert_eq!(
             spelled_out("a\r\u{202e}b\u{200b}\u{1b}[1m"),
             "a[U+000D][U+202E]b[U+200B][U+001B][1m"
+        );
+        assert_eq!(
+            spelled_out("rm\u{a0}\u{3164}x\u{fe0f}\u{e0101}"),
+            "rm[U+00A0][U+3164]x[U+FE0F][U+E0101]"
+        );
+        // Symbols of several characters stay whole.
+        let symbols = "\u{26a0}\u{fe0f} \u{1f469}\u{200d}\u{1f4bb}";
+        assert_eq!(spelled_out(symbols), symbols);
+        assert_eq!(
+            spelled_out("\u{26a0}\u{fe0f}\u{200b}"),
+            "\u{26a0}\u{fe0f}[U+200B]"
         );
     }
 

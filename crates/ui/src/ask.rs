@@ -12,7 +12,7 @@ use web_sys::Element;
 
 use crate::blocks::{root_path, whole};
 use crate::chat::{Chat, on_copy_click};
-use crate::dom::{on_resize, sleep};
+use crate::dom::{now_ms, on_resize, sleep};
 use crate::format::plural;
 use crate::icons::{Glyph, Icon};
 use crate::markdown;
@@ -57,7 +57,10 @@ fn words(about: &About) -> Words {
             let title = match name.as_str() {
                 "Bash" => "Allow this command?".to_owned(),
                 "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => "Allow this change?".to_owned(),
-                _ => format!("Allow {}?", summarize(name, input, "").label),
+                _ => {
+                    let label = summarize(name, input, "").label;
+                    format!("Allow {}?", spelled_out(&label))
+                }
             };
             Words {
                 title,
@@ -89,7 +92,10 @@ fn asker(agent: &Asker) -> String {
     let kind = kind.unwrap_or_default();
     match agent.title.trim() {
         "" => format!("From a subagent{kind}"),
-        title => format!("From the subagent \u{201c}{title}\u{201d}{kind}"),
+        title => format!(
+            "From the subagent \u{201c}{}\u{201d}{kind}",
+            spelled_out(title)
+        ),
     }
 }
 
@@ -250,6 +256,21 @@ fn Card(chat: Chat, question: Question) -> impl IntoView {
             }
         }
     };
+    // Whoever leaves the prompt box by accident, say with the Shift Tab of the terminal, and
+    // writes on, must not allow anything with a space or Enter.
+    let focused_at = StoredValue::new(0);
+    let strayed = StoredValue::new(false);
+    let on_allow_keydown = move |event: ev::KeyboardEvent| {
+        let key = event.key();
+        if key == "Enter" || key == " " {
+            let is_new = now_ms().saturating_sub(focused_at.get_value()) < u64::from(ARM_MS);
+            if is_new || strayed.get_value() || event.repeat() {
+                event.prevent_default();
+            }
+        } else if key.chars().count() == 1 {
+            strayed.set_value(true);
+        }
+    };
     let count = move || {
         let open = chat.questions.with(Vec::len);
         (open > 1).then(|| format!("{} more after this", open - 1))
@@ -310,8 +331,12 @@ fn Card(chat: Chat, question: Question) -> impl IntoView {
                         })}
                         <Tool name=name input=input is_cut=is_cut description=description />
                     }.into_any(),
-                    About::Plan { plan } => view! {
-                        <div class="ask-plan markdown" tabindex="0" inner_html=markdown::to_html(&plan)></div>
+                    About::Plan { plan, others } => view! {
+                        {(!others.is_empty()).then(|| view! {
+                            <p class="ask-said">"A yes also accepts:"</p>
+                            <Extras fields=others.into_iter().collect() />
+                        })}
+                        <div class="ask-plan markdown" tabindex="0" inner_html=markdown::to_html(&spelled_out(&plan))></div>
                     }.into_any(),
                     About::Choices { questions } => {
                         let questions = questions.into_iter().enumerate();
@@ -347,15 +372,8 @@ fn Card(chat: Chat, question: Question) -> impl IntoView {
                     ></textarea>
                 })}
                 <div class="ask-buttons">
-                    <button
-                        type="button"
-                        class="button"
-                        disabled=move || !ready()
-                        on:mousedown=keep_focus
-                        on:click=move |_| refuse()
-                    >
-                        {move || if has_text() { deny_with } else { deny }}
-                    </button>
+                    // Shown on the right, but first here, so that Shift Tab out of the prompt
+                    // box ends on the no.
                     <button
                         type="button"
                         class="button is-primary"
@@ -371,9 +389,23 @@ fn Card(chat: Chat, question: Question) -> impl IntoView {
                             }
                         }
                         on:mousedown=keep_focus
+                        on:focus=move |_| {
+                            focused_at.set_value(now_ms());
+                            strayed.set_value(false);
+                        }
+                        on:keydown=on_allow_keydown
                         on:click=on_allow
                     >
                         {move || if sent.get() { "Sending\u{2026}" } else { allow }}
+                    </button>
+                    <button
+                        type="button"
+                        class="button"
+                        disabled=move || !ready()
+                        on:mousedown=keep_focus
+                        on:click=move |_| refuse()
+                    >
+                        {move || if has_text() { deny_with } else { deny }}
                     </button>
                 </div>
             </div>
@@ -400,19 +432,27 @@ fn Tool(
         "ask-code"
     };
     view! {
-        {path}
-        <pre class=class tabindex="0" aria-label="What Claude wants to do"><code>{whole(&name, &input)}</code></pre>
+        // First, so that nobody has to scroll to find out.
         {is_cut.then(|| view! {
             <p class="ask-reason">
                 <Icon glyph=Glyph::Alert />
                 <span>"This is too long to be shown here as a whole. What you allow is more than what you see."</span>
             </p>
         })}
-        {extras(&name, &input).into_iter().map(|(key, value)| view! {
-            <p class="ask-extra"><b>{key}</b> " " {spelled_out(&value)}</p>
-        }).collect_view()}
+        {path}
+        <pre class=class tabindex="0" aria-label="What Claude wants to do"><code>{whole(&name, &input)}</code></pre>
+        <Extras fields=extras(&name, &input) />
         {description.map(|text| view! { <p class="ask-said">"Claude says: " {spelled_out(&text)}</p> })}
     }
+}
+
+/// What comes with a call or a plan, by name.
+#[component]
+fn Extras(fields: Vec<(String, String)>) -> impl IntoView {
+    let fields = fields.into_iter().map(|(key, value)| {
+        view! { <p class="ask-extra"><b>{spelled_out(&key)}</b> " " {spelled_out(&value)}</p> }
+    });
+    fields.collect_view()
 }
 
 #[component]
@@ -435,9 +475,9 @@ fn ChoiceView(choice: Choice, at: usize, picks: RwSignal<Vec<Pick>>) -> impl Int
                 <i class="ask-mark" class:is-round=!multi aria-hidden="true">
                     {move || (multi && is_chosen()).then(|| view! { <Icon glyph=Glyph::Check /> })}
                 </i>
-                <span class="ask-label">{about.label}</span>
-                <span class="ask-about">{about.description}</span>
-                {about.preview.map(|preview| view! { <span class="ask-preview">{preview}</span> })}
+                <span class="ask-label">{spelled_out(&about.label)}</span>
+                <span class="ask-about">{spelled_out(&about.description)}</span>
+                {about.preview.map(|preview| view! { <span class="ask-preview">{spelled_out(&preview)}</span> })}
             </button>
         }
     });
@@ -445,7 +485,7 @@ fn ChoiceView(choice: Choice, at: usize, picks: RwSignal<Vec<Pick>>) -> impl Int
     view! {
         <div class="ask-choice" role=if multi { "group" } else { "radiogroup" } aria-label=choice.question.clone()>
             <p class="ask-question">
-                {choice.question.clone()}
+                {spelled_out(&choice.question)}
                 {multi.then(|| view! { <span class="muted">" Choose any number."</span> })}
             </p>
             {options.collect_view()}
