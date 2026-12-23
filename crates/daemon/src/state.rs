@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     config::Config,
     runner::Runner,
+    server::Guests,
     transcript::TranscriptCache,
     trust::TrustStore,
     ui::ScriptHashes,
@@ -30,6 +31,7 @@ pub struct AppState {
     pub runner: Runner,
     pub usage: UsageStore,
     pub trust: TrustStore,
+    pub guests: Guests,
     pub transcripts: TranscriptCache,
     pub events: broadcast::Sender<DashboardEvent>,
     /// Cancelled once when the daemon stops.
@@ -47,6 +49,7 @@ impl AppState {
         Self {
             usage: UsageStore::load(&config.state_dir),
             trust: TrustStore::new(&config),
+            guests: Guests::default(),
             runner: Runner::new(),
             transcripts: TranscriptCache::default(),
             events: broadcast::channel(256).0,

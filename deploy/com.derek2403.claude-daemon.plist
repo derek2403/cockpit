@@ -31,6 +31,12 @@
 	<!-- The daemon's children are an interactive shell and Claude; any other type throttles them. -->
 	<key>ProcessType</key>
 	<string>Interactive</string>
+	<!-- The default of 256 open files is little for sockets, terminals and transcripts. -->
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>4096</integer>
+	</dict>
 	<key>StandardOutPath</key>
 	<string>__LOG_FILE__</string>
 	<key>StandardErrorPath</key>

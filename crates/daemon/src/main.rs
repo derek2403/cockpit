@@ -1,6 +1,6 @@
 use std::{path::PathBuf, process::ExitCode};
 
-use claude_deck::{Daemon, config::Config};
+use claude_deck::{Daemon, config::Config, server};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
@@ -92,6 +92,7 @@ fn main() -> ExitCode {
 
 fn run(env_file: Option<PathBuf>) -> Result<(), String> {
     let config = Config::load(env_file.as_deref())?;
+    server::raise_file_limit();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(32)

@@ -8,7 +8,7 @@ use axum::{
 };
 use protocol::WS_BEARER_PREFIX;
 
-use crate::{routes::ApiFailure, state::Shared};
+use crate::{routes::ApiFailure, server::ConnectionId, state::Shared};
 
 pub async fn require_token(State(state): State<Shared>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
@@ -25,6 +25,9 @@ pub async fn require_token(State(state): State<Shared>, req: Request, next: Next
     let authorized = header_token(headers).is_some_and(|t| token.matches(t))
         || (is_ws && protocol_token(headers).is_some_and(|t| token.matches(t)));
     if authorized {
+        if let Some(connection) = req.extensions().get::<ConnectionId>() {
+            connection.authenticated(&state.guests);
+        }
         return next.run(req).await;
     }
     let mut res =

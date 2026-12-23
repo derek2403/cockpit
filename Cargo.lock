@@ -239,6 +239,8 @@ dependencies = [
  "base64 0.22.1",
  "dotenvy",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "memchr",
  "notify",

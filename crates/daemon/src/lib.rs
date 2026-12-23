@@ -8,6 +8,7 @@ pub mod folders;
 pub mod live;
 pub mod routes;
 pub mod runner;
+pub mod server;
 pub mod sessions;
 pub mod state;
 pub mod stream;
@@ -105,13 +106,9 @@ impl Daemon {
 
 fn serve(state: &Shared, router: Router, listener: TcpListener, address: SocketAddr) {
     tracing::info!("listening on http://{address}");
-    let stop = state.shutdown.clone();
-    state.tasks.spawn(async move {
-        let server = axum::serve(listener, router).with_graceful_shutdown(stop.cancelled_owned());
-        if let Err(e) = server.await {
-            tracing::error!("server on {address} failed: {e}");
-        }
-    });
+    state
+        .tasks
+        .spawn(server::serve(state.clone(), router, listener));
 }
 
 async fn bind_later(state: Shared, router: Router, address: SocketAddr) {

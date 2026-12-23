@@ -17,7 +17,7 @@ use protocol::{
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{self, Message, client::IntoClientRequest, http::HeaderValue},
@@ -89,7 +89,10 @@ impl Deck {
     }
 
     fn start_in(home: TempDir) -> Self {
-        let mut process = Command::new(env!("CARGO_BIN_EXE_claude-deck"))
+        // With the limit on open files that launchd sets.
+        let mut process = Command::new("/bin/sh")
+            .args(["-c", "ulimit -Sn 256; exec \"$0\""])
+            .arg(env!("CARGO_BIN_EXE_claude-deck"))
             .env_clear()
             .env("HOME", home.path())
             .env("PATH", "/usr/bin:/bin")
@@ -987,6 +990,53 @@ async fn untrusted_folders_run_nothing() {
     assert_eq!(trusted().await, ["app", "cloned"]);
 }
 
+/// A connection that never finishes its request.
+async fn half_open(deck: &Deck) -> TcpStream {
+    let mut stream = TcpStream::connect(&deck.address).await.unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\nX: ")
+        .await
+        .unwrap();
+    stream
+}
+
+#[tokio::test]
+async fn half_open_connections_do_not_lock_anyone_out() {
+    let deck = Deck::start();
+    let mut early = deck.ws("/ws/events").await;
+    next(&mut early).await;
+    let mut held = Vec::new();
+    for _ in 0..100 {
+        held.push(half_open(&deck).await);
+    }
+    let is_closed = |stream: &TcpStream| {
+        !matches!(stream.try_read(&mut [0; 512]),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+    };
+    let closed = || held.iter().filter(|s| is_closed(s)).count();
+    eventually(|| closed() >= 36).await;
+    assert!(closed() <= 40, "{}", closed());
+    let fresh = reqwest::Client::new();
+    let health = fresh.get(deck.url("/api/health")).send();
+    let health = timeout(Duration::from_secs(2), health).await.unwrap();
+    assert_eq!(health.unwrap().status(), StatusCode::OK);
+    let _: Vec<FolderInfo> = deck.json("/api/folders").await;
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    eventually(|| closed() == held.len()).await;
+    // Having shown the token, these were neither pushed out nor timed out.
+    prompt(&mut ws, "app", "hi").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    loop {
+        let event = next(&mut early).await;
+        if event.to_text().unwrap().contains("session_changed") {
+            break;
+        }
+    }
+}
+
 #[tokio::test]
 async fn shutdown_aborts_runs() {
     let mut deck = Deck::start();
@@ -994,9 +1044,19 @@ async fn shutdown_aborts_runs() {
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "hold").await;
     deck.wait_for_file("started").await;
+    let _terminal = deck.ws("/ws/terminal").await;
+    let mut events = deck.ws("/ws/events").await;
+    next(&mut events).await;
+    let _half_open = half_open(&deck).await;
     let pid = deck.process.id().to_string();
     assert!(Command::new("kill").arg(pid).status().unwrap().success());
     assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+    loop {
+        if let Message::Close(close) = next(&mut events).await {
+            assert_eq!(u16::from(close.unwrap().code), 1001);
+            break;
+        }
+    }
     let start = Instant::now();
     let status = loop {
         if let Some(status) = deck.process.try_wait().unwrap() {
@@ -1094,6 +1154,10 @@ async fn terminal() {
         out.contains("17 91") && out.contains("xterm-256color [] done"),
         "{out}"
     );
+    // Raised for the daemon, but not to a size that would slow programs down.
+    type_in(&mut ws, "echo limit=$(ulimit -Sn)/$(ulimit -Hn)=\r").await;
+    let out = expect_output(&mut ws, "limit=4096/").await;
+    assert!(!out.contains("limit=4096/4096="), "{out}");
     send(&mut ws, json!({"type":"resize","cols":120,"rows":32})).await;
     type_in(&mut ws, "stty size\r").await;
     expect_output(&mut ws, "32 120").await;
