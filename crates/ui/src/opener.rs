@@ -124,14 +124,15 @@ pub fn close(cockpit: Cockpit, name: String) {
         let Some(settings) = cockpit.settings.try_get_value() else {
             return;
         };
+        // Before the daemon tells everybody, so that nothing asks for its chats any more.
+        let is_here = cockpit
+            .route
+            .try_with_untracked(|route| route.folder.as_ref() == Some(&name));
+        if is_here == Some(true) {
+            cockpit.leave_folder();
+        }
         match api::close_folder(&settings, &name).await {
             Ok(left) => {
-                let is_here = cockpit
-                    .route
-                    .try_with_untracked(|route| route.folder.as_ref() == Some(&name));
-                if is_here == Some(true) {
-                    cockpit.leave_folder();
-                }
                 cockpit
                     .folders
                     .try_update(|folders| folders.value = Some(left));
