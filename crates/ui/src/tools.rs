@@ -174,6 +174,53 @@ pub fn detail(name: &str, input: &Value) -> Detail {
     }
 }
 
+/// What [`detail`] leaves out, such as `run_in_background`. Whoever is to allow a call has
+/// to see all of it. The description is not part of what runs.
+pub fn extras(name: &str, input: &Value) -> Vec<(String, String)> {
+    let shown: &[&str] = match name {
+        "Bash" => &["command", "description"],
+        "Workflow" if !text(input, "script").is_empty() => &["script"],
+        "Task" | "Agent" if !text(input, "prompt").is_empty() => &["prompt", "description"],
+        "Edit" => &["file_path", "old_string", "new_string"],
+        "MultiEdit" if input.get("edits").is_some_and(Value::is_array) => &["file_path", "edits"],
+        "Write" => &["file_path", "content"],
+        _ => return Vec::new(),
+    };
+    let fields = input.as_object().into_iter().flatten();
+    fields
+        .filter(|(key, _)| !shown.contains(&key.as_str()))
+        .map(|(key, value)| {
+            let value = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            (key.clone(), value)
+        })
+        .collect()
+}
+
+/// Spells out characters that do not show or that change the order of others, so that a
+/// text cannot look like something else.
+pub fn spelled_out(text: &str) -> String {
+    let is_hidden = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{e0000}'..='\u{e007f}')
+    };
+    if !text.contains(is_hidden) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    for c in text.chars() {
+        if is_hidden(c) {
+            out += &format!("[U+{:04X}]", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn pretty(input: &Value) -> Detail {
     Detail::Code(serde_json::to_string_pretty(input).unwrap_or_default())
 }
@@ -344,6 +391,36 @@ mod tests {
         let old: String = (0..3000).map(|i| format!("o{i}\n")).collect();
         let new: String = (0..3000).map(|i| format!("n{i}\n")).collect();
         assert_eq!(diff(&old, &new).len(), 6000);
+    }
+
+    #[test]
+    fn nothing_about_a_call_stays_hidden() {
+        let input = json!({"command": "ls", "description": "x", "run_in_background": true,
+            "timeout": 5, "note": "a"});
+        let field = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+        assert_eq!(
+            extras("Bash", &input),
+            [
+                field("note", "a"),
+                field("run_in_background", "true"),
+                field("timeout", "5")
+            ]
+        );
+        let edit =
+            json!({"file_path": "a", "old_string": "", "new_string": "b", "replace_all": true});
+        assert_eq!(extras("Edit", &edit), [field("replace_all", "true")]);
+        // Shown as a whole.
+        assert!(extras("WebFetch", &json!({"url": "x"})).is_empty());
+        assert!(extras("Bash", &Value::Null).is_empty());
+
+        assert_eq!(
+            spelled_out("ls\t\u{e9}\n\u{1f600}"),
+            "ls\t\u{e9}\n\u{1f600}"
+        );
+        assert_eq!(
+            spelled_out("a\r\u{202e}b\u{200b}\u{1b}[1m"),
+            "a[U+000D][U+202E]b[U+200B][U+001B][1m"
+        );
     }
 
     #[test]

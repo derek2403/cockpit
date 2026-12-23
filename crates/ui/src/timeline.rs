@@ -11,7 +11,7 @@ use std::sync::Arc;
 use leptos::prelude::*;
 use protocol::{
     ChatEvent, ChatFrame, ContextUsage, HistoryBody, HistoryItem, HistoryPage, LiveMessage,
-    RunState, TaskInfo, TaskState, UsageSnapshot,
+    Question, QuestionOutcome, RunState, TaskInfo, TaskState, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -189,6 +189,12 @@ pub struct Changes {
     pub waiting: bool,
     /// Messages that the run ended without reading.
     pub unread: Vec<LiveMessage>,
+    /// [`Timeline::questions`] differs from before.
+    pub questions: bool,
+    /// Questions that were on screen and are closed now. The end of a run is not reported.
+    pub closed: Vec<(String, QuestionOutcome)>,
+    /// Answers that did not count: the id of the question and why.
+    pub refused: Vec<(String, String)>,
     /// Errors outside any run: the prompt was not accepted.
     pub rejections: Vec<String>,
     pub finished: Option<Finished>,
@@ -339,6 +345,8 @@ pub struct Timeline {
     context: Option<(ContextUsage, Option<u64>)>,
     /// Messages that Claude has not read yet.
     waiting: Vec<LiveMessage>,
+    /// What Claude waits for, the oldest first.
+    questions: Vec<Question>,
     /// Ids of all messages seen so far, read or not.
     messages: HashSet<String>,
     next_key: u64,
@@ -372,6 +380,26 @@ impl Timeline {
 
     pub fn waiting(&self) -> Vec<LiveMessage> {
         self.waiting.clone()
+    }
+
+    pub fn questions(&self) -> Vec<Question> {
+        self.questions.clone()
+    }
+
+    fn asked(&mut self, question: Question, changes: &mut Changes) {
+        if self.questions.iter().all(|known| known.id != question.id) {
+            self.questions.push(question);
+            changes.questions = true;
+        }
+    }
+
+    fn answered(&mut self, id: String, outcome: QuestionOutcome, changes: &mut Changes) {
+        let before = self.questions.len();
+        self.questions.retain(|question| question.id != id);
+        if self.questions.len() != before {
+            changes.questions = true;
+            changes.closed.push((id, outcome));
+        }
     }
 
     /// Reports a message that was not known before.
@@ -852,6 +880,9 @@ impl Timeline {
                     RunState::Idle => self.stop(changes),
                 },
                 ChatEvent::Error { message } => changes.rejections.push(message),
+                ChatEvent::AnswerRefused { id, message } => changes.refused.push((id, message)),
+                ChatEvent::Question { question } => self.asked(question, changes),
+                ChatEvent::QuestionClosed { id, outcome } => self.answered(id, outcome, changes),
                 ChatEvent::UsageUpdate { usage } => changes.usage = Some(usage),
                 ChatEvent::Notice { text } => {
                     let run = self.live.last().map_or(0, |live| live.run);
@@ -881,7 +912,11 @@ impl Timeline {
         match event {
             ChatEvent::Status {
                 state: RunState::Running,
-            } => self.running = true,
+            } => {
+                self.running = true;
+                // Left from a run that ended out of sight.
+                self.drop_questions(changes);
+            }
             ChatEvent::Status {
                 state: RunState::Idle,
             } => self.stop(changes),
@@ -991,9 +1026,10 @@ impl Timeline {
             }
             // Not part of the conversation.
             ChatEvent::Working { .. } => {}
-            ChatEvent::Question { .. }
-            | ChatEvent::QuestionClosed { .. }
-            | ChatEvent::AnswerRefused { .. } => {}
+            ChatEvent::Question { question } => self.asked(question, changes),
+            ChatEvent::QuestionClosed { id, outcome } => self.answered(id, outcome, changes),
+            // Never part of a run.
+            ChatEvent::AnswerRefused { .. } => {}
             ChatEvent::Notice { text } => self.push(run_id, Body::Notice(text), changes),
             ChatEvent::Error { message } => {
                 self.close_text();
@@ -1039,8 +1075,14 @@ impl Timeline {
     fn stop(&mut self, changes: &mut Changes) {
         self.running = false;
         self.settle_run(changes);
+        self.drop_questions(changes);
         changes.waiting |= !self.waiting.is_empty();
         changes.unread.append(&mut self.waiting);
+    }
+
+    fn drop_questions(&mut self, changes: &mut Changes) {
+        changes.questions |= !self.questions.is_empty();
+        self.questions.clear();
     }
 
     /// No more output is coming: nothing may keep looking busy.
@@ -1312,6 +1354,83 @@ mod tests {
         let changes = t.merge_tail(page(vec![user("p"), live(&a), live(&b)], None, Some(1)));
         assert_eq!(show(&t), "U:p U:a U:b");
         assert!(t.waiting().is_empty() && changes.waiting && changes.unread.is_empty());
+    }
+
+    fn question(id: &str) -> Question {
+        Question {
+            id: id.into(),
+            session_id: "s".into(),
+            folder: "f".into(),
+            asked_at_ms: 1,
+            tool_use_id: None,
+            agent: None,
+            about: protocol::About::Plan {
+                plan: String::new(),
+            },
+        }
+    }
+    fn asks(id: &str) -> ChatEvent {
+        let question = question(id);
+        ChatEvent::Question { question }
+    }
+    fn closes(id: &str) -> ChatEvent {
+        let outcome = QuestionOutcome::Allowed;
+        ChatEvent::QuestionClosed {
+            id: id.into(),
+            outcome,
+        }
+    }
+
+    #[test]
+    fn questions_are_open_until_closed_or_the_run_is_over() {
+        let open = |t: &Timeline| -> Vec<String> {
+            let questions = t.questions().into_iter();
+            questions.map(|q| q.id).collect()
+        };
+        let mut t = idle_with(vec![]);
+        let start = vec![status(RunState::Running), prompt("p"), asks("a"), asks("b")];
+        feed(&mut t, 1, start);
+        assert_eq!(open(&t), ["a", "b"]);
+        let changes = t.receive(frame(1, 5, closes("a")), None);
+        assert!(changes.questions && !changes.structure);
+        assert_eq!(changes.closed, [("a".into(), QuestionOutcome::Allowed)]);
+        // Unknown here, as this device came later.
+        let changes = t.receive(frame(1, 6, closes("x")), None);
+        assert!(!changes.questions && changes.closed.is_empty());
+        let message = "too late".to_owned();
+        let id = "a".to_owned();
+        let changes = t.receive(frame(0, 0, ChatEvent::AnswerRefused { id, message }), None);
+        assert_eq!(changes.refused, [("a".into(), "too late".into())]);
+
+        // Reconnecting repeats what is open and brings what was missed.
+        t.connected();
+        for (seq, event) in [
+            (1, status(RunState::Running)),
+            (2, prompt("p")),
+            (4, asks("b")),
+            (7, asks("c")),
+        ] {
+            t.receive(frame(1, seq, event), None);
+        }
+        t.merge_tail(page(vec![], None, None));
+        assert_eq!(open(&t), ["b", "c"]);
+
+        let changes = t.receive(frame(1, 8, DONE), None);
+        assert!(!changes.questions);
+        let changes = t.receive(frame(1, 9, status(RunState::Idle)), None);
+        assert!(changes.questions && changes.closed.is_empty());
+        assert!(open(&t).is_empty());
+
+        // The run that asked ended while the connection was down, and another began.
+        feed(
+            &mut t,
+            2,
+            vec![status(RunState::Running), prompt("q"), asks("d")],
+        );
+        t.connected();
+        feed(&mut t, 3, vec![status(RunState::Running), prompt("r")]);
+        t.merge_tail(page(vec![], None, Some(2)));
+        assert!(open(&t).is_empty() && t.running());
     }
 
     #[test]

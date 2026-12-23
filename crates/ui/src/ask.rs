@@ -1,0 +1,502 @@
+//! What Claude waits for: a card above the prompt box with the whole of what it wants to
+//! do, and the answer. Nothing is allowed unless its own button is pressed.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use leptos::ev;
+use leptos::html;
+use leptos::prelude::*;
+use protocol::{About, Answer, Asker, Choice, Question};
+use wasm_bindgen_futures::spawn_local;
+use web_sys::Element;
+
+use crate::blocks::{root_path, whole};
+use crate::chat::{Chat, on_copy_click};
+use crate::dom::{on_resize, sleep};
+use crate::format::plural;
+use crate::icons::{Glyph, Icon};
+use crate::markdown;
+use crate::tools::{extras, spelled_out, summarize};
+
+/// A card can come up right under a finger or the pointer, also in place of the one that
+/// has just been answered. Until then its buttons do nothing.
+const ARM_MS: u32 = 700;
+
+/// The oldest open question. The others follow once it is answered.
+#[component]
+pub fn Questions(chat: Chat) -> impl IntoView {
+    let front = Memo::new(move |_| {
+        chat.questions
+            .with(|open| open.first().map(|question| question.id.clone()))
+    });
+    let card = move || {
+        let id = front.get()?;
+        let question = chat.questions.with_untracked(|open| {
+            let question = open.iter().find(|question| question.id == id);
+            question.cloned()
+        })?;
+        Some(view! { <Card chat=chat question=question /> })
+    };
+    view! { {card} }
+}
+
+/// The words around a question.
+struct Words {
+    title: String,
+    allow: &'static str,
+    deny: &'static str,
+    /// Once something has been written into the field.
+    deny_with: &'static str,
+    /// What the field is for; none without one.
+    field: Option<&'static str>,
+}
+
+fn words(about: &About) -> Words {
+    match about {
+        About::Tool { name, input, .. } => {
+            let title = match name.as_str() {
+                "Bash" => "Allow this command?".to_owned(),
+                "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => "Allow this change?".to_owned(),
+                _ => format!("Allow {}?", summarize(name, input, "").label),
+            };
+            Words {
+                title,
+                allow: "Allow",
+                deny: "Deny",
+                deny_with: "Deny and tell Claude",
+                field: Some("Tell Claude what to do instead"),
+            }
+        }
+        About::Plan { .. } => Words {
+            title: "Go ahead with this plan?".to_owned(),
+            allow: "Approve plan",
+            deny: "Keep planning",
+            deny_with: "Tell Claude",
+            field: Some("Tell Claude what to change"),
+        },
+        About::Choices { .. } => Words {
+            title: "Claude wants to know".to_owned(),
+            allow: "Send answers",
+            deny: "Skip",
+            deny_with: "Skip",
+            field: None,
+        },
+    }
+}
+
+fn asker(agent: &Asker) -> String {
+    let kind = agent.agent_type.as_deref().map(|kind| format!(" ({kind})"));
+    let kind = kind.unwrap_or_default();
+    match agent.title.trim() {
+        "" => format!("From a subagent{kind}"),
+        title => format!("From the subagent \u{201c}{title}\u{201d}{kind}"),
+    }
+}
+
+/// What is chosen for one of Claude's questions, or written instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Pick {
+    options: BTreeSet<usize>,
+    own: String,
+}
+
+impl Pick {
+    fn choose(&mut self, option: usize, multi: bool) {
+        let was_chosen = self.options.remove(&option);
+        if !multi {
+            self.options.clear();
+            self.own.clear();
+        }
+        if !was_chosen {
+            self.options.insert(option);
+        }
+    }
+
+    fn write(&mut self, text: String, multi: bool) {
+        if !multi && !text.trim().is_empty() {
+            self.options.clear();
+        }
+        self.own = text;
+    }
+
+    fn answer(&self, choice: &Choice) -> Option<String> {
+        let chosen = self.options.iter().filter_map(|&at| choice.options.get(at));
+        let own = Some(self.own.trim()).filter(|own| !own.is_empty());
+        let all: Vec<&str> = chosen.map(|o| o.label.as_str()).chain(own).collect();
+        (!all.is_empty()).then(|| all.join(", "))
+    }
+}
+
+/// The answers to all questions, or none while one is missing.
+fn answers(choices: &[Choice], picks: &[Pick]) -> Option<BTreeMap<String, String>> {
+    let pairs = choices.iter().zip(picks);
+    pairs
+        .map(|(choice, pick)| Some((choice.question.clone(), pick.answer(choice)?)))
+        .collect()
+}
+
+/// Presses leave the focus, and with it the keyboard of an iPad, where it is.
+fn keep_focus(event: ev::MouseEvent) {
+    event.prevent_default();
+}
+
+/// Grows with its text; the stylesheet sets the limit.
+fn fit(field: &web_sys::HtmlTextAreaElement) {
+    let style = web_sys::HtmlElement::style(field);
+    let _ = style.set_property("height", "auto");
+    let _ = style.set_property("height", &format!("{}px", field.scroll_height()));
+}
+
+#[component]
+fn Card(chat: Chat, question: Question) -> impl IntoView {
+    let Question {
+        id, agent, about, ..
+    } = question;
+    let Words {
+        title,
+        allow,
+        deny,
+        deny_with,
+        field,
+    } = words(&about);
+    let id = StoredValue::new(id);
+    let choices = StoredValue::new(match &about {
+        About::Choices { questions } => questions.clone(),
+        _ => Vec::new(),
+    });
+    let picks = RwSignal::new(vec![Pick::default(); choices.with_value(Vec::len)]);
+    let instead = RwSignal::new(String::new());
+    let armed = RwSignal::new(false);
+    spawn_local(async move {
+        sleep(ARM_MS).await;
+        armed.try_set(true);
+    });
+    let sent = RwSignal::new(false);
+    let failed = RwSignal::new(None::<String>);
+    Effect::new(move || {
+        // It may not have arrived. If it did, the question goes away by itself.
+        if !chat.connected.get() {
+            sent.set(false);
+        }
+        let refused = chat
+            .refused
+            .get()
+            .filter(|(of, _)| id.with_value(|id| id == of));
+        if let Some((_, reason)) = refused {
+            sent.set(false);
+            failed.set(Some(reason));
+        }
+    });
+
+    let ready = move || armed.get() && chat.connected.get() && !sent.get();
+    let send = move |answer: Answer| {
+        if !untrack(ready) {
+            return;
+        }
+        failed.set(None);
+        if chat.answer(id.get_value(), answer) {
+            sent.set(true);
+        } else {
+            failed.set(Some("Not connected to the Mac daemon.".into()));
+        }
+    };
+    let is_answered = move || choices.with_value(|c| picks.with(|p| answers(c, p).is_some()));
+    let has_text = move || instead.with(|text| !text.trim().is_empty());
+    let on_allow = move |_| {
+        let answers = choices.with_value(|c| picks.with_untracked(|p| answers(c, p)));
+        if let Some(answers) = answers {
+            send(Answer::Allow { answers });
+        }
+    };
+    let refuse = move || {
+        let message = instead.get_untracked().trim().to_owned();
+        send(Answer::Deny {
+            message: (!message.is_empty()).then_some(message),
+        });
+    };
+    let on_keydown = move |event: ev::KeyboardEvent| {
+        // 229 is how Safari reports the Enter that ends an IME composition.
+        let composing = event.is_composing() || event.key_code() == 229;
+        if event.key() == "Enter" && !event.shift_key() && !composing {
+            event.prevent_default();
+            // Whoever writes here has decided against it.
+            if untrack(has_text) {
+                refuse();
+            }
+        }
+    };
+    let count = move || {
+        let open = chat.questions.with(Vec::len);
+        (open > 1).then(|| format!("{} more after this", open - 1))
+    };
+    let scroll_note = StoredValue::new({
+        let lines = match &about {
+            About::Tool { input, .. } => input.get("command").and_then(|c| c.as_str()),
+            _ => None,
+        };
+        match lines.map_or(0, |command| command.lines().count()) {
+            0 | 1 => "Scroll to see all of it".to_owned(),
+            lines => format!("Scroll to see all {}", plural(lines as u32, "line")),
+        }
+    });
+    let body = NodeRef::<html::Div>::new();
+    let goes_on = RwSignal::new(false);
+    Effect::new(move || {
+        if let Some(body) = body.get() {
+            let children = body.children();
+            let children = (0..children.length()).filter_map(|at| children.item(at));
+            let parts: Vec<Element> = std::iter::once(body.into()).chain(children).collect();
+            let measure = {
+                let parts = parts.clone();
+                move || {
+                    let overflows =
+                        |part: &Element| part.scroll_height() > part.client_height() + 1;
+                    let now = parts.iter().any(overflows);
+                    if goes_on
+                        .try_get_untracked()
+                        .is_some_and(|known| known != now)
+                    {
+                        goes_on.set(now);
+                    }
+                }
+            };
+            measure();
+            on_resize(&parts.iter().collect::<Vec<_>>(), measure);
+        }
+    });
+    let is_choice = matches!(about, About::Choices { .. });
+
+    view! {
+        <section class="ask" role="group" aria-label=title.clone()>
+            <div class="ask-head">
+                <h2 class="ask-title" role="status">{title.clone()}</h2>
+                {agent.as_ref().map(|agent| view! { <span class="ask-from">{asker(agent)}</span> })}
+                {move || count().map(|text| view! { <span class="ask-count">{text}</span> })}
+            </div>
+            <div class="ask-body" node_ref=body on:click=on_copy_click>
+                {match about {
+                    About::Tool { name, input, is_cut, description, reason } => view! {
+                        {reason.map(|reason| view! {
+                            <p class="ask-reason">
+                                <Icon glyph=Glyph::Alert />
+                                <span>{spelled_out(&reason)}</span>
+                            </p>
+                        })}
+                        <Tool name=name input=input is_cut=is_cut description=description />
+                    }.into_any(),
+                    About::Plan { plan } => view! {
+                        <div class="ask-plan markdown" tabindex="0" inner_html=markdown::to_html(&plan)></div>
+                    }.into_any(),
+                    About::Choices { questions } => {
+                        let questions = questions.into_iter().enumerate();
+                        questions
+                            .map(|(at, choice)| view! { <ChoiceView choice=choice at=at picks=picks /> })
+                            .collect_view()
+                            .into_any()
+                    }
+                }}
+            </div>
+            // Outside of what scrolls, so that it is always in view.
+            <Show when=move || goes_on.get()>
+                <p class="ask-more">{scroll_note.get_value()}</p>
+            </Show>
+            {move || failed.get().map(|reason| view! {
+                <div class="error-box" role="alert"><span>{reason}</span></div>
+            })}
+            <div class="ask-foot">
+                {field.map(|label| view! {
+                    <textarea
+                        class="ask-field"
+                        rows="1"
+                        aria-label=label
+                        placeholder=label
+                        enterkeyhint="send"
+                        prop:value=instead
+                        readonly=sent
+                        on:input=move |event| {
+                            fit(&event_target(&event));
+                            instead.set(event_target_value(&event));
+                        }
+                        on:keydown=on_keydown
+                    ></textarea>
+                })}
+                <div class="ask-buttons">
+                    <button
+                        type="button"
+                        class="button"
+                        disabled=move || !ready()
+                        on:mousedown=keep_focus
+                        on:click=move |_| refuse()
+                    >
+                        {move || if has_text() { deny_with } else { deny }}
+                    </button>
+                    <button
+                        type="button"
+                        class="button is-primary"
+                        // What is written would be lost.
+                        disabled=move || !ready() || has_text() || !is_answered()
+                        title=move || {
+                            if has_text() {
+                                "Clear the text first: it only goes to Claude with a no"
+                            } else if is_choice && !is_answered() {
+                                "Answer every question first"
+                            } else {
+                                ""
+                            }
+                        }
+                        on:mousedown=keep_focus
+                        on:click=on_allow
+                    >
+                        {move || if sent.get() { "Sending\u{2026}" } else { allow }}
+                    </button>
+                </div>
+            </div>
+        </section>
+    }
+}
+
+/// All of what a call would do.
+#[component]
+fn Tool(
+    name: String,
+    input: serde_json::Value,
+    is_cut: bool,
+    description: Option<String>,
+) -> impl IntoView {
+    let is_change = matches!(name.as_str(), "Edit" | "MultiEdit" | "Write");
+    let path = is_change.then(|| {
+        let path = summarize(&name, &input, &root_path()).detail;
+        view! { <p class="ask-path">{spelled_out(&path)}</p> }
+    });
+    let class = if is_change {
+        "ask-code diff"
+    } else {
+        "ask-code"
+    };
+    view! {
+        {path}
+        <pre class=class tabindex="0" aria-label="What Claude wants to do"><code>{whole(&name, &input)}</code></pre>
+        {is_cut.then(|| view! {
+            <p class="ask-reason">
+                <Icon glyph=Glyph::Alert />
+                <span>"This is too long to be shown here as a whole. What you allow is more than what you see."</span>
+            </p>
+        })}
+        {extras(&name, &input).into_iter().map(|(key, value)| view! {
+            <p class="ask-extra"><b>{key}</b> " " {spelled_out(&value)}</p>
+        }).collect_view()}
+        {description.map(|text| view! { <p class="ask-said">"Claude says: " {spelled_out(&text)}</p> })}
+    }
+}
+
+#[component]
+fn ChoiceView(choice: Choice, at: usize, picks: RwSignal<Vec<Pick>>) -> impl IntoView {
+    let multi = choice.multi_select;
+    let update = move |change: &dyn Fn(&mut Pick)| {
+        picks.update(|picks| picks.get_mut(at).into_iter().for_each(change));
+    };
+    let options = choice.options.into_iter().enumerate().map(|(option, about)| {
+        let is_chosen = move || picks.with(|p| p[at].options.contains(&option));
+        view! {
+            <button
+                type="button"
+                class="ask-option"
+                role=if multi { "checkbox" } else { "radio" }
+                aria-checked=move || is_chosen().to_string()
+                on:mousedown=keep_focus
+                on:click=move |_| update(&|pick| pick.choose(option, multi))
+            >
+                <i class="ask-mark" class:is-round=!multi aria-hidden="true">
+                    {move || (multi && is_chosen()).then(|| view! { <Icon glyph=Glyph::Check /> })}
+                </i>
+                <span class="ask-label">{about.label}</span>
+                <span class="ask-about">{about.description}</span>
+                {about.preview.map(|preview| view! { <span class="ask-preview">{preview}</span> })}
+            </button>
+        }
+    });
+    let label = format!("Another answer to: {}", choice.question);
+    view! {
+        <div class="ask-choice" role=if multi { "group" } else { "radiogroup" } aria-label=choice.question.clone()>
+            <p class="ask-question">
+                {choice.question.clone()}
+                {multi.then(|| view! { <span class="muted">" Choose any number."</span> })}
+            </p>
+            {options.collect_view()}
+            <textarea
+                class="ask-field"
+                rows="1"
+                aria-label=label
+                placeholder="Or write your own answer"
+                prop:value=move || picks.with(|p| p[at].own.clone())
+                on:input=move |event| {
+                    fit(&event_target(&event));
+                    let text = event_target_value(&event);
+                    update(&|pick| pick.write(text.clone(), multi));
+                }
+            ></textarea>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn choice(question: &str, multi: bool) -> Choice {
+        serde_json::from_value(json!({"question": question, "multi_select": multi,
+            "options": [{"label": "A"}, {"label": "B"}, {"label": "C"}]}))
+        .unwrap()
+    }
+
+    #[test]
+    fn picks() {
+        let (one, many) = (choice("One?", false), choice("Many?", true));
+        let mut pick = Pick::default();
+        assert_eq!(pick.answer(&one), None);
+        pick.choose(1, false);
+        pick.choose(2, false);
+        assert_eq!(pick.answer(&one).as_deref(), Some("C"));
+        pick.write(" ".into(), false);
+        assert_eq!(pick.answer(&one).as_deref(), Some("C"));
+        pick.write(" none of them ".into(), false);
+        assert_eq!(pick.answer(&one).as_deref(), Some("none of them"));
+        pick.choose(0, false);
+        assert_eq!(pick.answer(&one).as_deref(), Some("A"));
+        pick.choose(0, false);
+        assert_eq!(pick.answer(&one), None);
+
+        let mut several = Pick::default();
+        several.choose(2, true);
+        several.choose(0, true);
+        several.write("D".into(), true);
+        assert_eq!(several.answer(&many).as_deref(), Some("A, C, D"));
+        several.choose(2, true);
+        assert_eq!(several.answer(&many).as_deref(), Some("A, D"));
+
+        let choices = [one, many];
+        assert_eq!(answers(&choices, &[pick.clone(), several.clone()]), None);
+        pick.choose(1, false);
+        let all = answers(&choices, &[pick, several]).unwrap();
+        assert_eq!((all["One?"].as_str(), all["Many?"].as_str()), ("B", "A, D"));
+        // A permission has no questions, so there is nothing to miss.
+        assert_eq!(answers(&[], &[]), Some(BTreeMap::new()));
+    }
+
+    #[test]
+    fn who_asks() {
+        let mut agent = Asker {
+            key: None,
+            title: String::new(),
+            agent_type: None,
+        };
+        assert_eq!(asker(&agent), "From a subagent");
+        agent.title = "Tidy up".into();
+        agent.agent_type = Some("Explore".into());
+        assert_eq!(
+            asker(&agent),
+            "From the subagent \u{201c}Tidy up\u{201d} (Explore)"
+        );
+    }
+}

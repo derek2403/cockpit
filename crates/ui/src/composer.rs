@@ -4,6 +4,7 @@ use leptos::ev;
 use leptos::prelude::*;
 use protocol::LiveMessage;
 
+use crate::ask::Questions;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::btw::{self, Btw, BtwButton, SideQuestion};
 use crate::chat::{Chat, Phase};
@@ -238,6 +239,8 @@ pub fn Composer(
             "Reconnecting to the Mac\u{2026}".to_owned()
         } else if chat.stopping.get() {
             "Stopping\u{2026}".into()
+        } else if chat.questions.with(|open| !open.is_empty()) {
+            "Waiting for your answer".into()
         } else if chat.running.get() {
             // The line at the end of the chat says what Claude does.
             String::new()
@@ -332,6 +335,7 @@ pub fn Composer(
                     disabled=Signal::derive(move || blocked() || chat.sending.get())
                 />
                 <Waiting messages=chat.waiting />
+                <Questions chat=chat />
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
                     <SideQuestion btw=btw field=field />
                     <div class="aim" role="status">

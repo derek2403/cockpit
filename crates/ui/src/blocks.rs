@@ -15,7 +15,7 @@ use crate::markdown;
 use crate::state::use_cockpit;
 use crate::tasks::{MessageButton, TaskTime, facts, mark};
 use crate::timeline::{Outcome, Step, ToolCall, ToolState, ToolStatus};
-use crate::tools::{Detail, Hunk, Mark, detail, language, summarize};
+use crate::tools::{Detail, Hunk, Mark, detail, language, spelled_out, summarize};
 
 /// How much shows before the rest has to be asked for.
 const COMMAND_LINES: usize = 6;
@@ -52,7 +52,7 @@ fn text(input: &Value, key: &str) -> String {
     value.unwrap_or_default().trim_end().to_owned()
 }
 
-fn root_path() -> String {
+pub fn root_path() -> String {
     let cockpit = use_cockpit();
     let folder = cockpit.route.with_untracked(|route| route.folder.clone());
     untrack(|| folder.and_then(|folder| cockpit.folder_path(&folder))).unwrap_or_default()
@@ -594,6 +594,34 @@ fn Failure(call: ToolCall) -> impl IntoView {
     }
 }
 
+fn diff_line(lang: &str, mark: Mark, line: &str) -> impl IntoView + use<> {
+    let (class, sign) = match mark {
+        Mark::Same => ("line", " "),
+        Mark::Removed => ("line is-removed", "-"),
+        Mark::Added => ("line is-added", "+"),
+    };
+    view! { <span class=class><i>{sign}</i>{colored(lang, line)}"\n"</span> }
+}
+
+/// All that a call would do, without anything folded away: for deciding about it.
+pub fn whole(name: &str, input: &Value) -> AnyView {
+    let lang = match name {
+        "Edit" | "MultiEdit" | "Write" => file_language(&text(input, "file_path")),
+        _ => language(name, input).to_owned(),
+    };
+    match detail(name, input) {
+        Detail::Code(code) => colored(&lang, &spelled_out(&code)),
+        Detail::Diff(hunks) => {
+            let lines = |hunk: &Hunk| {
+                let lines = hunk.iter();
+                let lines = lines.map(|(mark, line)| diff_line(&lang, *mark, &spelled_out(line)));
+                view! { <span class="hunk">{lines.collect_view()}</span> }
+            };
+            hunks.iter().map(lines).collect_view().into_any()
+        }
+    }
+}
+
 #[component]
 fn DiffView(hunks: Vec<Hunk>, lang: String) -> impl IntoView {
     let chat = expect_context::<Chat>();
@@ -618,14 +646,8 @@ fn DiffView(hunks: Vec<Hunk>, lang: String) -> impl IntoView {
             };
             let shown = hunk.len().saturating_sub(skip).min(room);
             room -= shown;
-            let lines = hunk.iter().skip(skip).take(shown).map(|(mark, line)| {
-                let (class, sign) = match mark {
-                    Mark::Same => ("line", " "),
-                    Mark::Removed => ("line is-removed", "-"),
-                    Mark::Added => ("line is-added", "+"),
-                };
-                view! { <span class=class><i>{sign}</i>{colored(&lang, line)}"\n"</span> }
-            });
+            let lines = hunk.iter().skip(skip).take(shown);
+            let lines = lines.map(|(mark, line)| diff_line(&lang, *mark, line));
             (shown > 0).then(|| view! { <span class="hunk">{lines.collect_view()}</span> })
         });
         hunks.collect_view()
@@ -715,11 +737,15 @@ fn TodoView(call: ToolCall) -> impl IntoView {
 #[component]
 fn PlanView(call: ToolCall) -> impl IntoView {
     let plan = text(&call.input, "plan");
-    // Nobody can approve it from inside a run, so the call always "fails".
+    let verdict = move || match call.state() {
+        ToolState::Ok => Some("Approved"),
+        ToolState::Error => Some("Not approved"),
+        _ => None,
+    };
     view! {
         <div class="entry is-step tool is-plan is-ok">
             <Row name="Plan".to_owned() title=String::new()>
-                <span class="row-end"></span>
+                <span class="row-end">{move || verdict().map(|word| view! { <span class="size">{word}</span> })}</span>
             </Row>
             <div class="block plan markdown" inner_html=markdown::to_html(&plan)></div>
         </div>

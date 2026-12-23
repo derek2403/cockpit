@@ -1,14 +1,15 @@
 //! One open session: its socket, history paging, scroll position and layout.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use protocol::{
-    ChatCommand, ChatEvent, ChatFrame, ContextUsage, HistoryPage, LiveMessage, RunOptions,
-    TaskInfo, WorkingTask,
+    Answer, ChatCommand, ChatEvent, ChatFrame, ContextUsage, HistoryPage, LiveMessage, Question,
+    QuestionOutcome, RunOptions, TaskInfo, WorkingTask,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
@@ -41,6 +42,8 @@ const STOP_TIMEOUT_MS: u32 = 8_000;
 /// How long live output waits for the history that precedes it.
 const HISTORY_WAIT_MS: u32 = 4_000;
 const HIDDEN_FLUSH_MS: u32 = 250;
+/// How long the news stays that another device has answered.
+const NEWS_MS: u32 = 6_000;
 const AT_BOTTOM_PX: i32 = 48;
 const LOAD_OLDER_PX: i32 = 400;
 
@@ -121,6 +124,10 @@ pub struct Chat {
     pub waiting: RwSignal<Vec<LiveMessage>>,
     /// Sent from here but never read; the composer takes them back.
     pub unread: RwSignal<Vec<LiveMessage>>,
+    /// What Claude waits for, the oldest first.
+    pub questions: RwSignal<Vec<Question>>,
+    /// The last answer that did not count: the id of the question and why.
+    pub refused: RwSignal<Option<(String, String)>>,
     pub aim: RwSignal<Option<Aim>>,
     /// Something that happened to the text in the prompt box.
     pub note: RwSignal<Option<String>>,
@@ -147,6 +154,8 @@ struct Inner {
     /// The history request of the current connection has been made.
     synced: bool,
     pending: Option<Pending>,
+    /// The questions answered on this device.
+    answered: HashSet<String>,
     /// The connection dropped while `pending` was unconfirmed.
     pending_lost: bool,
     /// Counts requests to stop, so that a late timeout only affects its own.
@@ -191,6 +200,8 @@ impl Chat {
             delivered: RwSignal::new(0),
             waiting: RwSignal::default(),
             unread: RwSignal::default(),
+            questions: RwSignal::default(),
+            refused: RwSignal::new(None),
             aim: RwSignal::new(None),
             note: RwSignal::new(None),
             elsewhere,
@@ -542,6 +553,9 @@ impl Chat {
                     all.replied |= changes.replied;
                     all.context |= changes.context;
                     all.waiting |= changes.waiting;
+                    all.questions |= changes.questions;
+                    all.closed.extend(changes.closed);
+                    all.refused.extend(changes.refused);
                     all.prompts.extend(changes.prompts);
                     all.messages.extend(changes.messages);
                     all.unread.extend(changes.unread);
@@ -555,8 +569,8 @@ impl Chat {
     }
 
     fn feed(self, f: impl FnOnce(&mut Timeline) -> Changes) {
-        let Some((changes, entries, tasks, replied, context, waiting, running)) =
-            self.with(|inner| {
+        let Some((changes, entries, tasks, replied, context, waiting, questions, running)) = self
+            .with(|inner| {
                 let timeline = &mut inner.timeline;
                 let changes = f(timeline);
                 let entries = changes.structure.then(|| timeline.entries());
@@ -564,6 +578,7 @@ impl Chat {
                 let replied = changes.replied.then(|| timeline.replied());
                 let context = changes.context.then(|| timeline.context());
                 let waiting = changes.waiting.then(|| timeline.waiting());
+                let questions = changes.questions.then(|| timeline.questions());
                 (
                     changes,
                     entries,
@@ -571,6 +586,7 @@ impl Chat {
                     replied,
                     context,
                     waiting,
+                    questions,
                     timeline.running(),
                 )
             })
@@ -603,6 +619,13 @@ impl Chat {
         if let Some(waiting) = waiting {
             self.waiting.set(waiting);
         }
+        if let Some(questions) = questions {
+            self.questions.set(questions);
+        }
+        if let Some(refused) = changes.refused.last() {
+            self.refused.set(Some(refused.clone()));
+        }
+        self.report_closed(&changes.closed);
         self.confirm(&changes);
         self.take_back(changes.unread);
         if self.running.get_untracked() != running {
@@ -644,6 +667,60 @@ impl Chat {
         if let Some(reason) = changes.rejections.last() {
             self.rejected.set(Some(reason.clone()));
         }
+    }
+
+    /// Another device was faster, or Claude has given up on it.
+    fn report_closed(self, closed: &[(String, QuestionOutcome)]) {
+        let news = closed.iter().rfind(|(id, _)| {
+            self.with(|inner| inner.answered.contains(id.as_str())) == Some(false)
+        });
+        let Some((_, outcome)) = news else { return };
+        let news = match outcome {
+            QuestionOutcome::Allowed => "Allowed on another device",
+            QuestionOutcome::Denied => "Denied on another device",
+            QuestionOutcome::Withdrawn => "Claude does not wait for that answer any more",
+        };
+        self.note.set(Some(news.into()));
+        spawn_local(async move {
+            sleep(NEWS_MS).await;
+            let _ = self.note.try_maybe_update(|note| {
+                let same = note.as_deref() == Some(news);
+                if same {
+                    *note = None;
+                }
+                (same, ())
+            });
+        });
+    }
+
+    /// Whether the answer is on its way. Until it is confirmed the question stays.
+    pub fn answer(self, id: String, answer: Answer) -> bool {
+        self.refused.set(None);
+        let command = ChatCommand::Answer {
+            id: id.clone(),
+            answer,
+        };
+        if !self.send_command(&command) {
+            return false;
+        }
+        self.with(|inner| inner.answered.insert(id.clone()));
+        spawn_local(async move {
+            sleep(PROMPT_TIMEOUT_MS).await;
+            let is_open = self
+                .questions
+                .try_with_untracked(|open| open.iter().any(|question| question.id == id));
+            let is_refused = self
+                .refused
+                .try_with_untracked(|refused| refused.as_ref().is_some_and(|(of, _)| *of == id));
+            // No answer at all: the socket is dead without having noticed.
+            if is_open == Some(true)
+                && is_refused == Some(false)
+                && let Some(link) = self.link()
+            {
+                link.kick(true);
+            }
+        });
+        true
     }
 
     // The ids of messages sent from this device, so that only it takes back unread ones.
