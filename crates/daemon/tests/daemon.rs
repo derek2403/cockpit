@@ -4081,6 +4081,20 @@ async fn side_questions_leave_no_trace() {
     let asked = fs::read_to_string(cockpit.path("btw-answer.prompt")).unwrap();
     assert!(asked.contains("side question") && asked.ends_with("\nWhat is the\nanswer"));
     assert!(!asked.contains("at work in this"));
+    // Follow-ups bring what was asked before along.
+    let res = cockpit
+        .http
+        .post(cockpit.url(&format!("/api/sessions/{ID}/btw")))
+        .bearer_auth(TOKEN)
+        .json(&json!({"folder": "app", "question": "And followup",
+            "earlier": [{"question": "First one", "answer": "Blue"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let asked = fs::read_to_string(cockpit.path("btw-followup.prompt")).unwrap();
+    assert!(asked.contains("First one") && asked.contains("Blue"));
+    assert!(asked.ends_with("The question:\nAnd followup"));
     let env = fs::read_to_string(cockpit.path("btw-answer.env")).unwrap();
     assert!(!env.contains("CLAUDECODE") && !env.contains(TOKEN));
 

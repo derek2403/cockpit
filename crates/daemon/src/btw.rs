@@ -8,7 +8,7 @@ use axum::{
     extract::{self, State, rejection::JsonRejection},
     http::StatusCode,
 };
-use protocol::{RunOptions, SideAnswer, SideQuestion};
+use protocol::{RunOptions, SideAnswer, SideExchange, SideQuestion};
 use serde::Deserialize;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -30,6 +30,8 @@ use crate::{
 };
 
 const MAX_QUESTION: usize = 20 << 10;
+/// Of all earlier questions and answers together.
+const MAX_EARLIER: usize = 64 << 10;
 const MAX_OPEN: usize = 3;
 const TIME_LIMIT: Duration = Duration::from_secs(120);
 /// How long the CLI may take to wind down once its answer is there or not wanted any more.
@@ -47,6 +49,8 @@ const FRAME: &str = "This is a side question from the user about the conversatio
 const FRAME_BUSY: &str = " You are a copy of the Claude that is at work in this conversation right \
      now. If its last tool call has no result or looks interrupted, that is only because the \
      copy was made meanwhile: the call is still running, so describe it as such.";
+const FRAME_EARLIER: &str = "Side questions that the user asked before, with your answers, oldest first. They are \
+     not in the conversation either. The new question may refer to them:";
 
 /// The process group of each open question, by session, once it has one.
 #[derive(Default)]
@@ -120,8 +124,11 @@ pub async fn ask(
 ) -> Reply<SideAnswer> {
     let id = session_id(&id)?;
     // The reason in the rejection can quote the question.
-    let Json(SideQuestion { folder, question }) =
-        body.map_err(|e| ApiFailure(e.status(), "that is not a side question".into()))?;
+    let Json(SideQuestion {
+        folder,
+        question,
+        earlier,
+    }) = body.map_err(|e| ApiFailure(e.status(), "that is not a side question".into()))?;
     let question = question.trim();
     if question.is_empty() {
         return Err(bad_request("The question is empty"));
@@ -136,8 +143,7 @@ pub async fn ask(
     })
     .await?
     .map_err(|reason| bad_request(&reason))?;
-    let busy = if busy { FRAME_BUSY } else { "" };
-    let prompt = format!("{FRAME}{busy}\n\nThe question:\n{question}");
+    let prompt = prompt(question, &earlier, busy);
 
     let child = command.spawn().map_err(|e| {
         failed(format!(
@@ -163,6 +169,34 @@ pub async fn ask(
             "The daemon is shutting down".into(),
         )),
     }
+}
+
+fn prompt(question: &str, earlier: &[SideExchange], busy: bool) -> String {
+    let busy = if busy { FRAME_BUSY } else { "" };
+    let mut prompt = format!("{FRAME}{busy}\n\n");
+    let earlier = latest(earlier);
+    if !earlier.is_empty() {
+        prompt += FRAME_EARLIER;
+        prompt += "\n<earlier_side_questions>\n";
+        for SideExchange { question, answer } in earlier {
+            prompt += &format!(
+                "<question>\n{question}\n</question>\n<your_answer>\n{answer}\n</your_answer>\n"
+            );
+        }
+        prompt += "</earlier_side_questions>\n\n";
+    }
+    prompt + "The question:\n" + question
+}
+
+/// The end of a thread that is not too large. The oldest go first.
+fn latest(thread: &[SideExchange]) -> &[SideExchange] {
+    let mut room = MAX_EARLIER;
+    let fits = thread.iter().rev().take_while(|one| {
+        let left = room.checked_sub(one.question.len() + one.answer.len());
+        room = left.unwrap_or(0);
+        left.is_some()
+    });
+    &thread[thread.len() - fits.count()..]
 }
 
 fn failed(message: String) -> ApiFailure {
@@ -301,6 +335,33 @@ fn outcome(line: &[u8]) -> Option<Result<String, String>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn earlier_questions() {
+        let one = |question: &str, size: usize| SideExchange {
+            question: question.into(),
+            answer: "x".repeat(size - question.len()),
+        };
+        assert!(latest(&[]).is_empty());
+        let thread = [one("a", 1 << 10), one("b", 1 << 10), one("c", 63 << 10)];
+        assert_eq!(latest(&thread), &thread[1..]);
+        assert_eq!(latest(&thread[..2]), &thread[..2]);
+        // Never a gap: what is older than one that does not fit goes too.
+        let thread = [one("a", 9), one("b", MAX_EARLIER), one("c", 9)];
+        assert_eq!(latest(&thread), &thread[2..]);
+        assert!(latest(&[one("a", MAX_EARLIER + 1)]).is_empty());
+
+        let plain = prompt("Why?", &[], false);
+        assert_eq!(plain, format!("{FRAME}\n\nThe question:\nWhy?"));
+        let asked = prompt("And then?", &[one("Why?", 5), one("How?", 6)], true);
+        assert!(asked.starts_with(&format!("{FRAME}{FRAME_BUSY}\n\n{FRAME_EARLIER}")));
+        assert!(asked.ends_with(
+            "<earlier_side_questions>\n\
+             <question>\nWhy?\n</question>\n<your_answer>\nx\n</your_answer>\n\
+             <question>\nHow?\n</question>\n<your_answer>\nxx\n</your_answer>\n\
+             </earlier_side_questions>\n\nThe question:\nAnd then?"
+        ));
+    }
 
     #[test]
     fn outcomes() {

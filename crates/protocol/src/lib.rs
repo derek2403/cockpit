@@ -637,6 +637,16 @@ pub struct LiveMessage {
 pub struct SideQuestion {
     pub folder: String,
     pub question: String,
+    /// What was asked and answered on the side before, oldest first. The daemon keeps
+    /// nothing of it, and uses only as much of the end as is sensible.
+    #[serde(default)]
+    pub earlier: Vec<SideExchange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideExchange {
+    pub question: String,
+    pub answer: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
