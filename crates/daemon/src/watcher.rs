@@ -85,7 +85,7 @@ impl Places {
 /// Everything `FoldersChanged` speaks for.
 #[derive(PartialEq)]
 struct Overview {
-    folders: Vec<(String, u32, bool, Option<String>)>,
+    folders: Vec<(String, u32, bool, bool, Option<String>)>,
     live: Vec<(i32, String, bool)>,
 }
 
@@ -94,7 +94,7 @@ impl Overview {
         Self {
             folders: folders::list(state)
                 .into_iter()
-                .map(|f| (f.name, f.session_count, f.running, f.git_branch))
+                .map(|f| (f.name, f.session_count, f.running, f.trusted, f.git_branch))
                 .collect(),
             live: live::list(
                 &state.config.live_sessions_dir(),

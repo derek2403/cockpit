@@ -39,6 +39,12 @@ pub struct FolderInfo {
     /// A daemon run is active, or another live Claude process is busy here.
     pub running: bool,
     pub git_branch: Option<String>,
+    /// Whether prompts may run here. If not, the daemon refuses them until the user has
+    /// confirmed the folder with `POST /api/folders/{name}/trust` (no body; answers with
+    /// the updated `FolderInfo`) or in Claude Code itself. Running Claude in a folder runs
+    /// the hooks that folder brings along, so ask before posting.
+    #[serde(default)]
+    pub trusted: bool,
 }
 
 /// One entry of `GET /api/folders/{name}/sessions`, newest first.

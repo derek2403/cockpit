@@ -11,11 +11,11 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, get},
+    routing::{any, get, post},
 };
 use protocol::{
-    ApiError, FolderInfo, Health, HistoryPage, NewSession, SessionSummary, UsageSnapshot,
-    WS_PROTOCOL,
+    ApiError, DashboardEvent, FolderInfo, Health, HistoryPage, NewSession, SessionSummary,
+    UsageSnapshot, WS_PROTOCOL,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tower_http::{
@@ -59,6 +59,7 @@ pub fn router(state: Shared) -> Router {
             "/api/folders/{name}/sessions",
             get(list_sessions).post(new_session),
         )
+        .route("/api/folders/{name}/trust", post(trust_folder))
         .route("/api/sessions/{id}/history", get(history))
         .route("/api", any(unknown))
         .route("/api/{*rest}", any(unknown))
@@ -154,6 +155,30 @@ async fn new_session(
         folder: name,
     };
     Ok((StatusCode::CREATED, Json(session)))
+}
+
+/// The user has confirmed that Claude may run in this folder.
+async fn trust_folder(State(state): State<Shared>, Path(name): Path<String>) -> Reply<FolderInfo> {
+    let folder = resolve(&state, &name).await?;
+    let info = blocking({
+        let state = state.clone();
+        move || {
+            state.trust.confirm(&folder).map(|()| {
+                tracing::info!("trusted by the user: {}", folder.display());
+                folders::describe(&state, name)
+            })
+        }
+    })
+    .await?
+    .map_err(|e| {
+        tracing::error!("cannot save trusted.json: {e}");
+        ApiFailure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the decision cannot be saved".into(),
+        )
+    })?;
+    state.notify(DashboardEvent::FoldersChanged);
+    Ok(Json(info))
 }
 
 #[derive(Deserialize)]

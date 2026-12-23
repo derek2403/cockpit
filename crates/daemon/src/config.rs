@@ -83,6 +83,8 @@ pub struct Config {
     pub watch_root: PathBuf,
     /// Canonical as far as it exists.
     pub claude_dir: PathBuf,
+    /// The CLI's own state, credentials included: never write to it or show its contents.
+    pub claude_json: PathBuf,
     /// Set when `claude_dir` is not the CLI's default and it has to be told.
     pub claude_dir_is_custom: bool,
     pub bind: Vec<SocketAddr>,
@@ -137,6 +139,8 @@ impl Config {
         let default_claude_dir = home.join(".claude");
         let claude_dir = canonical_prefix(&path("CLAUDE_DIR", default_claude_dir.clone()));
 
+        let claude_dir_is_custom = claude_dir != canonical_prefix(&default_claude_dir);
+
         let token = get("AGENT_AUTH_TOKEN")
             .ok_or("AGENT_AUTH_TOKEN is not set; generate one with `openssl rand -hex 32`")?;
 
@@ -150,7 +154,13 @@ impl Config {
 
         Ok(Self {
             watch_root,
-            claude_dir_is_custom: claude_dir != canonical_prefix(&default_claude_dir),
+            // Beside the default directory, but inside one set with CLAUDE_CONFIG_DIR.
+            claude_json: if claude_dir_is_custom {
+                claude_dir.join(".claude.json")
+            } else {
+                home.join(".claude.json")
+            },
+            claude_dir_is_custom,
             claude_dir,
             bind: parse_bind(get("BIND_ADDR").as_deref().unwrap_or("127.0.0.1:4123"))?,
             token: Token::parse(&token)?,

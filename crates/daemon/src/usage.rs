@@ -1,9 +1,7 @@
 //! Rate-limit snapshot, taken from the CLI's `rate_limit_event` lines.
 
 use std::{
-    fs, io,
-    io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    fs,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -11,7 +9,7 @@ use std::{
 use protocol::{UsageSnapshot, UsageWindow};
 use serde::Deserialize;
 
-use crate::state::{lock, now_ms};
+use crate::state::{lock, now_ms, write_private};
 
 #[derive(Debug, Deserialize)]
 pub struct RateLimitInfo {
@@ -92,28 +90,12 @@ impl UsageStore {
     /// Writes the latest snapshot. Blocking.
     pub fn persist(&self) {
         let _writer = lock(&self.writer);
-        if let Err(e) = self.write(&self.snapshot()) {
+        let written = serde_json::to_vec(&self.snapshot())
+            .map_err(Into::into)
+            .and_then(|json| write_private(&self.path, &json));
+        if let Err(e) = written {
             tracing::warn!("cannot save {}: {e}", self.path.display());
         }
-    }
-
-    fn write(&self, snapshot: &UsageSnapshot) -> io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        let _ = fs::remove_file(&tmp);
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        file.write_all(&serde_json::to_vec(snapshot)?)?;
-        file.sync_all()?;
-        fs::rename(&tmp, &self.path)
     }
 }
 

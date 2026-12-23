@@ -13,6 +13,7 @@ pub mod state;
 pub mod stream;
 pub mod terminal;
 pub mod transcript;
+pub mod trust;
 pub mod ui;
 pub mod usage;
 pub mod watcher;

@@ -1,6 +1,10 @@
 //! State shared by all handlers and background tasks.
 
 use std::{
+    fs, io,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -14,6 +18,7 @@ use crate::{
     config::Config,
     runner::Runner,
     transcript::TranscriptCache,
+    trust::TrustStore,
     ui::ScriptHashes,
     usage::{RateLimitInfo, UsageStore},
 };
@@ -24,6 +29,7 @@ pub struct AppState {
     pub config: Config,
     pub runner: Runner,
     pub usage: UsageStore,
+    pub trust: TrustStore,
     pub transcripts: TranscriptCache,
     pub events: broadcast::Sender<DashboardEvent>,
     /// Cancelled once when the daemon stops.
@@ -40,6 +46,7 @@ impl AppState {
     pub fn new(config: Config) -> Self {
         Self {
             usage: UsageStore::load(&config.state_dir),
+            trust: TrustStore::new(&config),
             runner: Runner::new(),
             transcripts: TranscriptCache::default(),
             events: broadcast::channel(256).0,
@@ -79,6 +86,27 @@ impl AppState {
 /// No critical section here leaves data half-updated, so a poisoned lock is still usable.
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Replaces a file of the state directory in one step, readable by this user only.
+/// Callers make sure that a file has one writer at a time.
+pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let _ = fs::remove_file(&tmp);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    file.write_all(content)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)
 }
 
 pub fn now_ms() -> u64 {

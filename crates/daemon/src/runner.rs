@@ -362,6 +362,12 @@ fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<Pa
     let config = &state.config;
     let cwd = folders::resolve(&config.watch_root, folder)
         .ok_or_else(|| "There is no such folder".to_owned())?;
+    if !state.trust.is_trusted(&cwd) {
+        return Err(format!(
+            "The folder {folder} is not trusted yet. Claude runs the hooks and settings that \
+             come with a folder, so confirm that you trust it first"
+        ));
+    }
     let transcript = match folders::find_transcript(&config.projects_dir(), id) {
         None => None,
         Some(_) => Some(

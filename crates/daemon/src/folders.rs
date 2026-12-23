@@ -1,6 +1,7 @@
 //! Project folders under `WATCH_ROOT` and their Claude Code history directories.
 
 use std::{
+    collections::HashSet,
     fs,
     io::Read,
     os::unix::fs::MetadataExt,
@@ -149,25 +150,10 @@ pub fn find_transcript(projects: &Path, id: Uuid) -> Option<PathBuf> {
 
 /// Every folder with its badges, most recently active first. Blocking.
 pub fn list(state: &AppState) -> Vec<FolderInfo> {
-    let live = live::list(
-        &state.config.live_sessions_dir(),
-        &state.runner.process_groups(),
-    );
-    let active = state.runner.active_folders();
+    let snapshot = Snapshot::take(state);
     let mut folders: Vec<FolderInfo> = names(&state.config.watch_root)
         .into_iter()
-        .map(|name| {
-            let path = state.config.watch_root.join(&name);
-            let sessions = session_files(state, &path);
-            FolderInfo {
-                session_count: sessions.len() as u32,
-                last_activity_ms: sessions.iter().map(|s| millis(s.modified)).max(),
-                running: active.contains(&name) || busy_in(&live, &path),
-                git_branch: git_branch(&path),
-                path: path.to_string_lossy().into_owned(),
-                name,
-            }
-        })
+        .map(|name| snapshot.describe(state, name))
         .collect();
     folders.sort_by(|a, b| {
         b.last_activity_ms
@@ -175,6 +161,43 @@ pub fn list(state: &AppState) -> Vec<FolderInfo> {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     folders
+}
+
+/// One folder with its badges. Blocking.
+pub fn describe(state: &AppState, name: String) -> FolderInfo {
+    Snapshot::take(state).describe(state, name)
+}
+
+/// What is running right now.
+struct Snapshot {
+    live: Vec<LiveSession>,
+    active: HashSet<String>,
+}
+
+impl Snapshot {
+    fn take(state: &AppState) -> Self {
+        Self {
+            live: live::list(
+                &state.config.live_sessions_dir(),
+                &state.runner.process_groups(),
+            ),
+            active: state.runner.active_folders(),
+        }
+    }
+
+    fn describe(&self, state: &AppState, name: String) -> FolderInfo {
+        let path = state.config.watch_root.join(&name);
+        let sessions = session_files(state, &path);
+        FolderInfo {
+            session_count: sessions.len() as u32,
+            last_activity_ms: sessions.iter().map(|s| millis(s.modified)).max(),
+            running: self.active.contains(&name) || busy_in(&self.live, &path),
+            git_branch: git_branch(&path),
+            trusted: state.trust.is_trusted(&path),
+            path: path.to_string_lossy().into_owned(),
+            name,
+        }
+    }
 }
 
 fn busy_in(live: &[LiveSession], folder: &Path) -> bool {

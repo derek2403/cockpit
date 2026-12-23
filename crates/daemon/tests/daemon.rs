@@ -3,6 +3,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -55,6 +56,7 @@ fn prepare() -> TempDir {
     ] {
         fs::create_dir_all(home.path().join(dir)).unwrap();
     }
+    trust_in_cli(home.path(), &["app", "my_app"]);
     fs::write(home.path().join("Developer/build.log"), "log").unwrap();
     fs::write(home.path().join(".zshrc"), "PS1='ready> '\n").unwrap();
     std::os::unix::fs::symlink(
@@ -63,6 +65,22 @@ fn prepare() -> TempDir {
     )
     .unwrap();
     home
+}
+
+/// Records folders as trusted the way the CLI does.
+fn trust_in_cli(home: &Path, folders: &[&str]) {
+    let root = home.canonicalize().unwrap().join("Developer");
+    let projects: serde_json::Map<_, _> = folders
+        .iter()
+        .map(|f| {
+            (
+                root.join(f).to_str().unwrap().to_owned(),
+                json!({"hasTrustDialogAccepted": true}),
+            )
+        })
+        .collect();
+    let state = json!({"oauthAccount": {"x": "secret"}, "projects": projects});
+    fs::write(home.join("cc/.claude.json"), state.to_string()).unwrap();
 }
 
 impl Deck {
@@ -432,6 +450,7 @@ async fn every_route_needs_the_token() {
         (Method::GET, "/api/folders"),
         (Method::GET, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/sessions"),
+        (Method::POST, "/api/folders/app/trust"),
         (Method::GET, history.as_str()),
         (Method::GET, "/api/unknown"),
         (Method::DELETE, "/api/folders"),
@@ -900,6 +919,75 @@ async fn slow_clients_do_not_block_a_run() {
 }
 
 #[tokio::test]
+async fn untrusted_folders_run_nothing() {
+    let home = prepare();
+    fs::create_dir_all(home.path().join("Developer/cloned/.claude")).unwrap();
+    let deck = Deck::start_in(home);
+    let trusted = async || {
+        let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+        let mut names: Vec<_> = folders
+            .into_iter()
+            .filter(|f| f.trusted)
+            .map(|f| f.name)
+            .collect();
+        names.sort();
+        names
+    };
+    let confirm = async |name: &str| {
+        deck.http
+            .post(deck.url(&format!("/api/folders/{name}/trust")))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+    };
+    assert_eq!(trusted().await, ["app", "my_app"]);
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "cloned", "hi").await;
+    let refusal = frame(&mut ws).await;
+    assert_eq!(refusal.run_id, 0);
+    assert!(
+        matches!(refusal.event, ChatEvent::Error { message } if message.contains("not trusted"))
+    );
+    assert!(!deck.path("args").exists());
+
+    for name in ["missing", "escape", ".hidden", "..%2Foutside"] {
+        assert_eq!(
+            confirm(name).await.status(),
+            StatusCode::NOT_FOUND,
+            "{name}"
+        );
+    }
+    assert!(!deck.path("state/trusted.json").exists());
+    let before = fs::read(deck.path("cc/.claude.json")).unwrap();
+    let mut events = deck.ws("/ws/events").await;
+    next(&mut events).await;
+    let res = confirm("cloned").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let info: FolderInfo = res.json().await.unwrap();
+    assert!(info.trusted && info.name == "cloned");
+    let event = next(&mut events).await;
+    assert_eq!(
+        serde_json::from_str::<DashboardEvent>(event.to_text().unwrap()).unwrap(),
+        DashboardEvent::FoldersChanged
+    );
+    assert_eq!(trusted().await, ["app", "cloned", "my_app"]);
+    assert_eq!(fs::read(deck.path("cc/.claude.json")).unwrap(), before);
+    let saved = deck.path("state/trusted.json");
+    let mode = fs::metadata(&saved).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let saved: Value = serde_json::from_slice(&fs::read(saved).unwrap()).unwrap();
+    assert_eq!(saved, json!({"folders": [deck.path("Developer/cloned")]}));
+    prompt(&mut ws, "cloned", "hi").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+
+    // What the CLI records meanwhile counts at once, and so does what it takes back.
+    trust_in_cli(deck.home.path(), &["app"]);
+    assert_eq!(trusted().await, ["app", "cloned"]);
+}
+
+#[tokio::test]
 async fn shutdown_aborts_runs() {
     let mut deck = Deck::start();
     let mut ws = deck.chat(ID).await;
@@ -923,7 +1011,7 @@ async fn shutdown_aborts_runs() {
 #[tokio::test]
 async fn directories_created_later_are_watched() {
     let home = prepare();
-    fs::remove_dir(home.path().join("cc")).unwrap();
+    fs::remove_dir_all(home.path().join("cc")).unwrap();
     let deck = Deck::start_in(home);
     let mut events = deck.ws("/ws/events").await;
     next(&mut events).await;
