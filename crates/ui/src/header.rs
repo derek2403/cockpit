@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 
-use crate::icons::{Glyph, Icon};
+use crate::icons::{Glyph, Icon, Logo};
 use crate::panel::{CompactLimits, use_side};
 use crate::picker::ChatBar;
 use crate::state::{Connection, Drawer, use_cockpit};
@@ -31,6 +31,7 @@ pub fn Header() -> impl IntoView {
                 <Icon glyph=Glyph::Menu />
             </button>
             <div class="brand">
+                <Logo />
                 <h1 class="wordmark">"cockpit"</h1>
                 <p class=move || connection().0 role="status" title=move || connection().1>
                     <i aria-hidden="true"></i><span class="conn-text">{move || connection().1}</span>

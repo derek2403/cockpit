@@ -60,6 +60,17 @@ impl Glyph {
     }
 }
 
+/// The mark of cockpit: the horizon of a flight instrument, in the current text colour.
+#[component]
+pub fn Logo() -> impl IntoView {
+    view! {
+        <svg class="logo" viewBox="40 40 432 432" fill="currentColor" aria-hidden="true">
+            <path d="M46.3 307.8A216 216 0 0 1 450 160.9L368.4 190.6A130 130 0 0 0 127.9 278.1Z" />
+            <path d="M62 351.1A216 216 0 0 0 465.7 204.2Z" />
+        </svg>
+    }
+}
+
 #[component]
 pub fn Icon(glyph: Glyph) -> impl IntoView {
     view! {

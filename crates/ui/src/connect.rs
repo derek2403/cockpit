@@ -7,7 +7,7 @@ use wasm_bindgen_futures::spawn_local;
 use crate::api::{self, Failure};
 use crate::chime::{self, Sound};
 use crate::dom::page_origin;
-use crate::icons::{Glyph, Icon};
+use crate::icons::{Glyph, Icon, Logo};
 use crate::settings::{Settings, check_token, is_mixed_content, parse_base, published_base};
 use crate::state::{Gate, use_cockpit};
 
@@ -22,6 +22,7 @@ pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) ->
     view! {
         <main class="connect">
             <div class="connect-card">
+                <Logo />
                 <h1>"cockpit"</h1>
                 {if gate == Gate::Rejected {
                     view! {

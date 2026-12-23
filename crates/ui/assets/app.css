@@ -466,6 +466,17 @@ button:disabled {
   width: calc(232px + var(--gutter) - 4px);
 }
 
+.logo {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.connect-card > .logo {
+  width: 36px;
+  height: 36px;
+}
+
 .wordmark {
   font-weight: 600;
 }
