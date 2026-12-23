@@ -23,6 +23,14 @@ pub struct ToolUseResult {
     summary: Option<String>,
     task_type: Option<String>,
     background_task_id: Option<String>,
+    task_id: Option<String>,
+    agent_id: Option<String>,
+    /// The run of a workflow.
+    pub run_id: Option<String>,
+    /// The task that this call has stopped.
+    pub stopped_task_id: Option<String>,
+    /// The subagent that this call has set to work again.
+    pub resumed_agent_id: Option<String>,
     pub agent_type: Option<String>,
     pub resolved_model: Option<String>,
     pub total_duration_ms: Option<u64>,
@@ -33,6 +41,12 @@ impl ToolUseResult {
     /// The final report of a subagent that Claude waited for.
     pub fn is_finished_agent(&self) -> bool {
         self.status.as_deref() == Some("completed") && self.total_duration_ms.is_some()
+    }
+
+    /// The CLI's own id of the task that the call has started.
+    pub fn id(&self) -> Option<&str> {
+        let ids = [&self.task_id, &self.agent_id, &self.background_task_id];
+        ids.into_iter().flatten().next().map(String::as_str)
     }
 }
 
@@ -87,6 +101,15 @@ impl<'de> Deserialize<'de> for ToolUseResult {
                         Key::BackgroundTaskId => {
                             out.background_task_id = map.next_value::<Plain>()?.text();
                         }
+                        Key::TaskId => out.task_id = map.next_value::<Plain>()?.text(),
+                        Key::AgentId => out.agent_id = map.next_value::<Plain>()?.text(),
+                        Key::RunId => out.run_id = map.next_value::<Plain>()?.text(),
+                        Key::StoppedTaskId => {
+                            out.stopped_task_id = map.next_value::<Plain>()?.text();
+                        }
+                        Key::ResumedAgentId => {
+                            out.resumed_agent_id = map.next_value::<Plain>()?.text();
+                        }
                         Key::AgentType => out.agent_type = map.next_value::<Plain>()?.text(),
                         Key::ResolvedModel => {
                             out.resolved_model = map.next_value::<Plain>()?.text();
@@ -118,6 +141,12 @@ enum Key {
     Summary,
     TaskType,
     BackgroundTaskId,
+    TaskId,
+    AgentId,
+    RunId,
+    #[serde(rename = "task_id")]
+    StoppedTaskId,
+    ResumedAgentId,
     AgentType,
     ResolvedModel,
     TotalDurationMs,
@@ -199,7 +228,7 @@ impl<'de> Deserialize<'de> for Plain {
     }
 }
 
-fn running(key: &str, kind: TaskKind, title: &str) -> TaskInfo {
+pub fn running(key: &str, kind: TaskKind, title: &str) -> TaskInfo {
     TaskInfo {
         key: key.to_owned(),
         kind,
@@ -257,7 +286,7 @@ pub fn started(id: &str, name: &str, input: &Value, at: Option<u64>) -> Option<T
     Some(task)
 }
 
-fn command_title(input: &Value) -> String {
+pub fn command_title(input: &Value) -> String {
     ["description", "command"]
         .iter()
         .filter_map(|key| input.get(key)?.as_str())
@@ -434,7 +463,7 @@ pub fn connect(items: &mut Vec<HistoryItem>, alive_since: Option<u64>) {
     }
 }
 
-fn fill_in(task: &mut TaskInfo, earlier: &TaskInfo) {
+pub fn fill_in(task: &mut TaskInfo, earlier: &TaskInfo) {
     if task.title.is_empty() {
         task.title.clone_from(&earlier.title);
     }

@@ -13,7 +13,9 @@ use serde::Deserialize;
 use super::{
     appended::Files,
     lines::{self, LineClass},
+    open::{Open, OpenTask},
     record::{Record, human_prompt},
+    subagent::{Journal, Started},
 };
 use crate::state::lock;
 
@@ -78,6 +80,8 @@ pub fn title_from_prompt(prompt: &str) -> Option<String> {
 #[derive(Default)]
 pub struct TranscriptCache {
     scans: Files<Scan>,
+    open: Files<Open>,
+    journals: Files<Journal>,
     /// Inode and first working directory; the latter never changes once written.
     origins: Mutex<HashMap<PathBuf, (u64, PathBuf)>>,
 }
@@ -97,6 +101,22 @@ impl TranscriptCache {
             },
         )?;
         Ok(scan.state.summary())
+    }
+
+    /// The tasks that the transcript in `path` leaves without an end. Blocking.
+    pub fn open_tasks(&self, path: &Path) -> io::Result<Vec<OpenTask>> {
+        let open = self.open.get(path);
+        let mut open = lock(&open);
+        open.update(path, |class| class != LineClass::Bookkeeping, Open::line)?;
+        Ok(open.state.tasks().to_vec())
+    }
+
+    /// The agents that the journal of a workflow leaves without an end. Blocking.
+    pub fn open_agents(&self, journal: &Path) -> io::Result<Vec<Started>> {
+        let open = self.journals.get(journal);
+        let mut open = lock(&open);
+        open.update(journal, |_| true, Journal::line)?;
+        Ok(open.state.agents().to_vec())
     }
 
     /// Whether the session in `path` was started in `folder`. True if it does not say.
@@ -123,6 +143,8 @@ impl TranscriptCache {
     /// Forgets files that are gone.
     pub fn prune(&self) {
         self.scans.prune();
+        self.open.prune();
+        self.journals.prune();
         lock(&self.origins).retain(|path, _| path.exists());
     }
 }

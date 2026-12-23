@@ -15,7 +15,7 @@ pub enum LineClass {
     Bookkeeping,
     /// A user record that only carries tool output.
     ToolResult,
-    /// A message that reached Claude in the middle of a turn.
+    /// A message that waits, or that reached Claude in the middle of a turn.
     Queued,
     /// Needs parsing to tell.
     Candidate,
@@ -30,6 +30,7 @@ pub fn classify(prefix: &[u8]) -> LineClass {
             b"user" | b"assistant" | b"system" | b"ai-title" | b"custom-title" => {
                 classify_message(prefix)
             }
+            b"queue-operation" => LineClass::Queued,
             _ => LineClass::Bookkeeping,
         };
     }
