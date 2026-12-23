@@ -46,6 +46,7 @@ features = [
   "FileList",
   "FileReader",
   "GainNode",
+  "HashChangeEvent",
   "Headers",
   "History",
   "HtmlButtonElement",

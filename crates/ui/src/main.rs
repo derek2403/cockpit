@@ -25,6 +25,7 @@ mod quick;
 mod route;
 mod settings;
 mod sidebar;
+mod signin;
 mod state;
 mod tasks;
 mod terminal;

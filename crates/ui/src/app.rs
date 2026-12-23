@@ -5,47 +5,35 @@ use wasm_bindgen::JsCast;
 
 use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
-use crate::dom::{fragment, is_hidden, listen, media, now_ms, set_fragment, sleep, storage};
+use crate::dom::{fragment, is_hidden, listen, media, now_ms, sleep, storage};
 use crate::header::Header;
 use crate::keyrow::KeyRow;
 use crate::panel::{Side, SidePanel};
 use crate::picker::SessionsError;
 use crate::route::{Route, token_from};
-use crate::settings::{Settings, check_token};
+use crate::settings::Settings;
 use crate::sidebar::Sidebar;
+use crate::signin::{self, Link, ReplaceToken};
 use crate::state::{Cockpit, Connection, Drawer, Gate};
 use crate::terminal::{TerminalDrawer, is_toggle};
 
 const NARROW: &str = "(max-width: 800px)";
 
-/// Stores the token of a sign-in link and removes it from the address bar and history.
-fn take_token() -> bool {
-    let Some(token) = token_from(&fragment()) else {
-        return false;
-    };
-    set_fragment("#/", true);
-    if check_token(&token).is_err() {
-        return false;
-    }
-    Settings {
-        token,
-        ..Settings::load()
-    }
-    .save();
-    true
-}
-
 #[component]
 pub fn App() -> impl IntoView {
-    take_token();
+    let offered = RwSignal::new(None);
+    signin::follow("#/", offered);
     let initial = if Settings::load().token.is_empty() {
         Gate::SignIn
     } else {
         Gate::Ready
     };
     let gate = RwSignal::new(initial);
-    listen(&window(), "hashchange", move |_| {
-        if take_token() {
+    listen(&window(), "hashchange", move |event| {
+        let back_to = signin::place_before(event.unchecked_ref());
+        if let Link::SignedIn { new } = signin::follow(&back_to, offered)
+            && (new || gate.get_untracked() != Gate::Ready)
+        {
             gate.set(Gate::Ready);
         }
     });
@@ -60,9 +48,12 @@ pub fn App() -> impl IntoView {
     provide_context(key_row);
     fit_to_keyboard(key_row);
 
-    move || match gate.get() {
-        Gate::Ready => view! { <Dashboard gate=gate on_change=on_change /> }.into_any(),
-        gate => view! { <ConnectScreen gate=gate on_change=on_change /> }.into_any(),
+    view! {
+        {move || match gate.get() {
+            Gate::Ready => view! { <Dashboard gate=gate on_change=on_change /> }.into_any(),
+            gate => view! { <ConnectScreen gate=gate on_change=on_change /> }.into_any(),
+        }}
+        <ReplaceToken offered=offered on_replaced=move |()| gate.set(Gate::Ready) />
     }
 }
 

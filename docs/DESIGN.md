@@ -83,6 +83,9 @@ the same files and a `journal.jsonl` of `started` and `result` or `failed` lines
   on loopback too (any local web page can reach loopback). The daemon refuses to start with
   a missing, placeholder or under-32-character token, or a non-private bind address.
   Constant-time comparison. WebSockets authenticate through the subprotocol.
+- **Sign-in links** (`signin.rs`): any web page can link to `#token=...`. The token leaves the
+  address at once and is taken silently only if none is saved; otherwise the UI asks before
+  it replaces the saved one. A link cannot pass a daemon address.
 - **Runs outlive sockets.** A phone dropping off must not kill a prompt. One run per
   session; a second prompt is rejected with `error`. Each run keeps its frames for replay.
 - **Terminals outlive sockets** too: iPadOS suspends the home screen app, and with it the
