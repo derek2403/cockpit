@@ -172,8 +172,6 @@ fn neighbour(index: usize, len: usize) -> Option<usize> {
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
-    /// Whether the drawer was open.
-    open: bool,
     /// The ids of the terminals this device had, to ask for them again.
     held: Vec<String>,
     /// The id of the tab in front, by folder. The empty name stands for no folder.
@@ -213,11 +211,12 @@ impl Saved {
         self.front.retain(|_, id| exists(id));
     }
 
+    /// Never open: a reload shows the chat, and the terminals are one press away.
     fn drawer(&self) -> Drawer {
-        match self {
-            Self { open: true, .. } => Drawer::Open,
-            Self { held, .. } if held.is_empty() => Drawer::Closed,
-            _ => Drawer::Minimised,
+        if self.held.is_empty() {
+            Drawer::Closed
+        } else {
+            Drawer::Minimised
         }
     }
 }
@@ -413,10 +412,6 @@ impl Tabs {
         cockpit
             .settings
             .with_value(|settings| Saved::update(settings, change));
-    }
-
-    pub fn save_drawer(self, cockpit: Cockpit, open: bool) {
-        self.save(cockpit, |saved| saved.open = open);
     }
 
     fn save_front(self, cockpit: Cockpit) {
@@ -781,8 +776,6 @@ mod tests {
         // Written by a version that had a single terminal.
         let mut saved: Saved =
             serde_json::from_str(r#"{"id":"a","folder":"app","open":true}"#).unwrap();
-        assert_eq!(saved.drawer(), Drawer::Open);
-        saved.open = false;
         assert_eq!(saved.drawer(), Drawer::Closed);
         saved.hold("a");
         saved.hold("b");

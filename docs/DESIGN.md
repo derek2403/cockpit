@@ -140,8 +140,8 @@ told why it asks, nor the id of the call.
     shell waits for, but not its arguments, which may hold secrets. The daemon looks once,
     0.4 s after output, as programs start and end with some; there is no timer without it.
 - **Terminal tabs** (`tabs.rs`): the drawer shows the terminals of the folder on screen, and
-  those of others that were opened here from the list.
-  - *Free terminals* are taken only while somebody is using the page: when it loads, when the
+  those of others that were opened here from the list. After a reload the drawer is hidden.
+  - *Free terminals* are taken only while somebody is using the page: when the
     drawer opens, and when another folder is chosen. Otherwise a Mac left open would take
     those of an iPad each time that sleeps.
   - *Hidden tabs* keep their xterm and connection, also while another folder is on screen, so

@@ -376,7 +376,6 @@ pub fn TerminalDrawer() -> impl IntoView {
     let ctrl = RwSignal::new(false);
     cockpit.terminals.forget();
     Effect::new(move || tabs.follow(cockpit));
-    Effect::new(move || tabs.save_drawer(cockpit, cockpit.drawer.get() == Drawer::Open));
     let front = Memo::new(move |_| tabs.front(cockpit));
     // The keys go with the tab that shows, and so must Ctrl.
     Effect::new(move || {
