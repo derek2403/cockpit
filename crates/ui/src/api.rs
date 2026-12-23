@@ -6,7 +6,7 @@ use std::rc::Rc;
 use leptos::prelude::window;
 use protocol::{
     ApiError, FolderInfo, HistoryPage, NewSession, PromptOptions, Prompts, SavePrompts,
-    SessionSummary, UsageSnapshot,
+    SessionSummary, SideAnswer, SideQuestion, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -64,6 +64,18 @@ async fn exchange<T: DeserializeOwned>(
     json: Option<String>,
     timeout_ms: u32,
 ) -> Result<T, Failure> {
+    let signal = AbortSignal::timeout_with_u32(timeout_ms);
+    exchange_until(settings, method, path, json, &signal).await
+}
+
+/// Ends early, as [`Failure::Unreachable`], when `signal` says so.
+async fn exchange_until<T: DeserializeOwned>(
+    settings: &Settings,
+    method: &str,
+    path: &str,
+    json: Option<String>,
+    signal: &AbortSignal,
+) -> Result<T, Failure> {
     let unreachable = |_: JsValue| Failure::Unreachable;
     let headers = Headers::new().map_err(unreachable)?;
     headers
@@ -79,7 +91,7 @@ async fn exchange<T: DeserializeOwned>(
     }
     init.set_headers(&headers);
     init.set_cache(RequestCache::NoStore);
-    init.set_signal(Some(&AbortSignal::timeout_with_u32(timeout_ms)));
+    init.set_signal(Some(signal));
 
     let url = format!("{}{path}", settings.origin(&page_origin()));
     let response = JsFuture::from(window().fetch_with_str_and_init(&url, &init))
@@ -179,6 +191,18 @@ pub async fn history(
         path += &format!("&before={cursor}");
     }
     request(settings, "GET", &path).await
+}
+
+/// Daemons that predate side questions answer with [`Failure::NotFound`].
+pub async fn side_question(
+    settings: &Settings,
+    session: &str,
+    question: &SideQuestion,
+    signal: &AbortSignal,
+) -> Result<SideAnswer, Failure> {
+    let path = format!("/api/sessions/{}/btw", encode(session));
+    let json = serde_json::to_string(question).ok();
+    exchange_until(settings, "POST", &path, json, signal).await
 }
 
 pub enum LinkEvent {

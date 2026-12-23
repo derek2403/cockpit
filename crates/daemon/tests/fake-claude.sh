@@ -2,6 +2,41 @@
 # Stands in for the real CLI: same arguments, stream and transcript shapes. The prompt
 # picks the behaviour. Files in $HOME let a test look inside and hold a run open.
 note() { echo '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","origin":{"kind":"task-notification"}}'; }
+case " $* " in *" --fork-session "*)
+    # A side question. Its last word picks the behaviour and names the files.
+    question=$(cat)
+    name=btw-$(printf '%s' "$question" | awk 'END { print substr($NF, 1, 20) }')
+    printf '%s\n' "$*" > "$HOME/$name.args"
+    printf '%s' "$question" > "$HOME/$name.prompt"
+    env > "$HOME/$name.env"
+    mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
+    live="$CLAUDE_CONFIG_DIR/sessions/$$.json"
+    printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"busy","startedAt":%s000}' \
+        $$ "$3" "$(pwd -P)" "$(date +%s)" > "$live"
+    case $name in
+    btw-crash)
+        echo "something broke" >&2
+        exit 3
+        ;;
+    btw-limit)
+        echo '{"type":"result","is_error":true,"result":"You have hit your limit"}'
+        exit 1
+        ;;
+    btw-slow*)
+        trap '' INT
+        sleep 1000 &
+        echo "$$ $!" > "$HOME/$name.tmp"
+        mv "$HOME/$name.tmp" "$HOME/$name.pids"
+        wait
+        ;;
+    esac
+    echo '{"type":"system","subtype":"init","model":"claude-test-1"}'
+    note
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"It is **42**"}'
+    rm "$live"
+    exit 0
+    ;;
+esac
 echo "$@" > "$HOME/args"
 env > "$HOME/env"
 id=$3

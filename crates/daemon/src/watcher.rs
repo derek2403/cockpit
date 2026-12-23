@@ -96,14 +96,11 @@ impl Overview {
                 .into_iter()
                 .map(|f| (f.name, f.session_count, f.running, f.trusted, f.git_branch))
                 .collect(),
-            live: live::list(
-                &state.config.live_sessions_dir(),
-                &state.runner.process_groups(),
-            )
-            .into_iter()
-            .map(|s| (s.pid, s.is_busy(), s.session_id))
-            .map(|(pid, busy, id)| (pid, id, busy))
-            .collect(),
+            live: live::list(&state.config.live_sessions_dir(), &state.process_groups())
+                .into_iter()
+                .map(|s| (s.pid, s.is_busy(), s.session_id))
+                .map(|(pid, busy, id)| (pid, id, busy))
+                .collect(),
         }
     }
 }

@@ -133,6 +133,14 @@ the `.key` files next to them: they are secrets.
   UI then applies the same change to the new list, unless the other device changed that very
   prompt: then it shows both versions. Recent prompts do not count as a revision. The text
   is never logged. The row is absent with a daemon that lacks the route.
+- **Side questions** (`/btw`, which `claude -p` itself does not offer) go to a fork that is
+  never saved: `--resume <id> --fork-session --no-session-persistence --tools ""`, without MCP
+  servers and hooks, with the chat's last model and low effort. This only reads the
+  transcript, so it is allowed during a run, also with a tool call unanswered, and while the
+  chat is open elsewhere. The fork sees such a call as interrupted, hence the note in its
+  prompt. It gets a live session file, under an id of its own, which the daemon leaves out by
+  process group. The question ends with its HTTP request. Without the tools the prompt cache
+  of the chat does not apply, so a question about a long chat costs its whole context.
 - **Messages during a run** go to the CLI's input, which stays open while Claude works or a
   subagent or workflow runs. The task of the run both writes and closes it, so a message is
   either written before or refused, and then the UI keeps the text. Commands in the

@@ -177,10 +177,7 @@ struct Snapshot {
 impl Snapshot {
     fn take(state: &AppState) -> Self {
         Self {
-            live: live::list(
-                &state.config.live_sessions_dir(),
-                &state.runner.process_groups(),
-            ),
+            live: live::list(&state.config.live_sessions_dir(), &state.process_groups()),
             active: state.runner.active_folders(),
         }
     }

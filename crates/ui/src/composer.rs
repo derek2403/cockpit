@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use protocol::LiveMessage;
 
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
+use crate::btw::{self, Btw, BtwButton, SideQuestion};
 use crate::chat::{Chat, Phase};
 use crate::dom::{now_ms, storage};
 use crate::format::{duration, elapsed, plural};
@@ -142,6 +143,8 @@ pub fn Composer(
     let draft = RwSignal::new(drafts::get(&session));
     let name = StoredValue::new(folder.clone());
     let images = Attachments::new(&folder, &session);
+    let btw = Btw::new(&folder, &session);
+    let asks = Memo::new(move |_| draft.with(|draft| btw::question(draft).is_some()));
     let place = StoredValue::new((folder, session));
     let field = chat.field;
 
@@ -207,7 +210,23 @@ pub fn Composer(
             && chat.phase.get() != Phase::Loading
             && images.can_send(draft.with(|text| !text.trim().is_empty()))
     };
+    let can_ask = move || {
+        online.get() && draft.with(|draft| btw::question(draft).is_some_and(|q| !q.is_empty()))
+    };
+    let can_submit = move || {
+        if asks.get() { can_ask() } else { can_send() }
+    };
     let submit = move || {
+        // First of all, so that a side question never goes into the chat.
+        if untrack(|| asks.get()) {
+            if untrack(can_ask) {
+                let question =
+                    draft.with_untracked(|draft| btw::question(draft).map(str::to_owned));
+                btw.ask(question.unwrap_or_default());
+                write(String::new());
+            }
+            return;
+        }
         if untrack(can_send)
             && let Some(images) = images.take()
         {
@@ -331,13 +350,15 @@ pub fn Composer(
                 />
                 <Waiting messages=chat.waiting />
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
+                    <SideQuestion btw=btw field=field />
                     <div class="aim" role="status">
                         {move || {
-                            let to = chat.aim.get().map(|aim| view! {
+                            let to = chat.aim.get().filter(|_| !asks.get()).map(|aim| view! {
                                 <span title="Claude passes it on at its next step">"To " <b>{aim.title}</b></span>
                             }.into_any());
+                            let to_subagent = to.is_some();
                             let line = to.or_else(|| chat.note.get().map(|note| view! { <span>{note}</span> }.into_any()));
-                            let label = if chat.aim.with(Option::is_some) { "Write to Claude instead" } else { "Dismiss" };
+                            let label = if to_subagent { "Write to Claude instead" } else { "Dismiss" };
                             line.map(|line| view! {
                                 {line}
                                 <button type="button" class="icon-button" aria-label=label title=label on:click=back_to_claude>
@@ -363,13 +384,14 @@ pub fn Composer(
                         }
                         enterkeyhint="send"
                         prop:value=draft
-                        disabled=blocked
+                        disabled=move || blocked() && !asks.get()
                         readonly=move || chat.sending.get()
                         on:input=move |event| write(event_target_value(&event))
                         on:keydown=on_keydown
                     ></textarea>
                     <div class="composer-foot">
                         <AttachButton images=images disabled=no_images />
+                        <BtwButton field=field on_text=write disabled=chat.sending.into() />
                         <button
                             type="button"
                             class="run-options"
@@ -390,17 +412,21 @@ pub fn Composer(
                         <ShowQuickPrompts />
                         // Before the other one, so that Stop stays where it is.
                         <Show when=move || chat.running.get() && has_draft()>
-                            <button type="button" class="send is-message" aria-label="Send" title="Send" disabled=move || !can_send() on:click=move |_| submit()>
+                            <button type="button" class="send is-message" aria-label="Send" title="Send" disabled=move || !can_submit() on:click=move |_| submit()>
                                 <Icon glyph=Glyph::Send />
                             </button>
                         </Show>
                         <button
                             type="button"
                             class="send"
-                            class:is-stop=move || chat.running.get()
+                            class:is-stop=chat.running
                             aria-label=move || if chat.running.get() { "Stop" } else { "Send" }
                             title=move || if chat.running.get() { "Stop" } else { "Send" }
-                            disabled=move || if chat.running.get() { chat.stopping.get() || !connected() } else { !can_send() }
+                            disabled=move || if chat.running.get() {
+                                chat.stopping.get() || !connected()
+                            } else {
+                                !can_submit()
+                            }
                             on:click=on_button
                         >
                             {move || {

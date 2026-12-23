@@ -1,0 +1,111 @@
+/* Side questions: the panel above the prompt box, and its button. Loaded after app.css. */
+
+.composer-box {
+  position: relative;
+}
+
+/* Over the chat, so that nothing moves when it opens, grows and closes. */
+.btw {
+  position: absolute;
+  z-index: 1;
+  right: -1px;
+  bottom: calc(100% + 7px);
+  left: -1px;
+  display: flex;
+  flex-direction: column;
+  max-height: min(360px, calc(var(--page-height, 100dvh) * 0.45));
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+
+.btw-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 4px 0 14px;
+}
+
+.btw-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--size-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btw-head .copy-button {
+  position: relative;
+  top: auto;
+  right: auto;
+}
+
+.btw-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 8px;
+  min-height: 0;
+  padding: 0 14px 12px;
+  border-radius: 0 0 9px 9px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.btw-body:focus-visible {
+  outline-offset: -2px;
+}
+
+.btw-question {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--strong);
+  font-size: var(--size-text);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.btw-waiting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.btw .error-box + .button {
+  margin-top: 8px;
+}
+
+.btw-button {
+  flex: none;
+  height: var(--control);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  font-weight: 500;
+}
+
+.btw-button:enabled:hover {
+  background: var(--hover);
+  color: var(--strong);
+}
+
+.btw-button:disabled {
+  opacity: 0.5;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .btw-button {
+    min-width: 44px;
+  }
+}

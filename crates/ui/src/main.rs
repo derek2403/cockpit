@@ -4,6 +4,7 @@ mod api;
 mod app;
 mod attachments;
 mod blocks;
+mod btw;
 mod chat;
 mod chime;
 mod chunks;

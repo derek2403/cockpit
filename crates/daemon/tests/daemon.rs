@@ -469,6 +469,7 @@ async fn every_route_needs_the_token() {
 
     let history = format!("/api/sessions/{ID}/history");
     let upload = format!("/api/uploads/{ID}");
+    let btw = format!("/api/sessions/{ID}/btw");
     for (method, path) in [
         (Method::GET, "/api"),
         (Method::GET, "/api/usage"),
@@ -480,6 +481,7 @@ async fn every_route_needs_the_token() {
         (Method::GET, "/api/prompts"),
         (Method::PUT, "/api/prompts"),
         (Method::GET, history.as_str()),
+        (Method::POST, btw.as_str()),
         (Method::POST, "/api/uploads"),
         (Method::GET, upload.as_str()),
         (Method::DELETE, upload.as_str()),
@@ -2415,6 +2417,206 @@ async fn shutdown_ends_all_terminals() {
     assert!(start.elapsed() < Duration::from_secs(6));
     let left: Vec<_> = processes.iter().filter(|pid| alive(pid)).collect();
     assert!(left.is_empty(), "{left:?} of {processes:?}");
+}
+
+impl Deck {
+    /// A chat of one exchange in `folder`.
+    fn write_chat(&self, folder: &str, id: &str) -> PathBuf {
+        let answer = json!({"type":"assistant","message":{
+            "model":"claude-test-1","content":[{"type":"text","text":"ok"}]}});
+        self.write_transcript(folder, id, &[self.user(folder, "Fix the build"), answer])
+    }
+
+    async fn btw(&self, folder: &str, id: &str, question: &str) -> (StatusCode, String) {
+        let res = self
+            .http
+            .post(self.url(&format!("/api/sessions/{id}/btw")))
+            .bearer_auth(TOKEN)
+            .json(&json!({"folder": folder, "question": question}))
+            .send()
+            .await
+            .unwrap();
+        let status = res.status();
+        let body: Value = res.json().await.unwrap();
+        let text = body[if status.is_success() { "text" } else { "error" }].as_str();
+        (status, text.unwrap().to_owned())
+    }
+
+    /// The processes of a question that is never answered, once they run.
+    async fn slow_question(&self, name: &str) -> Vec<String> {
+        let file = format!("btw-{name}.pids");
+        self.wait_for_file(&file).await;
+        let pids = read_trimmed(&self.path(&file));
+        pids.split(' ').map(str::to_owned).collect()
+    }
+}
+
+fn session_ids() -> impl Iterator<Item = String> {
+    (1..).map(|n| format!("2b1f7c3e-0c5e-4d83-9f0a-{n:012}"))
+}
+
+#[tokio::test]
+async fn side_questions_leave_no_trace() {
+    let deck = Deck::start();
+    let transcript = deck.write_chat("app", ID);
+    let before = fs::read(&transcript).unwrap();
+    let sessions = "/api/folders/app/sessions";
+    let listed: Vec<SessionSummary> = deck.json(sessions).await;
+    let folders: Vec<FolderInfo> = deck.json("/api/folders").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut events = deck.ws("/ws/events").await;
+    next(&mut events).await;
+
+    let answer = deck.btw("app", ID, "  What is the\nanswer  ").await;
+    assert_eq!(answer, (StatusCode::OK, "It is **42**".into()));
+    let args = read_trimmed(&deck.path("btw-answer.args"));
+    assert!(args.starts_with(&format!(
+        "-p --resume {ID} --fork-session --no-session-persistence --tools  --strict-mcp-config"
+    )));
+    assert!(args.ends_with("--model claude-test-1"));
+    assert!(!args.contains("permission"));
+    let asked = fs::read_to_string(deck.path("btw-answer.prompt")).unwrap();
+    assert!(asked.contains("side question") && asked.ends_with("\nWhat is the\nanswer"));
+    assert!(!asked.contains("at work in this"));
+    let env = fs::read_to_string(deck.path("btw-answer.env")).unwrap();
+    assert!(!env.contains("CLAUDECODE") && !env.contains(TOKEN));
+
+    let http = deck.http.clone();
+    let url = deck.url(&format!("/api/sessions/{ID}/btw"));
+    let slow = tokio::spawn(async move {
+        let body = json!({"folder":"app","question":"slow"});
+        let _ = http.post(url).bearer_auth(TOKEN).json(&body).send().await;
+    });
+    deck.slow_question("slow").await;
+    assert_eq!(deck.json::<Vec<SessionSummary>>(sessions).await, listed);
+    assert_eq!(deck.json::<Vec<FolderInfo>>("/api/folders").await, folders);
+    assert!(
+        timeout(Duration::from_secs(1), events.next())
+            .await
+            .is_err()
+    );
+    slow.abort();
+
+    assert_eq!(fs::read(&transcript).unwrap(), before);
+    assert_eq!(deck.history(ID).await.items.len(), 2);
+    let prompts: Prompts = deck.json("/api/prompts").await;
+    assert!(prompts.recent.is_empty());
+    assert!(!deck.log.lock().unwrap().contains("answer"));
+}
+
+#[tokio::test]
+async fn side_questions_while_claude_works() {
+    let deck = Deck::start();
+    let mut ws = deck.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    deck.wait_for_file("started").await;
+    let answer = deck.btw("app", ID, "What are you doing").await;
+    assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+    let asked = fs::read_to_string(deck.path("btw-doing.prompt")).unwrap();
+    assert!(asked.contains("at work in this"));
+    fs::write(deck.path("go"), "").unwrap();
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(done(&frames), (false, false));
+    assert_eq!(text_of(&frames), "Hello there");
+
+    // Open in another window, where a prompt would be refused.
+    let other = session_ids().next().unwrap();
+    deck.write_chat("app", &other);
+    let me = std::process::id();
+    fs::create_dir_all(deck.path("cc/sessions")).unwrap();
+    fs::write(
+        deck.path(&format!("cc/sessions/{me}.json")),
+        json!({"pid":me,"sessionId":other,"cwd":deck.path("Developer/app"),"status":"idle"})
+            .to_string(),
+    )
+    .unwrap();
+    assert_eq!(deck.btw("app", &other, "Really").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn refused_and_failed_side_questions() {
+    let home = prepare();
+    fs::create_dir_all(home.path().join("Developer/cloned")).unwrap();
+    let deck = Deck::start_in(home);
+    let refused = async |folder: &str, question: &str, reason: &str| {
+        let (status, error) = deck.btw(folder, ID, question).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error.contains(reason), "{error}");
+    };
+    refused("app", "why", "no messages yet").await;
+    let bookkeeping = json!({"type":"mode","mode":"normal"});
+    deck.write_transcript("app", ID, &[bookkeeping]);
+    refused("app", "why", "no messages yet").await;
+    deck.write_chat("app", ID);
+    refused("app", " \n", "empty").await;
+    refused("app", &"x".repeat(20 * 1024 + 1), "20 KB").await;
+    refused("cloned", "why", "not trusted").await;
+    refused("my_app", "why", "different folder").await;
+    refused("../outside", "why", "no such folder").await;
+    assert!(!deck.path("btw-why.args").exists());
+
+    let failed = StatusCode::INTERNAL_SERVER_ERROR;
+    let (status, error) = deck.btw("app", ID, "crash").await;
+    assert!(
+        status == failed && error.contains("something broke"),
+        "{error}"
+    );
+    let (status, error) = deck.btw("app", ID, "limit").await;
+    assert!(
+        status == failed && error == "You have hit your limit",
+        "{error}"
+    );
+    assert_eq!(
+        deck.btw("app", ID, &"x".repeat(20 * 1024)).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn side_questions_are_few_and_end_with_their_client() {
+    let mut deck = Deck::start();
+    let mut open = Vec::new();
+    for (n, id) in session_ids().take(4).enumerate() {
+        deck.write_chat("app", &id);
+        if n == 3 {
+            break;
+        }
+        let http = deck.http.clone();
+        let url = deck.url(&format!("/api/sessions/{id}/btw"));
+        let body = json!({"folder":"app","question":format!("slow{n}")});
+        let asking =
+            tokio::spawn(async move { http.post(url).bearer_auth(TOKEN).json(&body).send().await });
+        let pids = deck.slow_question(&format!("slow{n}")).await;
+        open.push((id, asking, pids));
+    }
+    let fourth = session_ids().nth(3).unwrap();
+    let ((same, reason), (more, _)) = tokio::join!(
+        deck.btw("app", &open[0].0, "again"),
+        deck.btw("app", &fourth, "again"),
+    );
+    assert_eq!(
+        (same, more),
+        (StatusCode::TOO_MANY_REQUESTS, StatusCode::TOO_MANY_REQUESTS)
+    );
+    assert!(reason.contains("about this chat"));
+
+    // The next question right after closing one waits for the end of that.
+    let (id, asking, pids) = open.remove(0);
+    asking.abort();
+    let answer = deck.btw("app", &id, "again").await;
+    assert_eq!(answer.0, StatusCode::OK, "{}", answer.1);
+    assert!(!pids.iter().any(|pid| alive(pid)));
+
+    let pid = deck.process.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    eventually(|| deck.process.try_wait().unwrap().is_some()).await;
+    for (_, asking, pids) in open {
+        assert!(!pids.iter().any(|pid| alive(pid)));
+        if let Ok(res) = asking.await.unwrap() {
+            assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
 }
 
 #[test]

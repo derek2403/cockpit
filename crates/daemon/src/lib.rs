@@ -2,6 +2,7 @@
 //! and a terminal on this Mac.
 
 pub mod auth;
+pub mod btw;
 pub mod chat;
 pub mod config;
 pub mod folders;

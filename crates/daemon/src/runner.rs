@@ -473,6 +473,33 @@ pub async fn say(
 
 /// Resolves the folder and makes sure the session may run there. Blocking.
 fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<PathBuf>), String> {
+    let (cwd, transcript) = locate(state, folder, id)?;
+    if let Some(path) = &transcript
+        && !transcript::has_messages(path).map_err(|e| format!("Cannot read this chat: {e}"))?
+    {
+        return Err(
+            "This chat was stopped before Claude saved anything, so it cannot be continued; \
+             start a new chat"
+                .into(),
+        );
+    }
+    let open_elsewhere = live::list(&state.config.live_sessions_dir(), &[])
+        .iter()
+        .any(|s| s.session_id == id.to_string());
+    if open_elsewhere {
+        return Err(
+            "This session is open in another Claude Code window; close it there first".into(),
+        );
+    }
+    Ok((cwd, transcript))
+}
+
+/// The folder, if it is trusted, and the session's transcript, if it has one. Blocking.
+pub fn locate(
+    state: &AppState,
+    folder: &str,
+    id: Uuid,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
     let config = &state.config;
     let cwd = folders::resolve(&config.watch_root, folder)
         .ok_or_else(|| "There is no such folder".to_owned())?;
@@ -492,28 +519,11 @@ fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<Pa
                 .path,
         ),
     };
-    if let Some(path) = &transcript
-        && !transcript::has_messages(path).map_err(|e| format!("Cannot read this chat: {e}"))?
-    {
-        return Err(
-            "This chat was stopped before Claude saved anything, so it cannot be continued; \
-             start a new chat"
-                .into(),
-        );
-    }
-    let open_elsewhere = live::list(&config.live_sessions_dir(), &[])
-        .iter()
-        .any(|s| s.session_id == id.to_string());
-    if open_elsewhere {
-        return Err(
-            "This session is open in another Claude Code window; close it there first".into(),
-        );
-    }
     Ok((cwd, transcript))
 }
 
-/// `options` must have passed [`options::check`].
-fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool, options: &RunOptions) -> Command {
+/// `claude -p` in its own process group, with pipes and without this daemon's own settings.
+pub fn claude(config: &Config, cwd: &Path) -> Command {
     let mut command = Command::new(&config.claude_bin);
     for key in scrubbed_env() {
         command.env_remove(key);
@@ -531,6 +541,18 @@ fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool, options: &RunOpt
     }
     command
         .arg("-p")
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    command
+}
+
+/// `options` must have passed [`options::check`].
+fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool, options: &RunOptions) -> Command {
+    let mut command = claude(config, cwd);
+    command
         .arg(if resume { "--resume" } else { "--session-id" })
         .arg(id.to_string())
         .args([
@@ -556,12 +578,6 @@ fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool, options: &RunOpt
     if let Some(mode) = mode {
         command.args(["--permission-mode", mode]);
     }
-    command
-        .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
     command
 }
 
@@ -960,7 +976,7 @@ async fn read_lines(stdout: impl AsyncRead + Unpin, lines: mpsc::Sender<Vec<u8>>
     }
 }
 
-async fn read_tail(mut stderr: impl AsyncRead + Unpin) -> String {
+pub async fn read_tail(mut stderr: impl AsyncRead + Unpin) -> String {
     let mut tail = Vec::new();
     let mut chunk = [0; 4096];
     while let Ok(n @ 1..) = stderr.read(&mut chunk).await {

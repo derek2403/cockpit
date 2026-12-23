@@ -15,6 +15,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 use crate::{
+    btw::SideQuestions,
     config::Config,
     options::Settings,
     prompts::PromptStore,
@@ -33,6 +34,7 @@ pub type Shared = Arc<AppState>;
 pub struct AppState {
     pub config: Config,
     pub runner: Runner,
+    pub side_questions: SideQuestions,
     pub terminals: Terminals,
     pub usage: UsageStore,
     pub windows: WindowStore,
@@ -62,6 +64,7 @@ impl AppState {
             prompts: PromptStore::load(&config.state_dir),
             guests: Guests::default(),
             runner: Runner::new(),
+            side_questions: SideQuestions::default(),
             terminals: Terminals::default(),
             transcripts: TranscriptCache::default(),
             events: broadcast::channel(256).0,
@@ -72,6 +75,13 @@ impl AppState {
             started: Instant::now(),
             config,
         }
+    }
+
+    /// Of all Claude processes started here.
+    pub fn process_groups(&self) -> Vec<i32> {
+        let mut groups = self.runner.process_groups();
+        groups.extend(self.side_questions.process_groups());
+        groups
     }
 
     /// Nobody may be listening, which is fine.

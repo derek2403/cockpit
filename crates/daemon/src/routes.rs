@@ -27,7 +27,7 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, chat, folders, live,
+    auth, btw, chat, folders, live,
     prompts::Refusal,
     sessions,
     state::Shared,
@@ -54,7 +54,7 @@ impl IntoResponse for ApiFailure {
     }
 }
 
-type Reply<T> = Result<Json<T>, ApiFailure>;
+pub type Reply<T> = Result<Json<T>, ApiFailure>;
 
 pub fn router(state: Shared) -> Router {
     let api = Router::new()
@@ -68,6 +68,7 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/folders/{name}/trust", post(trust_folder))
         .route("/api/sessions/{id}/history", get(history))
+        .route("/api/sessions/{id}/btw", post(btw::ask))
         .route(
             "/api/prompts",
             get(prompts)
@@ -376,7 +377,7 @@ async fn resolve(state: &Shared, name: &str) -> Result<std::path::PathBuf, ApiFa
         .ok_or_else(|| ApiFailure(StatusCode::NOT_FOUND, "no such folder".into()))
 }
 
-fn session_id(raw: &str) -> Result<Uuid, ApiFailure> {
+pub fn session_id(raw: &str) -> Result<Uuid, ApiFailure> {
     folders::parse_session_id(raw).ok_or_else(|| bad_request("the session id is not a UUID"))
 }
 
@@ -386,7 +387,7 @@ fn parsed<T: DeserializeOwned>(query: Result<Query<T>, QueryRejection>) -> Resul
         .map_err(|e| bad_request(&e.body_text()))
 }
 
-fn bad_request(message: &str) -> ApiFailure {
+pub fn bad_request(message: &str) -> ApiFailure {
     ApiFailure(StatusCode::BAD_REQUEST, message.to_owned())
 }
 
@@ -394,7 +395,7 @@ fn internal() -> ApiFailure {
     ApiFailure(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
 }
 
-async fn blocking<T: Send + 'static>(
+pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ApiFailure> {
     tokio::task::spawn_blocking(work)

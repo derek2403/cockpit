@@ -16,7 +16,7 @@ const UNTITLED: &str = "Untitled session";
 pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionSummary> {
     let shared = Arc::clone(state);
     let (files, live) = tokio::task::spawn_blocking(move || {
-        let groups = shared.runner.process_groups();
+        let groups = shared.process_groups();
         (
             folders::session_files(&shared, &folder),
             live::list(&shared.config.live_sessions_dir(), &groups),

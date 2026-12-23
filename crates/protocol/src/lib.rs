@@ -400,6 +400,18 @@ pub struct LiveMessage {
     pub to_title: Option<String>,
 }
 
+/// `POST /api/sessions/{id}/btw`: a side question about a chat, which leaves no trace in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideQuestion {
+    pub folder: String,
+    pub question: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideAnswer {
+    pub text: String,
+}
+
 /// Every server frame on the chat socket.
 ///
 /// On connect the daemon replays all frames of the active run, if any, and then

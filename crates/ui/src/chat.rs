@@ -882,7 +882,7 @@ impl Chat {
 }
 
 /// Copy buttons are part of rendered Markdown, so one listener serves them all.
-fn on_copy_click(event: ev::MouseEvent) {
+pub fn on_copy_click(event: ev::MouseEvent) {
     let target = event
         .target()
         .and_then(|target| target.dyn_into::<Element>().ok());
