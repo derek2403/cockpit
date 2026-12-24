@@ -105,9 +105,10 @@ told why it asks, nor the id of the call.
 
 ## Decisions
 
-- **Auth**: a bearer token is required everywhere except `/api/health` and the static UI,
-  on loopback too (any local web page can reach loopback). The daemon refuses to start with
-  a missing, placeholder or under-32-character token, or a non-private bind address.
+- **Auth**: a bearer token is required everywhere except `/api/health`, the static UI and
+  files with a ticket (see *Files*), on loopback too (any local web page can reach
+  loopback). The daemon refuses to start with a missing, placeholder or under-32-character
+  token, or a non-private bind address.
   Constant-time comparison. WebSockets authenticate through the subprotocol.
 - **Sign-in links** (`signin.rs`): any web page can link to `#token=...`. The token leaves the
   address at once and is taken silently only if none is saved; otherwise the UI asks before
@@ -256,6 +257,30 @@ told why it asks, nor the id of the call.
   `--add-dir` lets it open them later in the chat too. The history turns the block back into
   image ids, so no path reaches the UI. The UI draws them from `data:` URLs, which the CSP
   allows, since an `<img>` cannot send the token.
+- **Files** (`files.rs`) reach everything in the home folder, hidden or not, but not what a link
+  leads to outside of it. Each path is resolved at each use, for something new its parent, and
+  opened with `O_NOFOLLOW_ANY`, so that a link that appears in between does not count.
+  - *Closed*: `~/.cockpit`, the state directory, the env file and the credentials of the CLI, by
+    inode, so that no other spelling, link or hard link helps. The terminal can still read them.
+  - *Never replaced*: uploads and renames use `RENAME_EXCL`. An upload is a hidden temporary
+    file beside its place until it is whole (2 GB at most, 30 s without data end it).
+  - *Trash*: `NSFileManager.trashItemAtURL`, which notes where a file was, so that the Finder can
+    put it back. With a `HOME` that is not the user's own, as in tests, it is a folder in there.
+    Nothing is deleted for good. The folders of macOS, open projects, cockpit's and Claude
+    Code's, and those above them, can neither go there nor get another name.
+  - *Tickets* (`files/serve.rs`): `<video>` and downloads cannot send the token, so the page asks
+    for `/files/<random id>`, which is good for that one path for 10 minutes. The page renews it
+    while it shows the file, for which it needs the token. This way nothing large goes through
+    the memory of the page, and seeking works through `Range`.
+  - *Nothing runs in the app's origin*: only what begins like a PNG, JPEG, GIF, WebP, MP4, MOV,
+    M4A or MP3 gets its media type. The rest, HTML, SVG and PDF too, is an attachment of
+    `application/octet-stream`. Text comes as JSON (the first 512 KB) and is escaped or goes
+    through the Markdown renderer.
+  - *Privacy settings of macOS*: Documents and the like answer `EPERM` until the user has
+    allowed them, and calls hang while macOS asks. So they get 12 s and 8 threads at most, and
+    the message says where to allow it.
+  - *The section* lies over the chat, which stays as it is behind it. It starts in the project on
+    screen, or where it was last with that project. Choosing a chat closes it; uploads go on.
 - **Quick prompts** live in the daemon (`prompts.json`, 0600), as all devices share them.
   A `PUT` names the `revision` it is based on and gets 409 if another device was faster. The
   UI then applies the same change to the new list, unless the other device changed that very

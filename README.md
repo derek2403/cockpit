@@ -16,6 +16,7 @@ one IDE window at a time.
   a side panel.
 - **Made for quick prompting**: paste images and keep the prompts you use most one tap away.
 - **A real terminal** in every project folder.
+- **The files of your Mac** on the iPad: look at them, download, upload, rename and tidy up.
 - **Works on a tablet**: install it to the home screen, and hear a chime when Claude is done.
 
 A small Rust daemon runs on the Mac and starts Claude Code only while a prompt is being
