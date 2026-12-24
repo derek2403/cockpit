@@ -398,6 +398,35 @@ told why it asks, nor the id of the call.
     takes a clipboard item only during the tap, so it gets a promise of the text.
   - *Tests* put fakes of these tools first on `PATH`. Headless browsers use the real clipboard
     of the Mac, so replace `navigator.clipboard` in them.
+- **The screen of the Mac** (`screen.rs`, in the UI `screen.rs` and `assets/screen.js`) is macOS's
+  own Screen Sharing in the page, so that a window that asks for a permission can be answered from
+  afar. Nothing else can press Allow there: macOS takes no such click from a program.
+  - *The daemon only passes bytes* between `/ws/screen` and `127.0.0.1:5900`, a fixed address
+    (`SCREEN_ADDR` is for tests, and loopback only). noVNC in the page speaks the protocol and signs
+    in with a user of the Mac: security type 30, which encrypts name and password (Diffie-Hellman,
+    MD5, AES) before they leave the page. So the daemon cannot see, log or lose them. The token
+    alone does not give the screen. Two devices at most; each side is read only as fast as the other
+    takes it, and both end together. The close code says if Screen Sharing is off (4001) or
+    taken (4002).
+  - *noVNC* 1.7.0 is vendored unchanged and without its app, and loaded by `import()` only when
+    somebody connects. That is `script-src 'self'`, so the policy stays as it is. Its AES needs
+    `crypto.subtle`, hence https or loopback; elsewhere the page says so instead of asking for a
+    password.
+  - *The password* is cleared from the field at once and dropped after the sign-in, so a lost
+    connection asks for it again. The device's password manager can fill it in. Only the user
+    name is remembered.
+  - *Fingers*: a tap is a click, two fingers scroll, a long press or the button is a right click.
+    Zooming scales the picture in the page. Then one finger moves it, and it follows the mouse.
+    The wrapper changes the events of noVNC's gestures before noVNC sees them.
+  - *Keys* all go to the Mac while it is connected, whatever has the focus, so no shortcut of cockpit
+    fires and only the button closes the screen. Cmd is sent as Alt and Option as Meta, as other
+    clients do for Apple's server; this was not tried with the real one. The buttons for them hold for one key or click.
+  - *Encodings*: Apple's server is said to offer ZRLE, Zlib and Hextile, which noVNC reads. They lose
+    nothing, so the levels for quality matter only to other servers.
+  - *The clipboard* is not passed on in either direction. There is a section for it.
+  - *Limits*: after a restart of the Mac nothing answers until somebody has logged in there, as the
+    daemon starts with the login. No sound. iPadOS keeps some keys for itself, such as Cmd+Tab:
+    press ⌘ and then tab in the bar.
 - **Light and dark**: `assets/theme.js` turns the choice on this device (`localStorage`), or
   else the system's, into `data-theme` on the root before the first paint, and again whenever
   either changes. A choice that storage does not take holds until the page is reloaded. Styles
