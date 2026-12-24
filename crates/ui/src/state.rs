@@ -93,6 +93,8 @@ pub struct Cockpit {
     pub chime: RwSignal<bool>,
     /// Runs that finished while the page was hidden.
     pub unseen: RwSignal<u32>,
+    /// The chat that the user has just opened or used, until the daemon knows.
+    pub looked_at: RwSignal<Option<String>>,
     /// The tab title, without the mark for `unseen`.
     pub title: RwSignal<String>,
     /// The chat on screen, which receives transcript changes.
@@ -248,6 +250,7 @@ impl Cockpit {
             drawer: RwSignal::new(drawer),
             chime: RwSignal::new(chime::is_on()),
             unseen: RwSignal::new(0),
+            looked_at: RwSignal::new(None),
             title: RwSignal::new("cockpit".to_owned()),
             chat: StoredValue::new_local(None),
             folder_refresh: StoredValue::new_local(Rc::default()),
@@ -539,6 +542,10 @@ impl Cockpit {
             session,
         };
         if self.route.with_untracked(|current| *current == route) {
+            // Chosen again, though it is on screen.
+            if route.session.is_some() {
+                self.looked_at.set(route.session);
+            }
             return;
         }
         set_fragment(&route.fragment(), replace);

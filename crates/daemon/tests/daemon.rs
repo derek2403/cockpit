@@ -3358,13 +3358,21 @@ async fn finished_runs_are_flagged_until_seen() {
     );
     assert_eq!(flags(&cockpit).await, (None, None));
 
-    // Nothing to flag while it is visible there.
+    // The next run raises one anew, though the chat is still on screen there.
     prompt(&mut ws, "app", "hi").await;
     whole_run(&mut ws).await;
+    assert_eq!(flags(&cockpit).await, finished);
+    send(&mut events, viewing(None)).await;
+    send(&mut events, viewing(Some(ID))).await;
+    for _ in 0..100 {
+        if flags(&cockpit).await == (None, None) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(flags(&cockpit).await, (None, None));
 
-    // Nor after a run that the user stopped.
-    send(&mut events, viewing(None)).await;
+    // None after a run that the user stopped.
     send(&mut events, json!({"type": "unknown"})).await;
     prompt(&mut ws, "app", "hold").await;
     cockpit.wait_for_file("started").await;
@@ -3372,10 +3380,8 @@ async fn finished_runs_are_flagged_until_seen() {
     whole_run(&mut ws).await;
     assert_eq!(flags(&cockpit).await, (None, None));
 
-    // Closing the page counts as looking away, and a restart changes nothing.
-    send(&mut events, viewing(Some(ID))).await;
+    // A restart changes nothing.
     drop(events);
-    tokio::time::sleep(Duration::from_millis(200)).await;
     prompt(&mut ws, "app", "crash").await;
     whole_run(&mut ws).await;
     assert_eq!(flags(&cockpit).await, failed);

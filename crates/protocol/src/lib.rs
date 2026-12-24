@@ -857,7 +857,8 @@ pub struct PushTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DashboardCommand {
-    /// The chat that is visible on this device from now on, or none. Takes its flag down.
+    /// The user has opened this chat, or uses it. Takes its flag down. None says nothing;
+    /// older pages send it.
     Viewing { session_id: Option<String> },
 }
 

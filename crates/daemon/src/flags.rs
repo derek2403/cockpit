@@ -1,5 +1,6 @@
 //! Which chats have ended a run that nobody has looked at yet. Kept here, so that a device
-//! that was asleep finds out, and all of them forget it once one has shown the chat.
+//! that was asleep finds out, and all of them forget it once the user has opened the
+//! chat on one. That it is on some screen when the run ends does not count.
 
 use std::{
     collections::HashMap,
@@ -22,16 +23,9 @@ struct Raised {
     at_ms: u64,
 }
 
-#[derive(Default)]
-struct Current {
-    flags: HashMap<String, Raised>,
-    /// On how many devices a chat is visible right now.
-    viewers: HashMap<String, usize>,
-}
-
 pub struct FlagStore {
     path: PathBuf,
-    current: Mutex<Current>,
+    flags: Mutex<HashMap<String, Raised>>,
     writer: Mutex<()>,
 }
 
@@ -39,59 +33,38 @@ impl FlagStore {
     pub fn load(state_dir: &Path) -> Self {
         let path = state_dir.join("flags.json");
         Self {
-            current: Mutex::new(Current {
-                flags: read_private(&path),
-                viewers: HashMap::new(),
-            }),
+            flags: Mutex::new(read_private(&path)),
             path,
             writer: Mutex::default(),
         }
     }
 
     pub fn get(&self, id: Uuid) -> Option<RunFlag> {
-        let current = lock(&self.current);
-        Some(current.flags.get(&id.to_string())?.flag)
+        Some(lock(&self.flags).get(&id.to_string())?.flag)
     }
 
-    /// Returns whether the flag was raised: not if somebody is looking.
-    fn raise(&self, id: String, flag: RunFlag) -> bool {
-        let mut current = lock(&self.current);
-        if current.viewers.contains_key(&id) {
-            return false;
-        }
+    fn raise(&self, id: String, flag: RunFlag) {
+        let mut flags = lock(&self.flags);
         let at_ms = now_ms();
-        current.flags.insert(id, Raised { flag, at_ms });
-        while current.flags.len() > MAX_FLAGS {
-            let oldest = current.flags.iter().min_by_key(|(_, raised)| raised.at_ms);
+        flags.insert(id, Raised { flag, at_ms });
+        while flags.len() > MAX_FLAGS {
+            let oldest = flags.iter().min_by_key(|(_, raised)| raised.at_ms);
             let Some(oldest) = oldest.map(|(id, _)| id.clone()) else {
                 break;
             };
-            current.flags.remove(&oldest);
+            flags.remove(&oldest);
         }
-        true
     }
 
-    /// Returns whether that took a flag down.
-    fn look(&self, id: &str) -> bool {
-        let mut current = lock(&self.current);
-        *current.viewers.entry(id.to_owned()).or_default() += 1;
-        current.flags.remove(id).is_some()
-    }
-
-    fn look_away(&self, id: &str) {
-        let viewers = &mut lock(&self.current).viewers;
-        if let Some(count) = viewers.get_mut(id) {
-            *count -= 1;
-            if *count == 0 {
-                viewers.remove(id);
-            }
-        }
+    /// Returns whether there was one.
+    fn take_down(&self, id: &str) -> bool {
+        lock(&self.flags).remove(id).is_some()
     }
 
     /// Blocking.
     fn persist(&self) {
         let _writer = lock(&self.writer);
-        let flags = lock(&self.current).flags.clone();
+        let flags = lock(&self.flags).clone();
         let written = serde_json::to_vec(&flags)
             .map_err(Into::into)
             .and_then(|json| write_private(&self.path, &json));
@@ -113,42 +86,15 @@ pub fn raise(state: &Shared, id: Uuid, is_error: bool) {
     } else {
         RunFlag::Finished
     };
-    if state.flags.raise(id.to_string(), flag) {
+    state.flags.raise(id.to_string(), flag);
+    persist(state);
+}
+
+/// The user has opened the chat.
+pub fn seen(state: &Shared, id: Uuid) {
+    if state.flags.take_down(&id.to_string()) {
         persist(state);
-    }
-}
-
-/// A device, and the chat that is visible on it.
-pub struct Viewer {
-    state: Shared,
-    chat: Option<String>,
-}
-
-impl Viewer {
-    pub fn new(state: &Shared) -> Self {
-        Self {
-            state: Arc::clone(state),
-            chat: None,
-        }
-    }
-
-    pub fn show(&mut self, chat: Option<Uuid>) {
-        let chat = chat.map(|id| id.to_string());
-        if let Some(chat) = &chat
-            && self.state.flags.look(chat)
-        {
-            persist(&self.state);
-            self.state.notify(DashboardEvent::FoldersChanged);
-        }
-        if let Some(before) = std::mem::replace(&mut self.chat, chat) {
-            self.state.flags.look_away(&before);
-        }
-    }
-}
-
-impl Drop for Viewer {
-    fn drop(&mut self) {
-        self.show(None);
+        state.notify(DashboardEvent::FoldersChanged);
     }
 }
 
@@ -162,18 +108,14 @@ mod tests {
         let store = FlagStore::load(dir.path());
         let id = Uuid::from_u128(1);
         let name = id.to_string();
-        // On two devices, one of which goes away.
-        assert!(!store.look(&name) && !store.look(&name));
-        store.look_away(&name);
-        assert!(!store.raise(name.clone(), RunFlag::Finished));
-        store.look_away(&name);
-        assert!(store.raise(name.clone(), RunFlag::Finished));
-        assert!(store.raise(name.clone(), RunFlag::Failed));
+        assert!(!store.take_down(&name));
+        store.raise(name.clone(), RunFlag::Finished);
+        store.raise(name.clone(), RunFlag::Failed);
         store.persist();
 
         let store = FlagStore::load(dir.path());
         assert_eq!(store.get(id), Some(RunFlag::Failed));
-        assert!(store.look(&name) && !store.look(&name));
+        assert!(store.take_down(&name) && !store.take_down(&name));
         assert_eq!(store.get(id), None);
     }
 
@@ -184,6 +126,6 @@ mod tests {
         for n in 0..MAX_FLAGS + 5 {
             store.raise(n.to_string(), RunFlag::Finished);
         }
-        assert_eq!(lock(&store.current).flags.len(), MAX_FLAGS);
+        assert_eq!(lock(&store.flags).len(), MAX_FLAGS);
     }
 }

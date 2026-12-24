@@ -173,12 +173,12 @@ told why it asks, nor the id of the call.
   - *Closing* only takes a folder off the list. Runs and terminals in it go on.
   - *Watching* covers the parents of the open folders. The watcher starts anew when these
     change, which can drop events, so clients are then told to fetch everything (`Lagged`).
-- **Flags** (`flags.rs`, `flags.json`) mark chats whose run ended unseen. Each page says on
-  its events socket which chat is visible (`Viewing`). That takes the flag down everywhere,
-  and none is raised while somebody is looking. A run cut off by a stopping daemon counts as
-  failed. A device that vanishes without a word counts as looking until its socket is given
-  up, within about 50 s. Runs that wrote no transcript and Claude processes elsewhere show no
-  flag.
+- **Flags** (`flags.rs`, `flags.json`) mark chats whose run has ended, like unread messages:
+  each run raises one, also if the chat is on screen, as nobody may be looking. It goes down
+  everywhere once the user opens the chat, or presses or types in it (`Viewing` on the events
+  socket). A page that returns to the chat by itself does not count. A run cut off by a
+  stopping daemon counts as failed. Runs that the user stopped or that wrote no transcript
+  show no flag, nor do Claude processes elsewhere.
 - **The running creature** is one strip of poses, moved by a `steps()` animation of
   `transform`, so the browser neither lays out nor paints for it.
 - **Folder trust**: `claude -p` skips the CLI's workspace trust dialog, so a cloned repo's

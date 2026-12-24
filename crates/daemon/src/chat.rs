@@ -6,9 +6,7 @@ use tokio::sync::broadcast::{Receiver, error::RecvError};
 use uuid::Uuid;
 
 use crate::{
-    activity,
-    flags::Viewer,
-    folders, outside,
+    activity, flags, folders, outside,
     runner::{self, Change, Frame, Session, encode},
     state::Shared,
     working,
@@ -134,7 +132,6 @@ async fn finish_chat(
 pub async fn serve_events(state: Shared, socket: WebSocket) {
     let mut socket = Socket::new(socket);
     let mut events = state.events.subscribe();
-    let mut viewer = Viewer::new(&state);
     let hello = DashboardEvent::Hello {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         usage: state.usage.snapshot(),
@@ -149,8 +146,10 @@ pub async fn serve_events(state: Shared, socket: WebSocket) {
             }
             message = socket.recv() => match message {
                 Some(Message::Text(text)) => {
-                    if let Ok(DashboardCommand::Viewing { session_id }) = serde_json::from_str(&text) {
-                        viewer.show(session_id.and_then(|id| folders::parse_session_id(&id)));
+                    if let Ok(DashboardCommand::Viewing { session_id }) = serde_json::from_str(&text)
+                        && let Some(id) = session_id.and_then(|id| folders::parse_session_id(&id))
+                    {
+                        flags::seen(&state, id);
                     }
                     continue;
                 }
