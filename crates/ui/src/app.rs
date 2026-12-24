@@ -16,6 +16,7 @@ use crate::mac::MacDialog;
 use crate::opener::{FolderNotice, OpenFolderDialog, Standing, standing};
 use crate::panel::{Side, SidePanel};
 use crate::picker::SessionsError;
+use crate::previews::{Previews, PreviewsDialog};
 use crate::route::{Route, token_from};
 use crate::settings::Settings;
 use crate::sidebar::Sidebar;
@@ -205,6 +206,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     provide_context(side);
     let files = Files::new(cockpit);
     provide_context(files);
+    provide_context(Previews::new());
 
     listen(&window(), "popstate", move |_| {
         let route = Route::parse(&fragment());
@@ -350,6 +352,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <SettingsDialog open=settings_open on_change=on_change />
             <OpenFolderDialog />
             <MacDialog />
+            <PreviewsDialog />
         </div>
     }
 }

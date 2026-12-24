@@ -1,0 +1,93 @@
+/* Dev sites of the Mac. Loaded after app.css. */
+
+.previews-button {
+  flex: none;
+  margin: 0 8px 4px;
+}
+
+.previews {
+  width: min(480px, calc(100vw - 24px));
+  max-height: calc(var(--page-height, 100%) - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.has-keyboard .previews {
+  margin-top: 12px;
+}
+
+.previews .note,
+.previews .error-box {
+  margin-bottom: 8px;
+}
+
+.preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.preview-site {
+  display: grid;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.preview-site strong {
+  color: var(--strong);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.preview-site span {
+  font-size: var(--size-meta);
+}
+
+.preview-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.previews a.button {
+  text-decoration: none;
+}
+
+.previews .button:disabled,
+.previews a.is-off {
+  opacity: 0.5;
+}
+
+.previews a.is-off {
+  pointer-events: none;
+}
+
+.preview-note {
+  padding: 10px 0 0;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.preview-port {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.preview-port label {
+  flex: 1;
+}
+
+.preview-port input {
+  width: 104px;
+  height: max(32px, var(--control));
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--field);
+}

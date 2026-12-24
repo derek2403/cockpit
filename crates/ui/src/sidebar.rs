@@ -8,6 +8,7 @@ use crate::format::{age, age_words, plural};
 use crate::icons::{Glyph, Icon};
 use crate::mascot::RunMark;
 use crate::opener::{self, Standing, label, standing};
+use crate::previews::PreviewsButton;
 use crate::state::{Remote, use_cockpit};
 
 #[component]
@@ -86,6 +87,7 @@ pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 </For>
             </ul>
             {move || message().map(|text| view! { <p class="sidebar-note">{text}</p> })}
+            <PreviewsButton />
             <div class="sidebar-foot">
                 <button
                     type="button"

@@ -29,6 +29,7 @@ mod mention;
 mod opener;
 mod panel;
 mod picker;
+mod previews;
 mod push;
 mod quick;
 mod route;

@@ -186,6 +186,12 @@ fn is_loopback(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Whether an origin is the very device the page is on.
+pub fn is_this_device(origin: &str) -> bool {
+    let authority = origin.split_once("://").map(|(_, rest)| rest);
+    authority.is_some_and(|authority| is_loopback(host(authority)))
+}
+
 /// Browsers block http requests from an https page unless they go to loopback.
 pub fn is_mixed_content(page_origin: &str, base: &str) -> bool {
     page_origin.starts_with("https://")
@@ -327,6 +333,20 @@ mod tests {
             "http://127.0.0.1:4123",
             "http://100.1.2.3:4123"
         ));
+    }
+
+    #[test]
+    fn this_device() {
+        for origin in [
+            "http://localhost:4123",
+            "http://[::1]:1",
+            "http://127.0.0.1",
+        ] {
+            assert!(is_this_device(origin), "{origin}");
+        }
+        for origin in ["https://mac.ts.net", "http://localhost.example", ""] {
+            assert!(!is_this_device(origin), "{origin}");
+        }
     }
 
     #[test]

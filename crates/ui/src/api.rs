@@ -6,8 +6,9 @@ use std::rc::Rc;
 use leptos::prelude::window;
 use protocol::{
     ApiError, FileMatch, FileName, FilePreview, FileTicket, FolderInfo, FolderListing, HistoryPage,
-    Listing, NewSession, OpenFolder, PromptOptions, Prompts, SavePrompts, SessionSummary,
-    SideAnswer, SideQuestion, StoredFile, TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
+    Listing, NewSession, OpenFolder, Previews, PromptOptions, Prompts, SavePrompts, SessionSummary,
+    SharePreview, SideAnswer, SideQuestion, StoredFile, TerminalInfo, TicketRequest, TrashFile,
+    UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -21,6 +22,8 @@ use crate::route::encode;
 use crate::settings::Settings;
 
 pub const REQUEST_TIMEOUT_MS: u32 = 20_000;
+/// Tailscale may take its time, and the daemon waits for it several times.
+const SHARE_TIMEOUT_MS: u32 = 45_000;
 const HEALTH_TIMEOUT_MS: u32 = 5_000;
 const CONNECT_TIMEOUT_MS: u32 = 10_000;
 const HISTORY_PAGE: u32 = 100;
@@ -236,6 +239,20 @@ pub async fn prompts(settings: &Settings) -> Result<Prompts, Failure> {
 pub async fn save_prompts(settings: &Settings, wanted: &SavePrompts) -> Result<Prompts, Failure> {
     let json = serde_json::to_string(wanted).ok();
     exchange(settings, "PUT", "/api/prompts", json, REQUEST_TIMEOUT_MS).await
+}
+
+/// Daemons that predate previews answer with [`Failure::NotFound`].
+pub async fn previews(settings: &Settings) -> Result<Previews, Failure> {
+    request(settings, "GET", "/api/previews").await
+}
+
+pub async fn share_preview(settings: &Settings, port: u16) -> Result<Previews, Failure> {
+    let json = serde_json::to_string(&SharePreview { port }).ok();
+    exchange(settings, "POST", "/api/previews", json, SHARE_TIMEOUT_MS).await
+}
+
+pub async fn stop_preview(settings: &Settings, port: u16) -> Result<Previews, Failure> {
+    request(settings, "DELETE", &format!("/api/previews/{port}")).await
 }
 
 /// Daemons that predate the list answer with [`Failure::NotFound`].
