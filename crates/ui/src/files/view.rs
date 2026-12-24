@@ -2,12 +2,13 @@
 
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{FileContent, FileEntry, FilePreview, TicketRequest};
+use protocol::{FileContent, FilePreview, TicketRequest};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlMediaElement;
 
-use super::{ErrorLine, join, use_files};
+use super::items::name_of;
+use super::{ErrorLine, use_files};
 use crate::api;
 use crate::blocks::file_language;
 use crate::chat::on_copy_click;
@@ -21,27 +22,75 @@ use crate::markdown;
 /// Well within the life of a ticket.
 const RENEW_MS: u32 = 4 * 60_000;
 
+/// `alone` if there is no Finder behind it.
 #[component]
-pub fn FileView(folder: String, entry: FileEntry) -> impl IntoView {
+pub fn FileView(path: String, alone: bool) -> impl IntoView {
     let files = use_files();
-    let path = StoredValue::new(join(&folder, &entry.name));
-    let language = StoredValue::new(file_language(&entry.name));
-    let name = StoredValue::new(entry.name);
-    let preview = RwSignal::new(None::<FilePreview>);
-    let failed = RwSignal::new(false);
-    let back = NodeRef::<html::Button>::new();
+    let name = name_of(&path).to_owned();
+    let facts = RwSignal::new(None::<String>);
+    let body = NodeRef::<html::Div>::new();
     let copier = Copier::new();
+    let shown = path.clone();
+    let path = StoredValue::new(path);
+    // The space bar then closes it, and the arrows scroll.
     Effect::new(move || {
-        if let Some(back) = back.get() {
-            let _ = back.focus();
+        if let Some(body) = body.get() {
+            let _ = body.focus();
         }
     });
     files.error.set(None);
+    let close = move |_| {
+        if alone {
+            files.close();
+        } else {
+            files.close_file();
+        }
+    };
+    view! {
+        <div class="file-view" class:is-alone=alone role="region" aria-label=name.clone()>
+            <div class="file-head">
+                <button type="button" class="icon-button" aria-label="Close the file" title="Close (Esc)" on:click=close>
+                    <Icon glyph=Glyph::Close />
+                </button>
+                <div class="file-title">
+                    <h2>{name.clone()}</h2>
+                    <p>{facts}</p>
+                </div>
+                <button type="button" class="icon-button" aria-label="Copy the path" title="Copy path" on:click=move |_| copier.copy(path.get_value())>
+                    <CopyIcon copier=copier />
+                    <span class="visually-hidden" role="status">
+                        {move || copier.result().map(|done| if done { "Copied" } else { "Copy failed" })}
+                    </span>
+                </button>
+                <button type="button" class="icon-button" aria-label="Download" title="Download" on:click=move |_| files.download(vec![path.get_value()])>
+                    <Icon glyph=Glyph::Download />
+                </button>
+            </div>
+            {move || files.error.get().map(|error| view! { <ErrorLine error=error /> })}
+            <div class="file-body" node_ref=body tabindex="0" role="region" aria-label="Content">
+                <Content path=shown facts=facts wait=0 />
+            </div>
+        </div>
+    }
+}
+
+/// What is in a file. It is asked for after `wait`, if it is still on screen by then.
+#[component]
+pub fn Content(path: String, facts: RwSignal<Option<String>>, wait: u32) -> impl IntoView {
+    let files = use_files();
+    let name = StoredValue::new(name_of(&path).to_owned());
+    let language = StoredValue::new(file_language(name_of(&path)));
+    let path = StoredValue::new(path);
+    let preview = RwSignal::new(None::<FilePreview>);
+    let failed = RwSignal::new(false);
     spawn_local(async move {
-        let Some(settings) = files.cockpit.settings.try_get_value() else {
+        if wait > 0 {
+            sleep(wait).await;
+        }
+        let Some(wanted) = path.try_get_value() else {
             return;
         };
-        let Some(wanted) = path.try_get_value() else {
+        let Some(settings) = files.cockpit.settings.try_get_value() else {
             return;
         };
         let found = api::file_preview(&settings, &wanted).await;
@@ -49,32 +98,32 @@ pub fn FileView(folder: String, entry: FileEntry) -> impl IntoView {
             return;
         }
         match found {
-            Ok(found) => preview.set(Some(found)),
+            Ok(found) => {
+                let changed = local_time(found.modified_ms);
+                facts.try_set(Some(format!(
+                    "{} \u{b7} {changed}",
+                    format::size(found.size)
+                )));
+                preview.set(Some(found));
+            }
             Err(failure) => {
                 failed.set(true);
                 files.failed(&failure);
             }
         }
     });
-    let details = move || {
-        preview.with(|preview| {
-            let preview = preview.as_ref()?;
-            let changed = local_time(preview.modified_ms);
-            Some(format!("{} \u{b7} {changed}", format::size(preview.size)))
-        })
-    };
     let nothing = move |why: &'static str| {
         view! {
             <div class="file-nothing">
                 <Icon glyph=Glyph::File />
                 <p>{why}</p>
-                <button type="button" class="button is-primary" on:click=move |_| files.download(path.get_value())>"Download"</button>
+                <button type="button" class="button is-primary" on:click=move |_| files.download(vec![path.get_value()])>"Download"</button>
             </div>
         }
         .into_any()
     };
     let broken = RwSignal::new(false);
-    let content = move || {
+    move || {
         let content = preview.with(|preview| Some(preview.as_ref()?.content.clone()));
         let Some(content) = content else {
             let text = if failed.get() { "" } else { "Loading\u{2026}" };
@@ -106,33 +155,6 @@ pub fn FileView(folder: String, entry: FileEntry) -> impl IntoView {
             kind => view! { <Media path=path.get_value() name=name.get_value() kind=kind broken=broken /> }
                 .into_any(),
         }
-    };
-    view! {
-        <div class="file-view" role="region" aria-label=name.get_value()>
-            <div class="files-head">
-                <button type="button" class="icon-button file-back" node_ref=back aria-label="Back to the folder" title="Back (Esc)" on:click=move |_| files.close_file()>
-                    <Icon glyph=Glyph::Chevron />
-                </button>
-                <div class="file-title">
-                    <h2>{name.get_value()}</h2>
-                    <p>{details}</p>
-                </div>
-                <button type="button" class="icon-button" aria-label="Copy the path" title="Copy path" on:click=move |_| copier.copy(path.get_value())>
-                    <CopyIcon copier=copier />
-                    <span class="visually-hidden" role="status">
-                        {move || copier.result().map(|done| if done { "Copied" } else { "Copy failed" })}
-                    </span>
-                </button>
-                <button type="button" class="icon-button" aria-label="Download" title="Download" on:click=move |_| files.download(path.get_value())>
-                    <Icon glyph=Glyph::Download />
-                </button>
-                <button type="button" class="icon-button" aria-label="Close the files" title="Close the files" on:click=move |_| files.close()>
-                    <Icon glyph=Glyph::Close />
-                </button>
-            </div>
-            {move || files.error.get().map(|error| view! { <ErrorLine error=error /> })}
-            <div class="file-body" tabindex="0" role="region" aria-label="Content">{content}</div>
-        </div>
     }
 }
 

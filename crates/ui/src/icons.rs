@@ -19,12 +19,15 @@ pub enum Glyph {
     Cross,
     Keyboard,
     Folder,
+    FolderPlus,
+    Tiles,
+    Rows,
+    Columns,
     Laptop,
     Globe,
     Menu,
     Minus,
     Moon,
-    More,
     Panel,
     Plus,
     Restart,
@@ -63,6 +66,12 @@ impl Glyph {
             Glyph::File => "M4 2h5l3.5 3.5V14H4zM9 2v3.5h3.5",
             Glyph::Keyboard => "M1.5 4h13v8h-13zM4 6.5v.1M6.7 6.5v.1M9.3 6.5v.1M12 6.5v.1M5 9.5h6",
             Glyph::Folder => "M2.5 12.5v-9h4l1.5 2h5.5v7z",
+            Glyph::FolderPlus => "M7.5 12.5h-5v-9h4l1.5 2h5.5V8M12 9.5v5M9.5 12h5",
+            Glyph::Tiles => {
+                "M2.5 2.5h4.3v4.3H2.5zM9.2 2.5h4.3v4.3H9.2zM2.5 9.2h4.3v4.3H2.5zM9.2 9.2h4.3v4.3H9.2z"
+            }
+            Glyph::Rows => "M2.5 3.5h11M2.5 8h11M2.5 12.5h11",
+            Glyph::Columns => "M2 3h12v10H2zM6 3v10M10 3v10",
             Glyph::Laptop => "M3 3.5h10v7H3zM1.5 13h13",
             Glyph::Globe => {
                 "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM2 8h12M8 2c2 1.8 2.6 3.8 2.6 6S10 12.2 8 14C6 12.2 5.4 10.2 5.4 8S6 3.8 8 2Z"
@@ -70,7 +79,6 @@ impl Glyph {
             Glyph::Minus => "M4 8h8",
             Glyph::Menu => "M2.5 4.5h11M2.5 8h11M2.5 11.5h11",
             Glyph::Moon => "M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8Z",
-            Glyph::More => "M3.5 8v.1M8 8v.1M12.5 8v.1",
             Glyph::Panel => "M2.5 3h11v10h-11zM10 3v10",
             Glyph::Plus => "M8 3v10M3 8h10",
             Glyph::Restart => "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",

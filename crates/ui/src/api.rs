@@ -6,9 +6,9 @@ use std::rc::Rc;
 use leptos::prelude::window;
 use protocol::{
     ApiError, FileMatch, FileName, FilePreview, FileTicket, FolderInfo, FolderListing, HistoryPage,
-    Listing, NewSession, OpenFolder, Previews, PromptOptions, Prompts, SavePrompts, SessionSummary,
-    SharePreview, SideAnswer, SideQuestion, StoredFile, TerminalInfo, TicketRequest, TrashFile,
-    UsageSnapshot,
+    Listing, NewSession, OpenFolder, PlaceFile, Previews, PromptOptions, Prompts, SavePrompts,
+    SessionSummary, SharePreview, SideAnswer, SideQuestion, StoredFile, TerminalInfo,
+    TicketRequest, TrashFile, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -197,6 +197,14 @@ pub async fn new_folder(settings: &Settings, wanted: &FileName) -> Result<Stored
 
 pub async fn rename_file(settings: &Settings, wanted: &FileName) -> Result<StoredFile, Failure> {
     change_file(settings, "rename", wanted).await
+}
+
+pub async fn move_file(settings: &Settings, wanted: &PlaceFile) -> Result<StoredFile, Failure> {
+    change_file(settings, "move", wanted).await
+}
+
+pub async fn copy_file(settings: &Settings, wanted: &PlaceFile) -> Result<StoredFile, Failure> {
+    change_file(settings, "copy", wanted).await
 }
 
 pub async fn trash_file(settings: &Settings, path: String) -> Result<(), Failure> {

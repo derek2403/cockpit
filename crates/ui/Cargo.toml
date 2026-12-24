@@ -88,6 +88,8 @@ features = [
   "RequestInit",
   "ResizeObserver",
   "Response",
+  "ScrollIntoViewOptions",
+  "ScrollLogicalPosition",
   "ServiceWorkerContainer",
   "ServiceWorkerRegistration",
   "Storage",

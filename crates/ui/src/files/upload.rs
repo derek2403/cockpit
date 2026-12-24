@@ -124,9 +124,7 @@ impl Uploads {
         match result {
             Ok(name) => {
                 job.stage.set(Stage::Done(name));
-                if files.here().as_ref() == Some(&job.folder) {
-                    files.reload();
-                }
+                files.refresh(&job.folder);
                 spawn_local(async move {
                     sleep(4_000).await;
                     self.remove(job.id);
