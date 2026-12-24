@@ -457,9 +457,11 @@ async fn paths_cannot_escape() {
             .await
             .status();
         assert!(matches!(status.as_u16(), 400 | 404), "{name}: {status}");
-        let files = cockpit.get(&format!("/api/folders/{name}/files")).await;
-        assert!(matches!(files.status().as_u16(), 400 | 404), "{name}");
-        // An unencoded `..` is resolved by the client itself.
+        // The client itself resolves `..`, which makes this the address of the home folder's files.
+        if !matches!(name, ".." | "%2e%2e") {
+            let files = cockpit.get(&format!("/api/folders/{name}/files")).await;
+            assert!(matches!(files.status().as_u16(), 400 | 404), "{name}");
+        }
         let refused = cockpit
             .try_ws(&format!("/ws/terminal?folder={name}"), Some(TOKEN), None)
             .await;
