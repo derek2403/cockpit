@@ -51,6 +51,12 @@ the next prompt still works. The UI keeps what it showed of a stopped run until 
 After `result`, the process may stay alive for background tasks and emit further turns
 and results. The run ends when the **process exits**, not at `result`.
 
+**Mentions**: the CLI attaches the content of `@path` (a listing for a folder) to a prompt that
+begins a turn, also with stream-json on stdin, and the same for `@"with space.txt"`. A
+path with a `#` is not found, even in quotes, as that begins a range of lines. A message read
+during a turn is not searched for them: Claude sees only the path, and reads the file
+itself if it needs it.
+
 **Stream lines used**: `stream_event` (`event.type` = `content_block_start` /
 `content_block_delta` with `delta.type` = `text_delta`; `parent_tool_use_id`), `assistant`
 (complete blocks; take `tool_use` from here, as the stream has only partial JSON), `user`
@@ -286,6 +292,17 @@ told why it asks, nor the id of the call.
   UI then applies the same change to the new list, unless the other device changed that very
   prompt: then it shows both versions. Recent prompts do not count as a revision. The text
   is never logged. The row is absent with a daemon that lacks the route.
+- **Mentions** (`mentions.rs`, and `mention.rs` in the UI): `@` in the prompt box lists files
+  and folders of the project. The text is sent as it is, also during a run, see above.
+  - *The list* is what `git ls-files` tracks or would add, else that of a walk that skips hidden
+    folders, `node_modules` and `target`. Git gets no `GIT_*` variables and may run nothing
+    that the repository configures. A list has at most 200,000 paths and 16 MB, takes 3 s
+    at most, and is kept for 8 s. Only matches that are shown are checked: they must exist and
+    lead to a place inside the project. Names with a quote cannot be mentioned.
+  - *Enter* takes a row, and sends as ever when the list is closed. After a folder has
+    been taken no row is chosen, so Enter ends the mention there. Escape closes the list
+    until the next `@`. What is pasted, deleted or undone does not open it.
+  - Paths are put in with `execCommand`, as undo does not survive a change of the value.
 - **Side questions** (`/btw`, which `claude -p` itself does not offer) go to a fork that is
   never saved: `--resume <id> --fork-session --no-session-persistence --tools ""`, without MCP
   servers and hooks, with the chat's last model and low effort. This only reads the

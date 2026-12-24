@@ -14,7 +14,7 @@ one IDE window at a time.
   hook, that also works for sessions in your editor or terminal.
 - **Your settings at hand**: model, effort, plan mode, context window and usage limits in
   a side panel.
-- **Made for quick prompting**: paste images and keep the prompts you use most one tap away.
+- **Made for quick prompting**: paste images, mention files with `@` and keep the prompts you use most one tap away.
 - **A real terminal** in every project folder.
 - **The files of your Mac** on the iPad: look at them, download, upload, rename and tidy up.
 - **Works on a tablet**: install it to the home screen, and hear a chime when Claude is done.
