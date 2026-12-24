@@ -96,8 +96,8 @@ pub struct Cockpit {
     /// screens; on others it covers the chat and always starts closed.
     pub panel_open: RwSignal<bool>,
     pub drawer: RwSignal<Drawer>,
-    /// Whether the files of the Mac lie over the chat.
-    pub files_open: RwSignal<bool>,
+    /// Whether a single file lies over the chat. The Finder is a window of its own.
+    pub file_open: RwSignal<bool>,
     /// Whether finished runs make a sound on this device.
     pub chime: RwSignal<bool>,
     /// Runs that finished while the page was hidden.
@@ -260,7 +260,7 @@ impl Cockpit {
             left: RwSignal::new(Page::remembered()),
             panel_open: RwSignal::new(panel::at_start()),
             drawer: RwSignal::new(drawer),
-            files_open: RwSignal::new(false),
+            file_open: RwSignal::new(false),
             chime: RwSignal::new(chime::is_on()),
             unseen: RwSignal::new(0),
             looked_at: RwSignal::new(None),
@@ -561,7 +561,7 @@ impl Cockpit {
 
     pub fn navigate(self, folder: String, session: Option<String>, replace: bool) {
         if !replace {
-            self.files_open.set(false);
+            self.file_open.set(false);
         }
         let route = Route {
             folder: Some(folder),
@@ -626,9 +626,9 @@ impl Cockpit {
     }
 
     pub fn toggle_drawer(self) {
-        // A terminal behind the files is out of sight, so the button brings it up.
-        let behind = self.files_open.get_untracked() || untrack(|| self.changes.is_open());
-        self.files_open.set(false);
+        // A terminal behind a file is out of sight, so the button brings it up.
+        let behind = self.file_open.get_untracked() || untrack(|| self.changes.is_open());
+        self.file_open.set(false);
         self.changes.close();
         if self.drawer.get_untracked() == Drawer::Open && !behind {
             self.sidebar_open.set(false);

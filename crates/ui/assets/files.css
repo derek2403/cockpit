@@ -1,4 +1,4 @@
-/* The files of the Mac, over the chat. Loaded after app.css and folders.css. */
+/* The files of the Mac: the window of the Finder, and one file over the chat. Loaded after app.css and folders.css. */
 
 /* In the same place as the chat, which stays where it is behind it. */
 .body > .stage,
@@ -16,6 +16,125 @@
   min-height: 0;
   overflow: hidden;
   background: var(--bg);
+}
+
+/* The window. It floats on a desk as large as the page, which lets everything through:
+   above the panels at the sides, and below what comes out over the page at narrow widths. */
+
+.finder-desk {
+  position: absolute;
+  z-index: 9;
+  inset: var(--top) 0 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.files.is-window {
+  --room: 0px;
+
+  position: absolute;
+  z-index: auto;
+  border-radius: 12px;
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 28%), 0 2px 8px rgb(0 0 0 / 10%), 0 24px 64px rgb(0 0 0 / 32%);
+  pointer-events: auto;
+}
+
+:root[data-theme="dark"] .files.is-window {
+  box-shadow: 0 0 0 0.5px #000000, inset 0 0 0 0.5px rgb(255 255 255 / 20%), 0 2px 8px rgb(0 0 0 / 40%), 0 24px 64px rgb(0 0 0 / 70%);
+}
+
+.is-window .finder {
+  inset: 0;
+}
+
+.finder-top,
+.is-window .finder-bar {
+  touch-action: none;
+}
+
+/* Over the top of the sidebar, whose places scroll below it. */
+.finder-top {
+  display: flex;
+  grid-area: places;
+  align-items: center;
+  align-self: start;
+  height: 48px;
+  padding-left: 10px;
+  border-right: 1px solid var(--line);
+  background: var(--side);
+}
+
+.is-window .finder-places {
+  margin-top: 48px;
+  padding-top: 0;
+}
+
+.is-window .finder-close {
+  display: none;
+}
+
+.lights {
+  display: flex;
+}
+
+.light {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.light i {
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--light);
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 22%);
+}
+
+.light:active i {
+  filter: brightness(0.8);
+}
+
+.light.is-red {
+  --light: #ff5f57;
+}
+
+.light.is-yellow {
+  --light: #febc2e;
+}
+
+.light.is-green {
+  --light: #28c840;
+}
+
+.light .icon {
+  width: 10px;
+  height: 10px;
+  color: rgb(0 0 0 / 60%);
+  stroke-width: 2;
+  visibility: hidden;
+}
+
+.lights:hover .icon,
+.light:focus-visible .icon {
+  visibility: visible;
+}
+
+.finder-grip {
+  position: absolute;
+  z-index: 5;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  touch-action: none;
 }
 
 /* The Finder. Its blue and its folders are the only colours that say nothing else here. */
@@ -148,6 +267,7 @@
 .finder-tools {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
   min-width: 0;
 }
@@ -995,6 +1115,25 @@
     transform: rotate(180deg);
   }
 
+  /* The lights are in the toolbar then, and on the sidebar while that is out. */
+  .finder-top {
+    position: absolute;
+    z-index: 3;
+    top: 0;
+    left: 0;
+    border: 0;
+    background: none;
+  }
+
+  .is-window .finder-bar {
+    padding-left: 76px;
+  }
+
+  .is-window .finder-places {
+    margin-top: 0;
+    padding-top: 48px;
+  }
+
   .finder-places {
     position: absolute;
     z-index: 3;
@@ -1065,6 +1204,21 @@
     --places: 200px;
   }
 
+  .light {
+    width: 28px;
+    height: 44px;
+  }
+
+  .light i {
+    width: 14px;
+    height: 14px;
+  }
+
+  .finder-grip {
+    width: 36px;
+    height: 36px;
+  }
+
   .finder-place,
   .finder-menu button {
     min-height: 44px;
@@ -1120,6 +1274,14 @@
   }
 }
 
+@media (pointer: coarse) {
+  @container files (max-width: 580px) {
+    .is-window .finder-bar {
+      padding-left: 100px;
+    }
+  }
+}
+
 /* The whole screen of a phone. */
 @media (max-width: 600px) {
   .files {
@@ -1128,7 +1290,41 @@
     inset: 0;
   }
 
-  .finder,
+  .finder-desk {
+    z-index: 14;
+    inset: 0;
+  }
+
+  .files.is-window {
+    --room: var(--panel-room, var(--bottom));
+
+    top: 0 !important;
+    left: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    border-radius: 0;
+    box-shadow: none !important;
+  }
+
+  .finder-top,
+  .finder-grip {
+    display: none;
+  }
+
+  .files.is-window .finder-close {
+    display: inline-grid;
+  }
+
+  .files.is-window .finder-bar {
+    padding-left: 6px;
+  }
+
+  .files.is-window .finder-places {
+    margin-top: 0;
+    padding-top: 8px;
+  }
+
+  .is-window .finder,
   .file-view.is-alone {
     inset: var(--top) var(--right) 0 var(--left);
   }

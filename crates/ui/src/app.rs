@@ -9,7 +9,7 @@ use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
 use crate::dom::{fragment, is_hidden, listen, media, now_ms, sleep, storage};
 use crate::explorer::Explorer;
-use crate::files::{Files, FilesSection};
+use crate::files::{FileSection, Files, FinderWindow};
 use crate::fold::Folds;
 use crate::header::Header;
 use crate::keyrow::KeyRow;
@@ -253,7 +253,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             && cockpit.route.with_untracked(|current| *current != route)
         {
             cockpit.sidebar_open.set(false);
-            cockpit.files_open.set(false);
+            cockpit.file_open.set(false);
             cockpit.route.set(route);
         }
     });
@@ -273,14 +273,19 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             }
         } else if jump_to_prompt(&event, tabbed.get_value()) {
             event.prevent_default();
+        } else if event.key() == "Escape" && files.has_focus() {
+            // Before anything behind that window. Nor does it close from elsewhere.
+            if !event.is_composing() {
+                files.escape();
+            }
         } else if event.key() == "Escape" && cockpit.sidebar_open.get_untracked() {
             cockpit.sidebar_open.set(false);
         } else if event.key() == "Escape" && untrack(|| side.is_covering()) {
             side.close();
         } else if event.key() == "Escape" && untrack(|| cockpit.changes.is_open()) {
             cockpit.changes.close();
-        } else if event.key() == "Escape" && !event.is_composing() {
-            files.escape();
+        } else if event.key() == "Escape" && cockpit.file_open.get_untracked() {
+            files.close_alone();
         }
     });
     wasm_bindgen_futures::spawn_local(async move {
@@ -337,7 +342,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                 <main
                     class="stage"
                     inert=move || {
-                        covered() || cockpit.files_open.get() || cockpit.changes.is_open()
+                        covered() || cockpit.file_open.get() || cockpit.changes.is_open()
                     }
                 >
                     <Show
@@ -385,8 +390,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                         <TerminalDrawer />
                     </Show>
                 </main>
-                <Show when=move || cockpit.files_open.get()>
-                    <FilesSection covered=Signal::derive(covered) />
+                <Show when=move || cockpit.file_open.get()>
+                    <FileSection covered=Signal::derive(covered) />
                 </Show>
                 <Show when=move || cockpit.changes.is_open()>
                     <DiffSection covered=Signal::derive(covered) />
@@ -394,6 +399,9 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                 <div class="scrim side-scrim" on:click=move |_| side.dismiss()></div>
                 <SidePanel />
                 <SideQuestions />
+                <Show when=move || files.is_open()>
+                    <FinderWindow covered=Signal::derive(covered) />
+                </Show>
             </div>
             <SettingsDialog open=settings_open on_change=on_change />
             <OpenFolderDialog />

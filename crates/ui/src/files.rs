@@ -1,4 +1,4 @@
-//! The files of the Mac: a Finder over the chat, which stays behind it as it is.
+//! The files of the Mac: a Finder in a window over the page, and a single file over the chat.
 //!
 //! What a page shows of a file is text, or a picture, video or sound that the daemon knows
 //! to be one. These, and downloads, come from an address with a ticket instead of the token.
@@ -10,10 +10,12 @@ mod menu;
 mod select;
 mod upload;
 mod view;
+mod window;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use leptos::context::Provider;
 use leptos::prelude::*;
 use protocol::{FileEntry, FileKind, FileName, FolderListing, PlaceFile, TicketRequest};
 use wasm_bindgen::JsCast;
@@ -24,13 +26,14 @@ use crate::api::{self, Failure};
 use crate::dom::{page_origin, sleep, storage};
 use crate::icons::{Glyph, Icon};
 use crate::panel::use_side;
-use crate::state::{Cockpit, use_cockpit};
-use finder::Finder;
+use crate::state::{Cockpit, Drawer};
 use items::{Item, Order, arrange, crumbs, is_within, join, name_of, parent};
 use menu::Menu;
 use select::{History, Selection, Way};
 use upload::Uploads;
 use view::FileView;
+pub use window::FinderWindow;
+use window::is_phone;
 
 /// Rows shown at once; a button adds more.
 const ROWS: usize = 300;
@@ -47,9 +50,19 @@ enum View {
     Columns,
 }
 
+/// The window of the Finder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stand {
+    Closed,
+    /// Comes back with its selection, open folders and search.
+    Away,
+    Open,
+}
+
 #[derive(Clone, Copy)]
 pub struct Files {
     cockpit: Cockpit,
+    stand: RwSignal<Stand>,
     /// By the path asked for, always with the hidden files.
     listings: RwSignal<HashMap<String, Arc<FolderListing>>>,
     /// Of each folder, only the answer to the latest request counts.
@@ -80,7 +93,7 @@ pub struct Files {
     copied: RwSignal<Vec<String>>,
     /// The file on screen over the Finder.
     shown: RwSignal<Option<String>>,
-    /// The file on screen without the Finder.
+    /// The file on screen over the chat, without the Finder.
     alone: RwSignal<Option<String>>,
     /// Whether the sidebar is out, where there is no room for it.
     places_open: RwSignal<bool>,
@@ -91,6 +104,7 @@ pub struct Files {
     latest: StoredValue<u32>,
     /// What gets the focus back when a file is closed.
     before: StoredValue<Option<HtmlElement>, LocalStorage>,
+    before_alone: StoredValue<Option<HtmlElement>, LocalStorage>,
 }
 
 /// Where the section opens: where it was, if that was with the same project on screen.
@@ -124,7 +138,7 @@ fn focus_view() {
             let element = document().active_element();
             element.is_some_and(|e| e.closest(inside).is_ok_and(|found| found.is_some()))
         };
-        if !has(".finder-view input, .finder-ask, .file-view") {
+        if !has(".finder-view input, .finder-ask, .finder .file-view") {
             focus(".finder-view");
         }
     });
@@ -132,6 +146,17 @@ fn focus_view() {
 
 fn focused() -> Option<HtmlElement> {
     document().active_element()?.dyn_into().ok()
+}
+
+/// Gives the focus back to what had it before.
+fn give_back(before: StoredValue<Option<HtmlElement>, LocalStorage>, otherwise: &'static str) {
+    let before = before.try_update_value(Option::take).flatten();
+    request_animation_frame(move || match before {
+        Some(before) if before.is_connected() => {
+            let _ = before.focus();
+        }
+        _ => focus(otherwise),
+    });
 }
 
 impl Files {
@@ -187,8 +212,9 @@ impl Files {
             });
             rows
         });
-        Self {
+        let files = Self {
             cockpit,
+            stand: RwSignal::new(Stand::Closed),
             listings,
             asked: StoredValue::new(HashMap::new()),
             home: RwSignal::new(None),
@@ -216,7 +242,17 @@ impl Files {
             upload_into: StoredValue::new(None),
             latest: StoredValue::new(0),
             before: StoredValue::new_local(None),
-        }
+            before_alone: StoredValue::new_local(None),
+        };
+        // On a phone it hides whatever else is wanted on screen.
+        Effect::new(move |once: Option<()>| {
+            cockpit.route.track();
+            let terminal = cockpit.drawer.get() == Drawer::Open;
+            if (once.is_some() || terminal) && is_phone() && untrack(|| files.is_open()) {
+                files.stand.set(Stand::Away);
+            }
+        });
+        files
     }
 
     // ------------------------------------------------------------ opening and closing
@@ -228,11 +264,13 @@ impl Files {
 
     fn show(self) {
         self.cockpit.sidebar_open.set(false);
-        self.alone.set(None);
-        self.close_all();
-        self.cockpit.files_open.set(true);
-        let place = start(storage::get(PLACE_KEY).as_deref(), self.project());
         let here = self.here.get_untracked();
+        let place = if self.stand.get_untracked() == Stand::Away && here.is_some() {
+            here.clone()
+        } else {
+            start(storage::get(PLACE_KEY).as_deref(), self.project())
+        };
+        self.stand.set(Stand::Open);
         // Everything else may have changed since.
         self.listings
             .update(|all| all.retain(|path, _| Some(path) == here.as_ref()));
@@ -244,6 +282,9 @@ impl Files {
             }
         }
         self.start_at(place);
+        if let Some(lead) = self.picked.with_untracked(|picked| picked.lead.clone()) {
+            self.reveal(&lead);
+        }
     }
 
     fn close_all(self) {
@@ -254,39 +295,71 @@ impl Files {
         self.places_open.set(false);
     }
 
-    /// Shows just this one file in the place of the section. Closing it leads back to the chat.
+    /// Shows just this one file in the place of the chat, which closing it leads back to.
     pub fn open_alone(self, path: String) {
         self.cockpit.sidebar_open.set(false);
-        self.before.set_value(focused());
-        self.close_all();
+        self.before_alone.set_value(focused());
         self.alone.set(Some(path));
-        self.cockpit.files_open.set(true);
+        self.cockpit.file_open.set(true);
     }
 
     /// The path of the file so shown. Tracks it.
     pub fn alone(self) -> Option<String> {
         let path = self.alone.get();
-        path.filter(|_| self.cockpit.files_open.get())
+        path.filter(|_| self.cockpit.file_open.get())
     }
 
-    pub fn close(self) {
-        self.cockpit.files_open.set(false);
-        if self.alone.with_untracked(Option::is_some) {
-            self.alone.set(None);
-            self.focus_before(".files-button");
+    pub fn close_alone(self) {
+        self.cockpit.file_open.set(false);
+        self.alone.set(None);
+        give_back(self.before_alone, ".files-button");
+    }
+
+    /// Whether the window is on screen. Tracks it.
+    pub fn is_open(self) -> bool {
+        self.stand.get() == Stand::Open
+    }
+
+    /// Closes the window. The next one starts afresh, though in the same place.
+    fn close(self) {
+        self.put_away();
+        self.stand.set(Stand::Closed);
+        self.picked.set(Selection::default());
+        self.unfolded.update(HashSet::clear);
+        self.filter.set(String::new());
+    }
+
+    /// Takes the window off the screen as it is.
+    fn put_away(self) {
+        self.close_all();
+        self.stand.set(Stand::Away);
+        request_animation_frame(|| focus(".files-button"));
+    }
+
+    /// Whether the keys go to the window.
+    pub fn has_focus(self) -> bool {
+        focused().is_some_and(|e| {
+            e.closest(".files.is-window")
+                .is_ok_and(|found| found.is_some())
+        })
+    }
+
+    /// Gives the keys to what is in front in the window.
+    fn take_focus(self) {
+        focus(if self.menu.with_untracked(Option::is_some) {
+            ".finder-menu"
+        } else if self.asking.with_untracked(Option::is_some) {
+            ".finder-ask .is-primary"
+        } else if self.shown.with_untracked(Option::is_some) {
+            ".finder .file-body"
         } else {
-            request_animation_frame(|| focus(".files-button"));
-        }
+            ".finder-view"
+        });
     }
 
-    /// Closes what was opened last, and in the end the section.
+    /// Closes what was opened last, and in the end the window.
     pub fn escape(self) {
-        if !self.cockpit.files_open.get_untracked() {
-            return;
-        }
-        if self.alone.with_untracked(Option::is_some) {
-            self.close();
-        } else if self.menu.with_untracked(Option::is_some) {
+        if self.menu.with_untracked(Option::is_some) {
             self.menu.set(None);
             focus_view();
         } else if self.asking.with_untracked(Option::is_some) {
@@ -299,22 +372,13 @@ impl Files {
             self.close_file();
         } else if self.places_open.get_untracked() {
             self.places_open.set(false);
+            focus_view();
         } else if !self.filter.with_untracked(String::is_empty) {
             self.filter.set(String::new());
             focus_view();
         } else {
             self.close();
         }
-    }
-
-    fn focus_before(self, otherwise: &'static str) {
-        let before = self.before.try_update_value(Option::take).flatten();
-        request_animation_frame(move || match before {
-            Some(before) if before.is_connected() => {
-                let _ = before.focus();
-            }
-            _ => focus(otherwise),
-        });
     }
 
     /// Quick Look, which is also what opening a file does.
@@ -325,7 +389,7 @@ impl Files {
 
     fn close_file(self) {
         self.shown.set(None);
-        self.focus_before(".finder-view");
+        give_back(self.before, ".finder-view");
     }
 
     /// Says what went wrong.
@@ -373,8 +437,7 @@ impl Files {
 
     /// Lists a folder again if it is known here and something has changed in it.
     fn refresh(self, path: &str) {
-        if self.cockpit.files_open.get_untracked()
-            && self.listings.with_untracked(|all| all.contains_key(path))
+        if untrack(|| self.is_open()) && self.listings.with_untracked(|all| all.contains_key(path))
         {
             self.fetch_soon(path.to_owned());
         }
@@ -679,7 +742,7 @@ impl Files {
             if let Err(failure) = self.fetch(Some(into.clone())).await {
                 return self.failed(&failure);
             }
-            if self.cockpit.files_open.try_get_untracked() != Some(true) {
+            if self.stand.try_get_untracked() != Some(Stand::Open) {
                 return;
             }
             self.settle(&into, Way::New);
@@ -883,10 +946,11 @@ fn use_files() -> Files {
 
 #[component]
 pub fn FilesButton() -> impl IntoView {
-    let cockpit = use_cockpit();
     let files = use_files();
     let side = use_side();
-    let is_open = move || cockpit.files_open.get() && files.alone().is_none();
+    let is_open = move || files.is_open();
+    // Also the mark of a terminal that is put away.
+    let has_more = move || files.uploads.is_busy() || files.stand.get() == Stand::Away;
     view! {
         <button
             type="button"
@@ -894,10 +958,10 @@ pub fn FilesButton() -> impl IntoView {
             aria-label=move || if files.uploads.is_busy() { "Files, uploading" } else { "Files" }
             title="Files on the Mac"
             aria-pressed=move || is_open().to_string()
-            class:has-shell=move || files.uploads.is_busy() && !is_open()
+            class:has-shell=move || has_more() && !is_open()
             on:click=move |_| {
                 if untrack(is_open) {
-                    files.close();
+                    files.put_away();
                     return;
                 }
                 if untrack(|| side.is_covering()) {
@@ -911,16 +975,20 @@ pub fn FilesButton() -> impl IntoView {
     }
 }
 
+/// A single file over the chat.
 #[component]
-pub fn FilesSection(covered: Signal<bool>) -> impl IntoView {
-    let files = use_files();
+pub fn FileSection(covered: Signal<bool>) -> impl IntoView {
+    // What goes wrong here is not to be said in the window as well.
+    let files = Files {
+        error: RwSignal::new(None),
+        ..use_files()
+    };
     view! {
-        <section class="files" aria-label="Files" tabindex="-1" inert=covered>
-            {move || match files.alone.get() {
-                Some(path) => view! { <FileView path=path alone=true /> }.into_any(),
-                None => view! { <Finder /> }.into_any(),
-            }}
-        </section>
+        <Provider value=files>
+            <section class="files" aria-label="File" tabindex="-1" inert=covered>
+                {move || files.alone.get().map(|path| view! { <FileView path=path alone=true /> })}
+            </section>
+        </Provider>
     }
 }
 

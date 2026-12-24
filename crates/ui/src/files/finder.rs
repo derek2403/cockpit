@@ -16,6 +16,7 @@ use super::menu::{AskTrash, Menu, MenuView};
 use super::select::{Selection, Way};
 use super::upload::UploadTray;
 use super::view::{Content, FileView};
+use super::window::Lights;
 use super::{ErrorLine, Files, ORDER_KEY, ROWS, View, focus, focus_view, use_files};
 use crate::attachments::{has_files, list};
 use crate::dom::{media, now_ms, sleep, storage};
@@ -317,6 +318,7 @@ pub fn Finder() -> impl IntoView {
         >
             <div class="finder-page" inert=is_behind>
                 <Places />
+                <Lights />
                 <div class="finder-shade" on:click=move |_| files.places_open.set(false)></div>
                 <Toolbar />
                 <div class="finder-main" on:click=on_click on:dblclick=on_double>
@@ -500,7 +502,8 @@ fn Toolbar() -> impl IntoView {
                     />
                 </div>
             </div>
-            <button type="button" class="icon-button finder-close" aria-label="Close the files" title="Close (Esc)" on:click=move |_| files.close()>
+            // On a phone, where there are no lights. One comes back to where one was.
+            <button type="button" class="icon-button finder-close" aria-label="Close the files" title="Close (Esc)" on:click=move |_| files.put_away()>
                 <Icon glyph=Glyph::Close />
             </button>
         </div>

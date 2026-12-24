@@ -128,8 +128,8 @@ impl Review {
             route
         });
         Effect::new(move || {
-            // The files take the same place.
-            if cockpit.drawer.get() == Drawer::Open || cockpit.files_open.get() {
+            // A file takes the same place.
+            if cockpit.drawer.get() == Drawer::Open || cockpit.file_open.get() {
                 self.open.set(None);
             }
         });
@@ -142,7 +142,7 @@ impl Review {
     }
 
     fn open(self, cockpit: Cockpit, opened: Opened) {
-        cockpit.files_open.set(false);
+        cockpit.file_open.set(false);
         cockpit.sidebar_open.set(false);
         self.open.set(Some(opened));
     }

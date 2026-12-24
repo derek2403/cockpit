@@ -41,7 +41,7 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
     files.error.set(None);
     let close = move |_| {
         if alone {
-            files.close();
+            files.close_alone();
         } else {
             files.close_file();
         }
