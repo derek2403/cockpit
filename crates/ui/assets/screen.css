@@ -1,0 +1,134 @@
+/* The screen of the Mac, over the whole page. Loaded after app.css. */
+
+.mac-screen {
+  position: fixed;
+  /* Below what noVNC puts on the page while a mouse button is down. */
+  z-index: 100;
+  top: 0;
+  left: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: 100%;
+  height: var(--page-height, 100dvh);
+  outline: none;
+  background: var(--side);
+}
+
+.mac-screen-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: calc(var(--bar) + var(--top));
+  padding: var(--top) calc(8px + var(--right)) 0 calc(8px + var(--left));
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.mac-screen-state {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mac-screen-keys {
+  display: flex;
+  gap: 2px;
+}
+
+/* Some have words. */
+.mac-screen-keys .icon-button {
+  width: auto;
+  min-width: var(--control);
+  padding: 0 5px;
+  color: var(--text);
+  font-size: var(--size-text);
+  touch-action: manipulation;
+}
+
+.mac-screen-keys .icon-button[aria-pressed="true"] {
+  background: var(--strong);
+  color: var(--bg);
+}
+
+.mac-screen-keys .icon-button:disabled {
+  opacity: 0.35;
+}
+
+.mac-screen-stage {
+  position: relative;
+  overflow: hidden;
+}
+
+.mac-screen.is-connected .mac-screen-stage {
+  background: #000;
+  touch-action: none;
+}
+
+/* Until there is a picture the form has the place. */
+.mac-screen:not(.is-connected) .mac-screen-stage {
+  display: grid;
+  padding: 24px 20px calc(24px + var(--bottom));
+  place-items: center;
+  overflow-y: auto;
+}
+
+/* What noVNC draws into. */
+.mac-screen-stage > div {
+  width: 100%;
+  height: 100%;
+}
+
+.mac-screen:not(.is-connected) .mac-screen-stage > div {
+  display: none;
+}
+
+.mac-screen-field {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  /* iOS zooms into any field with smaller text. */
+  font-size: 1rem;
+  resize: none;
+}
+
+.mac-screen-form {
+  width: 100%;
+  max-width: 400px;
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-block);
+  background: var(--bg);
+}
+
+.mac-screen-form h2 {
+  font-size: var(--size-title);
+  font-weight: 600;
+}
+
+/* A second row for the keys, as wide as the phone. */
+@media (max-width: 640px) {
+  .mac-screen-bar {
+    flex-wrap: wrap;
+    padding-bottom: 2px;
+  }
+
+  .mac-screen-keys {
+    width: 100%;
+    gap: 0;
+  }
+
+  .mac-screen-keys .icon-button {
+    flex: 1;
+    min-width: 0;
+    height: 40px;
+    padding: 0;
+  }
+}

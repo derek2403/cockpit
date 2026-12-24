@@ -33,6 +33,8 @@ const CHOICES: [(AwakeFor, &str, &str); 4] = [
 #[derive(Clone, Copy)]
 pub struct MacSection {
     open: RwSignal<bool>,
+    /// The screen of the Mac lies over the whole page.
+    pub screen_open: RwSignal<bool>,
     /// `None` until known, and with a daemon that cannot do it.
     awake: RwSignal<Option<KeepAwake>>,
 }
@@ -41,6 +43,7 @@ impl MacSection {
     pub fn new() -> Self {
         Self {
             open: RwSignal::new(false),
+            screen_open: RwSignal::new(false),
             awake: RwSignal::new(None),
         }
     }
@@ -216,7 +219,18 @@ fn Section() -> impl IntoView {
     let battery = Memo::new(move |_| status.with(|s| s.as_ref()?.battery));
     let servers = Signal::derive(move || status.with(|s| s.as_ref().map(|s| s.servers.clone())));
     let busiest = Signal::derive(move || status.with(|s| s.as_ref().map(|s| s.busiest.clone())));
+    let show_screen = move |_| {
+        cockpit.mac.open.set(false);
+        cockpit.mac.screen_open.set(true);
+    };
     view! {
+        <section class="group" aria-label="Screen">
+            <button type="button" class="button" on:click=show_screen>
+                <Icon glyph=Glyph::Laptop />
+                "Screen"
+            </button>
+            <p class="group-note">"See and use the Mac from here, for example to press Allow."</p>
+        </section>
         <Awake battery=battery />
         <section class="group" aria-label="Status">
             <h3>"Status"</h3>

@@ -36,6 +36,7 @@ mod previews;
 mod push;
 mod quick;
 mod route;
+mod screen;
 mod seen;
 mod settings;
 mod sidebar;

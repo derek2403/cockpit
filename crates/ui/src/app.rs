@@ -20,6 +20,7 @@ use crate::panel::{Side, SidePanel};
 use crate::picker::SessionsError;
 use crate::previews::{Previews, PreviewsDialog};
 use crate::route::{Route, token_from};
+use crate::screen::ScreenLayer;
 use crate::settings::Settings;
 use crate::signin::{self, Link, ReplaceToken};
 use crate::state::{Cockpit, Connection, Drawer, Gate};
@@ -334,7 +335,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     };
 
     view! {
-        <div class="app" class:has-sidebar=move || cockpit.sidebar_open.get() class:has-side=move || side.is_open()>
+        <div class="app" inert=move || cockpit.mac.screen_open.get() class:has-sidebar=move || cockpit.sidebar_open.get() class:has-side=move || side.is_open()>
             <Header />
             <div class="body">
                 <LeftPanel on_settings=move |()| settings_open.set(true) />
@@ -408,6 +409,9 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <MacDialog />
             <PreviewsDialog />
         </div>
+        <Show when=move || cockpit.mac.screen_open.get()>
+            <ScreenLayer />
+        </Show>
     }
 }
 
