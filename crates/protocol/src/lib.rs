@@ -91,6 +91,101 @@ pub struct Place {
     pub is_open: bool,
 }
 
+/// `GET /api/files?path=<absolute path>&hidden=true`: what is in a folder. Without a path it
+/// is the home folder, and nothing outside of that can be reached.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FolderListing {
+    pub home: String,
+    /// The real path of the folder listed.
+    pub path: String,
+    /// Folders first, then by name.
+    pub entries: Vec<FileEntry>,
+    /// Larger than the number of entries if there are too many to list.
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub kind: FileKind,
+    pub size: u64,
+    pub modified_ms: u64,
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    Folder,
+    File,
+    /// A link that leads nowhere or out of the home folder, or a device.
+    Other,
+}
+
+/// `GET /api/files/preview?path=`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePreview {
+    pub size: u64,
+    pub modified_ms: u64,
+    pub content: FileContent,
+}
+
+/// By what is in the file, not by its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FileContent {
+    /// `cut` if this is only the beginning.
+    Text {
+        text: String,
+        cut: bool,
+    },
+    Image,
+    Video,
+    Audio,
+    Other,
+}
+
+/// `POST /api/files/ticket`: an address for one file that needs no token, for a few minutes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketRequest {
+    pub path: String,
+    /// To be saved instead of shown.
+    #[serde(default)]
+    pub download: bool,
+    /// The address from before, which goes on to work if it still does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileTicket {
+    /// A path on the daemon, such as `/files/<ticket>`.
+    pub url: String,
+}
+
+/// `POST /api/files/folder` makes the folder `name` in `path`, `POST /api/files/rename` gives
+/// what is at `path` this name. Nothing is ever replaced: a name in use gets a 409.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileName {
+    pub path: String,
+    pub name: String,
+}
+
+/// `POST /api/files/trash`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashFile {
+    pub path: String,
+}
+
+/// The answer to `POST /api/files/upload?path=<folder>&name=`, whose body is the file, and to
+/// making a folder and renaming. A name in use becomes `name 2` for an upload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredFile {
+    pub name: String,
+}
+
+pub const MAX_FILE_UPLOAD: u64 = 2 << 30;
+
 /// How the last run of a chat ended, until a device has shown that chat. There is none if
 /// the user stopped the run or was looking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

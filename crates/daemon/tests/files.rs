@@ -1,0 +1,630 @@
+//! The files section, with the real binary and a home folder made up for it.
+
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use protocol::{FileContent, FileKind, FilePreview, FileTicket, FolderListing};
+use reqwest::{Method, Response, StatusCode};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::{io::AsyncWriteExt, net::TcpStream};
+
+const TOKEN: &str = "0123456789abcdef-test-token-0123456789";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n and so on";
+const MP4: &[u8] = b"\0\0\0\x18ftypmp42 and the rest of a film";
+
+struct Mac {
+    process: Child,
+    address: String,
+    tmp: TempDir,
+    http: reqwest::Client,
+    log: Arc<Mutex<String>>,
+}
+
+impl Drop for Mac {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+impl Mac {
+    fn start() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        for dir in [
+            "Developer/app/src",
+            "Developer/other",
+            "Library/x",
+            "Documents/a",
+            ".cockpit/state",
+            ".claude",
+            "notes",
+        ] {
+            fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        fs::create_dir(root.join("outside")).unwrap();
+        fs::write(root.join("outside/secret.txt"), "outside").unwrap();
+        let env = format!("AGENT_AUTH_TOKEN={TOKEN}\n");
+        fs::write(home.join(".cockpit/env"), &env).unwrap();
+        fs::write(home.join(".cockpit/state/push-key.json"), "key").unwrap();
+        fs::write(home.join(".claude.json"), "account").unwrap();
+        let open = json!([{"name": "app", "path": home.join("Developer/app"), "open": true}]);
+        fs::write(
+            home.join(".cockpit/state/folders.json"),
+            json!({ "folders": open }).to_string(),
+        )
+        .unwrap();
+        let mut process = Command::new(env!("CARGO_BIN_EXE_cockpit"))
+            .arg("--env-file")
+            .arg(home.join(".cockpit/env"))
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .env(
+                "CLAUDE_BIN",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh"),
+            )
+            .env("COCKPIT_STATE_DIR", home.join(".cockpit/state"))
+            .env("UI_DIR", root.join("ui"))
+            .env("BIND_ADDR", "127.0.0.1:0")
+            .current_dir(&root)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(process.stderr.take().unwrap())
+            .lines()
+            .map_while(Result::ok);
+        let address = lines
+            .find_map(|line| Some(line.split_once("listening on http://")?.1.to_owned()))
+            .expect("the daemon did not start");
+        let log = Arc::new(Mutex::new(String::new()));
+        let kept = Arc::clone(&log);
+        std::thread::spawn(move || {
+            for line in lines {
+                *kept.lock().unwrap() += &line;
+            }
+        });
+        Self {
+            process,
+            address,
+            tmp,
+            http: reqwest::Client::new(),
+            log,
+        }
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        let root = self.tmp.path().canonicalize().unwrap();
+        root.join("home").join(relative)
+    }
+
+    async fn ask(&self, method: Method, path: &str, body: Option<Value>) -> Response {
+        let url = format!("http://{}{path}", self.address);
+        let mut request = self.http.request(method, url).bearer_auth(TOKEN);
+        if let Some(body) = body {
+            request = request
+                .header("content-type", "application/json")
+                .body(body.to_string());
+        }
+        request.send().await.unwrap()
+    }
+
+    async fn list(&self, path: &Path, more: &str) -> Response {
+        let path = encode(path.to_str().unwrap());
+        self.ask(Method::GET, &format!("/api/files?path={path}{more}"), None)
+            .await
+    }
+
+    async fn preview(&self, path: &Path) -> Response {
+        let path = encode(path.to_str().unwrap());
+        self.ask(
+            Method::GET,
+            &format!("/api/files/preview?path={path}"),
+            None,
+        )
+        .await
+    }
+
+    async fn post(&self, what: &str, body: Value) -> Response {
+        self.ask(Method::POST, &format!("/api/files/{what}"), Some(body))
+            .await
+    }
+
+    async fn upload(&self, folder: &Path, name: &str, body: &'static [u8]) -> Response {
+        let url = format!(
+            "http://{}/api/files/upload?path={}&name={}",
+            self.address,
+            encode(folder.to_str().unwrap()),
+            encode(name)
+        );
+        let request = self.http.post(url).bearer_auth(TOKEN).body(body);
+        request.send().await.unwrap()
+    }
+
+    async fn ticket(&self, path: &Path, download: bool) -> String {
+        let res = self
+            .post("ticket", json!({"path": path, "download": download}))
+            .await;
+        assert_eq!(res.status(), 200);
+        res.json::<FileTicket>().await.unwrap().url
+    }
+
+    /// As a player does it, without the token.
+    async fn fetch(&self, url: &str, headers: &[(&str, &str)]) -> Response {
+        let mut request = self.http.get(format!("http://{}{url}", self.address));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.send().await.unwrap()
+    }
+
+    /// Everything in the home folder, except what the daemon writes for itself.
+    fn all(&self) -> Vec<String> {
+        fn walk(dir: &Path, home: &Path, out: &mut Vec<String>) {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                let name = path
+                    .strip_prefix(home)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned();
+                if name.starts_with(".cockpit") {
+                    continue;
+                }
+                if entry.file_type().unwrap().is_dir() {
+                    walk(&path, home, out);
+                }
+                out.push(name);
+            }
+        }
+        let mut all = Vec::new();
+        walk(&self.path(""), &self.path(""), &mut all);
+        all.sort();
+        all
+    }
+}
+
+fn encode(text: &str) -> String {
+    text.bytes().map(|b| format!("%{b:02X}")).collect()
+}
+
+#[tokio::test]
+async fn folders_are_listed() {
+    let mac = Mac::start();
+    fs::write(mac.path("notes/b.txt"), "12345").unwrap();
+    fs::write(mac.path("notes/.dot"), "").unwrap();
+    fs::create_dir(mac.path("notes/Zoo")).unwrap();
+    symlink(mac.path("Developer/app"), mac.path("notes/app")).unwrap();
+    symlink(mac.path("../outside"), mac.path("notes/out")).unwrap();
+    symlink(mac.path("nowhere"), mac.path("notes/gone")).unwrap();
+    symlink(mac.path(".cockpit/env"), mac.path("notes/keys")).unwrap();
+
+    let names = |listing: &FolderListing| -> Vec<(String, FileKind)> {
+        let entries = listing.entries.iter();
+        entries.map(|e| (e.name.clone(), e.kind)).collect()
+    };
+    let notes: FolderListing = mac.list(&mac.path("notes"), "").await.json().await.unwrap();
+    let expected = [
+        ("app", FileKind::Folder),
+        ("Zoo", FileKind::Folder),
+        ("b.txt", FileKind::File),
+        ("gone", FileKind::Other),
+        ("keys", FileKind::Other),
+        ("out", FileKind::Other),
+    ];
+    assert_eq!(names(&notes), expected.map(|(n, k)| (n.to_owned(), k)));
+    assert_eq!((notes.entries[2].size, notes.total), (5, 6));
+    assert!(notes.entries[2].modified_ms > 0);
+    let notes: FolderListing = mac
+        .list(&mac.path("notes"), "&hidden=true")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(notes.entries.iter().any(|e| e.name == ".dot" && e.hidden));
+
+    // The home folder comes without a path, and never shows what is the daemon's.
+    let res = mac.ask(Method::GET, "/api/files?hidden=true", None).await;
+    let home: FolderListing = res.json().await.unwrap();
+    assert_eq!(
+        home.path,
+        mac.path("").to_str().unwrap().trim_end_matches('/')
+    );
+    assert_eq!(home.home, home.path);
+    let has = |name: &str| home.entries.iter().any(|e| e.name == name);
+    assert!(has(".claude") && !has(".cockpit") && !has(".claude.json"));
+
+    fs::create_dir(mac.path("many")).unwrap();
+    for n in 0..5_010 {
+        fs::write(mac.path(&format!("many/{n}")), "").unwrap();
+    }
+    let many: FolderListing = mac.list(&mac.path("many"), "").await.json().await.unwrap();
+    assert_eq!((many.entries.len(), many.total), (5_000, 5_010));
+}
+
+#[tokio::test]
+async fn nothing_outside_can_be_reached() {
+    let mac = Mac::start();
+    symlink(mac.path("../outside"), mac.path("notes/out")).unwrap();
+    symlink(
+        mac.path("../outside/secret.txt"),
+        mac.path("notes/link.txt"),
+    )
+    .unwrap();
+    symlink(mac.path(".cockpit"), mac.path("notes/keys")).unwrap();
+    fs::hard_link(mac.path(".cockpit/env"), mac.path("notes/copy")).unwrap();
+    fs::write(mac.path("notes/a.txt"), "a").unwrap();
+    let before = mac.all();
+    for bad in [
+        "..",
+        "../outside",
+        "../outside/secret.txt",
+        "notes/../../outside",
+        "notes/out",
+        "notes/out/secret.txt",
+        "notes/link.txt",
+        "notes/%2e%2e/%2e%2e/outside",
+        "notes/..%2f..%2foutside/secret.txt",
+        "missing",
+        ".cockpit",
+        ".COCKPIT/env",
+        ".cockpit/env",
+        ".cockpit/state/push-key.json",
+        "notes/keys",
+        "notes/keys/env",
+        "notes/copy",
+        ".claude.json",
+    ] {
+        let path = mac.path(bad);
+        let text = path.to_str().unwrap();
+        for res in [
+            mac.list(&path, "").await,
+            mac.preview(&path).await,
+            mac.post("ticket", json!({ "path": text })).await,
+            mac.post("folder", json!({"path": text, "name": "new"}))
+                .await,
+            mac.upload(&path, "new.txt", b"new").await,
+        ] {
+            let status = res.status();
+            assert!(status == 400 || status == 403, "{bad}: {status}");
+            let error = res.text().await.unwrap();
+            assert!(
+                !error.contains(TOKEN) && !error.contains("outside"),
+                "{error}"
+            );
+        }
+    }
+    for bad in ["notes", "/etc/hosts", "", "~/notes", "file:///etc/hosts"] {
+        assert_eq!(mac.preview(Path::new(bad)).await.status(), 400, "{bad}");
+        let res = mac.post("ticket", json!({ "path": bad })).await;
+        assert_eq!(res.status(), 400, "{bad}");
+    }
+    // Encoded once by the client and once more: a name like any other, which is not there.
+    let twice = encode(&encode(mac.path("notes/a.txt").to_str().unwrap()));
+    let res = mac
+        .ask(
+            Method::GET,
+            &format!("/api/files/preview?path={twice}"),
+            None,
+        )
+        .await;
+    assert_eq!(res.status(), 400);
+    for name in ["../a", "a/b", "/etc/x", "..", ".", "", "a\0b"] {
+        let path = mac.path("notes/a.txt");
+        let res = mac
+            .post("rename", json!({"path": path, "name": name}))
+            .await;
+        assert_eq!(res.status(), 400, "{name:?}");
+        assert_eq!(
+            mac.upload(&mac.path("notes"), name, b"x").await.status(),
+            400
+        );
+    }
+    // A pipe would keep whoever opens it waiting.
+    let pipe = mac.path("notes/pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(mac.preview(&pipe).await.status(), 400);
+    fs::remove_file(pipe).unwrap();
+    assert_eq!(mac.all(), before);
+    assert_eq!(fs::read_dir(mac.path("../outside")).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn previews_go_by_content() {
+    let mac = Mac::start();
+    let content = async |name: &str, bytes: &[u8]| {
+        let path = mac.path("notes").join(name);
+        fs::write(&path, bytes).unwrap();
+        let preview: FilePreview = mac.preview(&path).await.json().await.unwrap();
+        assert_eq!(preview.size, bytes.len() as u64);
+        preview.content
+    };
+    let whole = |text: &str| FileContent::Text {
+        text: text.into(),
+        cut: false,
+    };
+    assert_eq!(content("a.html", b"<script>").await, whole("<script>"));
+    assert_eq!(content("a.txt", PNG).await, FileContent::Image);
+    assert_eq!(content("a.png", b"text").await, whole("text"));
+    assert_eq!(content("film.mp4", MP4).await, FileContent::Video);
+    assert_eq!(content("a.pdf", b"%PDF-1.7\n").await, FileContent::Other);
+    assert_eq!(content("a.bin", b"a\0b").await, FileContent::Other);
+    let long = "\u{e9}".repeat(300 << 10);
+    let FileContent::Text { text, cut } = content("long.txt", long.as_bytes()).await else {
+        panic!("not text");
+    };
+    assert!(cut && text.len() == 512 << 10 && long.starts_with(&text));
+}
+
+#[tokio::test]
+async fn files_are_sent_in_parts_and_never_as_pages() {
+    let mac = Mac::start();
+    let film = mac.path("notes/caf\u{e9}.mp4");
+    fs::write(&film, MP4).unwrap();
+    let url = mac.ticket(&film, false).await;
+    let header = |res: &Response, name: &str| res.headers()[name].to_str().unwrap().to_owned();
+
+    let res = mac.fetch(&url, &[]).await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(header(&res, "content-type"), "video/mp4");
+    assert_eq!(header(&res, "accept-ranges"), "bytes");
+    assert_eq!(header(&res, "x-content-type-options"), "nosniff");
+    assert_eq!(header(&res, "content-length"), MP4.len().to_string());
+    let tag = header(&res, "etag");
+    assert_eq!(res.bytes().await.unwrap(), MP4);
+
+    let len = MP4.len();
+    for (range, from, to) in [
+        ("bytes=0-1", 0, 2),
+        ("bytes=4-", 4, len),
+        ("bytes=-5", len - 5, len),
+        ("bytes=3-9999", 3, len),
+    ] {
+        let res = mac.fetch(&url, &[("range", range)]).await;
+        assert_eq!(res.status(), 206, "{range}");
+        let expected = format!("bytes {from}-{}/{len}", to - 1);
+        assert_eq!(header(&res, "content-range"), expected);
+        assert_eq!(res.bytes().await.unwrap(), &MP4[from..to]);
+    }
+    let res = mac.fetch(&url, &[("range", "bytes=9999-")]).await;
+    assert_eq!(res.status(), 416);
+    assert_eq!(header(&res, "content-range"), format!("bytes */{len}"));
+    for (known, status) in [(tag.as_str(), 206), ("\"other\"", 200)] {
+        let headers = [("range", "bytes=0-1"), ("if-range", known)];
+        assert_eq!(mac.fetch(&url, &headers).await.status(), status);
+    }
+
+    for (name, bytes) in [
+        ("a.html", &b"<!doctype html><script>alert(1)</script>"[..]),
+        ("a.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+        ("a.xml", b"<?xml version='1.0'?><x/>"),
+        ("a.pdf", b"%PDF-1.7"),
+        ("a.png", b"<html>"),
+        ("a.js", b"alert(1)"),
+        ("empty", b""),
+    ] {
+        let path = mac.path("notes").join(name);
+        fs::write(&path, bytes).unwrap();
+        for download in [false, true] {
+            let res = mac.fetch(&mac.ticket(&path, download).await, &[]).await;
+            assert_eq!(header(&res, "content-type"), "application/octet-stream");
+            assert_eq!(header(&res, "x-content-type-options"), "nosniff");
+            assert!(header(&res, "content-disposition").starts_with("attachment;"));
+            let policy = header(&res, "content-security-policy");
+            assert!(policy.contains("default-src 'none'"));
+            assert_eq!(res.bytes().await.unwrap(), bytes);
+        }
+    }
+    let res = mac.fetch(&mac.ticket(&film, true).await, &[]).await;
+    assert_eq!(
+        header(&res, "content-disposition"),
+        "attachment; filename=\"caf_.mp4\"; filename*=UTF-8''caf%C3%A9.mp4"
+    );
+}
+
+#[tokio::test]
+async fn a_ticket_is_for_one_file() {
+    let mac = Mac::start();
+    let (film, other) = (mac.path("notes/a.mp4"), mac.path("notes/b.mp4"));
+    fs::write(&film, MP4).unwrap();
+    fs::write(&other, "other").unwrap();
+    let url = mac.ticket(&film, false).await;
+    for bad in [
+        "/files/x".to_owned(),
+        "/files/00000000-0000-4000-8000-000000000000".into(),
+        format!("{url}/../b.mp4"),
+        format!("{url}/notes/b.mp4"),
+        format!("/files/{TOKEN}"),
+    ] {
+        let res = mac.fetch(&bad, &[]).await;
+        let is_file = res.headers().contains_key("accept-ranges");
+        assert!(!res.status().is_success() && !is_file, "{bad}");
+    }
+    // It opens nothing else either.
+    let ticket = url.rsplit('/').next().unwrap();
+    let list = format!("http://{}/api/files", mac.address);
+    let res = mac.http.get(list).bearer_auth(ticket).send().await.unwrap();
+    assert_eq!(res.status(), 401);
+
+    // A page that shows the file for long keeps its address, but only of that file.
+    let renewed = async |path: &Path| {
+        let body = json!({"path": path, "renew": url});
+        let ticket: FileTicket = mac.post("ticket", body).await.json().await.unwrap();
+        ticket.url
+    };
+    assert_eq!(renewed(&film).await, url);
+    assert_ne!(renewed(&other).await, url);
+
+    // What the path leads to is looked at each time.
+    fs::remove_file(&film).unwrap();
+    for target in [
+        other,
+        mac.path(".cockpit/env"),
+        mac.path("../outside/secret.txt"),
+    ] {
+        symlink(&target, &film).unwrap();
+        let res = mac.fetch(&url, &[]).await;
+        assert!(res.status().is_client_error());
+        fs::remove_file(&film).unwrap();
+    }
+    assert!(mac.fetch(&url, &[]).await.status().is_client_error());
+}
+
+#[tokio::test]
+async fn uploads_replace_nothing_and_leave_nothing() {
+    let mac = Mac::start();
+    let notes = mac.path("notes");
+    for (expected, body) in [
+        ("a b.txt", &b"one"[..]),
+        ("a b 2.txt", b"two"),
+        ("a b 3.txt", b""),
+    ] {
+        let res = mac.upload(&notes, "a b.txt", body).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+        assert_eq!(res.json::<Value>().await.unwrap()["name"], expected);
+        assert_eq!(fs::read(notes.join(expected)).unwrap(), body);
+    }
+    // A link in the way is not followed.
+    symlink(mac.path("../outside/new"), notes.join("link")).unwrap();
+    let res = mac.upload(&notes, "link", b"x").await;
+    assert_eq!(res.json::<Value>().await.unwrap()["name"], "link 2");
+    assert!(!mac.path("../outside/new").exists());
+
+    let path = encode(notes.to_str().unwrap());
+    let start = async |length: u64| {
+        let mut stream = TcpStream::connect(&mac.address).await.unwrap();
+        let head = format!(
+            "POST /api/files/upload?path={path}&name=big HTTP/1.1\r\nhost: x\r\n\
+             authorization: Bearer {TOKEN}\r\ncontent-length: {length}\r\n\r\nsome"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream
+    };
+    let temporary = || {
+        let names = fs::read_dir(&notes).unwrap().flatten();
+        names
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .unwrap()
+                    .starts_with(".cockpit-upload-")
+            })
+            .count()
+    };
+    let become_ = async |count: usize| {
+        let begin = Instant::now();
+        while temporary() != count {
+            assert!(begin.elapsed() < Duration::from_secs(10), "timed out");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let cut_off = start(1_000).await;
+    become_(1).await;
+    // Nobody sees it before it is whole.
+    let listing: FolderListing = mac.list(&notes, "&hidden=true").await.json().await.unwrap();
+    assert_eq!(listing.entries.len(), 5);
+    drop(cut_off);
+    become_(0).await;
+    let stream = start((2 << 30) + 1).await;
+    let mut answer = [0; 12];
+    stream.readable().await.unwrap();
+    assert_eq!(stream.try_read(&mut answer).unwrap(), 12);
+    assert_eq!(&answer, b"HTTP/1.1 413");
+    assert_eq!(temporary(), 0);
+    assert!(!notes.join("big").exists());
+}
+
+#[tokio::test]
+async fn renaming_and_making_folders() {
+    let mac = Mac::start();
+    let (a, b) = (mac.path("notes/a.txt"), mac.path("notes/b.txt"));
+    fs::write(&a, "a").unwrap();
+    fs::write(&b, "b").unwrap();
+    let rename = async |path: &Path, name: &str| {
+        let body = json!({"path": path, "name": name});
+        mac.post("rename", body).await.status()
+    };
+    assert_eq!(rename(&a, "b.txt").await, StatusCode::CONFLICT);
+    assert_eq!(fs::read(&b).unwrap(), b"b");
+    assert_eq!(rename(&a, "A.txt").await, StatusCode::OK);
+    assert_eq!(rename(&a, "c.txt").await, StatusCode::OK);
+    assert_eq!(rename(&a, "d.txt").await, StatusCode::BAD_REQUEST);
+    // Of a link, only the link.
+    symlink(mac.path("../outside"), mac.path("notes/out")).unwrap();
+    assert_eq!(rename(&mac.path("notes/out"), "way").await, StatusCode::OK);
+    assert!(mac.path("notes/way").is_symlink() && mac.path("../outside").exists());
+
+    let folder = async |name: &str| {
+        let body = json!({"path": mac.path("notes"), "name": name});
+        mac.post("folder", body).await.status()
+    };
+    assert_eq!(folder("new").await, StatusCode::OK);
+    assert_eq!(folder("new").await, StatusCode::CONFLICT);
+    assert_eq!(folder("b.txt").await, StatusCode::CONFLICT);
+    assert!(mac.path("notes/new").is_dir());
+}
+
+#[tokio::test]
+async fn the_trash_keeps_everything() {
+    let mac = Mac::start();
+    let trash = async |path: &Path| mac.post("trash", json!({ "path": path })).await.status();
+    for text in ["one", "two"] {
+        fs::write(mac.path("notes/a.txt"), text).unwrap();
+        let status = trash(&mac.path("notes/a.txt")).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    let kept = |name: &str| fs::read_to_string(mac.path(".Trash").join(name)).unwrap();
+    assert_eq!(
+        (kept("a.txt"), kept("a 2.txt")),
+        ("one".into(), "two".into())
+    );
+    assert_eq!(trash(&mac.path(".Trash/a.txt")).await, 400);
+    assert_eq!(trash(&mac.path("Developer/other")).await, 204);
+    assert!(mac.path(".Trash/other").is_dir());
+
+    let before = mac.all();
+    for needed in [
+        "",
+        "Library",
+        "library",
+        "Documents",
+        "notes/../Library",
+        "Developer",
+        "Developer/app",
+        ".Trash",
+        ".claude",
+        ".cockpit",
+        ".cockpit/state",
+        ".cockpit/state/folders.json",
+        "../outside/secret.txt",
+        "..",
+    ] {
+        let path = mac.path(needed);
+        let status = trash(&path).await;
+        assert!(status == 403 || status == 400, "{needed}: {status}");
+        let res = mac.post("rename", json!({"path": path, "name": "x"})).await;
+        assert!(res.status() == 403 || res.status() == 400, "{needed}");
+    }
+    assert_eq!(mac.all(), before);
+    // What is in them is the user's.
+    assert_eq!(trash(&mac.path("Developer/app/src")).await, 204);
+    assert_eq!(trash(&mac.path("Documents/a")).await, 204);
+    let log = mac.log.lock().unwrap();
+    assert!(!log.contains("a.txt") && !log.contains("notes"), "{log}");
+}

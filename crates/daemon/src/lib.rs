@@ -7,6 +7,7 @@ pub mod browse;
 pub mod btw;
 pub mod chat;
 pub mod config;
+pub mod files;
 pub mod flags;
 pub mod folders;
 pub mod hook;

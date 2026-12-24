@@ -1,4 +1,5 @@
-//! Bearer-token gate for `/api/*` and `/ws/*`, and the WebSocket origin check.
+//! Bearer-token gate for `/api/*` and `/ws/*`, and the WebSocket origin check. Files with a
+//! ticket (`/files/*`) are the only other way to the user's data, see `files/serve.rs`.
 
 use axum::{
     extract::{Request, State},

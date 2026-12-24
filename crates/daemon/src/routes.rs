@@ -27,7 +27,7 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, browse, btw, chat, folders, live, opened, outside,
+    auth, browse, btw, chat, files, folders, live, opened, outside,
     prompts::Refusal,
     push, sessions,
     state::Shared,
@@ -95,6 +95,13 @@ pub fn router(state: Shared) -> Router {
             "/api/uploads/{id}",
             get(uploads::read).delete(uploads::delete),
         )
+        .route("/api/files", get(files::list))
+        .route("/api/files/preview", get(files::preview))
+        .route("/api/files/ticket", post(files::ticket))
+        .route("/api/files/upload", post(files::upload))
+        .route("/api/files/folder", post(files::new_folder))
+        .route("/api/files/rename", post(files::rename))
+        .route("/api/files/trash", post(files::trash))
         .route("/api", any(unknown))
         .route("/api/{*rest}", any(unknown))
         .layer(CompressionLayer::new());
@@ -108,6 +115,8 @@ pub fn router(state: Shared) -> Router {
     let mut router = Router::new()
         .merge(api)
         .merge(sockets)
+        // Without the token, for `<video>` and downloads: the ticket in it is the key.
+        .route("/files/{ticket}", get(files::serve))
         .method_not_allowed_fallback(|| async {
             ApiFailure(StatusCode::METHOD_NOT_ALLOWED, "method not allowed".into())
         })
@@ -490,7 +499,9 @@ pub fn session_id(raw: &str) -> Result<Uuid, ApiFailure> {
     folders::parse_session_id(raw).ok_or_else(|| bad_request("the session id is not a UUID"))
 }
 
-fn parsed<T: DeserializeOwned>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiFailure> {
+pub fn parsed<T: DeserializeOwned>(
+    query: Result<Query<T>, QueryRejection>,
+) -> Result<T, ApiFailure> {
     query
         .map(|Query(q)| q)
         .map_err(|e| bad_request(&e.body_text()))

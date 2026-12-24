@@ -113,6 +113,8 @@ pub struct Config {
     pub claude_bin: PathBuf,
     pub permission_mode: Option<String>,
     pub state_dir: PathBuf,
+    /// Where the token was read from.
+    pub env_file: Option<PathBuf>,
     pub ui_dir: PathBuf,
     /// How long a terminal lives on without a client.
     pub terminal_keep: Duration,
@@ -126,14 +128,17 @@ impl Config {
     pub fn load(env_file: Option<&Path>) -> Result<Self, String> {
         let cwd = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
         let path = env_file.map_or_else(|| cwd.join(".env"), Path::to_path_buf);
-        let file = if env_file.is_some() || path.exists() {
+        let is_there = env_file.is_some() || path.exists();
+        let file = if is_there {
             read_env_file(&path)?
         } else {
             HashMap::new()
         };
-        Self::from_lookup(&cwd, |key| {
+        let mut config = Self::from_lookup(&cwd, |key| {
             std::env::var(key).ok().or_else(|| file.get(key).cloned())
-        })
+        })?;
+        config.env_file = is_there.then(|| cwd.join(path));
+        Ok(config)
     }
 
     pub fn from_lookup(
@@ -193,6 +198,7 @@ impl Config {
             claude_bin: find_claude(get("CLAUDE_BIN"), get("PATH"), &home, cwd)?,
             permission_mode,
             state_dir: path("COCKPIT_STATE_DIR", home.join(".cockpit")),
+            env_file: None,
             ui_dir: path("UI_DIR", cwd.join("dist")),
             terminal_keep: parse_keep(get("COCKPIT_TERMINAL_KEEP_MINUTES").as_deref())?,
             push_service: push::is_known_service,
