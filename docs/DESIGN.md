@@ -396,7 +396,8 @@ told why it asks, nor the id of the call.
   Only for open and trusted folders, as git runs filters and hooks that a repository brings.
   - *Comparing* uses a copy of the index, reset to the last commit, with the new files entered.
     So staged or not makes no difference, moved files are found, and the user's index is
-    neither locked nor changed. Reading runs without hooks, `fsmonitor`, external diffs and
+    neither locked nor changed. The diffs are against that index, without naming the commit: with
+    it git takes a second for one file in the first folders of a repository with 50,000 files. Reading runs without hooks, `fsmonitor`, external diffs and
     text converters. In a part of a larger repository only that part is listed.
   - *A commit* is made from such an index too, with just the ticked files, by a normal
     `git commit` with its hooks. Then only these files are entered into the user's index, so

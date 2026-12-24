@@ -20,6 +20,8 @@ const MAX_FILES: usize = 1000;
 const SUBMODULE: &str = "160000";
 const LINK: &str = "120000";
 const EXECUTABLE: &str = "100755";
+/// Compares with our index, which is that of the last commit. Naming the commit gives the same, but
+/// takes git a second for a file in the first folders of a large repository.
 /// Text converters and external diff programs would run what the repository says.
 pub const DIFF: [&str; 7] = [
     "diff",
@@ -172,7 +174,6 @@ impl Entry {
 
 pub struct Snapshot {
     scratch: Scratch,
-    base: String,
     pub entries: Vec<Entry>,
     pub total: u32,
 }
@@ -244,7 +245,6 @@ impl Snapshot {
         let compare = |finds: &'static str| {
             let mut args: Vec<&OsStr> = DIFF.iter().map(OsStr::new).collect();
             args.extend(["--raw", "--no-abbrev", "-z", finds].map(OsStr::new));
-            args.push(OsStr::new(&place.base));
             args.push(OsStr::new("--"));
             args.extend(&scope);
             git.read(Some(&index), args, Vec::new())
@@ -269,7 +269,6 @@ impl Snapshot {
         entries.extend(nested.into_iter().take(MAX_FILES).map(nested_repository));
         Ok(Self {
             scratch,
-            base: place.base.clone(),
             entries,
             total: total as u32,
         })
@@ -277,11 +276,6 @@ impl Snapshot {
 
     pub fn index(&self) -> PathBuf {
         self.scratch.index()
-    }
-
-    /// What the files are compared with.
-    pub fn base(&self) -> &str {
-        &self.base
     }
 
     pub fn find(&self, path: &str, fingerprint: &str) -> Option<&Entry> {

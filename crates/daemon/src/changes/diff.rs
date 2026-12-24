@@ -19,7 +19,7 @@ const MAX_LINE: usize = 1000;
 pub async fn read(repo: &Repo, snapshot: &Snapshot, entry: &Entry) -> Result<FileDiff, ApiFailure> {
     let mut args: Vec<&OsStr> = DIFF.iter().map(OsStr::new).collect();
     let paths = entry.from.iter().chain([&entry.path]);
-    args.extend(["--patch", "--unified=3", snapshot.base(), "--"].map(OsStr::new));
+    args.extend(["--patch", "--unified=3", "--"].map(OsStr::new));
     args.extend(paths.map(|path| os(path)));
     let index = snapshot.index();
     let ran = repo.git.read_some(Some(&index), args, MAX_BYTES).await?;
