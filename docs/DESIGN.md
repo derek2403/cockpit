@@ -288,19 +288,29 @@ told why it asks, nor the id of the call.
   - *Privacy settings of macOS*: Documents and the like answer `EPERM` until the user has
     allowed them, and calls hang while macOS asks. So they get 12 s and 8 threads at most, and
     the message says where to allow it.
-  - *The section* is a Finder over the chat, which stays as it is behind it: sidebar, icons,
-    list and columns, path bar, selection, keys and context menu work as on the Mac. It starts in
-    the project on screen, or where it was last with that project. Choosing a chat closes it;
-    uploads go on. Hidden files show, dimmed, unless they were turned off on this device.
+  - *The Finder* is a window that floats over the page, which can be used behind it: sidebar,
+    icons, list and columns, path bar, selection, keys and context menu work as on the Mac. It
+    starts in the project on screen, or where it was last with that project. Choosing a chat, a
+    file or the terminal leaves it open; uploads go on without it. Hidden files show, dimmed,
+    unless they were turned off on this device.
+    - Red closes it, yellow puts it away with its selection, open folders and search, as the
+      button in the top bar does, and green or a double click on the bar toggles full size.
+    - `files/window.rs` moves and sizes it. What is remembered on this device is where the user
+      has put it; `Frame::fit` makes that fit the page at any moment, so it comes back when the
+      page grows again. It is above the panels and below dialogs and what comes out over the page.
+    - Its layout follows its own width by container queries, not that of the page. On phones it
+      has the whole screen, and goes away when another chat or the terminal is wanted.
+    - `Escape` counts for it only with the focus inside, and then before everything else.
     - Folders are listed once each by path (`listings`), and again after a change or when one
-      goes there. Nothing is polled, and nothing loads while the section is closed.
+      goes there. Nothing is polled, and nothing loads while the window is closed.
     - The mouse and fingers are handled in one place (`files/finder.rs`), which finds the file by
       `data-path` and where a drop goes by `data-into`. A finger opens with a tap, and gets the
       menu by resting for half a second, as Safari sends no `contextmenu` for that. Files can
       only be dragged with a mouse or trackpad, since iPadOS starts a drag by resting as well.
-    - The keys count only with the focus in the section and outside of fields. What `Cmd+C` takes
+    - The keys count only with the focus in the window and outside of fields. What `Cmd+C` takes
       stays in the page and does not touch the clipboard.
-    - `Files::open_alone` shows one file in its place, without the Finder.
+    - `Files::open_alone` shows one file over the chat, without the Finder. It is closed by what
+      takes its place: a chat, a diff or the terminal.
 - **Quick prompts** live in the daemon (`prompts.json`, 0600), as all devices share them.
   A `PUT` names the `revision` it is based on and gets 409 if another device was faster. The
   UI then applies the same change to the new list, unless the other device changed that very
