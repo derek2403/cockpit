@@ -1,0 +1,121 @@
+//! The panel on the left: a strip of icons, and the page that the chosen one stands for.
+//! Only that page is there, so the others cost nothing.
+
+use leptos::prelude::*;
+
+use crate::changes::GitPage;
+use crate::chime;
+use crate::dom::{media, storage};
+use crate::explorer::ExplorerPage;
+use crate::icons::{Glyph, Icon};
+use crate::previews::PreviewsButton;
+use crate::sidebar::ChatsPage;
+use crate::state::{Cockpit, use_cockpit};
+
+const PAGE_KEY: &str = "cockpit.left";
+/// The panel lies over the page there. As in app.rs and app.css.
+const NARROW: &str = "(max-width: 800px)";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Chats,
+    Explorer,
+    Git,
+}
+
+impl Page {
+    pub fn remembered() -> Self {
+        match storage::get(PAGE_KEY).as_deref() {
+            Some("explorer") => Self::Explorer,
+            Some("git") => Self::Git,
+            _ => Self::Chats,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Chats => "",
+            Self::Explorer => "explorer",
+            Self::Git => "git",
+        }
+    }
+}
+
+/// Brings a page up, also where the panel is out of sight.
+pub fn show(cockpit: Cockpit, page: Page) {
+    storage::set(PAGE_KEY, page.key());
+    cockpit.left.set(page);
+    if media(NARROW) {
+        cockpit.sidebar_open.set(true);
+    }
+}
+
+#[component]
+pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let page = cockpit.left;
+    // What the page with the chats would show, while another one is there.
+    let has_news = Memo::new(move |_| {
+        page.get() != Page::Chats
+            && cockpit.folders.with(|folders| {
+                let mut list = folders.value.iter().flatten();
+                list.any(|folder| folder.waiting || folder.flag.is_some())
+            })
+    });
+    let changed = Memo::new(move |_| cockpit.changes.count());
+    let tab = move |this: Page, glyph: Glyph, name: &'static str| {
+        view! {
+            <button
+                type="button"
+                class="rail-button"
+                aria-label=name
+                title=name
+                aria-pressed=move || (page.get() == this).to_string()
+                on:click=move |_| show(cockpit, this)
+            >
+                <Icon glyph=glyph />
+                {(this == Page::Chats).then(|| view! {
+                    <Show when=move || has_news.get()>
+                        <i class="rail-dot" title="A chat has finished or waits for you"></i>
+                    </Show>
+                })}
+                {(this == Page::Git).then_some(move || (changed.get() > 0).then(|| view! {
+                    <span class="rail-count">{match changed.get() { n if n > 99 => "99+".to_owned(), n => n.to_string() }}</span>
+                }))}
+            </button>
+        }
+    };
+    view! {
+        <nav class="sidebar" id="sidebar" aria-label="Chats, files and changes">
+            <div class="rail">
+                {tab(Page::Chats, Glyph::Chats, "Chats")}
+                {tab(Page::Explorer, Glyph::Files, "Explorer")}
+                {tab(Page::Git, Glyph::Branch, "Source control")}
+                <span class="spacer"></span>
+                <PreviewsButton />
+                <button
+                    type="button"
+                    class="rail-button"
+                    aria-label="Sound when Claude finishes or asks"
+                    title=move || format!("Sound when Claude finishes or asks: {}", if cockpit.chime.get() { "on" } else { "off" })
+                    aria-pressed=move || cockpit.chime.get().to_string()
+                    class:is-switch=true
+                    on:click=move |_| chime::toggle(cockpit)
+                >
+                    {move || view! { <Icon glyph=if cockpit.chime.get() { Glyph::Bell } else { Glyph::BellOff } /> }}
+                </button>
+                <button type="button" class="rail-button" aria-label="Settings" title="Settings" on:click=move |_| on_settings.run(())>
+                    <Icon glyph=Glyph::Settings />
+                </button>
+            </div>
+            <div class="left-page">
+                {move || match page.get() {
+                    Page::Chats => view! { <ChatsPage /> }.into_any(),
+                    Page::Explorer => view! { <ExplorerPage /> }.into_any(),
+                    Page::Git => view! { <GitPage /> }.into_any(),
+                }}
+            </div>
+        </nav>
+    }
+}

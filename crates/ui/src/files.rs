@@ -255,7 +255,6 @@ impl Files {
     }
 
     /// Shows just this one file in the place of the section. Closing it leads back to the chat.
-    #[allow(dead_code)] // for the panel at the left
     pub fn open_alone(self, path: String) {
         self.cockpit.sidebar_open.set(false);
         self.before.set_value(focused());

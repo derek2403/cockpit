@@ -62,6 +62,7 @@
   --radius-block: 8px;
   --gutter: 24px;
   --bar: 44px;
+  --left-panel: 292px;
   --top: env(safe-area-inset-top, 0px);
   --right: env(safe-area-inset-right, 0px);
   --bottom: env(safe-area-inset-bottom, 0px);
@@ -132,8 +133,9 @@
 
 /* On a narrower screen the panel reaches over the columns at the sides as well. */
 @media (max-width: 1100px) {
-  .has-panel .sidebar-foot {
-    padding-bottom: calc(8px + var(--panel-room));
+  .has-panel .rail,
+  .has-panel .left-page {
+    padding-bottom: var(--panel-room);
   }
 
   .has-panel .side-body {
@@ -566,12 +568,12 @@ button:disabled {
 
 .body {
   display: grid;
-  grid-template-columns: calc(248px + var(--left)) minmax(0, 1fr);
+  grid-template-columns: calc(var(--left-panel) + var(--left)) minmax(0, 1fr);
   min-height: 0;
 }
 
 .has-side .body {
-  grid-template-columns: calc(248px + var(--left)) minmax(0, 1fr) calc(288px + var(--right));
+  grid-template-columns: calc(var(--left-panel) + var(--left)) minmax(0, 1fr) calc(288px + var(--right));
 }
 
 .stage {
@@ -590,7 +592,6 @@ button:disabled {
 
 .sidebar {
   display: flex;
-  flex-direction: column;
   min-height: 0;
   padding-left: var(--left);
   border-right: 1px solid var(--line);
@@ -726,14 +727,6 @@ button:disabled {
 
 .folders:empty {
   flex: none;
-}
-
-.sidebar-foot {
-  display: flex;
-  flex: none;
-  gap: 4px;
-  padding: 8px 8px calc(8px + var(--bottom));
-  border-top: 1px solid var(--line);
 }
 
 .foot-button {
@@ -2635,7 +2628,7 @@ kbd {
 
 @media (max-width: 1100px) {
   .has-side .body {
-    grid-template-columns: calc(248px + var(--left)) minmax(0, 1fr);
+    grid-template-columns: calc(var(--left-panel) + var(--left)) minmax(0, 1fr);
   }
 
   .app .chat {
@@ -2759,7 +2752,7 @@ kbd {
     top: calc(var(--bar) + var(--top));
     bottom: 0;
     left: 0;
-    width: min(320px, 86vw);
+    width: min(360px, 92vw);
     visibility: hidden;
     background: var(--bg);
     transform: translateX(-102%);

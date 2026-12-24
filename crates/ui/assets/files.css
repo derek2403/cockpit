@@ -969,7 +969,7 @@
   }
 }
 
-@container files (min-width: 601px) and (max-width: 680px) {
+@container files (min-width: 581px) and (max-width: 680px) {
   .finder-head,
   .finder-list .file {
     grid-template-columns: minmax(0, 1fr) 166px;
@@ -982,7 +982,7 @@
 }
 
 /* Narrow: the sidebar comes out over the files. */
-@container files (max-width: 600px) {
+@container files (max-width: 580px) {
   .finder-page {
     grid-template: "bar" auto "main" minmax(0, 1fr) "foot" auto / minmax(0, 1fr);
   }

@@ -1,5 +1,5 @@
-/* The changes since the last commit: a section over the chat, and the ways to open it.
-   Loaded after app.css. */
+/* The changes since the last commit: the list in the left panel, and one file's diff over
+   the chat. Loaded after app.css, files.css and left.css. */
 
 .changes-button {
   display: inline-flex;
@@ -18,42 +18,9 @@
   font-weight: 500;
 }
 
-.changes-button:hover,
-.changes-button[aria-expanded="true"] {
+.changes-button:hover {
   background: var(--hover);
   color: var(--strong);
-}
-
-.changes-row.group {
-  padding: 6px 0;
-}
-
-.changes-row > button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: var(--control);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius);
-  background: none;
-  color: var(--strong);
-  font-weight: 600;
-  text-align: left;
-}
-
-.changes-row .changes-value {
-  flex: 1;
-  color: var(--text);
-  font-size: inherit;
-  text-align: right;
-}
-
-.changes-row .icon {
-  width: 12px;
-  height: 12px;
-  color: var(--muted);
 }
 
 .changes-value {
@@ -63,67 +30,44 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* In the same place as the chat, which stays there. */
-.changes-place {
-  z-index: 1;
-  grid-area: 1 / 2;
-  min-width: 0;
-  min-height: 0;
-  background: var(--bg);
-}
-
-.body:has(> .changes-place) > .stage {
-  grid-area: 1 / 2;
-}
-
 .changes {
   display: flex;
   flex-direction: column;
   height: 100%;
 }
 
-.changes-head {
+.changes-branch {
   display: flex;
   flex: none;
   align-items: center;
-  min-height: 52px;
-  padding: 4px 8px 4px var(--gutter);
-  border-bottom: 1px solid var(--line);
-}
-
-.changes-head > div {
-  flex: 1;
+  gap: 6px;
   min-width: 0;
-}
-
-.changes-head h2 {
-  outline: 0;
-  color: var(--strong);
-  font-weight: 600;
-}
-
-.changes-head p {
-  overflow: hidden;
+  padding: 0 12px 8px;
   color: var(--muted);
   font-size: var(--size-meta);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.changes-head [aria-busy="true"] .icon {
-  opacity: 0.4;
+.changes-branch .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.changes-branch span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .changes-body {
   flex: 1;
   min-height: 0;
-  padding: 12px var(--gutter) 24px;
+  padding: 8px 0 calc(16px + var(--bottom));
   overflow: hidden auto;
   overscroll-behavior: contain;
 }
 
-.changes-body > .error-box {
-  margin-bottom: 12px;
+.changes-body > :is(.error-box, .changes-note) {
+  margin: 0 12px 8px;
 }
 
 .changes-note {
@@ -143,8 +87,8 @@
 .changes-push {
   display: grid;
   gap: 8px;
-  margin-bottom: 12px;
-  padding: 10px 12px;
+  margin: 0 12px 8px;
+  padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius-block);
 }
@@ -162,7 +106,7 @@
 }
 
 .changes-push-line .changes-value {
-  margin-left: 8px;
+  display: block;
   white-space: nowrap;
 }
 
@@ -206,73 +150,68 @@
 .changes-all {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   min-height: var(--control);
   padding-left: 12px;
   color: var(--muted);
 }
 
-.changes-files {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  margin-top: 4px;
-}
-
 .changes-file {
-  overflow: clip;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-block);
-}
-
-.changes-file-head {
   display: flex;
-  background: var(--surface);
+  align-items: center;
 }
 
-.changes-file-head > label {
+.changes-file:hover {
+  background: var(--hover);
+}
+
+.changes-file.is-shown {
+  background: var(--selected);
+}
+
+.changes-file > label {
   display: grid;
   flex: none;
+  align-self: stretch;
   place-items: center;
   width: 40px;
 }
 
-.changes-file-head > button {
+.changes-file > button {
   display: flex;
   flex: 1;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 2px 8px;
+  gap: 8px;
   min-width: 0;
-  min-height: 36px;
-  padding: 6px 12px 6px 0;
+  min-height: 28px;
+  padding: 0 12px 0 0;
   border: 0;
   background: none;
+  font-size: var(--size-meta);
   text-align: left;
 }
 
-.changes-file-head > button:focus-visible {
+.changes-file > button:focus-visible {
   outline-offset: -2px;
 }
 
 .changes-path {
-  flex: 1 1 96px;
+  flex: 1;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .changes-path b {
+  margin-right: 6px;
   color: var(--strong);
+  font-weight: 500;
 }
 
-.changes-file-head .icon {
-  width: 12px;
-  height: 12px;
-  color: var(--muted);
-}
-
-.changes-file-head [aria-expanded="true"] .icon {
-  transform: rotate(90deg);
+.changes-file .diff-size,
+.changes-file .tag {
+  flex: none;
 }
 
 .changes-file .tag {
@@ -284,29 +223,37 @@
   color: var(--high);
 }
 
-.changes-file .diff {
-  border-top: 1px solid var(--line);
+.diff-tags {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-right: 8px;
+  font-size: var(--size-meta);
 }
 
-.changes-file .diff .line i:first-child {
+.files-head .is-up .icon {
+  transform: rotate(180deg);
+}
+
+.file-body.is-diff {
+  padding: 8px 0 calc(16px + var(--room));
+}
+
+.is-diff > .changes-note {
+  padding: 8px var(--gutter);
+}
+
+.is-diff .diff .line i:first-child {
   width: 5ch;
   padding: 0;
   text-align: right;
 }
 
-.changes-file .diff .line i:nth-child(2) {
+.is-diff .diff .line i:nth-child(2) {
   width: 3ch;
   padding: 0;
   text-align: center;
-}
-
-.changes-file > .changes-note {
-  padding: 8px 12px;
-  border-top: 1px solid var(--line);
-}
-
-.changes-files + .changes-note {
-  margin-top: 12px;
 }
 
 .changes-outcome {
@@ -315,7 +262,7 @@
 
 .changes-outcome > * {
   max-height: 180px;
-  margin: 8px var(--gutter);
+  margin: 8px 12px 0;
   overflow: hidden auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -339,8 +286,8 @@
   display: grid;
   flex: none;
   gap: 8px;
-  padding: 10px var(--gutter) calc(12px + var(--bottom));
-  border-top: 1px solid var(--line);
+  padding: 0 12px 10px;
+  border-bottom: 1px solid var(--line);
 }
 
 .changes-warning {
@@ -353,14 +300,12 @@
 }
 
 .changes-message {
-  display: flex;
-  align-items: flex-end;
+  display: grid;
   gap: 8px;
 }
 
 .changes-message textarea {
-  flex: 1;
-  min-width: 0;
+  width: 100%;
   min-height: 56px;
   max-height: min(24dvh, 200px);
   padding: 8px 12px;
@@ -378,31 +323,7 @@
   border-color: var(--edge);
 }
 
-/* The slim shortcut panel of iPadOS floats over the end of the page. */
-.has-panel .changes-foot {
-  padding-bottom: calc(12px + var(--panel-room));
-}
-
-.has-keyboard .changes-foot {
-  padding-bottom: 8px;
-}
-
-/* The whole page. */
-@media (max-width: 800px) {
-  .changes-place {
-    position: absolute;
-    z-index: 14;
-    grid-area: auto;
-    inset: 0;
-    padding: var(--top) var(--right) 0 var(--left);
-  }
-
-  .body:has(> .changes-place) > .stage {
-    grid-area: auto;
-  }
-}
-
-/* The title needs the room more; the side panel has the same. */
+/* The title needs the room more; the left panel has the same. */
 @media (max-width: 600px) {
   .changes-button {
     display: none;
@@ -412,11 +333,11 @@
 @media (max-width: 800px), (pointer: coarse) {
   .changes-all,
   .changes-warning:has(input),
-  .changes-file-head > button {
+  .changes-file > button {
     min-height: 44px;
   }
 
-  .changes-file-head > label {
+  .changes-file > label {
     width: 44px;
   }
 

@@ -1,0 +1,332 @@
+/* The left panel: a strip of icons, and the page of the chosen one. The page with the chats
+   is in app.css and folders.css. Loaded after app.css. */
+
+.rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 44px;
+  padding: 6px 0 calc(6px + var(--bottom));
+  border-right: 1px solid var(--line);
+}
+
+.rail-button {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 100%;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+}
+
+.rail-button .icon {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.1;
+}
+
+.rail-button:hover,
+.rail-button[aria-pressed="true"] {
+  color: var(--strong);
+}
+
+.rail-button:focus-visible {
+  outline-offset: -3px;
+}
+
+.rail-button[aria-pressed="true"]:not(.is-switch)::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 2px;
+  background: var(--strong);
+}
+
+.rail-dot,
+.rail-count {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+}
+
+.rail-dot {
+  top: 7px;
+  right: 9px;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--side);
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.rail-count {
+  min-width: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--strong);
+  color: var(--bg);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+}
+
+.left-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.left-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 4px 0 12px;
+}
+
+.left-head h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--strong);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.left-head [aria-busy="true"] .icon {
+  opacity: 0.4;
+}
+
+.left-note {
+  padding: 8px 12px;
+  color: var(--muted);
+}
+
+.left-error {
+  flex: none;
+  margin: 4px 8px;
+}
+
+/* Explorer */
+
+.tree {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 0 calc(16px + var(--bottom));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.tree-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.tree-row:hover {
+  background: var(--hover);
+}
+
+.tree-row.is-shown {
+  background: var(--selected);
+}
+
+.tree-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.tree-open:focus-visible {
+  outline-offset: -2px;
+}
+
+.tree-open .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.tree-turn {
+  flex: none;
+  width: 12px;
+  height: 14px;
+}
+
+.tree-turn .icon {
+  width: 12px;
+  height: 14px;
+}
+
+.tree-turn.is-open .icon {
+  transform: rotate(90deg);
+}
+
+.tree-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-parents {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--size-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-item.is-dim .tree-name,
+.tree-open:disabled .tree-name {
+  color: var(--muted);
+}
+
+.tree-dots {
+  width: 28px;
+  height: 24px;
+}
+
+.tree-dots .icon {
+  stroke-width: 2;
+}
+
+.tree-note,
+.tree-more {
+  color: var(--muted);
+  font-size: var(--size-meta);
+  line-height: 24px;
+}
+
+.tree-more {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.tree-more:hover {
+  color: var(--strong);
+}
+
+.tree-acts {
+  display: grid;
+  margin: 2px 8px 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-block);
+  background: var(--bg);
+}
+
+.tree-acts button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+.tree-acts button:hover {
+  background: var(--hover);
+}
+
+.tree-acts .icon {
+  color: var(--muted);
+}
+
+.tree-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 4px 8px 8px;
+}
+
+.tree-ask span {
+  flex: 1 1 100%;
+}
+
+.tree-name-form {
+  display: flex;
+  align-items: center;
+  padding: 2px 4px 4px 8px;
+}
+
+.tree-name-form input {
+  flex: 1;
+  min-width: 0;
+  height: var(--control);
+  padding: 0 6px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  outline: 0;
+  background: var(--field);
+}
+
+/* With a mouse the button waits for the pointer. */
+@media (min-width: 801px) and (pointer: fine) {
+  .tree-dots {
+    opacity: 0;
+  }
+
+  .tree-row:is(:hover, :focus-within) .tree-dots,
+  .tree-dots[aria-expanded="true"] {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .rail {
+    width: 48px;
+  }
+
+  .rail-button {
+    height: 46px;
+  }
+
+  .tree-open {
+    height: 40px;
+  }
+
+  .tree-dots {
+    width: 40px;
+    height: 40px;
+  }
+
+  .tree-note,
+  .tree-more {
+    line-height: 36px;
+  }
+
+  .tree-acts button {
+    min-height: 44px;
+  }
+}

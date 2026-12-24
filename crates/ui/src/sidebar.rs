@@ -1,18 +1,16 @@
-//! The folder list.
+//! The page of the left panel with the open folders and their chats.
 
 use leptos::prelude::*;
 use protocol::FolderInfo;
 
-use crate::chime;
 use crate::format::{age, age_words, plural};
 use crate::icons::{Glyph, Icon};
 use crate::mascot::RunMark;
 use crate::opener::{self, Standing, label, standing};
-use crate::previews::PreviewsButton;
 use crate::state::{Remote, use_cockpit};
 
 #[component]
-pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
+pub fn ChatsPage() -> impl IntoView {
     let cockpit = use_cockpit();
     let filter = RwSignal::new(String::new());
     let names = Memo::new(move |_| {
@@ -55,7 +53,6 @@ pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
     };
 
     view! {
-        <nav class="sidebar" id="sidebar" aria-label="Folders">
             <Show when=move || is_empty.get()>
                 <div class="sidebar-empty">
                     <strong>"No folder is open"</strong>
@@ -87,25 +84,6 @@ pub fn Sidebar(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 </For>
             </ul>
             {move || message().map(|text| view! { <p class="sidebar-note">{text}</p> })}
-            <PreviewsButton />
-            <div class="sidebar-foot">
-                <button
-                    type="button"
-                    class="foot-button"
-                    aria-label="Sound when Claude finishes or asks"
-                    title=move || format!("Sound when Claude finishes or asks: {}", if cockpit.chime.get() { "on" } else { "off" })
-                    aria-pressed=move || cockpit.chime.get().to_string()
-                    on:click=move |_| chime::toggle(cockpit)
-                >
-                    {move || view! { <Icon glyph=if cockpit.chime.get() { Glyph::Bell } else { Glyph::BellOff } /> }}
-                    <span>{move || if cockpit.chime.get() { "Sound on" } else { "Sound off" }}</span>
-                </button>
-                <button type="button" class="foot-button" aria-label="Settings" title="Sound, appearance and connection" on:click=move |_| on_settings.run(())>
-                    <Icon glyph=Glyph::Settings />
-                    <span>"Settings"</span>
-                </button>
-            </div>
-        </nav>
     }
 }
 

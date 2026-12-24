@@ -32,9 +32,8 @@ pub fn PreviewsButton() -> impl IntoView {
         open.set(true);
     };
     view! {
-        <button type="button" class="foot-button previews-button" title="Open a dev site of the Mac, such as localhost:3000, on this device" on:click=show>
+        <button type="button" class="rail-button previews-button" aria-label="Previews" title="Previews: open a dev site of the Mac, such as localhost:3000, on this device" on:click=show>
             <Icon glyph=Glyph::Globe />
-            <span>"Previews"</span>
         </button>
     }
 }

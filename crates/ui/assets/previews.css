@@ -1,10 +1,5 @@
 /* Dev sites of the Mac. Loaded after app.css. */
 
-.previews-button {
-  flex: none;
-  margin: 0 8px 4px;
-}
-
 .previews {
   width: min(480px, calc(100vw - 24px));
   max-height: calc(var(--page-height, 100%) - 24px);

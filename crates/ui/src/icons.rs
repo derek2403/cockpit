@@ -9,6 +9,8 @@ pub enum Glyph {
     ArrowDown,
     Bell,
     BellOff,
+    Branch,
+    Chats,
     Check,
     Changes,
     Chevron,
@@ -16,6 +18,8 @@ pub enum Glyph {
     Copy,
     Download,
     File,
+    Files,
+    Fold,
     Cross,
     Keyboard,
     Folder,
@@ -28,6 +32,7 @@ pub enum Glyph {
     Menu,
     Minus,
     Moon,
+    More,
     Panel,
     Plus,
     Restart,
@@ -57,6 +62,10 @@ impl Glyph {
             Glyph::BellOff => {
                 "M5.5 3.6A3.5 3.5 0 0 1 11.5 6c0 1.3.2 2.2.5 2.9M4.5 6.5C4.4 9.3 3 10.1 3 11h7.5M6.7 13.3a1.5 1.5 0 0 0 2.6 0M2.5 2.5l11 11"
             }
+            Glyph::Branch => {
+                "M4.5 5.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM4.5 13.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM11.5 6.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM4.5 5.5v5M11.5 6.5c0 2.5-2 2.5-4 2.7-1.600.2-3 .3-3 1.300"
+            }
+            Glyph::Chats => "M2.5 3h11v8H8l-3 2.500V11H2.500z",
             Glyph::Check => "m3.5 8.5 3 3 6-7",
             Glyph::Changes => "M8 2.5v7M4.5 6h7M4.5 13h7",
             Glyph::Chevron => "m6 4 4 4-4 4",
@@ -64,6 +73,8 @@ impl Glyph {
             Glyph::Copy => "M6 6h7.5v7.5H6zM10 6V2.5H2.5V10H6",
             Glyph::Download => "M8 2.5v8M4.5 7 8 10.5 11.5 7M2.5 13.5h11",
             Glyph::File => "M4 2h5l3.5 3.5V14H4zM9 2v3.5h3.5",
+            Glyph::Files => "M5.500 2H10l3 3v6.500H5.500zM10 2v3h3M3 5v9h7.500",
+            Glyph::Fold => "M5.500 2.500h8v8h-8zM2.500 5.500v8h8M7.500 6.500h4",
             Glyph::Keyboard => "M1.5 4h13v8h-13zM4 6.5v.1M6.7 6.5v.1M9.3 6.5v.1M12 6.5v.1M5 9.5h6",
             Glyph::Folder => "M2.5 12.5v-9h4l1.5 2h5.5v7z",
             Glyph::FolderPlus => "M7.5 12.5h-5v-9h4l1.5 2h5.5V8M12 9.5v5M9.5 12h5",
@@ -79,6 +90,7 @@ impl Glyph {
             Glyph::Minus => "M4 8h8",
             Glyph::Menu => "M2.5 4.5h11M2.5 8h11M2.5 11.5h11",
             Glyph::Moon => "M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8Z",
+            Glyph::More => "M3.5 8v.1M8 8v.1M12.5 8v.1",
             Glyph::Panel => "M2.5 3h11v10h-11zM10 3v10",
             Glyph::Plus => "M8 3v10M3 8h10",
             Glyph::Restart => "M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3",

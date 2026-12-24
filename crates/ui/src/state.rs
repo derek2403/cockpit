@@ -15,6 +15,7 @@ use crate::chat::Chat;
 use crate::chime;
 use crate::composer::drafts;
 use crate::dom::{TRUSTED_MS, fragment, is_hidden, now_ms, on_wake, set_fragment, sleep};
+use crate::left::Page;
 use crate::mac::MacSection;
 use crate::opener::{Opener, Standing, standing};
 use crate::push;
@@ -89,6 +90,8 @@ pub struct Cockpit {
     /// The current time, updated every second while the page is visible.
     pub now: RwSignal<u64>,
     pub sidebar_open: RwSignal<bool>,
+    /// The page of the panel on the left.
+    pub left: RwSignal<Page>,
     /// The side panel with the run options, context and tasks. Remembered on wide
     /// screens; on others it covers the chat and always starts closed.
     pub panel_open: RwSignal<bool>,
@@ -254,6 +257,7 @@ impl Cockpit {
             choice: RwSignal::default(),
             now: RwSignal::new(now_ms()),
             sidebar_open: RwSignal::new(false),
+            left: RwSignal::new(Page::remembered()),
             panel_open: RwSignal::new(panel::at_start()),
             drawer: RwSignal::new(drawer),
             files_open: RwSignal::new(false),
@@ -623,8 +627,9 @@ impl Cockpit {
 
     pub fn toggle_drawer(self) {
         // A terminal behind the files is out of sight, so the button brings it up.
-        let behind = self.files_open.get_untracked();
+        let behind = self.files_open.get_untracked() || untrack(|| self.changes.is_open());
         self.files_open.set(false);
+        self.changes.close();
         if self.drawer.get_untracked() == Drawer::Open && !behind {
             self.sidebar_open.set(false);
             self.tabs.hide(self);

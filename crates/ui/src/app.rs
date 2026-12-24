@@ -4,14 +4,16 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::btw::SideQuestions;
-use crate::changes::ChangesView;
+use crate::changes::DiffSection;
 use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
 use crate::dom::{fragment, is_hidden, listen, media, now_ms, sleep, storage};
+use crate::explorer::Explorer;
 use crate::files::{Files, FilesSection};
 use crate::fold::Folds;
 use crate::header::Header;
 use crate::keyrow::KeyRow;
+use crate::left::LeftPanel;
 use crate::mac::MacDialog;
 use crate::opener::{FolderNotice, OpenFolderDialog, Standing, standing};
 use crate::panel::{Side, SidePanel};
@@ -19,7 +21,6 @@ use crate::picker::SessionsError;
 use crate::previews::{Previews, PreviewsDialog};
 use crate::route::{Route, token_from};
 use crate::settings::Settings;
-use crate::sidebar::Sidebar;
 use crate::signin::{self, Link, ReplaceToken};
 use crate::state::{Cockpit, Connection, Drawer, Gate};
 use crate::tabs::shortcut;
@@ -207,6 +208,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     provide_context(side);
     let files = Files::new(cockpit);
     provide_context(files);
+    provide_context(Explorer::new(cockpit));
     provide_context(Previews::new());
 
     listen(&window(), "popstate", move |_| {
@@ -287,7 +289,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
         <div class="app" class:has-sidebar=move || cockpit.sidebar_open.get() class:has-side=move || side.is_open()>
             <Header />
             <div class="body">
-                <Sidebar on_settings=move |()| settings_open.set(true) />
+                <LeftPanel on_settings=move |()| settings_open.set(true) />
                 <div class="scrim" on:click=move |_| cockpit.sidebar_open.set(false)></div>
                 <main
                     class="stage"
@@ -344,7 +346,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                     <FilesSection covered=Signal::derive(covered) />
                 </Show>
                 <Show when=move || cockpit.changes.is_open()>
-                    <div class="changes-place" inert=covered><ChangesView /></div>
+                    <DiffSection covered=Signal::derive(covered) />
                 </Show>
                 <div class="scrim side-scrim" on:click=move |_| side.dismiss()></div>
                 <SidePanel />

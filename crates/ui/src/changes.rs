@@ -1,10 +1,9 @@
 //! What differs from the last commit in the folder on screen, to look at, commit and push.
-//! A section over the chat, which stays as it is behind it.
+//! The list is a page of the panel on the left, and one file's diff lies over the chat.
 
 use std::collections::HashMap;
 
 use leptos::ev;
-use leptos::html;
 use leptos::prelude::*;
 use protocol::{
     ChangeKind, ChangedFile, Changes, CommitRequest, Committed, DiffRequest, FileDiff, PickedFile,
@@ -12,17 +11,15 @@ use protocol::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::HtmlElement;
 
 use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
 use crate::dom::sleep;
 use crate::format::{plural, strip_ansi};
 use crate::highlight;
 use crate::icons::{Glyph, Icon};
+use crate::left::{self, Page};
 use crate::opener::{Standing, standing};
-use crate::panel::use_side;
 use crate::route::{Route, encode};
 use crate::state::{Cockpit, Connection, Drawer, Remote, use_cockpit};
 use crate::tools::spelled_out;
@@ -31,11 +28,6 @@ use crate::tools::spelled_out;
 const LONG_TIMEOUT_MS: u32 = 330_000;
 /// What changes under the finger that is about to commit must not go along.
 const REST_MS: u32 = 1_000;
-/// Files are open at first while they and all of them together are not longer than this.
-const OPEN_LINES: u32 = 150;
-const OPEN_TOTAL: u32 = 500;
-const OPEN_FILES: usize = 10;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Doing {
     Commit,
@@ -45,14 +37,14 @@ enum Doing {
 /// The changes of the folder on screen.
 #[derive(Clone, Copy)]
 pub struct Review {
-    is_open: RwSignal<bool>,
+    /// The file whose diff is on screen.
+    open: RwSignal<Option<String>>,
     shown: RwSignal<Remote<Changes>>,
     is_loading: RwSignal<bool>,
     /// Counts requests, so that a late answer cannot replace a newer one.
     asked: StoredValue<u32>,
     /// What the user has ticked or unticked, by path.
     picks: RwSignal<HashMap<String, bool>>,
-    unfolded: RwSignal<HashMap<String, bool>>,
     /// Messages not used yet, by folder.
     messages: RwSignal<HashMap<String, String>>,
     allow_secrets: RwSignal<bool>,
@@ -64,12 +56,11 @@ pub struct Review {
 impl Review {
     pub fn new() -> Self {
         Self {
-            is_open: RwSignal::new(false),
+            open: RwSignal::new(None),
             shown: RwSignal::default(),
             is_loading: RwSignal::new(false),
             asked: StoredValue::new(0),
             picks: RwSignal::default(),
-            unfolded: RwSignal::default(),
             messages: RwSignal::default(),
             allow_secrets: RwSignal::new(false),
             doing: RwSignal::new(None),
@@ -79,7 +70,7 @@ impl Review {
     }
 
     pub fn is_open(self) -> bool {
-        self.is_open.get()
+        self.open.with(Option::is_some)
     }
 
     /// Follows the folder on screen and the runs in it.
@@ -94,11 +85,10 @@ impl Review {
             let folder = now.as_ref().map(|(folder, _)| folder.clone());
             if before.is_some_and(|before| before != folder) {
                 self.asked.update_value(|n| *n += 1);
-                self.is_open.set(false);
+                self.open.set(None);
                 self.is_loading.set(false);
                 self.shown.set(Remote::default());
                 self.picks.update(HashMap::clear);
-                self.unfolded.update(HashMap::clear);
                 self.allow_secrets.set(false);
                 self.outcome.set(None);
             }
@@ -120,14 +110,14 @@ impl Review {
         Effect::new(move |before: Option<Route>| {
             let route = cockpit.route.get();
             if before.is_some_and(|before| before != route) {
-                self.is_open.set(false);
+                self.open.set(None);
             }
             route
         });
         Effect::new(move || {
             // The files take the same place.
             if cockpit.drawer.get() == Drawer::Open || cockpit.files_open.get() {
-                self.is_open.set(false);
+                self.open.set(None);
             }
         });
     }
@@ -138,29 +128,19 @@ impl Review {
         }
     }
 
-    pub fn open(self, cockpit: Cockpit) {
-        self.outcome.set(None);
+    fn open(self, cockpit: Cockpit, path: String) {
         cockpit.files_open.set(false);
-        self.is_open.set(true);
-        if cockpit.drawer.get_untracked() == Drawer::Open {
-            cockpit.toggle_drawer();
-        }
-        self.refresh(cockpit);
+        cockpit.sidebar_open.set(false);
+        self.open.set(Some(path));
     }
 
     pub fn close(self) {
-        self.is_open.set(false);
-        request_animation_frame(|| {
-            // The first is not there on phones.
-            for selector in [".changes-button", ".picker-button"] {
-                let button = document().query_selector(selector).ok().flatten();
-                let button = button.and_then(|b| b.dyn_into::<HtmlElement>().ok());
-                if let Some(button) = button.filter(|b| b.offset_width() > 0) {
-                    let _ = button.focus();
-                    return;
-                }
-            }
-        });
+        self.open.set(None);
+    }
+
+    /// How many files are different.
+    pub fn count(self) -> u32 {
+        self.read(|changes| changes.total)
     }
 
     fn refresh(self, cockpit: Cockpit) {
@@ -201,16 +181,22 @@ impl Review {
             let before = shown.value.as_ref();
             before.is_some_and(|before| before.files != changes.files)
         });
-        if may_rest && is_news && self.is_open.get_untracked() {
+        if may_rest && is_news {
             self.is_resting.set(true);
             spawn_local(async move {
                 sleep(REST_MS).await;
                 self.is_resting.try_set(false);
             });
         }
-        // Decided once for each file, or the page would jump with every refresh.
-        self.unfolded
-            .update(|unfolded| unfold(unfolded, &changes.files));
+        // Committed, or as it was before.
+        let is_gone = self.open.with_untracked(|open| {
+            let mut files = changes.files.iter();
+            open.as_ref()
+                .is_some_and(|open| !files.any(|file| file.path == *open))
+        });
+        if is_gone {
+            self.open.set(None);
+        }
         self.shown.set(Remote {
             value: Some(changes),
             error: None,
@@ -395,7 +381,7 @@ fn url(folder: &str, action: &str) -> String {
     format!("/api/folders/{}/changes{slash}{action}", encode(folder))
 }
 
-fn folder_on_screen(cockpit: Cockpit) -> Option<String> {
+pub fn folder_on_screen(cockpit: Cockpit) -> Option<String> {
     let folder = cockpit.route.with(|route| route.folder.clone())?;
     (standing(cockpit) == Standing::Open).then_some(folder)
 }
@@ -412,33 +398,8 @@ fn is_trusted(cockpit: Cockpit) -> bool {
     of_folder(cockpit, |folder| folder.trusted)
 }
 
-fn is_running(cockpit: Cockpit) -> bool {
+pub fn is_running(cockpit: Cockpit) -> bool {
     of_folder(cockpit, |folder| folder.running)
-}
-
-/// Opens the first new files, as long as they are short.
-fn unfold(unfolded: &mut HashMap<String, bool>, files: &[ChangedFile]) {
-    let size = |file: &ChangedFile| Some(file.added? + file.removed?);
-    let open = |unfolded: &HashMap<String, bool>, file: &&ChangedFile| {
-        unfolded.get(&file.path).copied().unwrap_or(false)
-    };
-    let opened: Vec<_> = files.iter().filter(|file| open(unfolded, file)).collect();
-    let mut count = opened.len();
-    let mut lines: u32 = opened.into_iter().filter_map(size).sum();
-    for file in files {
-        if unfolded.contains_key(&file.path) {
-            continue;
-        }
-        let size = size(file).filter(|_| !file.secret && file.blocked.is_none());
-        let fits = size.is_some_and(|size| {
-            size > 0 && size <= OPEN_LINES && lines + size <= OPEN_TOTAL && count < OPEN_FILES
-        });
-        if fits {
-            count += 1;
-            lines += size.unwrap_or_default();
-        }
-        unfolded.insert(file.path.clone(), fits);
-    }
 }
 
 /// What there is, such as `3 files` and `2 to push`.
@@ -451,13 +412,13 @@ fn in_short(review: Review) -> Vec<String> {
     })
 }
 
-/// Opens the section, from beside the name of the chat.
+/// Brings up the list, from beside the name of the chat.
 #[component]
 pub fn ChangesButton() -> impl IntoView {
     let cockpit = use_cockpit();
     let review = cockpit.changes;
     let is_there = Memo::new(move |_| review.read(|changes| changes.is_repository));
-    let count = move || Some(review.read(|changes| changes.total)).filter(|&n| n > 0);
+    let count = move || Some(review.count()).filter(|&n| n > 0);
     let label = move || match in_short(review) {
         parts if parts.is_empty() => "Changes: none".to_owned(),
         parts => format!("Changes: {}", parts.join(", ")),
@@ -469,8 +430,7 @@ pub fn ChangesButton() -> impl IntoView {
                 class="changes-button"
                 aria-label=label
                 title=label
-                aria-expanded=move || review.is_open().to_string()
-                on:click=move |_| if review.is_open.get_untracked() { review.close() } else { review.open(cockpit) }
+                on:click=move |_| left::show(cockpit, Page::Git)
             >
                 <Icon glyph=Glyph::Changes />
                 {move || count().map(|count| view! { <span class="count">{count}</span> })}
@@ -479,57 +439,12 @@ pub fn ChangesButton() -> impl IntoView {
     }
 }
 
-/// The same in the side panel, which is the way there on a phone.
 #[component]
-pub fn ChangesRow() -> impl IntoView {
+pub fn GitPage() -> impl IntoView {
     let cockpit = use_cockpit();
-    let side = use_side();
     let review = cockpit.changes;
+    review.refresh(cockpit);
     let is_there = Memo::new(move |_| review.read(|changes| changes.is_repository));
-    let value = move || match in_short(review) {
-        parts if parts.is_empty() => "None".to_owned(),
-        parts => parts.join(" \u{b7} "),
-    };
-    let open = move |_| {
-        if untrack(|| side.is_covering()) {
-            side.close();
-        }
-        review.open(cockpit);
-    };
-    view! {
-        <Show when=move || is_there.get()>
-            <section class="group changes-row">
-                <button type="button" on:click=open>
-                    <span>"Changes"</span>
-                    <span class="changes-value">{value}</span>
-                    <Icon glyph=Glyph::Chevron />
-                </button>
-            </section>
-        </Show>
-    }
-}
-
-#[component]
-pub fn ChangesView() -> impl IntoView {
-    let cockpit = use_cockpit();
-    let review = cockpit.changes;
-    let title = NodeRef::<html::H2>::new();
-    Effect::new(move || {
-        if let Some(title) = title.get() {
-            // After a panel that closes has given its focus back.
-            request_animation_frame(move || {
-                let _ = title.focus();
-            });
-        }
-    });
-    let on_key = move |event: ev::KeyboardEvent| {
-        let composing = event.is_composing() || event.key_code() == 229;
-        if event.key() == "Escape" && !composing {
-            event.prevent_default();
-            event.stop_propagation();
-            review.close();
-        }
-    };
     let place = move || {
         review.read(|changes| {
             let branch = match (&changes.branch, &changes.head) {
@@ -566,13 +481,21 @@ pub fn ChangesView() -> impl IntoView {
         })
     };
 
+    let nothing = move || match (is_loaded(), is_there.get()) {
+        _ if untrack(|| folder_on_screen(cockpit)).is_none() => {
+            "Open a folder under Chats to see its changes here."
+        }
+        (true, true) => "Nothing has changed since the last commit.",
+        (true, false) => "This folder is not in a git repository.",
+        _ if error().is_some() => "",
+        _ if !is_trusted(cockpit) => "Confirm in the chat that you trust this folder first.",
+        _ => "Looking\u{2026}",
+    };
+
     view! {
-        <section class="changes" aria-labelledby="changes-title" on:keydown=on_key>
-            <header class="changes-head">
-                <div>
-                    <h2 id="changes-title" tabindex="-1" node_ref=title>"Changes"</h2>
-                    <p title=place>{place}</p>
-                </div>
+        <section class="changes" aria-labelledby="changes-title">
+            <div class="left-head">
+                <h2 id="changes-title">"Source control"</h2>
                 <button
                     type="button"
                     class="icon-button"
@@ -583,27 +506,13 @@ pub fn ChangesView() -> impl IntoView {
                 >
                     <Icon glyph=Glyph::Restart />
                 </button>
-                <button type="button" class="icon-button" aria-label="Close the changes" title="Close (Esc)" on:click=move |_| review.close()>
-                    <Icon glyph=Glyph::Close />
-                </button>
-            </header>
-            <div class="changes-body">
-                {move || error().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
-                <Push review=review />
-                <Show when=move || has_files.get() fallback=move || view! {
-                    <div class="empty">
-                        <p>{move || if is_loaded() { "Nothing has changed since the last commit." } else if error().is_none() { "Looking\u{2026}" } else { "" }}</p>
-                    </div>
-                }>
-                    <AllFiles review=review />
-                    <ul class="changes-files">
-                        <For each=paths key=|path| path.clone() let:path>
-                            <FileView review=review path=path />
-                        </For>
-                    </ul>
-                    {move || left_out().map(|note| view! { <p class="changes-note">{note}</p> })}
-                </Show>
             </div>
+            <Show when=move || is_there.get()>
+                <p class="changes-branch" title=place><Icon glyph=Glyph::Branch /><span>{place}</span></p>
+            </Show>
+            <Show when=move || has_files.get()>
+                <CommitForm review=review />
+            </Show>
             <div class="changes-outcome" role="status">
                 {move || review.outcome.get().map(|outcome| match outcome {
                     Ok(words) => view! { <p class="changes-done"><Icon glyph=Glyph::Check /><span>{words}</span></p> }.into_any(),
@@ -612,9 +521,19 @@ pub fn ChangesView() -> impl IntoView {
                     }.into_any(),
                 })}
             </div>
-            <Show when=move || has_files.get()>
-                <CommitForm review=review />
-            </Show>
+            <div class="changes-body">
+                {move || error().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
+                <Push review=review />
+                <Show when=move || has_files.get() fallback=move || view! { <p class="left-note">{nothing}</p> }>
+                    <AllFiles review=review />
+                    <ul class="changes-files">
+                        <For each=paths key=|path| path.clone() let:path>
+                            <FileRow review=review path=path />
+                        </For>
+                    </ul>
+                    {move || left_out().map(|note| view! { <p class="changes-note">{note}</p> })}
+                </Show>
+            </div>
         </section>
     }
 }
@@ -759,28 +678,127 @@ fn path_in_words(path: &str, within: &str) -> (String, String) {
     }
 }
 
-#[component]
-fn FileView(review: Review, path: String) -> impl IntoView {
-    let cockpit = use_cockpit();
-    let path = StoredValue::new(path);
-    let file = Memo::new(move |_| {
+fn find(review: Review, path: StoredValue<String>) -> Memo<Option<ChangedFile>> {
+    Memo::new(move |_| {
         review.read(|changes| {
             let mut files = changes.files.iter();
             path.with_value(|path| files.find(|file| file.path == *path).cloned())
         })
-    });
-    let is_open = Memo::new(move |_| {
-        review.unfolded.with(|unfolded| {
-            path.with_value(|path| unfolded.get(path).copied())
-                .unwrap_or(false)
+    })
+}
+
+/// The folders above a file and its name, and what it was called before.
+type Words = ((String, String), Option<String>);
+
+fn words_of(review: Review, file: Memo<Option<ChangedFile>>) -> Memo<Words> {
+    Memo::new(move |_| {
+        let within = review.read(|changes| changes.within.clone());
+        file.with(|file| {
+            let file = file.as_ref()?;
+            let from = file.from.as_ref().map(|from| {
+                let (parents, name) = path_in_words(from, &within);
+                parents + &name
+            });
+            Some((path_in_words(&file.path, &within), from))
         })
+        .unwrap_or_default()
+    })
+}
+
+/// What has happened to a file, in a few letters.
+#[component]
+fn Tags(file: Memo<Option<ChangedFile>>) -> impl IntoView {
+    move || {
+        file.get().map(|file| {
+            let kind = match file.kind {
+                ChangeKind::Added => Some("New"),
+                ChangeKind::Deleted => Some("Deleted"),
+                ChangeKind::Renamed => Some("Renamed"),
+                ChangeKind::Modified | ChangeKind::TypeChanged => None,
+            };
+            let count = |count: Option<u32>| count.filter(|&n| n > 0);
+            view! {
+                {kind.map(|kind| view! { <span class="tag">{kind}</span> })}
+                {file.note.map(|note| view! { <span class="tag">{note}</span> })}
+                {file.secret.then(|| view! { <span class="tag is-secret">"May hold secrets"</span> })}
+                <span class="diff-size">
+                    {count(file.added).map(|n| view! { <span class="is-plus">{format!("+{n}")}</span> })}
+                    {count(file.removed).map(|n| view! { <span class="is-minus">{format!("\u{2212}{n}")}</span> })}
+                </span>
+            }
+        })
+    }
+}
+
+#[component]
+fn FileRow(review: Review, path: String) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let path = StoredValue::new(path);
+    let file = find(review, path);
+    let words = words_of(review, file);
+    let picked = move || file.with(|file| file.as_ref().is_some_and(|file| review.is_picked(file)));
+    let is_blocked = move || file.with(|f| f.as_ref().is_some_and(|f| f.blocked.is_some()));
+    let is_shown = Memo::new(move |_| {
+        review
+            .open
+            .with(|open| path.with_value(|path| open.as_ref() == Some(path)))
     });
+    let name = move || words.with(|((parents, name), _)| format!("{parents}{name}"));
+    let title = move || match words.with(|(_, from)| from.clone()) {
+        Some(from) => format!("{from} \u{2192} {}", name()),
+        None => name(),
+    };
+    view! {
+        <li class="changes-file" class:is-shown=is_shown>
+            <label>
+                <input
+                    type="checkbox"
+                    aria-label=move || format!("Commit {}", name())
+                    prop:checked=picked
+                    disabled=is_blocked
+                    on:change=move |event| review.pick(path.get_value(), event_target_checked(&event))
+                />
+            </label>
+            <button
+                type="button"
+                title=title
+                aria-current=move || is_shown.get().then_some("true")
+                on:click=move |_| review.open(cockpit, path.get_value())
+            >
+                <span class="changes-path">
+                    <b>{move || words.with(|((_, name), _)| name.clone())}</b>
+                    <span class="muted">{move || words.with(|((parents, _), _)| parents.trim_end_matches('/').to_owned())}</span>
+                </span>
+                <Tags file=file />
+            </button>
+        </li>
+    }
+}
+
+/// The diff of one file, over the chat, which stays as it is behind it.
+#[component]
+pub fn DiffSection(covered: Signal<bool>) -> impl IntoView {
+    let review = use_cockpit().changes;
+    view! {
+        <section class="files" aria-label="Changes of a file" inert=covered>
+            {move || review.open.get().map(|path| view! { <DiffView review=review path=path /> })}
+        </section>
+    }
+}
+
+#[component]
+fn DiffView(review: Review, path: String) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let path = StoredValue::new(path);
+    let file = find(review, path);
+    let words = words_of(review, file);
+    let blocked = Memo::new(move |_| file.with(|file| file.as_ref()?.blocked.clone()));
     let diff = RwSignal::new(None::<Result<FileDiff, String>>);
     // The fingerprint of what is shown or on its way. The old diff stays until the new one is
     // there, so that nothing jumps.
     let wanted = StoredValue::new(String::new());
     Effect::new(move || {
-        let Some(file) = file.get().filter(|_| is_open.get()) else {
+        let Some(file) = file.get() else {
             return;
         };
         if file.blocked.is_some() && file.added.is_none() || wanted.get_value() == file.fingerprint
@@ -805,7 +823,7 @@ fn FileView(review: Review, path: String) -> impl IntoView {
                 return;
             }
             if result.is_err() {
-                // Opening it again tries again.
+                // A refresh tries again.
                 wanted.set_value(String::new());
             }
             diff.try_set(Some(result.map_err(|failure| match failure {
@@ -816,46 +834,6 @@ fn FileView(review: Review, path: String) -> impl IntoView {
             })));
         });
     });
-    let toggle = move |_| {
-        let open = !is_open.get_untracked();
-        review.unfolded.update(|unfolded| {
-            unfolded.insert(path.get_value(), open);
-        });
-    };
-    let words = Memo::new(move |_| {
-        let within = review.read(|changes| changes.within.clone());
-        file.with(|file| {
-            let file = file.as_ref()?;
-            let from = file.from.as_ref().map(|from| {
-                let (parents, name) = path_in_words(from, &within);
-                parents + &name
-            });
-            Some((path_in_words(&file.path, &within), from))
-        })
-        .unwrap_or_default()
-    });
-    let picked = move || file.with(|file| file.as_ref().is_some_and(|file| review.is_picked(file)));
-    let blocked = Memo::new(move |_| file.with(|file| file.as_ref()?.blocked.clone()));
-    let tags = move || {
-        file.get().map(|file| {
-            let kind = match file.kind {
-                ChangeKind::Added => Some("New"),
-                ChangeKind::Deleted => Some("Deleted"),
-                ChangeKind::Renamed => Some("Renamed"),
-                ChangeKind::Modified | ChangeKind::TypeChanged => None,
-            };
-            let count = |count: Option<u32>| count.filter(|&n| n > 0);
-            view! {
-                {kind.map(|kind| view! { <span class="tag">{kind}</span> })}
-                {file.note.map(|note| view! { <span class="tag">{note}</span> })}
-                {file.secret.then(|| view! { <span class="tag is-secret">"May hold secrets"</span> })}
-                <span class="diff-size">
-                    {count(file.added).map(|n| view! { <span class="is-plus">{format!("+{n}")}</span> })}
-                    {count(file.removed).map(|n| view! { <span class="is-minus">{format!("\u{2212}{n}")}</span> })}
-                </span>
-            }
-        })
-    };
     let body = move || {
         if let Some(reason) = blocked.get().filter(|_| diff.with(Option::is_none)) {
             return view! { <p class="changes-note">{reason}</p> }.into_any();
@@ -889,31 +867,45 @@ fn FileView(review: Review, path: String) -> impl IntoView {
             }
         }
     };
-    let name = move || words.with(|((parents, name), _)| format!("{parents}{name}"));
+    // The file before or after this one in the list.
+    let beside = move |step: i64| {
+        review.read(|changes| {
+            let mut files = changes.files.iter();
+            let at = path.with_value(|path| files.position(|file| file.path == *path))?;
+            let at = usize::try_from(at as i64 + step).ok()?;
+            Some(changes.files.get(at)?.path.clone())
+        })
+    };
+    let go = move |step: i64| {
+        if let Some(path) = untrack(|| beside(step)) {
+            review.open(cockpit, path);
+        }
+    };
     view! {
-        <li class="changes-file">
-            <div class="changes-file-head">
-                <label>
-                    <input
-                        type="checkbox"
-                        aria-label=move || format!("Commit {}", name())
-                        prop:checked=picked
-                        disabled=move || blocked.with(Option::is_some)
-                        on:change=move |event| review.pick(path.get_value(), event_target_checked(&event))
-                    />
-                </label>
-                <button type="button" aria-expanded=move || is_open.get().to_string() on:click=toggle>
-                    <span class="changes-path">
-                        {move || words.with(|(_, from)| from.clone()).map(|from| view! { <span class="muted">{from}" \u{2192} "</span> })}
-                        <span class="muted">{move || words.with(|((parents, _), _)| parents.clone())}</span>
-                        <b>{move || words.with(|((_, name), _)| name.clone())}</b>
-                    </span>
-                    {tags}
-                    <Icon glyph=Glyph::Chevron />
+        <div class="file-view">
+            <div class="files-head">
+                <div class="file-title">
+                    <h2>{move || words.with(|((_, name), _)| name.clone())}</h2>
+                    <p>
+                        {move || words.with(|((parents, _), from)| match from {
+                            Some(from) => format!("was {from}"),
+                            None => parents.trim_end_matches('/').to_owned(),
+                        })}
+                    </p>
+                </div>
+                <span class="diff-tags"><Tags file=file /></span>
+                <button type="button" class="icon-button is-up" aria-label="Previous file" title="Previous file" disabled=move || beside(-1).is_none() on:click=move |_| go(-1)>
+                    <Icon glyph=Glyph::ArrowDown />
+                </button>
+                <button type="button" class="icon-button" aria-label="Next file" title="Next file" disabled=move || beside(1).is_none() on:click=move |_| go(1)>
+                    <Icon glyph=Glyph::ArrowDown />
+                </button>
+                <button type="button" class="icon-button" aria-label="Close the changes" title="Close (Esc)" on:click=move |_| review.close()>
+                    <Icon glyph=Glyph::Close />
                 </button>
             </div>
-            <Show when=move || is_open.get()>{body}</Show>
-        </li>
+            <div class="file-body is-diff">{body}</div>
+        </div>
     }
 }
 
@@ -1025,35 +1017,6 @@ fn CommitForm(review: Review) -> impl IntoView {
 mod tests {
     use super::*;
     use protocol::DiffHunk;
-
-    fn file(path: &str, added: u32) -> ChangedFile {
-        ChangedFile {
-            path: path.into(),
-            from: None,
-            kind: ChangeKind::Modified,
-            added: Some(added),
-            removed: Some(0),
-            note: None,
-            secret: false,
-            blocked: None,
-            fingerprint: String::new(),
-        }
-    }
-
-    #[test]
-    fn short_files_start_open() {
-        let mut unfolded = HashMap::new();
-        let mut secret = file("s", 1);
-        secret.secret = true;
-        let files = [file("a", 5), file("big", 151), secret, file("b", 5)];
-        unfold(&mut unfolded, &files);
-        let open = |unfolded: &HashMap<String, bool>, path: &str| unfolded[path];
-        assert!(open(&unfolded, "a") && open(&unfolded, "b"));
-        assert!(!open(&unfolded, "big") && !open(&unfolded, "s"));
-        // What was decided stays, also when a file grows.
-        unfold(&mut unfolded, &[file("a", 400), file("c", 120)]);
-        assert!(open(&unfolded, "a") && !open(&unfolded, "c"));
-    }
 
     #[test]
     fn paths() {

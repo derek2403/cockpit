@@ -8,7 +8,6 @@ use leptos::prelude::*;
 use protocol::{ContextUsage, SessionSummary, UsageWindow};
 
 use crate::btw::{self, Btw};
-use crate::changes::ChangesRow;
 use crate::chat::{Aim, Chat};
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::{listen, media};
@@ -259,7 +258,6 @@ pub fn SidePanel() -> impl IntoView {
                     <RunSettings />
                     <Context />
                 </Show>
-                <ChangesRow />
                 <Fold id="limits" title="Usage limits" value=limits>
                     <Limit name="5-hour limit" short="5 hours" window=five_hour />
                     <Limit name="Weekly limit" short="Week" window=weekly />
