@@ -164,6 +164,8 @@ told why it asks, nor the id of the call.
   shows in keys that have a `code` and in the slim iPadOS panel. An on-screen keyboard brings
   them back. A choice made with the button in the terminal's header wins, until a second tap
   makes it automatic again. Both are remembered per device.
+  With a hardware keyboard, no text field of the app asks for suggestions either, or iPadOS
+  floats a panel with words over the page. This is done for all fields in one place.
 - **No duplicate output**: while a run is active, `/history` stops at the transcript length
   recorded when the run started; the socket replays the rest. See `HistoryPage`.
 - **Open elsewhere**: sessions held by another live Claude process are flagged, and prompts

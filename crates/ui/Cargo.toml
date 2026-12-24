@@ -70,6 +70,8 @@ features = [
   "MediaQueryList",
   "MessageEvent",
   "MouseEvent",
+  "MutationObserver",
+  "MutationObserverInit",
   "Navigator",
   "Node",
   "NodeList",

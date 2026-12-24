@@ -48,6 +48,50 @@ fn choice_after(shown: bool, automatic: bool) -> Option<bool> {
     (shown == automatic).then_some(!shown)
 }
 
+/// Names what [`quiet`] has added to a field.
+const QUIET: &str = "data-quiet";
+
+fn each(selector: &str, act: impl Fn(&web_sys::Element)) {
+    let Ok(found) = document().query_selector_all(selector) else {
+        return;
+    };
+    for i in 0..found.length() {
+        if let Some(element) = found.get(i).and_then(|node| node.dyn_into().ok()) {
+            act(&element);
+        }
+    }
+}
+
+fn quiet() {
+    // Those of xterm and those done before have the attribute.
+    each(
+        "textarea:not([autocorrect]), input:not([autocorrect])",
+        |field| {
+            let mut added = Vec::new();
+            for (name, value) in [
+                ("autocorrect", "off"),
+                ("autocapitalize", "off"),
+                ("spellcheck", "false"),
+                ("autocomplete", "off"),
+            ] {
+                if !field.has_attribute(name) && field.set_attribute(name, value).is_ok() {
+                    added.push(name);
+                }
+            }
+            let _ = field.set_attribute(QUIET, &added.join(" "));
+        },
+    );
+}
+
+fn unquiet() {
+    each("[data-quiet]", |field| {
+        for name in field.get_attribute(QUIET).unwrap_or_default().split(' ') {
+            let _ = field.remove_attribute(name);
+        }
+        let _ = field.remove_attribute(QUIET);
+    });
+}
+
 #[derive(Clone, Copy)]
 pub struct KeyRow {
     signs: StoredValue<Signs>,
@@ -107,6 +151,32 @@ impl KeyRow {
     /// Whether a hardware keyboard is in use on a touch device, as far as is known.
     pub fn has_hardware(self) -> bool {
         self.hardware.get()
+    }
+
+    /// With nothing to suggest, iPadOS has no use for the panel with words that it floats over
+    /// the bottom of the page. So no field of the app asks for suggestions while a hardware
+    /// keyboard is in use, whenever it comes. An on-screen keyboard keeps its help.
+    pub fn quiet_fields(self) {
+        Effect::new(move || {
+            if self.has_hardware() {
+                quiet();
+            } else {
+                unquiet();
+            }
+        });
+        let on_change = Closure::<dyn Fn()>::new(move || {
+            if self.hardware.get_untracked() {
+                quiet();
+            }
+        });
+        let observer = web_sys::MutationObserver::new(on_change.as_ref().unchecked_ref());
+        on_change.forget();
+        let options = web_sys::MutationObserverInit::new();
+        options.set_child_list(true);
+        options.set_subtree(true);
+        if let (Ok(observer), Some(body)) = (observer, document().body()) {
+            let _ = observer.observe_with_options(&body, &options);
+        }
     }
 
     pub fn is_shown(self) -> bool {

@@ -55,6 +55,7 @@ pub fn App() -> impl IntoView {
     let key_row = KeyRow::new();
     provide_context(key_row);
     fit_to_keyboard(key_row);
+    key_row.quiet_fields();
 
     view! {
         {move || match gate.get() {
