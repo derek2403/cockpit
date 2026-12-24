@@ -390,6 +390,27 @@ told why it asks, nor the id of the call.
     After a crash no file changes, so while such a process is at work its pid is checked
     every 2 s.
   - The space for the line is always taken, so that nothing moves.
+- **Changes** (`changes.rs`, in the UI too): what differs from the last commit, and Commit and Push.
+  Only for open and trusted folders, as git runs filters and hooks that a repository brings.
+  - *Comparing* uses a copy of the index, reset to the last commit, with the new files entered.
+    So staged or not makes no difference, moved files are found, and the user's index is
+    neither locked nor changed. Reading runs without hooks, `fsmonitor`, external diffs and
+    text converters. In a part of a larger repository only that part is listed.
+  - *A commit* is made from such an index too, with just the ticked files, by a normal
+    `git commit` with its hooks. Then only these files are entered into the user's index, so
+    what is staged of others stays. Each file is sent with a fingerprint (its entry in the last
+    commit, and inode, size and times on the disk), which is compared before and after staging.
+    During a merge, rebase and the like nothing is committed, as it would lose the merge.
+  - *A push* names one branch and its upstream, whatever `push.default` says, and only if the
+    last commit is the one that was shown. ahead and behind are as of the last fetch. Without
+    an upstream it asks first, and the daemon insists on `set_upstream`.
+  - *No questions*: `BatchMode` for ssh, and no prompt or askpass for git. The key agent works,
+    as launchd passes `SSH_AUTH_SOCK` on, and so does the keychain helper. Credentials in
+    addresses are removed from all that git says.
+  - *Never* amend, force, reset, discard, checkout or stash, so there are no buttons for that.
+  - Once begun, commit and push go on without the client. It fetches the list when the folder or
+    the section is opened, after a reconnect and after each run, never by the clock. If the
+    list has changed by itself, Commit rests for a second.
 - **Idle cost**: no polling timers in the daemon, unless it keeps the Mac awake; FSEvents
   drive updates.
 

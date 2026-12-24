@@ -15,6 +15,7 @@ one IDE window at a time.
 - **Your settings at hand**: model, effort, plan mode, context window and usage limits in
   a side panel.
 - **Made for quick prompting**: paste images, mention files with `@` and keep the prompts you use most one tap away.
+- **Review and ship**: see what has changed file by file, commit what you tick and push it.
 - **A real terminal** in every project folder.
 - **The files of your Mac** on the iPad: look at them, download, upload, rename and tidy up.
 - **Your Mac at a distance**: keep it awake, see how it does, stop a forgotten dev server and
