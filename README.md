@@ -17,6 +17,8 @@ one IDE window at a time.
 - **Made for quick prompting**: paste images, mention files with `@` and keep the prompts you use most one tap away.
 - **A real terminal** in every project folder.
 - **The files of your Mac** on the iPad: look at them, download, upload, rename and tidy up.
+- **Your Mac at a distance**: keep it awake, see how it does, stop a forgotten dev server and
+  share its clipboard.
 - **Works on a tablet**: install it to the home screen, and hear a chime when Claude is done.
 
 A small Rust daemon runs on the Mac and starts Claude Code only while a prompt is being

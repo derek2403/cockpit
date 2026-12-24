@@ -354,6 +354,26 @@ told why it asks, nor the id of the call.
     push shows nothing, so there it shows a silent notification. The page's policy lets it
     load through `script-src`; its own allows only the icon.
   - It opens chats on its own origin, so it works the same for the hosted page.
+- **The Mac itself** (`mac.rs`), behind one button in the header.
+  - *Keep awake* is `caffeinate -i -w <pid of the daemon>`: `-s` would not hold on battery, and
+    with `-w` it ends however the daemon ends. The choice is in `awake.json`, so it goes on
+    after a restart. Only while it is on, the daemon looks once a minute at the clock, as timers
+    stand still while the Mac sleeps, and at the battery: below 15% on battery it turns itself
+    off. The page says that a closed lid wins. `AwakeChanged` tells all devices to ask again.
+  - *Status and processes* are read on request, every 5 s while the section is open and in
+    sight. Names come from the kernel and never from `ps`, where a process can put its
+    arguments. Apps that listen are left out unless they were started in a project.
+  - *Stopping* is decided here: never the daemon, its ancestors, its descendants and their
+    process groups, other users' processes, those of macOS, or Tailscale, which the page itself
+    needs. One process is named by pid and start, checked again right before the signal.
+    SIGKILL is refused for one that was not asked to end first.
+  - *Clipboard*: only on a press, text up to 1 MB, never logged or stored. The types on it are
+    looked at first, and what is marked `org.nspasteboard.ConcealedType` stays on the Mac; a
+    count shows whether something else came in between. An app that does not mark its secrets
+    is not noticed. `pbcopy` and `pbpaste` get a UTF-8 locale, which launchd may lack. Safari
+    takes a clipboard item only during the tap, so it gets a promise of the text.
+  - *Tests* put fakes of these tools first on `PATH`. Headless browsers use the real clipboard
+    of the Mac, so replace `navigator.clipboard` in them.
 - **Light and dark**: `assets/theme.js` turns the choice on this device (`localStorage`), or
   else the system's, into `data-theme` on the root before the first paint, and again whenever
   either changes. A choice that storage does not take holds until the page is reloaded. Styles
@@ -370,7 +390,8 @@ told why it asks, nor the id of the call.
     After a crash no file changes, so while such a process is at work its pid is checked
     every 2 s.
   - The space for the line is always taken, so that nothing moves.
-- **Idle cost**: no polling timers in the daemon; FSEvents drive updates.
+- **Idle cost**: no polling timers in the daemon, unless it keeps the Mac awake; FSEvents
+  drive updates.
 
 ## Working rules for this repo
 
