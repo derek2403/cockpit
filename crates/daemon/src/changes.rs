@@ -6,6 +6,7 @@
 
 mod diff;
 mod git;
+mod history;
 mod snapshot;
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, time::Duration};
@@ -45,6 +46,15 @@ pub fn router() -> Router<Shared> {
     Router::new()
         .route("/api/folders/{name}/changes", get(list))
         .route("/api/folders/{name}/changes/diff", post(file_diff))
+        .route("/api/folders/{name}/changes/history", get(history::list))
+        .route(
+            "/api/folders/{name}/changes/history/{id}",
+            get(history::files),
+        )
+        .route(
+            "/api/folders/{name}/changes/history/{id}/diff",
+            post(history::file_diff),
+        )
         .route("/api/folders/{name}/changes/commit", post(commit))
         .route("/api/folders/{name}/changes/push", post(push))
 }
@@ -139,7 +149,7 @@ async fn file_diff(
     let entry = snapshot
         .find(&wanted.path, &wanted.fingerprint)
         .ok_or_else(stale)?;
-    diff::read(&repo, &snapshot, entry).await.map(Json)
+    diff::of_entry(&repo, &snapshot, entry).await.map(Json)
 }
 
 /// Goes on when the client goes away: a commit or a push must not stop halfway.

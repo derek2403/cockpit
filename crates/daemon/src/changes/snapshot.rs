@@ -110,13 +110,16 @@ impl Repo {
         let base = match &head {
             Some(head) => head.clone(),
             None if branch.is_none() => return Err(failure("git cannot read the last commit")),
-            None => self
-                .git
-                .line(&["hash-object", "-t", "tree", "--stdin"])
-                .await?
-                .ok_or_else(|| failure("git does not answer"))?,
+            None => self.nothing().await?,
         };
         Ok(Place { branch, head, base })
+    }
+
+    /// The id of the empty tree, which depends on the kind of ids in this repository.
+    pub async fn nothing(&self) -> Result<String, ApiFailure> {
+        let args = ["hash-object", "-t", "tree", "--stdin"];
+        let id = self.git.line(&args).await?;
+        id.ok_or_else(|| failure("git does not answer"))
     }
 }
 
@@ -368,7 +371,7 @@ fn file(path: &[u8], from: Option<&[u8]>, kind: ChangeKind) -> ChangedFile {
 }
 
 /// Reads the output of `git diff --raw --numstat -z`: first all of the one, then of the other.
-fn parse(raw: &[u8]) -> Result<Vec<Entry>, ApiFailure> {
+pub fn parse(raw: &[u8]) -> Result<Vec<Entry>, ApiFailure> {
     let odd = || failure("git answered in an unknown way");
     let mut entries: Vec<Entry> = Vec::new();
     let mut fields = raw.split(|&b| b == 0);

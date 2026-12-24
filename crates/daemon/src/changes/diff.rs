@@ -1,6 +1,6 @@
 //! The diff of one file, cut to what a tablet can show.
 
-use std::ffi::OsStr;
+use std::{ffi::OsStr, path::Path};
 
 use protocol::{DiffHunk, FileDiff};
 
@@ -16,13 +16,30 @@ const MAX_LINES: usize = 3000;
 /// Longer lines are in minified files, which nobody reads.
 const MAX_LINE: usize = 1000;
 
-pub async fn read(repo: &Repo, snapshot: &Snapshot, entry: &Entry) -> Result<FileDiff, ApiFailure> {
-    let mut args: Vec<&OsStr> = DIFF.iter().map(OsStr::new).collect();
+/// Of a changed file.
+pub async fn of_entry(
+    repo: &Repo,
+    snapshot: &Snapshot,
+    entry: &Entry,
+) -> Result<FileDiff, ApiFailure> {
     let paths = entry.from.iter().chain([&entry.path]);
-    args.extend(["--patch", "--unified=3", "--"].map(OsStr::new));
-    args.extend(paths.map(|path| os(path)));
-    let index = snapshot.index();
-    let ran = repo.git.read_some(Some(&index), args, MAX_BYTES).await?;
+    let paths: Vec<&OsStr> = paths.map(|path| os(path)).collect();
+    read(repo, Some(&snapshot.index()), &[], &paths).await
+}
+
+/// Between two commits, or from an index to the files on the disk.
+pub async fn read(
+    repo: &Repo,
+    index: Option<&Path>,
+    commits: &[&str],
+    paths: &[&OsStr],
+) -> Result<FileDiff, ApiFailure> {
+    let mut args: Vec<&OsStr> = DIFF.iter().map(OsStr::new).collect();
+    args.extend(["--patch", "--unified=3"].map(OsStr::new));
+    args.extend(commits.iter().map(OsStr::new));
+    args.push(OsStr::new("--"));
+    args.extend(paths);
+    let ran = repo.git.read_some(index, args, MAX_BYTES).await?;
     if !ran.cut && !ran.is_ok() {
         return Err(failure(ran.words()));
     }

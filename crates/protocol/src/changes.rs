@@ -86,6 +86,37 @@ pub struct DiffRequest {
     pub fingerprint: String,
 }
 
+/// `GET /api/folders/{name}/changes/history?skip=`: the commits up to the last one, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct History {
+    pub commits: Vec<PastCommit>,
+    /// There are older ones.
+    pub more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PastCommit {
+    pub id: String,
+    pub short: String,
+    pub author: String,
+    pub time_ms: u64,
+    /// Branches and tags that point to it, such as `main` and `origin/main`.
+    pub refs: Vec<String>,
+    pub subject: String,
+}
+
+/// `GET /api/folders/{name}/changes/history/{id}`: what a commit has changed, for a merge
+/// compared with its first parent. `POST {id}/diff` with a [`DiffRequest`], of which the
+/// fingerprint is ignored, answers with the [`FileDiff`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PastFiles {
+    /// Without the subject.
+    pub message: String,
+    pub files: Vec<ChangedFile>,
+    /// How many there are; `files` has only the first 500.
+    pub total: u32,
+}
+
 /// Everything that differs from the last commit, whether staged or not.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileDiff {
