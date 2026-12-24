@@ -112,6 +112,8 @@ pub struct Config {
     pub allowed_origins: Vec<String>,
     pub claude_bin: PathBuf,
     pub permission_mode: Option<String>,
+    /// The only `tailscale` to use. Without it the usual places are searched.
+    pub tailscale_bin: Option<PathBuf>,
     pub state_dir: PathBuf,
     /// Where the token was read from.
     pub env_file: Option<PathBuf>,
@@ -197,6 +199,7 @@ impl Config {
             allowed_origins: parse_origins(get("ALLOWED_ORIGIN").as_deref().unwrap_or(""))?,
             claude_bin: find_claude(get("CLAUDE_BIN"), get("PATH"), &home, cwd)?,
             permission_mode,
+            tailscale_bin: get("TAILSCALE_BIN").map(|bin| cwd.join(bin)),
             state_dir: path("COCKPIT_STATE_DIR", home.join(".cockpit")),
             env_file: None,
             ui_dir: path("UI_DIR", cwd.join("dist")),

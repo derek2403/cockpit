@@ -1193,6 +1193,38 @@ pub enum TerminalEvent {
     },
 }
 
+/// `GET /api/previews`: the dev sites that run on the Mac, shared ones first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Previews {
+    pub sites: Vec<PreviewSite>,
+    /// Why none can be shared now, and what to do about it.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewSite {
+    /// On the Mac's loopback interface.
+    pub port: u16,
+    /// Absent when nothing was found at the port of a shared site.
+    pub program: Option<String>,
+    /// Where the program was started.
+    pub folder: Option<String>,
+    pub share: Option<PreviewShare>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewShare {
+    /// Admits one device, once. Every answer has a new one.
+    pub link: String,
+    pub until_ms: u64,
+}
+
+/// `POST /api/previews`. Answers, like `DELETE /api/previews/{port}`, with [`Previews`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharePreview {
+    pub port: u16,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

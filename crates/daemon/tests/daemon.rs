@@ -130,6 +130,8 @@ impl Cockpit {
                 concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh"),
             )
             .env("CLAUDE_PERMISSION_MODE", "acceptEdits")
+            // Never the real one, whose configuration it could change.
+            .env("TAILSCALE_BIN", "/nonexistent/tailscale")
             .env("COCKPIT_STATE_DIR", home.path().join("state"))
             .env("UI_DIR", home.path().join("ui"))
             .env("BIND_ADDR", "127.0.0.1:0")

@@ -28,6 +28,7 @@ use uuid::Uuid;
 
 use crate::{
     auth, browse, btw, changes, chat, files, folders, live, mac, mentions, opened, outside,
+    previews,
     prompts::Refusal,
     push, sessions,
     state::Shared,
@@ -79,6 +80,8 @@ pub fn router(state: Shared) -> Router {
                 .put(save_prompts)
                 .layer(DefaultBodyLimit::max(MAX_PROMPTS_BODY)),
         )
+        .route("/api/previews", get(previews::list).post(previews::share))
+        .route("/api/previews/{port}", delete(previews::stop))
         .route("/api/terminals", get(terminals))
         .route("/api/terminals/{id}", delete(end_terminal))
         .route(

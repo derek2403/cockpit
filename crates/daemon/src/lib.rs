@@ -20,6 +20,7 @@ pub mod messages;
 pub mod opened;
 pub mod options;
 pub mod outside;
+pub mod previews;
 pub mod process;
 pub mod prompts;
 pub mod push;
@@ -112,6 +113,7 @@ impl Daemon {
             addresses.push(address);
             serve(&state, router.clone(), listener, address);
         }
+        previews::begin(&state, &addresses);
         for (address, e) in absent {
             tracing::warn!("{address} is not available yet ({e}); will keep trying");
             tokio::spawn(bind_later(state.clone(), router.clone(), address));

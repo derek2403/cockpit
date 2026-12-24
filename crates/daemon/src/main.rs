@@ -31,6 +31,7 @@ Settings (environment variables win over the file):
   ALLOWED_ORIGIN          Comma-separated origins of UIs hosted elsewhere
   CLAUDE_BIN              The claude executable [looked up on PATH]
   CLAUDE_PERMISSION_MODE  Passed on as --permission-mode
+  TAILSCALE_BIN           The tailscale executable, for previews [looked up]
   COCKPIT_STATE_DIR       Where the daemon keeps its state [~/.cockpit]
   UI_DIR                  The compiled web UI [./dist]
   COCKPIT_TERMINAL_KEEP_MINUTES
