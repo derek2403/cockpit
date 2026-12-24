@@ -435,9 +435,11 @@ async fn websockets_pass_and_others_do_not() {
         Err(tungstenite::Error::Http(res)) => assert_eq!(res.status(), StatusCode::FORBIDDEN),
         other => panic!("{other:?}"),
     };
+    // Another preview. Which port this one has depends on that of the dev server.
+    let other = if own.ends_with(":8450") { 8449 } else { 8450 };
     for origin in [
         format!("https://{HOST}"),
-        format!("https://{HOST}:8450"),
+        format!("https://{HOST}:{other}"),
         "null".into(),
     ] {
         refused(connect(&origin, &preview.cookie).await.map(drop));
