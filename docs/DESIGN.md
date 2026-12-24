@@ -404,6 +404,14 @@ told why it asks, nor the id of the call.
     After a crash no file changes, so while such a process is at work its pid is checked
     every 2 s.
   - The space for the line is always taken, so that nothing moves.
+- **The left panel** (`left.rs`) is a strip of icons and one page: Chats, Explorer or Source
+  control. Only the page on screen exists, so the others cost nothing, and none asks by the clock.
+  - *Explorer* (`explorer.rs`) reads a folder when it is opened, and the open ones again after a
+    run and a reconnect. It shows 200 rows of a folder until asked for more, as one of 5,000
+    files is slow to lay out. The search is that of the mentions. A file opens over the chat.
+  - *Source control* is the list of the changes with Commit and Push. A diff opens over the chat.
+  - *Fast enough*: with 50,000 files, 300 of them changed, a page opens in about 60 ms, a
+    folder of 5,000 in 40 ms and a diff in 170 ms. The changes are read in 270 ms.
 - **Changes** (`changes.rs`, in the UI too): what differs from the last commit, and Commit and Push.
   Only for open and trusted folders, as git runs filters and hooks that a repository brings.
   - *Comparing* uses a copy of the index, reset to the last commit, with the new files entered.

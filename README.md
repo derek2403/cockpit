@@ -17,7 +17,8 @@ one IDE window at a time.
 - **Made for quick prompting**: paste images, mention files with `@` and keep the prompts you use most one tap away.
 - **Review and ship**: see what has changed file by file, commit what you tick and push it.
 - **A real terminal** in every project folder.
-- **The files of your Mac** on the iPad: look at them, download, upload, rename and tidy up.
+- **The files of your project** at the left, as in an editor: a tree, search and what changed.
+- **The files of your Mac** in a window like the Finder: move, copy, rename, upload and download.
 - **Your Mac at a distance**: keep it awake, see how it does, stop a forgotten dev server and
   share its clipboard.
 - **Dev sites on your tablet**: open what runs at localhost on the Mac on any device in your
