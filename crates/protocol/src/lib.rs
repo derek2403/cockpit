@@ -180,8 +180,16 @@ pub struct TrashFile {
     pub path: String,
 }
 
+/// `POST /api/files/move` and `POST /api/files/copy`: what is at `path` goes `into` a folder.
+/// Moving to a name in use gets a 409, and a copy gets a free name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceFile {
+    pub path: String,
+    pub into: String,
+}
+
 /// The answer to `POST /api/files/upload?path=<folder>&name=`, whose body is the file, and to
-/// making a folder and renaming. A name in use becomes `name 2` for an upload.
+/// making a folder, renaming, moving and copying. A name in use becomes `name 2` for an upload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredFile {
     pub name: String,

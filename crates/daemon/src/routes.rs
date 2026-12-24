@@ -115,6 +115,8 @@ pub fn router(state: Shared) -> Router {
         .route("/api/files/upload", post(files::upload))
         .route("/api/files/folder", post(files::new_folder))
         .route("/api/files/rename", post(files::rename))
+        .route("/api/files/move", post(files::move_into))
+        .route("/api/files/copy", post(files::copy_into))
         .route("/api/files/trash", post(files::trash))
         .route("/api", any(unknown))
         .route("/api/{*rest}", any(unknown))

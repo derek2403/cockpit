@@ -628,3 +628,97 @@ async fn the_trash_keeps_everything() {
     let log = mac.log.lock().unwrap();
     assert!(!log.contains("a.txt") && !log.contains("notes"), "{log}");
 }
+
+#[tokio::test]
+async fn moving_and_copying() {
+    let mac = Mac::start();
+    let place = async |what: &str, from: &str, into: &str| {
+        let body = json!({"path": mac.path(from), "into": mac.path(into)});
+        let res = mac.post(what, body).await;
+        let status = res.status().as_u16();
+        let body: Value = res.json().await.unwrap_or_default();
+        (status, body["name"].as_str().unwrap_or_default().to_owned())
+    };
+    let named = |name: &str| (200, name.to_owned());
+    fs::create_dir_all(mac.path("notes/deep/er")).unwrap();
+    fs::write(mac.path("notes/a.txt"), "a").unwrap();
+    fs::write(mac.path("notes/deep/a.txt"), "other").unwrap();
+
+    // Never in place of something else.
+    assert_eq!(place("move", "notes/a.txt", "notes/deep").await.0, 409);
+    // To where it is already, which changes nothing.
+    assert_eq!(place("move", "notes/a.txt", "notes").await, named("a.txt"));
+    let copy = place("copy", "notes/a.txt", "notes/deep").await;
+    assert_eq!(copy, named("a 2.txt"));
+    for name in ["a copy.txt", "a copy 2.txt"] {
+        assert_eq!(place("copy", "notes/a.txt", "notes").await, named(name));
+    }
+    let read = |path: &str| fs::read_to_string(mac.path(path)).unwrap();
+    assert_eq!(read("notes/deep/a.txt"), "other");
+    assert_eq!(read("notes/deep/a 2.txt"), "a");
+    let moved = place("move", "notes/a.txt", "Documents/a").await;
+    assert_eq!(moved, named("a.txt"));
+    assert!(!mac.path("notes/a.txt").exists() && read("Documents/a/a.txt") == "a");
+
+    // Whole folders, but not into themselves, whatever they are called.
+    assert_eq!(
+        place("copy", "notes/deep", "Documents").await,
+        named("deep")
+    );
+    assert_eq!(read("Documents/deep/a.txt"), "other");
+    symlink(mac.path("notes/deep/er"), mac.path("Documents/way")).unwrap();
+    for what in ["move", "copy"] {
+        for into in [
+            "notes/deep",
+            "notes/deep/er",
+            "Notes/Deep/er",
+            "Documents/way",
+        ] {
+            assert_eq!(place(what, "notes/deep", into).await.0, 400, "{into}");
+        }
+    }
+    // Of a link, only the link.
+    symlink(mac.path("../outside"), mac.path("notes/out")).unwrap();
+    assert_eq!(place("copy", "notes/out", "Documents").await, named("out"));
+    assert_eq!(
+        place("move", "notes/out", "Documents/a").await,
+        named("out")
+    );
+    assert!(mac.path("Documents/out").is_symlink() && mac.path("Documents/a/out").is_symlink());
+
+    fs::hard_link(mac.path(".cockpit/env"), mac.path("notes/hard")).unwrap();
+    let before = mac.all();
+    for what in ["move", "copy"] {
+        for from in [
+            "",
+            ".cockpit",
+            ".cockpit/env",
+            ".claude.json",
+            ".claude",
+            "Library",
+            "Developer",
+            "Developer/app",
+            "notes/hard",
+            "notes/missing",
+            "../outside/secret.txt",
+        ] {
+            let status = place(what, from, "Documents/a").await.0;
+            assert!(status == 403 || status == 400, "{what} {from}: {status}");
+        }
+        for into in [
+            ".cockpit",
+            ".cockpit/state",
+            "../outside",
+            "Documents/out",
+            "Documents/a/a.txt",
+            "missing",
+        ] {
+            let status = place(what, "Developer/other", into).await.0;
+            assert!(
+                status == 403 || status == 400,
+                "{what} into {into}: {status}"
+            );
+        }
+    }
+    assert_eq!(mac.all(), before);
+}

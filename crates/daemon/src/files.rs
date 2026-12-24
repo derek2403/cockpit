@@ -23,7 +23,7 @@ use axum::{
     extract::{Query, State, rejection::JsonRejection, rejection::QueryRejection},
     http::StatusCode,
 };
-use protocol::{FileEntry, FileKind, FileName, FolderListing, StoredFile, TrashFile};
+use protocol::{FileEntry, FileKind, FileName, FolderListing, PlaceFile, StoredFile, TrashFile};
 use serde::Deserialize;
 use tokio::{sync::Semaphore, time::timeout};
 
@@ -130,6 +130,45 @@ pub async fn rename(
                 Err(e)
             })
             .map_err(|e| failed(&e))?;
+        Ok(Json(StoredFile { name }))
+    })
+    .await
+}
+
+/// `POST /api/files/move`
+pub async fn move_into(
+    State(state): State<Shared>,
+    body: Result<Json<PlaceFile>, JsonRejection>,
+) -> Reply<StoredFile> {
+    let wanted = json(body)?;
+    work(move || {
+        let (from, into, name) = Area::new(&state).pair(&wanted)?;
+        move_to(&from, &into.join(&name)).map_err(|e| match e.raw_os_error() {
+            Some(libc::EXDEV) => bad_request("This is on another disk. Copy it on the Mac."),
+            _ => failed(&e),
+        })?;
+        Ok(Json(StoredFile { name }))
+    })
+    .await
+}
+
+/// `POST /api/files/copy`
+pub async fn copy_into(
+    State(state): State<Shared>,
+    body: Result<Json<PlaceFile>, JsonRejection>,
+) -> Reply<StoredFile> {
+    let wanted = json(body)?;
+    work(move || {
+        let (from, into, name) = Area::new(&state).pair(&wanted)?;
+        let is_duplicate = from.parent() == Some(&into);
+        let name = clone_to_free(&from, &into, &name, is_duplicate).map_err(|e| {
+            match e.raw_os_error() {
+                Some(libc::EXDEV | libc::ENOTSUP) => bad_request(
+                    "This disk cannot copy it at once, so nothing was copied. Copy it on the Mac.",
+                ),
+                _ => failed(&e),
+            }
+        })?;
         Ok(Json(StoredFile { name }))
     })
     .await
@@ -338,6 +377,20 @@ impl<'a> Area<'a> {
         Ok(entry)
     }
 
+    /// What is to go into a folder, that folder, and the name it has.
+    fn pair(&self, wanted: &PlaceFile) -> Result<(PathBuf, PathBuf, String), ApiFailure> {
+        let from = self.movable(Path::new(&wanted.path))?;
+        let into = self.folder(Path::new(&wanted.into))?;
+        // By what it is, as the case of names can differ.
+        let from_id = id(&from);
+        if from_id.is_some() && into.ancestors().any(|part| id(part) == from_id) {
+            return Err(bad_request("A folder cannot go into itself"));
+        }
+        let name = from.file_name().and_then(|name| name.to_str());
+        let name = name.ok_or_else(missing)?.to_owned();
+        Ok((from, into, name))
+    }
+
     fn list(&self, folder: &Path, hidden: bool) -> Result<FolderListing, ApiFailure> {
         let found = fs::read_dir(folder).map_err(|e| failed(&e))?;
         let mut entries: Vec<FileEntry> = found
@@ -414,16 +467,55 @@ fn move_to_free(from: &Path, folder: &Path, name: &str) -> io::Result<String> {
     unreachable!()
 }
 
+/// A copy that shares its content with the original until one of them changes, so that even a
+/// large folder takes no time and no room. Of a link, it copies the link.
+fn clone_to_free(from: &Path, folder: &Path, name: &str, is_duplicate: bool) -> io::Result<String> {
+    const CLONE_NOFOLLOW: u32 = 1;
+    let text = |path: &Path| CString::new(path.as_os_str().as_bytes());
+    let source = text(from)?;
+    for n in 1.. {
+        let free = match is_duplicate {
+            true => duplicate(name, n),
+            false => numbered(name, n),
+        };
+        let to = text(&folder.join(&free))?;
+        // SAFETY: both are strings that outlive the call.
+        if unsafe { libc::clonefile(source.as_ptr(), to.as_ptr(), CLONE_NOFOLLOW) } == 0 {
+            return Ok(free);
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::AlreadyExists || n >= 10_000 {
+            return Err(e);
+        }
+    }
+    unreachable!()
+}
+
+/// `a copy.txt`, `a copy 2.txt` and so on, as in the Finder.
+fn duplicate(name: &str, n: u32) -> String {
+    let end = if n < 2 {
+        " copy".to_owned()
+    } else {
+        format!(" copy {n}")
+    };
+    with_end(name, &end)
+}
+
 /// `a.txt`, `a 2.txt`, `a 3.txt` and so on, as in the Finder.
 fn numbered(name: &str, n: u32) -> String {
     if n < 2 {
         return name.to_owned();
     }
+    with_end(name, &format!(" {n}"))
+}
+
+/// Puts something between a name and its extension.
+fn with_end(name: &str, end: &str) -> String {
     let (stem, extension) = match name.rfind('.') {
         Some(at) if at > 0 && name.len() - at <= 16 => name.split_at(at),
         _ => (name, ""),
     };
-    let end = format!(" {n}{extension}");
+    let end = format!("{end}{extension}");
     let room = stem.floor_char_boundary(MAX_NAME - end.len());
     format!("{}{end}", &stem[..room])
 }
@@ -444,6 +536,8 @@ mod tests {
             assert_eq!(numbered(name, 1), name);
             assert_eq!(numbered(name, 2), second);
         }
+        assert_eq!(duplicate("a.txt", 1), "a copy.txt");
+        assert_eq!(duplicate("a", 3), "a copy 3");
         let long = format!("{}.txt", "\u{e9}".repeat(125));
         let next = numbered(&long, 12);
         assert!(next.len() <= MAX_NAME && next.ends_with("\u{e9} 12.txt"));
