@@ -5,6 +5,7 @@ pub mod activity;
 pub mod auth;
 pub mod browse;
 pub mod btw;
+pub mod changes;
 pub mod chat;
 pub mod config;
 pub mod files;

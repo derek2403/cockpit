@@ -27,7 +27,7 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, browse, btw, chat, files, folders, live, mac, mentions, opened, outside,
+    auth, browse, btw, changes, chat, files, folders, live, mac, mentions, opened, outside,
     prompts::Refusal,
     push, sessions,
     state::Shared,
@@ -70,6 +70,7 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/folders/{name}/trust", post(trust_folder))
         .route("/api/folders/{name}/files", get(mentions::find))
+        .merge(changes::router())
         .route("/api/sessions/{id}/history", get(history))
         .route("/api/sessions/{id}/btw", post(btw::ask))
         .route(

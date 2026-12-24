@@ -1,0 +1,146 @@
+//! What differs from the last commit in a folder, and how it is committed and pushed.
+
+use serde::{Deserialize, Serialize};
+
+/// `GET /api/folders/{name}/changes`. All of `/changes` needs a trusted folder (403), as git
+/// runs what a repository configures.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Changes {
+    /// Without one, everything else here is empty.
+    pub is_repository: bool,
+    /// Where the folder is in a larger repository, such as `apps/web`; empty at its top.
+    /// Only files below it are listed and committed.
+    pub within: String,
+    /// `None` when HEAD is detached.
+    pub branch: Option<String>,
+    /// The last commit; `None` before the first one.
+    pub head: Option<String>,
+    /// Why nothing can be committed here now, such as a merge in progress.
+    pub blocked: Option<String>,
+    pub files: Vec<ChangedFile>,
+    /// How many there are; `files` has only the first 1,000.
+    pub total: u32,
+    pub push: PushState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    /// A file became a link, or the like.
+    TypeChanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangedFile {
+    /// From the top of the repository.
+    pub path: String,
+    /// The path before, if it was renamed.
+    pub from: Option<String>,
+    pub kind: ChangeKind,
+    /// Lines; `None` for binary files.
+    pub added: Option<u32>,
+    pub removed: Option<u32>,
+    /// What the lines do not say, such as `executable now` or `submodule`.
+    pub note: Option<String>,
+    /// Its name suggests that it holds secrets.
+    pub secret: bool,
+    /// Why it cannot be committed from here.
+    pub blocked: Option<String>,
+    /// Changes with the file. Opaque.
+    pub fingerprint: String,
+}
+
+/// What a push would do, as of the last contact with the remote.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PushState {
+    /// Such as `origin/main`; `None` if the branch has none.
+    pub upstream: Option<String>,
+    /// The remote of the upstream, else `origin` if there is one.
+    pub remote: Option<String>,
+    /// Its address, without credentials.
+    pub url: Option<String>,
+    /// Commits that the remote does not have, and the other way round.
+    pub ahead: u32,
+    pub behind: u32,
+    /// The first 50 of those ahead, newest first.
+    pub commits: Vec<Commit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Commit {
+    /// Short.
+    pub id: String,
+    pub subject: String,
+}
+
+/// `POST /api/folders/{name}/changes/diff`. Answers with [`FileDiff`], or 409 if the file is no
+/// longer the one with this fingerprint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffRequest {
+    pub path: String,
+    pub from: Option<String>,
+    pub fingerprint: String,
+}
+
+/// Everything that differs from the last commit, whether staged or not.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileDiff {
+    pub binary: bool,
+    /// Lines, or ends of long lines, were left out.
+    pub cut: bool,
+    pub hunks: Vec<DiffHunk>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffHunk {
+    /// The numbers of the first line.
+    pub old_start: u32,
+    pub new_start: u32,
+    /// Each begins with `+`, `-`, a space, or `\` for a remark of git.
+    pub lines: Vec<String>,
+}
+
+/// `POST /api/folders/{name}/changes/commit`. Commits exactly these files. Answers with
+/// [`Committed`], or 409 if the branch, the last commit or one of the files is no longer as
+/// it was shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommitRequest {
+    pub message: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub files: Vec<PickedFile>,
+    /// The user has confirmed files that may hold secrets.
+    #[serde(default)]
+    pub allow_secrets: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PickedFile {
+    pub path: String,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Committed {
+    pub commit: Commit,
+    /// What did not go as it should, though the commit is there.
+    pub warning: Option<String>,
+    pub changes: Changes,
+}
+
+/// `POST /api/folders/{name}/changes/push`. Pushes the branch to its upstream, never by force.
+/// Answers with the new [`Changes`], or 409 if the branch or its last commit is not the one
+/// that was shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushRequest {
+    pub branch: String,
+    pub head: String,
+    /// The user has confirmed to push a branch without an upstream to `origin`, which then
+    /// becomes its upstream.
+    #[serde(default)]
+    pub set_upstream: bool,
+}
