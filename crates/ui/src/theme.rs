@@ -88,7 +88,7 @@ pub fn ThemeButton() -> impl IntoView {
     view! {
         <button
             type="button"
-            class="icon-button"
+            class="icon-button theme-button"
             aria-label=label
             title=label
             on:click=move |_| Choice::other_than(is_dark()).choose()

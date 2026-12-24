@@ -89,6 +89,8 @@ pub struct Cockpit {
     /// screens; on others it covers the chat and always starts closed.
     pub panel_open: RwSignal<bool>,
     pub drawer: RwSignal<Drawer>,
+    /// Whether the files of the Mac lie over the chat.
+    pub files_open: RwSignal<bool>,
     /// Whether finished runs make a sound on this device.
     pub chime: RwSignal<bool>,
     /// Runs that finished while the page was hidden.
@@ -248,6 +250,7 @@ impl Cockpit {
             sidebar_open: RwSignal::new(false),
             panel_open: RwSignal::new(panel::at_start()),
             drawer: RwSignal::new(drawer),
+            files_open: RwSignal::new(false),
             chime: RwSignal::new(chime::is_on()),
             unseen: RwSignal::new(0),
             looked_at: RwSignal::new(None),
@@ -537,6 +540,9 @@ impl Cockpit {
     }
 
     pub fn navigate(self, folder: String, session: Option<String>, replace: bool) {
+        if !replace {
+            self.files_open.set(false);
+        }
         let route = Route {
             folder: Some(folder),
             session,
@@ -600,7 +606,10 @@ impl Cockpit {
     }
 
     pub fn toggle_drawer(self) {
-        if self.drawer.get_untracked() == Drawer::Open {
+        // A terminal behind the files is out of sight, so the button brings it up.
+        let behind = self.files_open.get_untracked();
+        self.files_open.set(false);
+        if self.drawer.get_untracked() == Drawer::Open && !behind {
             self.sidebar_open.set(false);
             self.tabs.hide(self);
         } else {

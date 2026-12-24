@@ -2,6 +2,7 @@
 
 use leptos::prelude::*;
 
+use crate::files::FilesButton;
 use crate::icons::{Glyph, Icon, Logo};
 use crate::opener::{Standing, standing};
 use crate::panel::{CompactLimits, use_side};
@@ -48,6 +49,7 @@ pub fn Header() -> impl IntoView {
             <Show when=move || !side.is_open()>
                 <CompactLimits />
             </Show>
+            <FilesButton />
             <button
                 type="button"
                 class="icon-button"

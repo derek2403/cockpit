@@ -125,6 +125,27 @@ pub fn tokens(count: u64) -> String {
     }
 }
 
+/// A file size such as `950 B`, `12 KB` or `3.4 GB`, counted like the Finder does.
+pub fn size(bytes: u64) -> String {
+    if bytes < 1_000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1e3;
+    let mut units = ["KB", "MB", "GB", "TB"].into_iter();
+    let mut unit = units.next().unwrap_or_default();
+    for next in units {
+        if value < 999.5 {
+            break;
+        }
+        (value, unit) = (value / 1e3, next);
+    }
+    if value < 9.95 {
+        format!("{value:.1} {unit}")
+    } else {
+        format!("{value:.0} {unit}")
+    }
+}
+
 pub fn plural(count: u32, noun: &str) -> String {
     if count == 1 {
         format!("1 {noun}")
@@ -357,5 +378,19 @@ mod tests {
             strip_ansi("caf\u{e9}\t\u{1f600}\u{8}"),
             "caf\u{e9}\t\u{1f600}"
         );
+    }
+
+    #[test]
+    fn sizes() {
+        for (bytes, text) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1_000, "1.0 KB"),
+            (12_345, "12 KB"),
+            (999_900, "1.0 MB"),
+            (3_400_000_000, "3.4 GB"),
+        ] {
+            assert_eq!(size(bytes), text);
+        }
     }
 }

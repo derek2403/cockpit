@@ -14,6 +14,7 @@ mod connect;
 mod copy;
 mod dom;
 mod entry;
+mod files;
 mod fold;
 mod format;
 mod header;

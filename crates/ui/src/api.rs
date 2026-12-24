@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use leptos::prelude::window;
 use protocol::{
-    ApiError, FolderInfo, HistoryPage, Listing, NewSession, OpenFolder, PromptOptions, Prompts,
-    SavePrompts, SessionSummary, SideAnswer, SideQuestion, TerminalInfo, UsageSnapshot,
+    ApiError, FileName, FilePreview, FileTicket, FolderInfo, FolderListing, HistoryPage, Listing,
+    NewSession, OpenFolder, PromptOptions, Prompts, SavePrompts, SessionSummary, SideAnswer,
+    SideQuestion, StoredFile, TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -143,6 +144,60 @@ pub async fn close_folder(settings: &Settings, name: &str) -> Result<Vec<FolderI
 pub async fn browse(settings: &Settings, path: Option<&str>) -> Result<Listing, Failure> {
     let query = path.map_or(String::new(), |path| format!("?path={}", encode(path)));
     request(settings, "GET", &format!("/api/browse{query}")).await
+}
+
+/// The home folder without a path. Daemons that predate the files answer with
+/// [`Failure::NotFound`].
+pub async fn files(
+    settings: &Settings,
+    path: Option<&str>,
+    hidden: bool,
+) -> Result<FolderListing, Failure> {
+    let path = path.map_or(String::new(), |path| format!("&path={}", encode(path)));
+    request(
+        settings,
+        "GET",
+        &format!("/api/files?hidden={hidden}{path}"),
+    )
+    .await
+}
+
+pub async fn file_preview(settings: &Settings, path: &str) -> Result<FilePreview, Failure> {
+    let path = format!("/api/files/preview?path={}", encode(path));
+    request(settings, "GET", &path).await
+}
+
+async fn change_file<T: DeserializeOwned>(
+    settings: &Settings,
+    what: &str,
+    body: &impl serde::Serialize,
+) -> Result<T, Failure> {
+    let path = format!("/api/files/{what}");
+    let json = serde_json::to_string(body).ok();
+    let done = exchange(settings, "POST", &path, json, REQUEST_TIMEOUT_MS).await;
+    done.map_err(|failure| match failure {
+        Failure::Conflict => Failure::Refused("There is already something with this name.".into()),
+        other => other,
+    })
+}
+
+pub async fn file_ticket(
+    settings: &Settings,
+    wanted: &TicketRequest,
+) -> Result<FileTicket, Failure> {
+    change_file(settings, "ticket", wanted).await
+}
+
+pub async fn new_folder(settings: &Settings, wanted: &FileName) -> Result<StoredFile, Failure> {
+    change_file(settings, "folder", wanted).await
+}
+
+pub async fn rename_file(settings: &Settings, wanted: &FileName) -> Result<StoredFile, Failure> {
+    change_file(settings, "rename", wanted).await
+}
+
+pub async fn trash_file(settings: &Settings, path: String) -> Result<(), Failure> {
+    change_file(settings, "trash", &TrashFile { path }).await
 }
 
 /// Whether the daemon can be reached now. Any answer counts: only silence says that

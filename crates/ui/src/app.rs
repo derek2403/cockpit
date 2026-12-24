@@ -7,6 +7,7 @@ use crate::btw::SideQuestions;
 use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
 use crate::dom::{fragment, is_hidden, listen, media, now_ms, sleep, storage};
+use crate::files::{Files, FilesSection};
 use crate::fold::Folds;
 use crate::header::Header;
 use crate::keyrow::KeyRow;
@@ -200,6 +201,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     provide_context(Folds::load());
     let side = Side::new(cockpit);
     provide_context(side);
+    let files = Files::new(cockpit);
+    provide_context(files);
 
     listen(&window(), "popstate", move |_| {
         let route = Route::parse(&fragment());
@@ -207,6 +210,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             && cockpit.route.with_untracked(|current| *current != route)
         {
             cockpit.sidebar_open.set(false);
+            cockpit.files_open.set(false);
             cockpit.route.set(route);
         }
     });
@@ -223,6 +227,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             cockpit.sidebar_open.set(false);
         } else if event.key() == "Escape" && untrack(|| side.is_covering()) {
             side.close();
+        } else if event.key() == "Escape" && !event.is_composing() {
+            files.escape();
         }
     });
     wasm_bindgen_futures::spawn_local(async move {
@@ -276,7 +282,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <div class="body">
                 <Sidebar on_settings=move |()| settings_open.set(true) />
                 <div class="scrim" on:click=move |_| cockpit.sidebar_open.set(false)></div>
-                <main class="stage" inert=covered>
+                <main class="stage" inert=move || covered() || cockpit.files_open.get()>
                     <Show
                         when=move || has_folder.get()
                         fallback=move || view! {
@@ -322,6 +328,9 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                         <TerminalDrawer />
                     </Show>
                 </main>
+                <Show when=move || cockpit.files_open.get()>
+                    <FilesSection covered=Signal::derive(covered) />
+                </Show>
                 <div class="scrim side-scrim" on:click=move |_| side.dismiss()></div>
                 <SidePanel />
                 <SideQuestions />

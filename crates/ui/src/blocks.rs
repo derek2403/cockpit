@@ -524,7 +524,7 @@ fn StepsView(steps: ArcRwSignal<Vec<Step>>) -> impl IntoView {
 }
 
 /// What `highlight` calls the language of a file: its extension.
-fn file_language(path: &str) -> String {
+pub fn file_language(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
     extension.unwrap_or_default().to_ascii_lowercase()

@@ -750,7 +750,7 @@ async fn clipboard_image(item: &JsValue) -> Option<(String, Blob)> {
     Some(("Pasted image".to_owned(), blob))
 }
 
-fn list(files: Option<FileList>) -> Vec<(String, Blob)> {
+pub fn list(files: Option<FileList>) -> Vec<(String, Blob)> {
     let Some(files) = files else {
         return Vec::new();
     };
@@ -760,7 +760,7 @@ fn list(files: Option<FileList>) -> Vec<(String, Blob)> {
         .collect()
 }
 
-fn has_files(transfer: &DataTransfer) -> bool {
+pub fn has_files(transfer: &DataTransfer) -> bool {
     transfer.types().includes(&"Files".into(), 0)
 }
 
