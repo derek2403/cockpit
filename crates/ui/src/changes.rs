@@ -1,6 +1,8 @@
 //! What differs from the last commit in the folder on screen, to look at, commit and push.
 //! The list is a page of the panel on the left, and one file's diff lies over the chat.
 
+mod history;
+
 use std::collections::HashMap;
 
 use leptos::ev;
@@ -23,6 +25,7 @@ use crate::opener::{Standing, standing};
 use crate::route::{Route, encode};
 use crate::state::{Cockpit, Connection, Drawer, Remote, use_cockpit};
 use crate::tools::spelled_out;
+use history::{Commits, Past};
 
 /// The daemon gives up earlier and says so.
 const LONG_TIMEOUT_MS: u32 = 330_000;
@@ -34,12 +37,20 @@ enum Doing {
     Push,
 }
 
+/// The file whose diff is on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Opened {
+    /// The id of the commit that has changed it; `None` for what is not committed yet.
+    commit: Option<String>,
+    path: String,
+}
+
 /// The changes of the folder on screen.
 #[derive(Clone, Copy)]
 pub struct Review {
-    /// The file whose diff is on screen.
-    open: RwSignal<Option<String>>,
+    open: RwSignal<Option<Opened>>,
     shown: RwSignal<Remote<Changes>>,
+    past: Past,
     is_loading: RwSignal<bool>,
     /// Counts requests, so that a late answer cannot replace a newer one.
     asked: StoredValue<u32>,
@@ -58,6 +69,7 @@ impl Review {
         Self {
             open: RwSignal::new(None),
             shown: RwSignal::default(),
+            past: Past::new(),
             is_loading: RwSignal::new(false),
             asked: StoredValue::new(0),
             picks: RwSignal::default(),
@@ -88,6 +100,7 @@ impl Review {
                 self.open.set(None);
                 self.is_loading.set(false);
                 self.shown.set(Remote::default());
+                self.past.reset();
                 self.picks.update(HashMap::clear);
                 self.allow_secrets.set(false);
                 self.outcome.set(None);
@@ -128,10 +141,10 @@ impl Review {
         }
     }
 
-    fn open(self, cockpit: Cockpit, path: String) {
+    fn open(self, cockpit: Cockpit, opened: Opened) {
         cockpit.files_open.set(false);
         cockpit.sidebar_open.set(false);
-        self.open.set(Some(path));
+        self.open.set(Some(opened));
     }
 
     pub fn close(self) {
@@ -192,7 +205,8 @@ impl Review {
         let is_gone = self.open.with_untracked(|open| {
             let mut files = changes.files.iter();
             open.as_ref()
-                .is_some_and(|open| !files.any(|file| file.path == *open))
+                .filter(|open| open.commit.is_none())
+                .is_some_and(|open| !files.any(|file| file.path == open.path))
         });
         if is_gone {
             self.open.set(None);
@@ -207,6 +221,14 @@ impl Review {
         self.shown
             .with(|shown| shown.value.as_ref().map(f))
             .unwrap_or_default()
+    }
+
+    /// Those that a commit has changed, or else those that are not committed yet.
+    fn files<T: Default>(self, opened: &Opened, f: impl FnOnce(&[ChangedFile]) -> T) -> T {
+        match &opened.commit {
+            Some(id) => self.past.files_of(id, f),
+            None => self.read(|changes| f(&changes.files)),
+        }
     }
 
     fn is_picked(self, file: &ChangedFile) -> bool {
@@ -533,6 +555,7 @@ pub fn GitPage() -> impl IntoView {
                     </ul>
                     {move || left_out().map(|note| view! { <p class="changes-note">{note}</p> })}
                 </Show>
+                <Commits review=review />
             </div>
         </section>
     }
@@ -678,11 +701,12 @@ fn path_in_words(path: &str, within: &str) -> (String, String) {
     }
 }
 
-fn find(review: Review, path: StoredValue<String>) -> Memo<Option<ChangedFile>> {
+fn find(review: Review, opened: StoredValue<Opened>) -> Memo<Option<ChangedFile>> {
     Memo::new(move |_| {
-        review.read(|changes| {
-            let mut files = changes.files.iter();
-            path.with_value(|path| files.find(|file| file.path == *path).cloned())
+        opened.with_value(|opened| {
+            review.files(opened, |files| {
+                files.iter().find(|file| file.path == opened.path).cloned()
+            })
         })
     })
 }
@@ -732,16 +756,45 @@ fn Tags(file: Memo<Option<ChangedFile>>) -> impl IntoView {
 
 #[component]
 fn FileRow(review: Review, path: String) -> impl IntoView {
-    let cockpit = use_cockpit();
-    let path = StoredValue::new(path);
-    let file = find(review, path);
+    let opened = Opened { commit: None, path };
+    let path = StoredValue::new(opened.path.clone());
+    let file = find(review, StoredValue::new(opened.clone()));
     let words = words_of(review, file);
     let picked = move || file.with(|file| file.as_ref().is_some_and(|file| review.is_picked(file)));
     let is_blocked = move || file.with(|f| f.as_ref().is_some_and(|f| f.blocked.is_some()));
+    let name = move || words.with(|((parents, name), _)| format!("{parents}{name}"));
+    view! {
+        <li>
+            <FileButton review=review opened=opened>
+                <label>
+                    <input
+                        type="checkbox"
+                        aria-label=move || format!("Commit {}", name())
+                        prop:checked=picked
+                        disabled=is_blocked
+                        on:change=move |event| review.pick(path.get_value(), event_target_checked(&event))
+                    />
+                </label>
+            </FileButton>
+        </li>
+    }
+}
+
+/// The name of a file and what has happened to it, which opens its diff.
+#[component]
+fn FileButton(
+    review: Review,
+    opened: Opened,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let opened = StoredValue::new(opened);
+    let file = find(review, opened);
+    let words = words_of(review, file);
     let is_shown = Memo::new(move |_| {
         review
             .open
-            .with(|open| path.with_value(|path| open.as_ref() == Some(path)))
+            .with(|open| opened.with_value(|opened| open.as_ref() == Some(opened)))
     });
     let name = move || words.with(|((parents, name), _)| format!("{parents}{name}"));
     let title = move || match words.with(|(_, from)| from.clone()) {
@@ -749,21 +802,13 @@ fn FileRow(review: Review, path: String) -> impl IntoView {
         None => name(),
     };
     view! {
-        <li class="changes-file" class:is-shown=is_shown>
-            <label>
-                <input
-                    type="checkbox"
-                    aria-label=move || format!("Commit {}", name())
-                    prop:checked=picked
-                    disabled=is_blocked
-                    on:change=move |event| review.pick(path.get_value(), event_target_checked(&event))
-                />
-            </label>
+        <div class="changes-file" class:is-shown=is_shown>
+            {children.map(|children| children())}
             <button
                 type="button"
                 title=title
                 aria-current=move || is_shown.get().then_some("true")
-                on:click=move |_| review.open(cockpit, path.get_value())
+                on:click=move |_| review.open(cockpit, opened.get_value())
             >
                 <span class="changes-path">
                     <b>{move || words.with(|((_, name), _)| name.clone())}</b>
@@ -771,7 +816,7 @@ fn FileRow(review: Review, path: String) -> impl IntoView {
                 </span>
                 <Tags file=file />
             </button>
-        </li>
+        </div>
     }
 }
 
@@ -781,16 +826,25 @@ pub fn DiffSection(covered: Signal<bool>) -> impl IntoView {
     let review = use_cockpit().changes;
     view! {
         <section class="files" aria-label="Changes of a file" inert=covered>
-            {move || review.open.get().map(|path| view! { <DiffView review=review path=path /> })}
+            {move || review.open.get().map(|opened| view! { <DiffView review=review opened=opened /> })}
         </section>
     }
 }
 
 #[component]
-fn DiffView(review: Review, path: String) -> impl IntoView {
+fn DiffView(review: Review, opened: Opened) -> impl IntoView {
     let cockpit = use_cockpit();
-    let path = StoredValue::new(path);
-    let file = find(review, path);
+    let commit = opened.commit.clone();
+    let is_past = commit.is_some();
+    let short = commit
+        .as_ref()
+        .map(|id| id.get(..7).unwrap_or(id).to_owned());
+    let action = match &commit {
+        Some(id) => format!("history/{id}/diff"),
+        None => "diff".to_owned(),
+    };
+    let opened = StoredValue::new(opened);
+    let file = find(review, opened);
     let words = words_of(review, file);
     let blocked = Memo::new(move |_| file.with(|file| file.as_ref()?.blocked.clone()));
     let diff = RwSignal::new(None::<Result<FileDiff, String>>);
@@ -815,9 +869,9 @@ fn DiffView(review: Review, path: String) -> impl IntoView {
             fingerprint: file.fingerprint.clone(),
         };
         let json = serde_json::to_string(&request).ok();
+        let url = url(&folder, &action);
         spawn_local(async move {
             let settings = cockpit.settings.try_get_value().unwrap_or_default();
-            let url = url(&folder, "diff");
             let result = api::exchange(&settings, "POST", &url, json, REQUEST_TIMEOUT_MS).await;
             if wanted.try_get_value().as_ref() != Some(&file.fingerprint) {
                 return;
@@ -851,12 +905,13 @@ fn DiffView(review: Review, path: String) -> impl IntoView {
                     (_, true, _) if is_same => "Only the name is different.",
                     (_, true, _) if has_note => "Only the mode is different.",
                     (_, true, _) => "An empty file.",
+                    (.., true) if is_past => "Too long to show all of it.",
                     (.., true) => {
                         "Too long to show all of it. What is left out is committed as well."
                     }
                     _ => "",
                 };
-                let html = path.with_value(|path| to_html(path, &diff));
+                let html = opened.with_value(|opened| to_html(&opened.path, &diff));
                 view! {
                     {(!html.is_empty()).then(|| view! {
                         <pre class="diff" tabindex="0" role="region" aria-label="Diff"><code inner_html=html></code></pre>
@@ -869,16 +924,20 @@ fn DiffView(review: Review, path: String) -> impl IntoView {
     };
     // The file before or after this one in the list.
     let beside = move |step: i64| {
-        review.read(|changes| {
-            let mut files = changes.files.iter();
-            let at = path.with_value(|path| files.position(|file| file.path == *path))?;
-            let at = usize::try_from(at as i64 + step).ok()?;
-            Some(changes.files.get(at)?.path.clone())
+        opened.with_value(|opened| {
+            review.files(opened, |files| {
+                let at = files.iter().position(|file| file.path == opened.path)?;
+                let at = usize::try_from(at as i64 + step).ok()?;
+                Some(Opened {
+                    commit: opened.commit.clone(),
+                    path: files.get(at)?.path.clone(),
+                })
+            })
         })
     };
     let go = move |step: i64| {
-        if let Some(path) = untrack(|| beside(step)) {
-            review.open(cockpit, path);
+        if let Some(opened) = untrack(|| beside(step)) {
+            review.open(cockpit, opened);
         }
     };
     view! {
@@ -887,6 +946,7 @@ fn DiffView(review: Review, path: String) -> impl IntoView {
                 <div class="file-title">
                     <h2>{move || words.with(|((_, name), _)| name.clone())}</h2>
                     <p>
+                        {short.map(|short| view! { <code class="diff-commit" title="The commit">{short}</code> })}
                         {move || words.with(|((parents, _), from)| match from {
                             Some(from) => format!("was {from}"),
                             None => parents.trim_end_matches('/').to_owned(),

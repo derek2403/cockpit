@@ -433,6 +433,11 @@ told why it asks, nor the id of the call.
   - *No questions*: `BatchMode` for ssh, and no prompt or askpass for git. The key agent works,
     as launchd passes `SSH_AUTH_SOCK` on, and so does the keychain helper. Credentials in
     addresses are removed from all that git says.
+  - *The commits* are below the changes, 50 at a time, and read only while the page is on screen:
+    again when the last commit, the upstream or the distance to it is another one. A commit
+    unfolds to its message and files, compared with its first parent, and a file opens as a
+    diff like any other. Its id must be hexadecimal, so it can be neither an option nor a name.
+    A hollow dot is a commit that is not pushed, which is known of the first 50.
   - *Never* amend, force, reset, discard, checkout or stash, so there are no buttons for that.
   - Once begun, commit and push go on without the client. It fetches the list when the folder or
     the section is opened, after a reconnect and after each run, never by the clock. If the

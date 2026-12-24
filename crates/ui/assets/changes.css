@@ -232,6 +232,11 @@
   font-size: var(--size-meta);
 }
 
+.diff-commit {
+  margin-right: 8px;
+  font-family: var(--mono);
+}
+
 .file-head .is-up .icon {
   transform: rotate(180deg);
 }
@@ -254,6 +259,180 @@
   width: 3ch;
   padding: 0;
   text-align: center;
+}
+
+/* The commits, along a line with a dot for each. */
+
+.past {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.past h3 {
+  padding: 10px 12px 4px;
+  color: var(--strong);
+  font-size: var(--size-ui);
+  font-weight: 600;
+}
+
+.past-list > li {
+  position: relative;
+}
+
+.past-list > li::before,
+.past-list > li::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+.past-list > li::before {
+  top: 0;
+  bottom: 0;
+  left: 17px;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.past-list > li:first-child::before {
+  top: 14px;
+}
+
+/* The very first commit ends the line. */
+.past-list:not(.has-more) > li:last-child::before {
+  bottom: auto;
+  height: 14px;
+}
+
+.past-list:not(.has-more) > li:only-child::before {
+  display: none;
+}
+
+.past-list > li::after {
+  top: 10px;
+  left: 13px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--edge);
+  border-radius: 50%;
+  background: var(--edge);
+}
+
+.past-list > .is-local::after {
+  background: var(--side);
+}
+
+.past-commit {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 5px 12px 5px 32px;
+  border: 0;
+  background: none;
+  font-size: var(--size-meta);
+  line-height: 18px;
+  text-align: left;
+}
+
+.past-commit:hover {
+  background: var(--hover);
+}
+
+.past-commit:focus-visible,
+.past-more:focus-visible {
+  outline-offset: -2px;
+}
+
+.past-subject {
+  display: block;
+  overflow: hidden;
+  color: var(--strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.past-commit[aria-expanded="true"] .past-subject {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.past-about {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 4px;
+  color: var(--muted);
+}
+
+.past-about > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.past-about > .past-author {
+  max-width: 60%;
+}
+
+.past-about > .past-label {
+  max-width: 160px;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  font-size: var(--size-label);
+  line-height: 16px;
+}
+
+.past-about > .past-label.is-tag {
+  border-color: transparent;
+  background: var(--selected);
+  color: var(--text);
+}
+
+.past-files {
+  padding: 2px 0 8px;
+}
+
+.past-files .changes-file > button {
+  padding-left: 32px;
+}
+
+.past-files > :is(.past-message, .changes-note, .error-box) {
+  margin: 0 12px 6px 32px;
+}
+
+.past-files > .changes-note:last-child {
+  margin: 4px 12px 0 32px;
+}
+
+.past-message {
+  max-height: 240px;
+  overflow: hidden auto;
+  font-size: var(--size-meta);
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.past > .error-box {
+  margin: 8px 12px;
+}
+
+.past-more {
+  width: 100%;
+  min-height: 28px;
+  padding: 0 12px 0 32px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  text-align: left;
+}
+
+.past-more:hover {
+  background: var(--hover);
+  color: var(--strong);
 }
 
 .changes-outcome {
@@ -333,6 +512,8 @@
 @media (max-width: 800px), (pointer: coarse) {
   .changes-all,
   .changes-warning:has(input),
+  .past-commit,
+  .past-more,
   .changes-file > button {
     min-height: 44px;
   }
