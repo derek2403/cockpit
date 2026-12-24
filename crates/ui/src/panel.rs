@@ -407,7 +407,7 @@ fn model_in_words(
 
 /// All choices at once. Arrow keys move between them, as with radio buttons.
 #[component]
-fn Choices(
+pub fn Choices(
     name: &'static str,
     offers: Memo<Vec<Offer>>,
     current: Signal<Option<String>>,

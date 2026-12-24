@@ -11,6 +11,7 @@ use crate::files::{Files, FilesSection};
 use crate::fold::Folds;
 use crate::header::Header;
 use crate::keyrow::KeyRow;
+use crate::mac::MacDialog;
 use crate::opener::{FolderNotice, OpenFolderDialog, Standing, standing};
 use crate::panel::{Side, SidePanel};
 use crate::picker::SessionsError;
@@ -337,6 +338,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             </div>
             <SettingsDialog open=settings_open on_change=on_change />
             <OpenFolderDialog />
+            <MacDialog />
         </div>
     }
 }

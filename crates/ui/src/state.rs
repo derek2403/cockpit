@@ -14,6 +14,7 @@ use crate::chat::Chat;
 use crate::chime;
 use crate::composer::drafts;
 use crate::dom::{TRUSTED_MS, fragment, is_hidden, now_ms, on_wake, set_fragment, sleep};
+use crate::mac::MacSection;
 use crate::opener::{Opener, Standing, standing};
 use crate::push;
 use crate::quick::Quick;
@@ -77,6 +78,7 @@ pub struct Cockpit {
     pub quick: Quick,
     pub terminals: Terminals,
     pub opener: Opener,
+    pub mac: MacSection,
     pub tabs: Tabs,
     /// What the prompt box can offer; `None` with a daemon that offers no choice.
     pub options: RwSignal<Option<PromptOptions>>,
@@ -243,6 +245,7 @@ impl Cockpit {
             quick: Quick::new(),
             terminals: Terminals::new(),
             opener: Opener::new(),
+            mac: MacSection::new(),
             tabs: Tabs::new(),
             options: RwSignal::new(None),
             choice: RwSignal::default(),
@@ -382,8 +385,10 @@ impl Cockpit {
                     self.usage.set(usage);
                     self.refresh_all();
                     self.load_options();
+                    self.mac.refresh(self);
                 }
                 Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
+                Ok(DashboardEvent::AwakeChanged) => self.mac.refresh(self),
                 Ok(DashboardEvent::TerminalsChanged) => self.terminals.refresh(self),
                 Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
                 Ok(DashboardEvent::FoldersChanged) => {
@@ -413,6 +418,7 @@ impl Cockpit {
                 Ok(DashboardEvent::QuestionClosed { .. }) => {}
                 Ok(DashboardEvent::Lagged) => {
                     self.refresh_all();
+                    self.mac.refresh(self);
                     self.chat.with_value(|chat| {
                         if let Some(chat) = chat {
                             chat.disk_changed();

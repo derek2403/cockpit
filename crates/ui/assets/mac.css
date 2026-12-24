@@ -1,0 +1,171 @@
+/* The Mac itself. Loaded after app.css. */
+
+.mac {
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(var(--page-height, 100%) - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.has-keyboard .mac {
+  margin-top: 12px;
+}
+
+.mac > .dialog-head {
+  position: sticky;
+  z-index: 1;
+  top: -10px;
+  margin: -10px -20px 0;
+  padding: 10px 10px 4px 20px;
+  background: var(--bg);
+}
+
+.mac .group {
+  padding: 14px 0;
+}
+
+.mac > .dialog-head + .group {
+  padding-top: 4px;
+}
+
+.mac .choices {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(max-content, 1.4fr);
+}
+
+.mac .choice {
+  padding: 0 8px;
+}
+
+.mac-awake {
+  color: var(--strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.mac-warning {
+  display: flex;
+  gap: 6px;
+  color: var(--high);
+  font-size: var(--size-meta);
+}
+
+.mac-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 0;
+  font-size: var(--size-meta);
+}
+
+.mac-facts dt,
+.mac-facts span {
+  color: var(--muted);
+}
+
+.mac-facts dd {
+  display: grid;
+  margin: 0;
+}
+
+.mac-facts b {
+  color: var(--strong);
+  font-size: var(--size-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mac-facts .is-high b {
+  color: var(--high);
+}
+
+.mac-list {
+  display: grid;
+  gap: 4px;
+}
+
+.mac-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+
+.mac-what {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  font-size: var(--size-meta);
+}
+
+.mac-what b {
+  overflow: hidden;
+  color: var(--strong);
+  font-size: var(--size-ui);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mac-what span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.mac-row .button {
+  flex: none;
+}
+
+.mac-row .is-stop {
+  border-color: var(--error);
+  color: var(--error-text);
+}
+
+.mac-kept {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.mac-error,
+.mac-said.is-error {
+  color: var(--error-text);
+  font-size: var(--size-meta);
+}
+
+.mac-clipboard,
+.mac-by-hand {
+  display: grid;
+  gap: 8px;
+}
+
+.mac-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* Always there, so that nothing moves when it has something to say. */
+.mac-said {
+  min-height: 1.5em;
+  font-size: var(--size-meta);
+}
+
+.mac-by-hand textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--text);
+  resize: vertical;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .mac-row {
+    min-height: 48px;
+  }
+
+  .mac-by-hand textarea {
+    font-size: 1rem;
+  }
+}

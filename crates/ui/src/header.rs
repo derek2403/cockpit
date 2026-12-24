@@ -4,6 +4,7 @@ use leptos::prelude::*;
 
 use crate::files::FilesButton;
 use crate::icons::{Glyph, Icon, Logo};
+use crate::mac::MacButton;
 use crate::opener::{Standing, standing};
 use crate::panel::{CompactLimits, use_side};
 use crate::picker::ChatBar;
@@ -72,6 +73,7 @@ pub fn Header() -> impl IntoView {
             >
                 <Icon glyph=Glyph::Panel />
             </button>
+            <MacButton />
             <ThemeButton />
         </header>
     }

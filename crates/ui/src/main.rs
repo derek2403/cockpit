@@ -21,6 +21,7 @@ mod header;
 mod highlight;
 mod icons;
 mod keyrow;
+mod mac;
 mod markdown;
 mod mascot;
 mod mention;
