@@ -316,6 +316,10 @@ told why it asks, nor the id of the call.
   UI then applies the same change to the new list, unless the other device changed that very
   prompt: then it shows both versions. Recent prompts do not count as a revision. The text
   is never logged. The row is absent with a daemon that lacks the route.
+  - *A click sends it at once*, or queues it during a run, and leaves what is in the box alone.
+    If nothing can be sent now, or only its start is known, it goes into the box instead.
+- **The space bar** leads to the end of the prompt box from anywhere on the page, but not from a
+  field, a file, the Finder, a dialog, the screen of the Mac or a button reached with Tab.
 - **Mentions** (`mentions.rs`, and `mention.rs` in the UI): `@` in the prompt box lists files
   and folders of the project. The text is sent as it is, also during a run, see above.
   - *The list* is what `git ls-files` tracks or would add, else that of a walk that skips hidden

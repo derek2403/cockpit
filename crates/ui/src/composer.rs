@@ -8,6 +8,7 @@ use crate::ask::Questions;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::btw::{self, BtwButton};
 use crate::chat::{Aim, Chat, Phase, Wanted};
+use crate::dom::now_ms;
 use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
 use crate::mention::{MentionButton, MentionList, Mentions};
@@ -76,6 +77,9 @@ fn put_back(unread: &[LiveMessage], draft: &str) -> String {
     let parts = texts.chain([draft]).filter(|text| !text.trim().is_empty());
     parts.collect::<Vec<_>>().join("\n\n")
 }
+
+/// Between two sends of the same quick prompt, or a double click would send one twice.
+const QUICK_PAUSE_MS: u64 = 800;
 
 /// What Claude has not read yet, and what can still be done about it.
 #[component]
@@ -164,13 +168,18 @@ pub fn Composer(
     };
     let mentions =
         place.with_value(|(folder, _)| Mentions::new(field, Callback::new(write), folder));
+    // What is on its way is a quick prompt, so what is in the box stays there.
+    let is_quick = StoredValue::new(false);
+    let last_quick = StoredValue::new((String::new(), 0_u64));
     // The text stays in the box until the daemon confirms the prompt, so a rejection
     // or a lost connection cannot lose it.
     Effect::new(move |seen: Option<u32>| {
         let sent = chat.accepted.get() + chat.delivered.get();
         if seen.is_some_and(|seen| seen != sent) {
-            write(String::new());
-            images.accepted();
+            if !is_quick.get_value() {
+                write(String::new());
+                images.accepted();
+            }
             chat.note.set(None);
         }
         let unread = chat.unread.get();
@@ -233,7 +242,7 @@ pub fn Composer(
 
     let connected = move || online.get() && chat.connected.get();
     let blocked = move || chat.elsewhere.get() && !chat.running.get();
-    let can_send = move || {
+    let is_free = move || {
         connected()
             && !blocked()
             && !chat.sending.get()
@@ -241,7 +250,16 @@ pub fn Composer(
             && !chat.is_fetching()
             && aimed_well()
             && chat.phase.get() != Phase::Loading
-            && images.can_send(draft.with(|text| !text.trim().is_empty()))
+    };
+    let can_send = move || is_free() && images.can_send(draft.with(|text| !text.trim().is_empty()));
+    let deliver = move |text: String, images: Vec<String>, quick: bool| {
+        is_quick.set_value(quick);
+        if chat.running.get_untracked() {
+            let to = chat.aim.get_untracked().map(|aim| aim.key);
+            chat.message(text, images, to);
+        } else {
+            chat.send(text, images);
+        }
     };
     let can_submit = move || asks.get() || can_send();
     let submit = move || {
@@ -256,14 +274,27 @@ pub fn Composer(
         if untrack(can_send)
             && let Some(images) = images.take()
         {
-            let text = draft.get_untracked();
-            if chat.running.get_untracked() {
-                let to = chat.aim.get_untracked().map(|aim| aim.key);
-                chat.message(text, images, to);
-            } else {
-                chat.send(text, images);
-            }
+            deliver(draft.get_untracked(), images, false);
         }
+    };
+    let send_quick = move |text: String| {
+        if let Some(question) = btw::question(&text) {
+            side.btw.open_with(question);
+            return true;
+        }
+        // The second of two quick taps, even if the first has arrived by now.
+        let is_again = last_quick.with_value(|(last, at)| {
+            *last == text && now_ms().saturating_sub(*at) < QUICK_PAUSE_MS
+        });
+        if is_again || chat.sending.get_untracked() {
+            return true;
+        }
+        let is_free = untrack(is_free);
+        if is_free {
+            last_quick.set_value((text.clone(), now_ms()));
+            deliver(text, Vec::new(), true);
+        }
+        is_free
     };
     let open_btw = move || {
         if untrack(|| asks.get()) {
@@ -375,6 +406,7 @@ pub fn Composer(
                 <Waiting chat=chat />
                 <QuickPrompts
                     field=field
+                    on_send=send_quick
                     on_text=write
                     disabled=Signal::derive(move || blocked() || chat.sending.get())
                 />

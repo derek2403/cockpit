@@ -618,6 +618,9 @@ fn Mark(path: &'static str) -> impl IntoView {
 pub fn QuickPrompts(
     field: NodeRef<html::Textarea>,
     #[prop(into)] on_text: Callback<String>,
+    /// Sends a prompt at once, or tells that this is not possible now.
+    #[prop(into)]
+    on_send: Callback<String, bool>,
     /// The field cannot be edited now.
     disabled: Signal<bool>,
 ) -> impl IntoView {
@@ -640,6 +643,11 @@ pub fn QuickPrompts(
             }
         });
     });
+    let give = move |prompt: String| {
+        if !on_send.run(prompt.clone()) {
+            put.run(prompt);
+        }
+    };
     let saved = Memo::new(move |_| quick.saved());
     let recent = Memo::new(move |_| {
         if saved.with(Vec::is_empty) {
@@ -666,7 +674,7 @@ pub fn QuickPrompts(
         let title = first_words(&prompt.text, TOOLTIP_CHARS);
         view! {
             <li class="quick-item">
-                <button type="button" class="quick-use" title=title disabled=disabled on:click=move |_| put.run(prompt.text.clone())>
+                <button type="button" class="quick-use" title=title disabled=disabled on:click=move |_| give(prompt.text.clone())>
                     <span>{caption}</span>
                 </button>
             </li>
@@ -677,9 +685,11 @@ pub fn QuickPrompts(
         let title = first_words(&prompt.text, TOOLTIP_CHARS);
         let pin = format!("Save as a quick prompt: {words}");
         let text = prompt.text.clone();
+        // Only its start is known, so the user has to complete it.
+        let is_whole = !prompt.truncated;
         view! {
             <li class="quick-item is-recent">
-                <button type="button" class="quick-use" title=title disabled=disabled on:click=move |_| put.run(text.clone())>
+                <button type="button" class="quick-use" title=title disabled=disabled on:click=move |_| if is_whole { give(text.clone()) } else { put.run(text.clone()) }>
                     <span>{words}</span>
                     {prompt.truncated.then(|| view! { <small>"start only"</small> })}
                 </button>

@@ -204,7 +204,7 @@ fn jump_to_prompt(event: &web_sys::KeyboardEvent, tabbed: bool) -> bool {
         element.matches(types).unwrap_or_default()
             || tabbed && element.matches("button, a, summary").unwrap_or_default()
             || element
-                .closest(".files, dialog, .screen")
+                .closest(".files, dialog, .mac-screen")
                 .is_ok_and(|around| around.is_some())
     });
     let is_there = |selector| {
@@ -212,7 +212,7 @@ fn jump_to_prompt(event: &web_sys::KeyboardEvent, tabbed: bool) -> bool {
             .query_selector(selector)
             .is_ok_and(|e| e.is_some())
     };
-    if is_busy || is_there("dialog[open], .screen") {
+    if is_busy || is_there("dialog[open], .mac-screen") {
         return false;
     }
     let field = document().query_selector(".stage:not([inert]) .composer-box textarea");
