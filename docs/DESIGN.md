@@ -270,7 +270,8 @@ told why it asks, nor the id of the call.
   opened with `O_NOFOLLOW_ANY`, so that a link that appears in between does not count.
   - *Closed*: `~/.cockpit`, the state directory, the env file and the credentials of the CLI, by
     inode, so that no other spelling, link or hard link helps. The terminal can still read them.
-  - *Never replaced*: uploads and renames use `RENAME_EXCL`. An upload is a hidden temporary
+  - *Never replaced*: uploads, renames and moves use `RENAME_EXCL`. A copy is a clone of APFS,
+    which takes no time or space, and gets a free name. An upload is a hidden temporary
     file beside its place until it is whole (2 GB at most, 30 s without data end it).
   - *Trash*: `NSFileManager.trashItemAtURL`, which notes where a file was, so that the Finder can
     put it back. With a `HOME` that is not the user's own, as in tests, it is a folder in there.
@@ -287,8 +288,19 @@ told why it asks, nor the id of the call.
   - *Privacy settings of macOS*: Documents and the like answer `EPERM` until the user has
     allowed them, and calls hang while macOS asks. So they get 12 s and 8 threads at most, and
     the message says where to allow it.
-  - *The section* lies over the chat, which stays as it is behind it. It starts in the project on
-    screen, or where it was last with that project. Choosing a chat closes it; uploads go on.
+  - *The section* is a Finder over the chat, which stays as it is behind it: sidebar, icons,
+    list and columns, path bar, selection, keys and context menu work as on the Mac. It starts in
+    the project on screen, or where it was last with that project. Choosing a chat closes it;
+    uploads go on. Hidden files show, dimmed, unless they were turned off on this device.
+    - Folders are listed once each by path (`listings`), and again after a change or when one
+      goes there. Nothing is polled, and nothing loads while the section is closed.
+    - The mouse and fingers are handled in one place (`files/finder.rs`), which finds the file by
+      `data-path` and where a drop goes by `data-into`. A finger opens with a tap, and gets the
+      menu by resting for half a second, as Safari sends no `contextmenu` for that. Files can
+      only be dragged with a mouse or trackpad, since iPadOS starts a drag by resting as well.
+    - The keys count only with the focus in the section and outside of fields. What `Cmd+C` takes
+      stays in the page and does not touch the clipboard.
+    - `Files::open_alone` shows one file in its place, without the Finder.
 - **Quick prompts** live in the daemon (`prompts.json`, 0600), as all devices share them.
   A `PUT` names the `revision` it is based on and gets 409 if another device was faster. The
   UI then applies the same change to the new list, unless the other device changed that very
