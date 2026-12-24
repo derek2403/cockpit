@@ -190,6 +190,42 @@ fn fit_to_keyboard(key_row: KeyRow) {
     });
 }
 
+/// The space bar leads to the prompt box from anywhere on the page, except where it types or
+/// has a job already: it presses a button that was reached with the Tab key, but not one that
+/// was clicked and only still has the focus. Tells whether it did.
+fn jump_to_prompt(event: &web_sys::KeyboardEvent, tabbed: bool) -> bool {
+    let has_modifier = event.meta_key() || event.ctrl_key() || event.alt_key() || event.shift_key();
+    if event.key() != " " || has_modifier || event.is_composing() || event.default_prevented() {
+        return false;
+    }
+    let is_busy = document().active_element().is_some_and(|element| {
+        let types = "input, textarea, select, audio, video, [contenteditable]";
+        element.matches(types).unwrap_or_default()
+            || tabbed && element.matches("button, a, summary").unwrap_or_default()
+            || element
+                .closest(".files, dialog, .screen")
+                .is_ok_and(|around| around.is_some())
+    });
+    let is_there = |selector| {
+        document()
+            .query_selector(selector)
+            .is_ok_and(|e| e.is_some())
+    };
+    if is_busy || is_there("dialog[open], .screen") {
+        return false;
+    }
+    let field = document().query_selector(".stage:not([inert]) .composer-box textarea");
+    let field = field.ok().flatten();
+    let Some(field) = field.and_then(|f| f.dyn_into::<web_sys::HtmlTextAreaElement>().ok()) else {
+        return false;
+    };
+    let end = field.value().encode_utf16().count() as u32;
+    let _ = field.focus();
+    let _ = field.set_selection_range(end, end);
+    field.set_scroll_top(field.scroll_height());
+    true
+}
+
 fn types_prompt() -> bool {
     document().active_element().is_some_and(|field| {
         field
@@ -221,8 +257,13 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             cockpit.route.set(route);
         }
     });
+    let tabbed = StoredValue::new(false);
+    listen(&window(), "pointerdown", move |_| tabbed.set_value(false));
     listen(&window(), "keydown", move |event| {
         let event: web_sys::KeyboardEvent = event.unchecked_into();
+        if event.key() == "Tab" {
+            tabbed.set_value(true);
+        }
         if is_toggle(&event) {
             event.prevent_default();
             cockpit.toggle_drawer();
@@ -230,6 +271,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             if cockpit.tabs.run(cockpit, shortcut) {
                 event.prevent_default();
             }
+        } else if jump_to_prompt(&event, tabbed.get_value()) {
+            event.prevent_default();
         } else if event.key() == "Escape" && cockpit.sidebar_open.get_untracked() {
             cockpit.sidebar_open.set(false);
         } else if event.key() == "Escape" && untrack(|| side.is_covering()) {
