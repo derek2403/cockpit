@@ -870,7 +870,10 @@ fn accept_drops(images: Attachments, disabled: Signal<bool>, chat: web_sys::Elem
         let mark = mark.clone();
         move |event| {
             let event: web_sys::DragEvent = event.unchecked_into();
-            if event.related_target().is_none() {
+            // The window of the Finder over the chat takes its drops itself.
+            let to = event.related_target();
+            let to = to.and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+            if to.is_none_or(|to| to.closest(".files").is_ok_and(|found| found.is_some())) {
                 mark(false);
             }
         }
