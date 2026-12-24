@@ -20,6 +20,8 @@ one IDE window at a time.
 - **The files of your Mac** on the iPad: look at them, download, upload, rename and tidy up.
 - **Your Mac at a distance**: keep it awake, see how it does, stop a forgotten dev server and
   share its clipboard.
+- **Dev sites on your tablet**: open what runs at localhost on the Mac on any device in your
+  tailnet, live reload included.
 - **Works on a tablet**: install it to the home screen, and hear a chime when Claude is done.
 
 A small Rust daemon runs on the Mac and starts Claude Code only while a prompt is being

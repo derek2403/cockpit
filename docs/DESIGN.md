@@ -411,6 +411,29 @@ told why it asks, nor the id of the call.
   - Once begun, commit and push go on without the client. It fetches the list when the folder or
     the section is opened, after a reconnect and after each run, never by the clock. If the
     list has changed by itself, Commit rests for a second.
+- **Previews** (`previews.rs`) show dev sites of the Mac, such as localhost:3000, on other devices.
+  - *An origin of their own*: served by cockpit itself, a dev site could read the token and drive
+    a shell. So each gets an HTTPS port (8443 to 8450) through `tailscale serve --bg`, never
+    `funnel`. Ports that are mentioned anywhere in Tailscale's configuration, or that a local
+    process listens on, are skipped. An entry that turns out to be public is taken back.
+  - *Only our own entries go*, with `serve --https=<port> --set-path=/ off`, and only while they
+    still lead to the proxy that they were made for. `previews.json` has an entry before
+    Tailscale does, so a crash leaves none behind: the daemon removes them when it starts, when
+    it stops, after 12 hours and on demand. What fails is tried again at the next look.
+  - *A proxy* (`previews/proxy.rs`), one listener on loopback for each, is needed in between.
+    Tailscale passes on its own host name, which Vite and Next refuse as `Host` and `Origin`, so
+    it puts in `localhost:<port>`, and the public address into redirects. That takes away the
+    site's defence against other pages, so the proxy refuses other values of `Host` and `Origin`
+    and what other sites embed. It passes on streams and WebSockets, and connects to one
+    loopback port, never one of the daemon's.
+  - *Who gets in*: any device in the tailnet reaches the port. A link from cockpit works once and
+    sets a cookie (`__Host-`, `HttpOnly`, `SameSite=Lax`) with a name for each port, as cookies
+    do not tell ports apart. The site never gets to see it. Every answer to the UI has new links,
+    so that a plain `<a>` is ready before the tap; Safari blocks windows opened after a wait.
+  - *Finding sites*: `lsof` names the listeners of the user, and those that were started in a
+    folder in the home folder are asked with a request without `Host`, which most servers refuse
+    before the site does any work. It is done only when the dialog opens, or comes back.
+  - On the Mac itself, over loopback, the dialog links to localhost.
 - **Idle cost**: no polling timers in the daemon, unless it keeps the Mac awake; FSEvents
   drive updates.
 
@@ -419,4 +442,5 @@ told why it asks, nor the id of the call.
 - Daemon builds use `target/`; UI builds use `CARGO_TARGET_DIR=target/ui`, so they can run
   at the same time. Use dev builds while iterating.
 - Tests must not touch the real `~/.claude`, and must use a fake `claude` script instead of
-  the real CLI. Reading real transcripts to check performance is fine; print no content.
+  the real CLI, and `fake-tailscale.sh` instead of `tailscale`. Reading real transcripts to
+  check performance is fine; print no content.
