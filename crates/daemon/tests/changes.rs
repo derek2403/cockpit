@@ -11,7 +11,7 @@ use std::{
 
 use protocol::{
     ApiError, ChangeKind, ChangedFile, Changes, CommitRequest, Committed, DiffRequest, FileDiff,
-    PickedFile, PushRequest,
+    History, PastFiles, PickedFile, PushRequest,
 };
 use reqwest::StatusCode;
 use serde::{Serialize, de::DeserializeOwned};
@@ -152,6 +152,15 @@ impl Cockpit {
 
     async fn changes(&self) -> Changes {
         self.changes_of("app").await
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, (StatusCode, String)> {
+        let req = self.http.get(self.url(path)).bearer_auth(TOKEN);
+        answer(req.send().await.unwrap()).await
+    }
+
+    async fn history(&self, path: &str) -> History {
+        self.get(path).await.unwrap()
     }
 
     async fn post<T: DeserializeOwned>(
@@ -765,4 +774,174 @@ async fn pushing_never_asks_and_hides_credentials() {
     let (_, words) = cockpit.push(&shown, true).await.unwrap_err();
     assert!(!words.is_empty() && !words.contains("hunter2"), "{words}");
     assert_eq!(cockpit.changes().await.push.upstream, None);
+}
+
+fn subjects(history: &History) -> Vec<&str> {
+    let commits = history.commits.iter();
+    commits.map(|commit| commit.subject.as_str()).collect()
+}
+
+#[tokio::test]
+async fn the_commits_before() {
+    let (cockpit, app) = Cockpit::with_commit();
+    app.git(&["tag", "v1"]);
+    app.git(&["mv", "a.txt", "moved.txt"]);
+    app.git(&["commit", "-qm", "Move\n\nTo a better place.\nReally."]);
+    app.git(&["checkout", "-qb", "side"]);
+    app.write("side.txt", "side\n");
+    app.git(&["add", "."]);
+    app.git(&["commit", "-qm", "Side"]);
+    app.git(&["checkout", "-q", "main"]);
+    app.write("b.txt", "one\n2\nthree\n");
+    app.git(&["commit", "-qam", "Main"]);
+    app.git(&["merge", "-q", "--no-ff", "-m", "Merge", "side"]);
+
+    let all = cockpit.history("app/changes/history").await;
+    let (merge, first) = (&all.commits[0], &all.commits[4]);
+    assert_eq!((all.commits.len(), all.more), (5, false));
+    assert_eq!(
+        (merge.subject.as_str(), &merge.refs[..]),
+        ("Merge", &["main".to_owned()][..])
+    );
+    assert_eq!(
+        (first.subject.as_str(), &first.refs[..]),
+        ("First", &["tag: v1".to_owned()][..])
+    );
+    assert_eq!(first.author, "Test");
+    assert!(first.id.starts_with(&first.short) && first.time_ms > 0);
+
+    let files = async |id: &str| -> PastFiles {
+        let path = format!("app/changes/history/{id}");
+        cockpit.get(&path).await.unwrap()
+    };
+    let diff = async |id: &str, file: &ChangedFile| -> FileDiff {
+        let wanted = DiffRequest {
+            path: file.path.clone(),
+            from: file.from.clone(),
+            fingerprint: "anything".into(),
+        };
+        let path = format!("app/changes/history/{id}/diff");
+        cockpit.post(&path, &wanted).await.unwrap()
+    };
+
+    // Without a parent, everything is new.
+    let shown = files(&first.short).await;
+    assert_eq!((shown.total, shown.message.as_str()), (3, ""));
+    assert_eq!(shown.files[0].kind, ChangeKind::Added);
+    let lines_of = diff(&first.id, &shown.files[0]).await;
+    assert_eq!(lines(&lines_of), ["+one", "+two", "+three"]);
+
+    let id_of = |subject: &str| {
+        let mut commits = all.commits.iter();
+        &commits.find(|commit| commit.subject == subject).unwrap().id
+    };
+    let shown = files(id_of("Move")).await;
+    assert_eq!(shown.message, "To a better place.\nReally.");
+    let [moved] = &shown.files[..] else {
+        panic!("{:?}", shown.files);
+    };
+    assert_eq!(moved.kind, ChangeKind::Renamed);
+    assert_eq!(
+        (moved.from.as_deref(), moved.path.as_str()),
+        (Some("a.txt"), "moved.txt")
+    );
+    assert!(diff(id_of("Move"), moved).await.hunks.is_empty());
+
+    let shown = files(id_of("Main")).await;
+    assert_eq!(
+        (shown.files[0].added, shown.files[0].removed),
+        (Some(1), Some(1))
+    );
+    let lines_of = diff(id_of("Main"), &shown.files[0]).await;
+    assert_eq!(lines(&lines_of), [" one", "-two", "+2", " three"]);
+
+    // Only what the merge has brought to main.
+    let shown = files(&merge.id).await;
+    assert_eq!((shown.total, shown.files[0].path.as_str()), (1, "side.txt"));
+}
+
+#[tokio::test]
+async fn older_commits_come_in_pages() {
+    let (cockpit, app) = Cockpit::with_commit();
+    for n in 1..=54 {
+        app.git(&["commit", "-q", "--allow-empty", "-m", &format!("No {n}")]);
+    }
+    let newest = cockpit.history("app/changes/history").await;
+    assert_eq!((newest.commits.len(), newest.more), (50, true));
+    assert_eq!(newest.commits[0].subject, "No 54");
+    let older = cockpit.history("app/changes/history?skip=50").await;
+    assert_eq!(subjects(&older), ["No 4", "No 3", "No 2", "No 1", "First"]);
+    assert!(!older.more);
+    assert_eq!(
+        cockpit.history("app/changes/history?skip=55").await,
+        History::default()
+    );
+}
+
+#[tokio::test]
+async fn commits_of_a_part_of_a_repository() {
+    let cockpit = Cockpit::start();
+    let big = cockpit.work("big");
+    big.git(&["init", "-q"]);
+    let history = "web/changes/history";
+    assert_eq!(cockpit.history(history).await, History::default());
+    for (subject, paths) in [
+        ("Web", &["apps/web/a.txt"][..]),
+        ("Lib", &["lib/b.txt"]),
+        ("Both", &["apps/web/c.txt", "lib/c.txt"]),
+    ] {
+        for path in paths {
+            big.write(path, "x\n");
+        }
+        big.git(&["add", "."]);
+        big.git(&["commit", "-qm", subject]);
+    }
+    let shown = cockpit.history(history).await;
+    assert_eq!(subjects(&shown), ["Both", "Web"]);
+    let path = format!("{history}/{}", shown.commits[0].id);
+    let files: PastFiles = cockpit.get(&path).await.unwrap();
+    assert_eq!(
+        (files.total, files.files[0].path.as_str()),
+        (1, "apps/web/c.txt")
+    );
+}
+
+#[tokio::test]
+async fn who_may_see_commits_and_which() {
+    let (cockpit, app) = Cockpit::with_commit();
+    let id = app.git(&["rev-parse", "HEAD"]);
+    let id = id.trim();
+    let wanted = json!({"path": "a.txt", "from": null, "fingerprint": ""});
+    for path in [
+        "app/changes/history".to_owned(),
+        format!("app/changes/history/{id}"),
+        format!("app/changes/history/{id}/diff"),
+    ] {
+        let is_post = path.ends_with("diff");
+        let ask = |path: &str| {
+            let url = cockpit.url(path);
+            match is_post {
+                true => cockpit.http.post(url).json(&wanted),
+                false => cockpit.http.get(url),
+            }
+        };
+        let res = ask(&path).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{path}");
+        let elsewhere = path.replacen("app", "unsafe", 1);
+        let res = ask(&elsewhere).bearer_auth(TOKEN).send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{elsewhere}");
+    }
+    for bad in ["--help", "HEAD", "main", "abc", "HEAD~1", "1234567%5E"] {
+        let path = format!("app/changes/history/{bad}");
+        let refused = cockpit.get::<PastFiles>(&path).await.unwrap_err();
+        assert_eq!(refused.0, StatusCode::BAD_REQUEST, "{bad}");
+        let refused = cockpit
+            .post::<FileDiff>(&format!("{path}/diff"), &wanted)
+            .await;
+        assert_eq!(refused.unwrap_err().0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let refused = cockpit
+        .get::<PastFiles>("app/changes/history/1234567")
+        .await;
+    assert!(refused.unwrap_err().1.contains("not here any more"));
 }
