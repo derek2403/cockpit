@@ -542,6 +542,7 @@ async fn every_route_needs_the_token() {
         (Method::POST, "/api/hooks/permission?entrypoint=cli"),
         (Method::GET, upload.as_str()),
         (Method::DELETE, upload.as_str()),
+        (Method::GET, "/api/screen"),
         (Method::GET, "/api/unknown"),
         (Method::DELETE, "/api/folders"),
         (Method::GET, "/ws/events"),

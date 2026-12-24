@@ -1153,6 +1153,22 @@ pub struct ClipboardText {
     pub text: String,
 }
 
+/// `GET /api/screen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenStatus {
+    /// Whether Screen Sharing of macOS answers.
+    pub is_on: bool,
+}
+
+// ---------------------------------------------------------------- WS /ws/screen
+//
+// Binary frames both ways are the bytes of a connection to Screen Sharing on the Mac (RFB).
+
+/// Close code: Screen Sharing does not answer.
+pub const SCREEN_OFF: u16 = 4001;
+/// Close code: as many devices as can be look at the screen already.
+pub const SCREEN_BUSY: u16 = 4002;
+
 // ---------------------------------------------------------------- WS /ws/terminal
 //
 // `?folder=&cols=&rows=` starts a shell, `?id=&cols=&rows=` returns to one. Losing the

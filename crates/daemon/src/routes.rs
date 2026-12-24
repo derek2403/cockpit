@@ -30,7 +30,7 @@ use crate::{
     auth, browse, btw, changes, chat, files, folders, live, mac, mentions, opened, outside,
     previews,
     prompts::Refusal,
-    push, sessions,
+    push, screen, sessions,
     state::Shared,
     terminal::{self, Caller, Target},
     transcript::{self, HistoryError, Page},
@@ -104,6 +104,7 @@ pub fn router(state: Shared) -> Router {
                 .put(mac::set_clipboard)
                 .layer(DefaultBodyLimit::max(mac::MAX_CLIPBOARD_BODY)),
         )
+        .route("/api/screen", get(screen::status))
         .route("/api/uploads", post(uploads::create))
         .route(
             "/api/uploads/{id}",
@@ -125,6 +126,7 @@ pub fn router(state: Shared) -> Router {
         .route("/ws/chat/{session_id}", get(chat_socket))
         .route("/ws/events", get(events_socket))
         .route("/ws/terminal", get(terminal_socket))
+        .route("/ws/screen", get(screen_socket))
         .route("/ws", any(unknown))
         .route("/ws/{*rest}", any(unknown));
 
@@ -484,6 +486,12 @@ async fn terminal_socket(
                 terminal::serve(s, socket, target, caller, size)
             })
         }))
+}
+
+async fn screen_socket(State(state): State<Shared>, Upgrade(ws): Upgrade) -> Response {
+    ws.max_message_size(screen::MAX_MESSAGE)
+        .max_frame_size(screen::MAX_MESSAGE)
+        .on_upgrade(move |socket| tracked(state, move |s| screen::serve(s, socket)))
 }
 
 /// Lets shutdown wait for the socket's cleanup.

@@ -15,13 +15,13 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::push;
+use crate::{push, screen};
 
 const MIN_TOKEN_LEN: usize = 32;
 const DEFAULT_BIND: &str = "127.0.0.1:4123";
 
 /// Settings of this daemon; none of them belong in the environment of its children.
-const OWN_KEYS: [&str; 7] = [
+const OWN_KEYS: [&str; 8] = [
     "AGENT_AUTH_TOKEN",
     "WATCH_ROOT",
     "BIND_ADDR",
@@ -29,6 +29,7 @@ const OWN_KEYS: [&str; 7] = [
     "COCKPIT_STATE_DIR",
     "UI_DIR",
     "COCKPIT_TERMINAL_KEEP_MINUTES",
+    "SCREEN_ADDR",
 ];
 
 /// The bearer token. Its `Debug` form never shows the value.
@@ -120,6 +121,8 @@ pub struct Config {
     pub ui_dir: PathBuf,
     /// How long a terminal lives on without a client.
     pub terminal_keep: Duration,
+    /// Screen Sharing of this Mac. Only tests change it, and never to another host.
+    pub screen_addr: SocketAddr,
     /// Whether notifications may be sent to this address. Only tests change it.
     pub push_service: fn(&Uri) -> bool,
 }
@@ -204,6 +207,7 @@ impl Config {
             env_file: None,
             ui_dir: path("UI_DIR", cwd.join("dist")),
             terminal_keep: parse_keep(get("COCKPIT_TERMINAL_KEEP_MINUTES").as_deref())?,
+            screen_addr: parse_screen(get("SCREEN_ADDR").as_deref())?,
             push_service: push::is_known_service,
         })
     }
@@ -339,6 +343,12 @@ fn parse_origins(raw: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
+fn parse_screen(raw: Option<&str>) -> Result<SocketAddr, String> {
+    raw.map_or(Some(screen::ADDRESS), |raw| raw.parse().ok())
+        .filter(|address| address.ip().is_loopback())
+        .ok_or_else(|| "SCREEN_ADDR must be a loopback ip:port".into())
+}
+
 /// Minutes, possibly with a fraction.
 fn parse_keep(raw: Option<&str>) -> Result<Duration, String> {
     const DEFAULT: f64 = 30.0;
@@ -459,6 +469,15 @@ mod tests {
         );
         assert!(parse_origins("*").is_err());
         assert!(parse_origins("https://a.example/path").is_err());
+    }
+
+    #[test]
+    fn the_screen_is_this_macs_own() {
+        assert_eq!(parse_screen(None).unwrap().to_string(), "127.0.0.1:5900");
+        assert!(parse_screen(Some("127.0.0.1:1")).is_ok());
+        for bad in ["100.64.0.1:5900", "0.0.0.0:5900", "localhost:5900", "x"] {
+            assert!(parse_screen(Some(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]

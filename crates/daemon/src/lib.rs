@@ -27,6 +27,7 @@ pub mod push;
 pub mod questions;
 pub mod routes;
 pub mod runner;
+pub mod screen;
 pub mod scrollback;
 pub mod server;
 pub mod sessions;
