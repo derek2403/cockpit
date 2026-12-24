@@ -882,8 +882,8 @@ fn DiffView(review: Review, path: String) -> impl IntoView {
         }
     };
     view! {
-        <div class="file-view">
-            <div class="files-head">
+        <div class="file-view is-alone">
+            <div class="file-head">
                 <div class="file-title">
                     <h2>{move || words.with(|((_, name), _)| name.clone())}</h2>
                     <p>

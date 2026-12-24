@@ -232,7 +232,7 @@
   font-size: var(--size-meta);
 }
 
-.files-head .is-up .icon {
+.file-head .is-up .icon {
   transform: rotate(180deg);
 }
 
