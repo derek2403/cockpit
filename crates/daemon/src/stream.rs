@@ -459,6 +459,14 @@ impl Translator {
             .flatten()
             .filter_map(|e| e.as_str())
             .collect();
+        // The CLI's word to its makers when a turn is interrupted. It says nothing to others.
+        let is_noise = |error: &&str| error.starts_with("[ede_diagnostic]");
+        if !errors.is_empty() && errors.iter().all(is_noise) {
+            let text = "Stopped before Claude had finished.".to_owned();
+            self.shown_error = Some(text.clone());
+            return vec![Output::Event(ChatEvent::Notice { text })];
+        }
+        let errors: Vec<&str> = errors.into_iter().filter(|e| !is_noise(e)).collect();
         let message = if !errors.is_empty() {
             errors.join("\n")
         } else if !result.is_empty() {
@@ -777,6 +785,14 @@ mod tests {
     fn results() {
         let error = json!({"type":"result","is_error":true,"errors":["No conversation"]});
         assert_eq!(run(&[error]), "<E No conversation>");
+        let noise = "[ede_diagnostic] result_type=user";
+        let stopped = json!({"type":"result","is_error":true,"errors":[noise]});
+        assert_eq!(
+            run(&[stopped]),
+            "<Notice { text: \"Stopped before Claude had finished.\" }>"
+        );
+        let both = json!({"type":"result","is_error":true,"errors":[noise, "Real"]});
+        assert_eq!(run(&[both]), "<E Real>");
         assert_eq!(
             run(&[json!({"type":"result","is_error":false,"result":"cost: 1"})]),
             "|cost: 1"
