@@ -5,9 +5,9 @@ use std::rc::Rc;
 
 use leptos::prelude::window;
 use protocol::{
-    ApiError, FileName, FilePreview, FileTicket, FolderInfo, FolderListing, HistoryPage, Listing,
-    NewSession, OpenFolder, PromptOptions, Prompts, SavePrompts, SessionSummary, SideAnswer,
-    SideQuestion, StoredFile, TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
+    ApiError, FileMatch, FileName, FilePreview, FileTicket, FolderInfo, FolderListing, HistoryPage,
+    Listing, NewSession, OpenFolder, PromptOptions, Prompts, SavePrompts, SessionSummary,
+    SideAnswer, SideQuestion, StoredFile, TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -198,6 +198,17 @@ pub async fn rename_file(settings: &Settings, wanted: &FileName) -> Result<Store
 
 pub async fn trash_file(settings: &Settings, path: String) -> Result<(), Failure> {
     change_file(settings, "trash", &TrashFile { path }).await
+}
+
+/// Daemons that predate mentions answer with [`Failure::NotFound`].
+pub async fn mentioned_files(
+    settings: &Settings,
+    folder: &str,
+    query: &str,
+) -> Result<Vec<FileMatch>, Failure> {
+    let (folder, query) = (encode(folder), encode(query));
+    let path = format!("/api/folders/{folder}/files?q={query}");
+    request(settings, "GET", &path).await
 }
 
 /// Whether the daemon can be reached now. Any answer counts: only silence says that

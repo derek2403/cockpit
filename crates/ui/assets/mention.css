@@ -1,0 +1,122 @@
+/* `@` in the prompt box: the list above it and the button. Loaded after app.css. */
+
+.composer-box {
+  position: relative;
+}
+
+.mentions {
+  --row: 30px;
+
+  position: absolute;
+  z-index: 5;
+  right: -1px;
+  bottom: calc(100% + 6px);
+  left: -1px;
+  /* Half a row more shows that there are others. */
+  max-height: min(8.5 * var(--row) + 4px, max(var(--room, 40dvh), 2 * var(--row)));
+  padding: 4px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--field);
+  box-shadow: var(--shadow);
+}
+
+.mention-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--row);
+  padding: 0 10px;
+  border-radius: var(--radius);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .mention-row:hover {
+    background: var(--hover);
+  }
+}
+
+.mention-row[aria-selected="true"] {
+  background: var(--selected);
+}
+
+.mention-row .icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.mention-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--strong);
+  font-weight: 550;
+  text-overflow: ellipsis;
+}
+
+/* Cut at its start, as its end is what tells folders apart. */
+.mention-folder {
+  flex: 1 1 0;
+  min-width: 25%;
+  overflow: hidden;
+  color: var(--muted);
+  direction: rtl;
+  font-size: var(--size-meta);
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.mention-folder:has(bdi:empty) {
+  display: none;
+}
+
+.mention-row mark {
+  background: none;
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.mention-folder mark {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.mention-none {
+  padding: 6px 10px;
+  color: var(--muted);
+}
+
+.mention-button {
+  margin-right: -8px;
+  font-size: var(--size-text);
+}
+
+.mention-button:disabled {
+  opacity: 0.5;
+}
+
+code.mention {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  font: 0.92em var(--mono);
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .mentions {
+    --row: 44px;
+  }
+}
+
+/* While Claude works there are two buttons at the end, which leaves no room for the name. */
+@media (max-width: 440px) {
+  .composer-foot:has(.is-message) .run-model {
+    display: none;
+  }
+}

@@ -11,6 +11,7 @@ use crate::chat::{Aim, Chat, Phase, Wanted};
 use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
 use crate::keyrow::KeyRow;
+use crate::mention::{MentionButton, MentionList, Mentions};
 use crate::panel::{next_run, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
 use crate::state::use_cockpit;
@@ -162,6 +163,8 @@ pub fn Composer(
         place.with_value(|(folder, session)| drafts::set(folder, session, &text));
         draft.set(text);
     };
+    let mentions =
+        place.with_value(|(folder, _)| Mentions::new(field, Callback::new(write), folder));
     // The text stays in the box until the daemon confirms the prompt, so a rejection
     // or a lost connection cannot lose it.
     Effect::new(move |seen: Option<u32>| {
@@ -274,6 +277,9 @@ pub fn Composer(
     let on_keydown = move |event: ev::KeyboardEvent| {
         // 229 is how Safari reports the Enter that ends an IME composition.
         let composing = event.is_composing() || event.key_code() == 229;
+        if !composing && mentions.on_key(&event) {
+            return;
+        }
         if event.key() == "Enter" && !event.shift_key() && !composing {
             event.prevent_default();
             submit();
@@ -394,6 +400,7 @@ pub fn Composer(
                 />
                 <Questions chat=chat />
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
+                    <MentionList mentions=mentions />
                     <div class="aim" role="status">
                         {move || {
                             let to = chat.aim.get().filter(|_| !asks.get()).map(|aim| view! {
@@ -429,11 +436,24 @@ pub fn Composer(
                         prop:value=draft
                         disabled=blocked
                         readonly=move || chat.sending.get()
-                        on:input=move |event| write(event_target_value(&event))
+                        aria-autocomplete="list"
+                        aria-controls=move || mentions.list_id()
+                        aria-activedescendant=move || mentions.active_id()
+                        on:input=move |event| {
+                            write(event_target_value(&event));
+                            mentions.on_input(&event);
+                        }
                         on:keydown=on_keydown
+                        on:keyup=move |_| mentions.moved()
+                        on:click=move |_| mentions.moved()
+                        on:blur=move |_| mentions.close()
                     ></textarea>
                     <div class="composer-foot">
                         <AttachButton images=images disabled=no_images />
+                        <MentionButton
+                            mentions=mentions
+                            disabled=Signal::derive(move || blocked() || chat.sending.get())
+                        />
                         <BtwButton on_click=open_btw />
                         <button
                             type="button"

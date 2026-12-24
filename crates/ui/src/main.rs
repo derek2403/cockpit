@@ -23,6 +23,7 @@ mod icons;
 mod keyrow;
 mod markdown;
 mod mascot;
+mod mention;
 mod opener;
 mod panel;
 mod picker;
