@@ -27,7 +27,7 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, browse, btw, chat, files, folders, live, mentions, opened, outside,
+    auth, browse, btw, chat, files, folders, live, mac, mentions, opened, outside,
     prompts::Refusal,
     push, sessions,
     state::Shared,
@@ -90,6 +90,15 @@ pub fn router(state: Shared) -> Router {
         .route(
             "/api/hooks/permission",
             post(outside::ask).layer(DefaultBodyLimit::max(outside::MAX_EVENT)),
+        )
+        .route("/api/mac", get(mac::status))
+        .route("/api/mac/awake", get(mac::awake).put(mac::set_awake))
+        .route("/api/mac/stop", post(mac::stop))
+        .route(
+            "/api/mac/clipboard",
+            get(mac::clipboard)
+                .put(mac::set_clipboard)
+                .layer(DefaultBodyLimit::max(mac::MAX_CLIPBOARD_BODY)),
         )
         .route("/api/uploads", post(uploads::create))
         .route(
@@ -512,7 +521,7 @@ pub fn bad_request(message: &str) -> ApiFailure {
     ApiFailure(StatusCode::BAD_REQUEST, message.to_owned())
 }
 
-fn internal() -> ApiFailure {
+pub fn internal() -> ApiFailure {
     ApiFailure(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
 }
 

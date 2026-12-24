@@ -13,6 +13,7 @@ pub mod folders;
 pub mod hook;
 pub mod hooks;
 pub mod live;
+pub mod mac;
 pub mod mentions;
 pub mod messages;
 pub mod opened;
@@ -102,6 +103,7 @@ impl Daemon {
         state
             .tasks
             .spawn_blocking(move || uploads::clean_up(&expiring.config.state_dir));
+        state.tasks.spawn(mac::keep_awake(state.clone()));
         let router = routes::router(state.clone());
         let mut addresses = Vec::new();
         for listener in listeners {

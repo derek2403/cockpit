@@ -1021,7 +1021,125 @@ pub enum DashboardEvent {
     /// A terminal was opened, ended, gained or lost its client, or runs another program;
     /// fetch the list again.
     TerminalsChanged,
+    /// Whether the Mac is kept awake has changed; fetch it again.
+    AwakeChanged,
     Lagged,
+}
+
+// ---------------------------------------------------------------- The Mac itself
+
+/// The most text that goes through `/api/mac/clipboard` at once.
+pub const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
+/// On battery below this, the Mac is no longer kept awake.
+pub const LOW_BATTERY_PERCENT: u8 = 15;
+
+/// How long the Mac is to stay awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AwakeFor {
+    #[default]
+    Off,
+    OneHour,
+    FourHours,
+    UntilOff,
+}
+
+/// Why the Mac is no longer kept awake, if neither the user nor the time ended it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AwakeEnd {
+    LowBattery,
+    /// macOS would not have it, or somebody ended the process that does it.
+    Failed,
+}
+
+/// `GET /api/mac/awake`, and the answer to a `PUT` of [`SetAwake`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KeepAwake {
+    pub choice: AwakeFor,
+    /// Only with a choice that ends by itself.
+    pub until_ms: Option<u64>,
+    pub ended: Option<AwakeEnd>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAwake {
+    pub choice: AwakeFor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Battery {
+    pub percent: u8,
+    pub on_power: bool,
+    pub charging: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryPressure {
+    Normal,
+    High,
+    Critical,
+}
+
+/// `GET /api/mac`. What cannot be found out is `None`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MacStatus {
+    pub awake: KeepAwake,
+    /// Also `None` on a Mac without one.
+    pub battery: Option<Battery>,
+    pub disk_free: Option<u64>,
+    pub disk_total: Option<u64>,
+    pub memory_pressure: Option<MemoryPressure>,
+    /// How much of the memory can still be used.
+    pub memory_free_percent: Option<u8>,
+    pub memory_total: Option<u64>,
+    /// Over the last minute. As many as there are cores means that all are busy.
+    pub load: Option<f64>,
+    pub cores: usize,
+    pub booted_ms: Option<u64>,
+    /// The user's own that listen on a TCP port, by port.
+    pub servers: Vec<MacProcess>,
+    /// Others that need the most CPU or memory.
+    pub busiest: Vec<MacProcess>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MacProcess {
+    pub pid: i32,
+    /// Tells it from a later process with the same pid.
+    pub started_ms: Option<u64>,
+    /// Never its arguments, which may hold secrets.
+    pub name: String,
+    pub ports: Vec<u16>,
+    /// The folder it runs in, with `~` for the home folder.
+    pub folder: Option<String>,
+    pub cpu_percent: f32,
+    pub memory: u64,
+    /// Why it cannot be stopped from here, if so.
+    pub kept: Option<String>,
+}
+
+/// Body of `POST /api/mac/stop`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopProcess {
+    pub pid: i32,
+    pub started_ms: u64,
+    /// SIGKILL, for one that is still there after it was asked to end.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stopped {
+    /// Otherwise it is still busy with ending, or ignores the request.
+    pub gone: bool,
+}
+
+/// `GET` and `PUT /api/mac/clipboard`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardText {
+    pub text: String,
 }
 
 // ---------------------------------------------------------------- WS /ws/terminal

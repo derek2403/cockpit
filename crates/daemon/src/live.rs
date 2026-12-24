@@ -120,7 +120,7 @@ fn group_of(pid: i32) -> i32 {
 
 /// `None` when there is no such process, or it is not one of this user's.
 #[cfg(target_os = "macos")]
-fn process_start_ms(pid: i32) -> Option<u64> {
+pub fn process_start_ms(pid: i32) -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: the kernel writes at most `size` bytes into `info`, and an all-zero
@@ -139,7 +139,7 @@ fn process_start_ms(pid: i32) -> Option<u64> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn process_start_ms(pid: i32) -> Option<u64> {
+pub fn process_start_ms(pid: i32) -> Option<u64> {
     // SAFETY: signal 0 only checks that the process exists.
     (unsafe { libc::kill(pid, 0) } == 0).then_some(0)
 }

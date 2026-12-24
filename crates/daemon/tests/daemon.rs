@@ -822,6 +822,7 @@ async fn a_run_streams_and_lands_in_history() {
             | DashboardEvent::TerminalsChanged
             | DashboardEvent::QuestionAsked { .. }
             | DashboardEvent::QuestionClosed { .. }
+            | DashboardEvent::AwakeChanged
             | DashboardEvent::Lagged => {}
         }
     }
