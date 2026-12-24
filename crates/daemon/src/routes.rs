@@ -27,7 +27,7 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, browse, btw, chat, files, folders, live, opened, outside,
+    auth, browse, btw, chat, files, folders, live, mentions, opened, outside,
     prompts::Refusal,
     push, sessions,
     state::Shared,
@@ -69,6 +69,7 @@ pub fn router(state: Shared) -> Router {
             get(list_sessions).post(new_session),
         )
         .route("/api/folders/{name}/trust", post(trust_folder))
+        .route("/api/folders/{name}/files", get(mentions::find))
         .route("/api/sessions/{id}/history", get(history))
         .route("/api/sessions/{id}/btw", post(btw::ask))
         .route(
@@ -476,7 +477,7 @@ async fn tracked<F: Future<Output = ()>>(state: Shared, serve: impl FnOnce(Share
     state.tasks.track_future(task).await;
 }
 
-async fn resolve(state: &Shared, name: &str) -> Result<std::path::PathBuf, ApiFailure> {
+pub async fn resolve(state: &Shared, name: &str) -> Result<std::path::PathBuf, ApiFailure> {
     let (state, name) = (state.clone(), name.to_owned());
     blocking(move || state.opened.resolve(&name))
         .await?

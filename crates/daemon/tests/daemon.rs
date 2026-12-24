@@ -457,6 +457,8 @@ async fn paths_cannot_escape() {
             .await
             .status();
         assert!(matches!(status.as_u16(), 400 | 404), "{name}: {status}");
+        let files = cockpit.get(&format!("/api/folders/{name}/files")).await;
+        assert!(matches!(files.status().as_u16(), 400 | 404), "{name}");
         // An unencoded `..` is resolved by the client itself.
         let refused = cockpit
             .try_ws(&format!("/ws/terminal?folder={name}"), Some(TOKEN), None)
@@ -511,6 +513,7 @@ async fn every_route_needs_the_token() {
         (Method::GET, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/trust"),
+        (Method::GET, "/api/folders/app/files?q=x"),
         (Method::POST, "/api/folders"),
         (Method::DELETE, "/api/folders/app"),
         (Method::GET, "/api/browse"),

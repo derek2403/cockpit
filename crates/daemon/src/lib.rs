@@ -13,6 +13,7 @@ pub mod folders;
 pub mod hook;
 pub mod hooks;
 pub mod live;
+pub mod mentions;
 pub mod messages;
 pub mod opened;
 pub mod options;

@@ -186,6 +186,16 @@ pub struct StoredFile {
 
 pub const MAX_FILE_UPLOAD: u64 = 2 << 30;
 
+/// One entry of `GET /api/folders/{name}/files?q=<text>`: what `@` in a prompt can mean, the
+/// best match first. Without a text, the files that changed last.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileMatch {
+    /// Relative to the project. That of a folder ends with a slash.
+    pub path: String,
+    /// The characters of `path` that match the text, by their index.
+    pub marks: Vec<u32>,
+}
+
 /// How the last run of a chat ended, until a device has shown that chat. There is none if
 /// the user stopped the run or was looking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
