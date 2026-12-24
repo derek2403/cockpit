@@ -1,0 +1,1091 @@
+//! What differs from the last commit in the folder on screen, to look at, commit and push.
+//! A section over the chat, which stays as it is behind it.
+
+use std::collections::HashMap;
+
+use leptos::ev;
+use leptos::html;
+use leptos::prelude::*;
+use protocol::{
+    ChangeKind, ChangedFile, Changes, CommitRequest, Committed, DiffRequest, FileDiff, PickedFile,
+    PushRequest, PushState,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
+use web_sys::HtmlElement;
+
+use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
+use crate::dom::sleep;
+use crate::format::{plural, strip_ansi};
+use crate::highlight;
+use crate::icons::{Glyph, Icon};
+use crate::opener::{Standing, standing};
+use crate::panel::use_side;
+use crate::route::{Route, encode};
+use crate::state::{Cockpit, Connection, Drawer, Remote, use_cockpit};
+use crate::tools::spelled_out;
+
+/// The daemon gives up earlier and says so.
+const LONG_TIMEOUT_MS: u32 = 330_000;
+/// What changes under the finger that is about to commit must not go along.
+const REST_MS: u32 = 1_000;
+/// Files are open at first while they and all of them together are not longer than this.
+const OPEN_LINES: u32 = 150;
+const OPEN_TOTAL: u32 = 500;
+const OPEN_FILES: usize = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Doing {
+    Commit,
+    Push,
+}
+
+/// The changes of the folder on screen.
+#[derive(Clone, Copy)]
+pub struct Review {
+    is_open: RwSignal<bool>,
+    shown: RwSignal<Remote<Changes>>,
+    is_loading: RwSignal<bool>,
+    /// Counts requests, so that a late answer cannot replace a newer one.
+    asked: StoredValue<u32>,
+    /// What the user has ticked or unticked, by path.
+    picks: RwSignal<HashMap<String, bool>>,
+    unfolded: RwSignal<HashMap<String, bool>>,
+    /// Messages not used yet, by folder.
+    messages: RwSignal<HashMap<String, String>>,
+    allow_secrets: RwSignal<bool>,
+    doing: RwSignal<Option<Doing>>,
+    is_resting: RwSignal<bool>,
+    outcome: RwSignal<Option<Result<String, String>>>,
+}
+
+impl Review {
+    pub fn new() -> Self {
+        Self {
+            is_open: RwSignal::new(false),
+            shown: RwSignal::default(),
+            is_loading: RwSignal::new(false),
+            asked: StoredValue::new(0),
+            picks: RwSignal::default(),
+            unfolded: RwSignal::default(),
+            messages: RwSignal::default(),
+            allow_secrets: RwSignal::new(false),
+            doing: RwSignal::new(None),
+            is_resting: RwSignal::new(false),
+            outcome: RwSignal::new(None),
+        }
+    }
+
+    pub fn is_open(self) -> bool {
+        self.is_open.get()
+    }
+
+    /// Follows the folder on screen and the runs in it.
+    pub fn watch(self, cockpit: Cockpit) {
+        let usable = Memo::new(move |_| {
+            let is_online = cockpit.connection.get() == Connection::Online;
+            let folder = folder_on_screen(cockpit)?;
+            Some((folder, is_online && is_trusted(cockpit)))
+        });
+        Effect::new(move |before: Option<Option<String>>| {
+            let now = usable.get();
+            let folder = now.as_ref().map(|(folder, _)| folder.clone());
+            if before.is_some_and(|before| before != folder) {
+                self.asked.update_value(|n| *n += 1);
+                self.is_open.set(false);
+                self.is_loading.set(false);
+                self.shown.set(Remote::default());
+                self.picks.update(HashMap::clear);
+                self.unfolded.update(HashMap::clear);
+                self.allow_secrets.set(false);
+                self.outcome.set(None);
+            }
+            if now.is_some_and(|(_, is_usable)| is_usable) {
+                self.refresh(cockpit);
+            }
+            folder
+        });
+        // The end of a run elsewhere; the daemon's own may be too short to be seen here.
+        let is_running = Memo::new(move |_| is_running(cockpit));
+        Effect::new(move |before: Option<bool>| {
+            let now = is_running.get();
+            if before == Some(true) && !now {
+                self.refresh(cockpit);
+            }
+            now
+        });
+        // Another chat, or the terminal, is wanted on screen instead.
+        Effect::new(move |before: Option<Route>| {
+            let route = cockpit.route.get();
+            if before.is_some_and(|before| before != route) {
+                self.is_open.set(false);
+            }
+            route
+        });
+        Effect::new(move || {
+            // The files take the same place.
+            if cockpit.drawer.get() == Drawer::Open || cockpit.files_open.get() {
+                self.is_open.set(false);
+            }
+        });
+    }
+
+    pub fn run_finished(self, cockpit: Cockpit, folder: &str) {
+        if untrack(|| folder_on_screen(cockpit)).as_deref() == Some(folder) {
+            self.refresh(cockpit);
+        }
+    }
+
+    pub fn open(self, cockpit: Cockpit) {
+        self.outcome.set(None);
+        cockpit.files_open.set(false);
+        self.is_open.set(true);
+        if cockpit.drawer.get_untracked() == Drawer::Open {
+            cockpit.toggle_drawer();
+        }
+        self.refresh(cockpit);
+    }
+
+    pub fn close(self) {
+        self.is_open.set(false);
+        request_animation_frame(|| {
+            // The first is not there on phones.
+            for selector in [".changes-button", ".picker-button"] {
+                let button = document().query_selector(selector).ok().flatten();
+                let button = button.and_then(|b| b.dyn_into::<HtmlElement>().ok());
+                if let Some(button) = button.filter(|b| b.offset_width() > 0) {
+                    let _ = button.focus();
+                    return;
+                }
+            }
+        });
+    }
+
+    fn refresh(self, cockpit: Cockpit) {
+        let Some(folder) = untrack(|| folder_on_screen(cockpit)) else {
+            return;
+        };
+        if !untrack(|| is_trusted(cockpit)) {
+            return;
+        }
+        self.asked.update_value(|n| *n += 1);
+        let ask = self.asked.get_value();
+        self.is_loading.set(true);
+        spawn_local(async move {
+            let Some(settings) = cockpit.settings.try_get_value() else {
+                return;
+            };
+            let path = url(&folder, "");
+            let result = api::exchange(&settings, "GET", &path, None, REQUEST_TIMEOUT_MS).await;
+            if self.asked.try_get_value() != Some(ask) {
+                return;
+            }
+            self.is_loading.set(false);
+            match result {
+                Ok(changes) => self.show(changes, true),
+                // A daemon that predates this.
+                Err(Failure::NotFound) => self.shown.set(Remote::default()),
+                Err(failure) => {
+                    cockpit.check(&failure);
+                    self.shown
+                        .update(|shown| shown.error = Some(failure.message()));
+                }
+            }
+        });
+    }
+
+    fn show(self, changes: Changes, may_rest: bool) {
+        let is_news = self.shown.with_untracked(|shown| {
+            let before = shown.value.as_ref();
+            before.is_some_and(|before| before.files != changes.files)
+        });
+        if may_rest && is_news && self.is_open.get_untracked() {
+            self.is_resting.set(true);
+            spawn_local(async move {
+                sleep(REST_MS).await;
+                self.is_resting.try_set(false);
+            });
+        }
+        // Decided once for each file, or the page would jump with every refresh.
+        self.unfolded
+            .update(|unfolded| unfold(unfolded, &changes.files));
+        self.shown.set(Remote {
+            value: Some(changes),
+            error: None,
+        });
+    }
+
+    fn read<T: Default>(self, f: impl FnOnce(&Changes) -> T) -> T {
+        self.shown
+            .with(|shown| shown.value.as_ref().map(f))
+            .unwrap_or_default()
+    }
+
+    fn is_picked(self, file: &ChangedFile) -> bool {
+        let choice = self.picks.with(|picks| picks.get(&file.path).copied());
+        file.blocked.is_none() && choice.unwrap_or(!file.secret)
+    }
+
+    fn picked(self) -> Vec<ChangedFile> {
+        self.read(|changes| {
+            let files = changes.files.iter();
+            files.filter(|file| self.is_picked(file)).cloned().collect()
+        })
+    }
+
+    fn pick(self, path: String, picked: bool) {
+        self.allow_secrets.set(false);
+        self.picks.update(|picks| {
+            picks.insert(path, picked);
+        });
+    }
+
+    fn message(self, cockpit: Cockpit) -> String {
+        let folder = folder_on_screen(cockpit).unwrap_or_default();
+        self.messages
+            .with(|messages| messages.get(&folder).cloned())
+            .unwrap_or_default()
+    }
+
+    fn can_commit(self, cockpit: Cockpit) -> bool {
+        let picked = self.picked();
+        self.is_ready(cockpit)
+            && !self.is_resting.get()
+            && !picked.is_empty()
+            && !self.message(cockpit).trim().is_empty()
+            && (self.allow_secrets.get() || !picked.iter().any(|file| file.secret))
+            && self.read(|changes| changes.blocked.is_none())
+    }
+
+    fn is_ready(self, cockpit: Cockpit) -> bool {
+        self.doing.get().is_none() && cockpit.connection.get() == Connection::Online
+    }
+
+    fn commit(self, cockpit: Cockpit) {
+        if !untrack(|| self.can_commit(cockpit)) {
+            return;
+        }
+        let picked = untrack(|| self.picked());
+        let shown = self.shown.with_untracked(|shown| shown.value.clone());
+        let shown = shown.unwrap_or_default();
+        let wanted = CommitRequest {
+            message: untrack(|| self.message(cockpit)),
+            branch: shown.branch,
+            head: shown.head,
+            files: picked
+                .into_iter()
+                .map(|file| PickedFile {
+                    path: file.path,
+                    fingerprint: file.fingerprint,
+                })
+                .collect(),
+            allow_secrets: self.allow_secrets.get_untracked(),
+        };
+        self.act(
+            cockpit,
+            Doing::Commit,
+            wanted,
+            move |folder, done: Committed| {
+                self.messages.update(|messages| {
+                    messages.remove(folder);
+                });
+                let commit = done.commit;
+                let mut words = format!("Committed {}: {}", commit.id, commit.subject);
+                if let Some(warning) = done.warning {
+                    words += &format!("\n{warning}");
+                }
+                (words, done.changes)
+            },
+        );
+    }
+
+    fn push(self, cockpit: Cockpit, set_upstream: bool) {
+        let Some(shown) = self.shown.with_untracked(|shown| shown.value.clone()) else {
+            return;
+        };
+        let (Some(branch), Some(head)) = (shown.branch, shown.head) else {
+            return;
+        };
+        if !untrack(|| self.is_ready(cockpit)) {
+            return;
+        }
+        let wanted = PushRequest {
+            branch,
+            head,
+            set_upstream,
+        };
+        self.act(cockpit, Doing::Push, wanted, |_, changes: Changes| {
+            let there = changes.push.upstream.clone();
+            let there = there.unwrap_or_else(|| "the remote".into());
+            (format!("Pushed to {there}"), changes)
+        });
+    }
+
+    fn act<T: DeserializeOwned + 'static>(
+        self,
+        cockpit: Cockpit,
+        doing: Doing,
+        wanted: impl Serialize,
+        done: impl FnOnce(&str, T) -> (String, Changes) + 'static,
+    ) {
+        let Some(folder) = untrack(|| folder_on_screen(cockpit)) else {
+            return;
+        };
+        let action = match doing {
+            Doing::Commit => "commit",
+            Doing::Push => "push",
+        };
+        let json = serde_json::to_string(&wanted).ok();
+        self.doing.set(Some(doing));
+        self.outcome.set(None);
+        spawn_local(async move {
+            let settings = cockpit.settings.try_get_value().unwrap_or_default();
+            let path = url(&folder, action);
+            let result = api::exchange(&settings, "POST", &path, json, LONG_TIMEOUT_MS).await;
+            if self.doing.try_set(None).is_some() {
+                return;
+            }
+            let is_here = untrack(|| folder_on_screen(cockpit)).as_ref() == Some(&folder);
+            match result {
+                Ok(answer) => {
+                    let (words, changes) = done(&folder, answer);
+                    if is_here {
+                        // Newer than anything that is still on its way.
+                        self.asked.update_value(|n| *n += 1);
+                        self.is_loading.set(false);
+                        self.allow_secrets.set(false);
+                        self.show(changes, false);
+                        self.outcome.set(Some(Ok(words)));
+                    }
+                }
+                Err(failure) => {
+                    cockpit.check(&failure);
+                    if is_here {
+                        self.outcome.set(Some(Err(reason(&failure, doing))));
+                        // A hook may have changed files.
+                        self.refresh(cockpit);
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn reason(failure: &Failure, doing: Doing) -> String {
+    let done = match doing {
+        Doing::Commit => "committed",
+        Doing::Push => "pushed",
+    };
+    match failure {
+        Failure::Conflict => format!(
+            "Nothing was {done}, as something has changed since it was shown. Look again at \
+             what is there now."
+        ),
+        Failure::Unreachable => {
+            format!("The Mac did not answer. It may still have {done}; refresh to see.")
+        }
+        failure => strip_ansi(&failure.message()),
+    }
+}
+
+fn url(folder: &str, action: &str) -> String {
+    let slash = if action.is_empty() { "" } else { "/" };
+    format!("/api/folders/{}/changes{slash}{action}", encode(folder))
+}
+
+fn folder_on_screen(cockpit: Cockpit) -> Option<String> {
+    let folder = cockpit.route.with(|route| route.folder.clone())?;
+    (standing(cockpit) == Standing::Open).then_some(folder)
+}
+
+fn of_folder(cockpit: Cockpit, is: impl Fn(&protocol::FolderInfo) -> bool) -> bool {
+    let name = cockpit.route.with(|route| route.folder.clone());
+    cockpit.folders.with(|folders| {
+        let mut list = folders.value.iter().flatten();
+        list.any(|folder| Some(&folder.name) == name.as_ref() && is(folder))
+    })
+}
+
+fn is_trusted(cockpit: Cockpit) -> bool {
+    of_folder(cockpit, |folder| folder.trusted)
+}
+
+fn is_running(cockpit: Cockpit) -> bool {
+    of_folder(cockpit, |folder| folder.running)
+}
+
+/// Opens the first new files, as long as they are short.
+fn unfold(unfolded: &mut HashMap<String, bool>, files: &[ChangedFile]) {
+    let size = |file: &ChangedFile| Some(file.added? + file.removed?);
+    let open = |unfolded: &HashMap<String, bool>, file: &&ChangedFile| {
+        unfolded.get(&file.path).copied().unwrap_or(false)
+    };
+    let opened: Vec<_> = files.iter().filter(|file| open(unfolded, file)).collect();
+    let mut count = opened.len();
+    let mut lines: u32 = opened.into_iter().filter_map(size).sum();
+    for file in files {
+        if unfolded.contains_key(&file.path) {
+            continue;
+        }
+        let size = size(file).filter(|_| !file.secret && file.blocked.is_none());
+        let fits = size.is_some_and(|size| {
+            size > 0 && size <= OPEN_LINES && lines + size <= OPEN_TOTAL && count < OPEN_FILES
+        });
+        if fits {
+            count += 1;
+            lines += size.unwrap_or_default();
+        }
+        unfolded.insert(file.path.clone(), fits);
+    }
+}
+
+/// What there is, such as `3 files` and `2 to push`.
+fn in_short(review: Review) -> Vec<String> {
+    review.read(|changes| {
+        let files = (changes.total > 0).then(|| plural(changes.total, "file"));
+        let ahead = changes.push.ahead;
+        let push = (ahead > 0 && changes.push.remote.is_some()).then(|| format!("{ahead} to push"));
+        files.into_iter().chain(push).collect()
+    })
+}
+
+/// Opens the section, from beside the name of the chat.
+#[component]
+pub fn ChangesButton() -> impl IntoView {
+    let cockpit = use_cockpit();
+    let review = cockpit.changes;
+    let is_there = Memo::new(move |_| review.read(|changes| changes.is_repository));
+    let count = move || Some(review.read(|changes| changes.total)).filter(|&n| n > 0);
+    let label = move || match in_short(review) {
+        parts if parts.is_empty() => "Changes: none".to_owned(),
+        parts => format!("Changes: {}", parts.join(", ")),
+    };
+    view! {
+        <Show when=move || is_there.get()>
+            <button
+                type="button"
+                class="changes-button"
+                aria-label=label
+                title=label
+                aria-expanded=move || review.is_open().to_string()
+                on:click=move |_| if review.is_open.get_untracked() { review.close() } else { review.open(cockpit) }
+            >
+                <Icon glyph=Glyph::Changes />
+                {move || count().map(|count| view! { <span class="count">{count}</span> })}
+            </button>
+        </Show>
+    }
+}
+
+/// The same in the side panel, which is the way there on a phone.
+#[component]
+pub fn ChangesRow() -> impl IntoView {
+    let cockpit = use_cockpit();
+    let side = use_side();
+    let review = cockpit.changes;
+    let is_there = Memo::new(move |_| review.read(|changes| changes.is_repository));
+    let value = move || match in_short(review) {
+        parts if parts.is_empty() => "None".to_owned(),
+        parts => parts.join(" \u{b7} "),
+    };
+    let open = move |_| {
+        if untrack(|| side.is_covering()) {
+            side.close();
+        }
+        review.open(cockpit);
+    };
+    view! {
+        <Show when=move || is_there.get()>
+            <section class="group changes-row">
+                <button type="button" on:click=open>
+                    <span>"Changes"</span>
+                    <span class="changes-value">{value}</span>
+                    <Icon glyph=Glyph::Chevron />
+                </button>
+            </section>
+        </Show>
+    }
+}
+
+#[component]
+pub fn ChangesView() -> impl IntoView {
+    let cockpit = use_cockpit();
+    let review = cockpit.changes;
+    let title = NodeRef::<html::H2>::new();
+    Effect::new(move || {
+        if let Some(title) = title.get() {
+            // After a panel that closes has given its focus back.
+            request_animation_frame(move || {
+                let _ = title.focus();
+            });
+        }
+    });
+    let on_key = move |event: ev::KeyboardEvent| {
+        let composing = event.is_composing() || event.key_code() == 229;
+        if event.key() == "Escape" && !composing {
+            event.prevent_default();
+            event.stop_propagation();
+            review.close();
+        }
+    };
+    let place = move || {
+        review.read(|changes| {
+            let branch = match (&changes.branch, &changes.head) {
+                (Some(branch), _) => branch.clone(),
+                (None, Some(head)) => {
+                    format!("Not on a branch, at {}", head.get(..7).unwrap_or(head))
+                }
+                (None, None) => String::new(),
+            };
+            match changes.within.as_str() {
+                "" => branch,
+                within => format!("{branch} \u{b7} only {within}, a part of its repository"),
+            }
+        })
+    };
+    let has_files = Memo::new(move |_| review.read(|changes| !changes.files.is_empty()));
+    let is_loaded = move || review.shown.with(|shown| shown.value.is_some());
+    let error = move || review.shown.with(|shown| shown.error.clone());
+    let paths = move || {
+        review.read(|changes| {
+            let files = changes.files.iter();
+            files.map(|file| file.path.clone()).collect::<Vec<_>>()
+        })
+    };
+    let left_out = move || {
+        review.read(|changes| {
+            let shown = changes.files.len() as u32;
+            (changes.total > shown).then(|| {
+                format!(
+                    "Shows the first {shown} of {} files. Is something missing in .gitignore?",
+                    changes.total
+                )
+            })
+        })
+    };
+
+    view! {
+        <section class="changes" aria-labelledby="changes-title" on:keydown=on_key>
+            <header class="changes-head">
+                <div>
+                    <h2 id="changes-title" tabindex="-1" node_ref=title>"Changes"</h2>
+                    <p title=place>{place}</p>
+                </div>
+                <button
+                    type="button"
+                    class="icon-button"
+                    aria-label="Refresh"
+                    title="Refresh"
+                    aria-busy=move || review.is_loading.get().to_string()
+                    on:click=move |_| { review.outcome.set(None); review.refresh(cockpit) }
+                >
+                    <Icon glyph=Glyph::Restart />
+                </button>
+                <button type="button" class="icon-button" aria-label="Close the changes" title="Close (Esc)" on:click=move |_| review.close()>
+                    <Icon glyph=Glyph::Close />
+                </button>
+            </header>
+            <div class="changes-body">
+                {move || error().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
+                <Push review=review />
+                <Show when=move || has_files.get() fallback=move || view! {
+                    <div class="empty">
+                        <p>{move || if is_loaded() { "Nothing has changed since the last commit." } else if error().is_none() { "Looking\u{2026}" } else { "" }}</p>
+                    </div>
+                }>
+                    <AllFiles review=review />
+                    <ul class="changes-files">
+                        <For each=paths key=|path| path.clone() let:path>
+                            <FileView review=review path=path />
+                        </For>
+                    </ul>
+                    {move || left_out().map(|note| view! { <p class="changes-note">{note}</p> })}
+                </Show>
+            </div>
+            <div class="changes-outcome" role="status">
+                {move || review.outcome.get().map(|outcome| match outcome {
+                    Ok(words) => view! { <p class="changes-done"><Icon glyph=Glyph::Check /><span>{words}</span></p> }.into_any(),
+                    Err(words) => view! {
+                        <div class="error-box" tabindex="0"><span>{words}</span></div>
+                    }.into_any(),
+                })}
+            </div>
+            <Show when=move || has_files.get()>
+                <CommitForm review=review />
+            </Show>
+        </section>
+    }
+}
+
+/// What a push would do, and the button for it.
+#[component]
+fn Push(review: Review) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let is_asking = RwSignal::new(false);
+    let state = Memo::new(move |_| {
+        review.read(|changes| {
+            let push = changes.push.clone();
+            let is_news = push.ahead > 0 || push.behind > 0 || push.upstream.is_none();
+            let branch = changes.branch.clone()?;
+            changes.head.as_ref()?;
+            is_news.then_some((branch, push))
+        })
+    });
+    // The question was about another state.
+    Effect::new(move || {
+        state.track();
+        is_asking.set(false);
+    });
+    let is_pushing = move || review.doing.get() == Some(Doing::Push);
+    let content = move |branch: String, push: PushState| {
+        let PushState {
+            upstream,
+            remote,
+            url,
+            ahead,
+            behind,
+            commits,
+        } = push;
+        let Some(remote) = remote else {
+            return view! { <p class="changes-note">"This repository has no remote named origin to push to."</p> }.into_any();
+        };
+        let is_new = upstream.is_none();
+        let there = upstream.unwrap_or_else(|| format!("{remote}, as a new branch"));
+        let more = ahead.saturating_sub(commits.len() as u32);
+        let list = commits
+            .into_iter()
+            .map(|commit| {
+                view! { <li><code>{commit.id}</code><span>{spelled_out(&commit.subject)}</span></li> }
+            })
+            .collect_view();
+        let question = format!(
+            "{branch} has no upstream yet. Push it to {remote} as {branch}, and follow it there \
+             from now on?"
+        );
+        let target = url.clone().unwrap_or_default();
+        view! {
+            <div class="changes-push-line">
+                <p title=url>
+                    <b>{branch}</b>" \u{2192} "{there}
+                    <span class="changes-value">
+                        {format!("{ahead} to push")}
+                        {(behind > 0).then(|| format!(" \u{b7} {behind} behind"))}
+                    </span>
+                </p>
+                <button
+                    type="button"
+                    class="button"
+                    disabled=move || !review.is_ready(cockpit) || is_asking.get() || (ahead == 0 && !is_new)
+                    on:click=move |_| if is_new { is_asking.set(true) } else { review.push(cockpit, false) }
+                >
+                    {move || if is_pushing() { "Pushing\u{2026}" } else if is_new { "Push\u{2026}" } else { "Push" }}
+                </button>
+            </div>
+            {(behind > 0).then(|| view! {
+                <p class="changes-note">"The remote had commits that are not here when git last looked, so it would reject a push. Pull first, or ask Claude to."</p>
+            })}
+            <Show when=move || is_asking.get()>
+                <div class="changes-question" role="group" aria-label="Confirm the push">
+                    <p>{question.clone()}</p>
+                    <p class="changes-note">{target.clone()}</p>
+                    <div>
+                        <button type="button" class="button is-primary" on:click=move |_| review.push(cockpit, true)>"Push and follow"</button>
+                        <button type="button" class="button" on:click=move |_| is_asking.set(false)>"Cancel"</button>
+                    </div>
+                </div>
+            </Show>
+            {(ahead > 0).then(|| view! {
+                <ul class="changes-commits" aria-label="Commits to push">
+                    {list}
+                    {(more > 0).then(|| view! { <li class="changes-note">{format!("and {more} older ones")}</li> })}
+                </ul>
+            })}
+        }
+        .into_any()
+    };
+    view! {
+        {move || state.get().map(|(branch, push)| view! {
+            <section class="changes-push" aria-label="Push">{content(branch, push)}</section>
+        })}
+    }
+}
+
+/// Ticks or unticks all at once. Those that may hold secrets are only ever ticked one by one.
+#[component]
+fn AllFiles(review: Review) -> impl IntoView {
+    let counts = Memo::new(move |_| {
+        review.read(|changes| {
+            let files = changes.files.iter();
+            let open = files.filter(|file| file.blocked.is_none());
+            let picked = open.clone().filter(|file| review.is_picked(file));
+            let plain = open.clone().filter(|file| !file.secret).count();
+            let plain_picked = picked.clone().filter(|file| !file.secret).count();
+            (
+                picked.count(),
+                open.count(),
+                plain > 0 && plain == plain_picked,
+            )
+        })
+    });
+    let set_all = move |event| {
+        let picked = event_target_checked(&event);
+        let files = untrack(|| review.read(|changes| changes.files.clone()));
+        review.allow_secrets.set(false);
+        review.picks.update(|picks| {
+            for file in files {
+                picks.insert(file.path, picked && !file.secret);
+            }
+        });
+    };
+    view! {
+        <label class="changes-all">
+            <input type="checkbox" prop:checked=move || counts.get().2 on:change=set_all />
+            <span>{move || { let (picked, all, _) = counts.get(); format!("{picked} of {} chosen", plural(all as u32, "file")) }}</span>
+        </label>
+    }
+}
+
+/// A path without line breaks or characters that do not show, from the folder on screen.
+fn path_in_words(path: &str, within: &str) -> (String, String) {
+    let inside = path.strip_prefix(within);
+    let inside = inside.and_then(|path| path.strip_prefix('/'));
+    let path = inside.filter(|_| !within.is_empty()).unwrap_or(path);
+    let path = spelled_out(path).replace('\n', "\\n").replace('\t', "\\t");
+    match path.rfind('/') {
+        Some(at) => (path[..=at].to_owned(), path[at + 1..].to_owned()),
+        None => (String::new(), path),
+    }
+}
+
+#[component]
+fn FileView(review: Review, path: String) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let path = StoredValue::new(path);
+    let file = Memo::new(move |_| {
+        review.read(|changes| {
+            let mut files = changes.files.iter();
+            path.with_value(|path| files.find(|file| file.path == *path).cloned())
+        })
+    });
+    let is_open = Memo::new(move |_| {
+        review.unfolded.with(|unfolded| {
+            path.with_value(|path| unfolded.get(path).copied())
+                .unwrap_or(false)
+        })
+    });
+    let diff = RwSignal::new(None::<Result<FileDiff, String>>);
+    // The fingerprint of what is shown or on its way. The old diff stays until the new one is
+    // there, so that nothing jumps.
+    let wanted = StoredValue::new(String::new());
+    Effect::new(move || {
+        let Some(file) = file.get().filter(|_| is_open.get()) else {
+            return;
+        };
+        if file.blocked.is_some() && file.added.is_none() || wanted.get_value() == file.fingerprint
+        {
+            return;
+        }
+        wanted.set_value(file.fingerprint.clone());
+        let Some(folder) = untrack(|| folder_on_screen(cockpit)) else {
+            return;
+        };
+        let request = DiffRequest {
+            path: file.path,
+            from: file.from,
+            fingerprint: file.fingerprint.clone(),
+        };
+        let json = serde_json::to_string(&request).ok();
+        spawn_local(async move {
+            let settings = cockpit.settings.try_get_value().unwrap_or_default();
+            let url = url(&folder, "diff");
+            let result = api::exchange(&settings, "POST", &url, json, REQUEST_TIMEOUT_MS).await;
+            if wanted.try_get_value().as_ref() != Some(&file.fingerprint) {
+                return;
+            }
+            if result.is_err() {
+                // Opening it again tries again.
+                wanted.set_value(String::new());
+            }
+            diff.try_set(Some(result.map_err(|failure| match failure {
+                Failure::Conflict => {
+                    "It has just changed. Refresh to see what is there now.".into()
+                }
+                failure => failure.message(),
+            })));
+        });
+    });
+    let toggle = move |_| {
+        let open = !is_open.get_untracked();
+        review.unfolded.update(|unfolded| {
+            unfolded.insert(path.get_value(), open);
+        });
+    };
+    let words = Memo::new(move |_| {
+        let within = review.read(|changes| changes.within.clone());
+        file.with(|file| {
+            let file = file.as_ref()?;
+            let from = file.from.as_ref().map(|from| {
+                let (parents, name) = path_in_words(from, &within);
+                parents + &name
+            });
+            Some((path_in_words(&file.path, &within), from))
+        })
+        .unwrap_or_default()
+    });
+    let picked = move || file.with(|file| file.as_ref().is_some_and(|file| review.is_picked(file)));
+    let blocked = Memo::new(move |_| file.with(|file| file.as_ref()?.blocked.clone()));
+    let tags = move || {
+        file.get().map(|file| {
+            let kind = match file.kind {
+                ChangeKind::Added => Some("New"),
+                ChangeKind::Deleted => Some("Deleted"),
+                ChangeKind::Renamed => Some("Renamed"),
+                ChangeKind::Modified | ChangeKind::TypeChanged => None,
+            };
+            let count = |count: Option<u32>| count.filter(|&n| n > 0);
+            view! {
+                {kind.map(|kind| view! { <span class="tag">{kind}</span> })}
+                {file.note.map(|note| view! { <span class="tag">{note}</span> })}
+                {file.secret.then(|| view! { <span class="tag is-secret">"May hold secrets"</span> })}
+                <span class="diff-size">
+                    {count(file.added).map(|n| view! { <span class="is-plus">{format!("+{n}")}</span> })}
+                    {count(file.removed).map(|n| view! { <span class="is-minus">{format!("\u{2212}{n}")}</span> })}
+                </span>
+            }
+        })
+    };
+    let body = move || {
+        if let Some(reason) = blocked.get().filter(|_| diff.with(Option::is_none)) {
+            return view! { <p class="changes-note">{reason}</p> }.into_any();
+        }
+        match diff.get() {
+            None => view! { <p class="changes-note">"Loading\u{2026}"</p> }.into_any(),
+            Some(Err(reason)) => {
+                view! { <p class="changes-note" role="alert">{reason}</p> }.into_any()
+            }
+            Some(Ok(diff)) => {
+                let is_same = file.with(|file| file.as_ref().is_some_and(|f| f.from.is_some()));
+                let has_note = file.with(|file| file.as_ref().is_some_and(|f| f.note.is_some()));
+                let note = match (diff.binary, diff.hunks.is_empty(), diff.cut) {
+                    (true, ..) => "A binary file, or a very large one.",
+                    (_, true, _) if is_same => "Only the name is different.",
+                    (_, true, _) if has_note => "Only the mode is different.",
+                    (_, true, _) => "An empty file.",
+                    (.., true) => {
+                        "Too long to show all of it. What is left out is committed as well."
+                    }
+                    _ => "",
+                };
+                let html = path.with_value(|path| to_html(path, &diff));
+                view! {
+                    {(!html.is_empty()).then(|| view! {
+                        <pre class="diff" tabindex="0" role="region" aria-label="Diff"><code inner_html=html></code></pre>
+                    })}
+                    {(!note.is_empty()).then(|| view! { <p class="changes-note">{note}</p> })}
+                }
+                .into_any()
+            }
+        }
+    };
+    let name = move || words.with(|((parents, name), _)| format!("{parents}{name}"));
+    view! {
+        <li class="changes-file">
+            <div class="changes-file-head">
+                <label>
+                    <input
+                        type="checkbox"
+                        aria-label=move || format!("Commit {}", name())
+                        prop:checked=picked
+                        disabled=move || blocked.with(Option::is_some)
+                        on:change=move |event| review.pick(path.get_value(), event_target_checked(&event))
+                    />
+                </label>
+                <button type="button" aria-expanded=move || is_open.get().to_string() on:click=toggle>
+                    <span class="changes-path">
+                        {move || words.with(|(_, from)| from.clone()).map(|from| view! { <span class="muted">{from}" \u{2192} "</span> })}
+                        <span class="muted">{move || words.with(|((parents, _), _)| parents.clone())}</span>
+                        <b>{move || words.with(|((_, name), _)| name.clone())}</b>
+                    </span>
+                    {tags}
+                    <Icon glyph=Glyph::Chevron />
+                </button>
+            </div>
+            <Show when=move || is_open.get()>{body}</Show>
+        </li>
+    }
+}
+
+/// One element per line, as text for the browser to parse: much faster than a view for each.
+fn to_html(path: &str, diff: &FileDiff) -> String {
+    let lang = match path.rsplit('/').next().and_then(|n| n.rsplit_once('.')) {
+        Some((_, extension)) => extension.to_ascii_lowercase(),
+        None => String::new(),
+    };
+    let lines = || diff.hunks.iter().flat_map(|hunk| &hunk.lines);
+    // Worth a mention only where it is not the same everywhere.
+    let is_dos = lines().all(|line| line.ends_with('\r') || line.starts_with('\\'));
+    let mut html = String::new();
+    for hunk in &diff.hunks {
+        let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+        html += "<span class=\"hunk\">";
+        for line in &hunk.lines {
+            let Some(sign) = line.chars().next() else {
+                continue;
+            };
+            let text = &line[sign.len_utf8()..];
+            let text = text.strip_suffix('\r').filter(|_| is_dos).unwrap_or(text);
+            let text = highlight::to_html(&lang, &spelled_out(text));
+            let (class, number) = match sign {
+                '+' => (" is-added", new),
+                '-' => (" is-removed", old),
+                '\\' => {
+                    html += &format!("<span class=\"line muted\"><i></i><i></i>{text}\n</span>");
+                    continue;
+                }
+                _ => ("", new),
+            };
+            old += u32::from(sign != '+');
+            new += u32::from(sign != '-');
+            html +=
+                &format!("<span class=\"line{class}\"><i>{number}</i><i>{sign}</i>{text}\n</span>");
+        }
+        html += "</span>";
+    }
+    html
+}
+
+#[component]
+fn CommitForm(review: Review) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let message = Memo::new(move |_| review.message(cockpit));
+    let picked = Memo::new(move |_| review.picked().len() as u32);
+    let secrets = Memo::new(move |_| {
+        let picked = review.picked();
+        let names = picked.into_iter().filter(|file| file.secret);
+        let names: Vec<_> = names.map(|file| spelled_out(&file.path)).collect();
+        names.join(", ")
+    });
+    let is_running = Memo::new(move |_| is_running(cockpit));
+    let blocked = Memo::new(move |_| review.read(|changes| changes.blocked.clone()));
+    let is_detached = Memo::new(move |_| {
+        review.read(|changes| changes.branch.is_none() && changes.head.is_some())
+    });
+    let label = move || match (review.doing.get(), picked.get()) {
+        (Some(Doing::Commit), _) => "Committing\u{2026}".to_owned(),
+        (_, 0) => "Commit".to_owned(),
+        (_, count) => format!("Commit {}", plural(count, "file")),
+    };
+    let on_input = move |event| {
+        let text = event_target_value(&event);
+        if let Some(folder) = untrack(|| folder_on_screen(cockpit)) {
+            review.messages.update(|messages| {
+                messages.insert(folder, text);
+            });
+        }
+    };
+    let on_key = move |event: ev::KeyboardEvent| {
+        if event.key() == "Enter" && (event.meta_key() || event.ctrl_key()) {
+            event.prevent_default();
+            review.commit(cockpit);
+        }
+    };
+    view! {
+        <form class="changes-foot" aria-label="Commit" on:submit=move |event| { event.prevent_default(); review.commit(cockpit) }>
+            {move || blocked.get().map(|reason| view! { <p class="changes-warning"><Icon glyph=Glyph::Alert />{reason}</p> })}
+            <Show when=move || is_running.get()>
+                <p class="changes-warning"><Icon glyph=Glyph::Alert />"Claude is at work in this folder, so files may still change."</p>
+            </Show>
+            <Show when=move || is_detached.get()>
+                <p class="changes-warning"><Icon glyph=Glyph::Alert />"Not on a branch: a commit made here is easily lost."</p>
+            </Show>
+            <Show when=move || !secrets.with(String::is_empty)>
+                <label class="changes-warning">
+                    <input type="checkbox" prop:checked=review.allow_secrets on:change=move |event| review.allow_secrets.set(event_target_checked(&event)) />
+                    <span>{move || format!("Commit {} too, though it may hold secrets", secrets.get())}</span>
+                </label>
+            </Show>
+            <div class="changes-message">
+                <textarea
+                    rows="2"
+                    aria-label="Commit message"
+                    placeholder="Commit message"
+                    prop:value=message
+                    on:input=on_input
+                    on:keydown=on_key
+                ></textarea>
+                <button type="submit" class="button is-primary" disabled=move || !review.can_commit(cockpit)>{label}</button>
+            </div>
+        </form>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::DiffHunk;
+
+    fn file(path: &str, added: u32) -> ChangedFile {
+        ChangedFile {
+            path: path.into(),
+            from: None,
+            kind: ChangeKind::Modified,
+            added: Some(added),
+            removed: Some(0),
+            note: None,
+            secret: false,
+            blocked: None,
+            fingerprint: String::new(),
+        }
+    }
+
+    #[test]
+    fn short_files_start_open() {
+        let mut unfolded = HashMap::new();
+        let mut secret = file("s", 1);
+        secret.secret = true;
+        let files = [file("a", 5), file("big", 151), secret, file("b", 5)];
+        unfold(&mut unfolded, &files);
+        let open = |unfolded: &HashMap<String, bool>, path: &str| unfolded[path];
+        assert!(open(&unfolded, "a") && open(&unfolded, "b"));
+        assert!(!open(&unfolded, "big") && !open(&unfolded, "s"));
+        // What was decided stays, also when a file grows.
+        unfold(&mut unfolded, &[file("a", 400), file("c", 120)]);
+        assert!(open(&unfolded, "a") && !open(&unfolded, "c"));
+    }
+
+    #[test]
+    fn paths() {
+        let words = |path, within| {
+            let (parents, name) = path_in_words(path, within);
+            format!("{parents}|{name}")
+        };
+        assert_eq!(words("apps/web/src/a.rs", "apps/web"), "src/|a.rs");
+        assert_eq!(words("a\nb\u{202e}", ""), "|a\\nb[U+202E]");
+        assert_eq!(words("/x", ""), "/|x");
+    }
+
+    #[test]
+    fn diffs_are_escaped_and_numbered() {
+        let diff = |lines: &[&str]| FileDiff {
+            hunks: vec![DiffHunk {
+                old_start: 3,
+                new_start: 7,
+                lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            }],
+            ..FileDiff::default()
+        };
+        let html = to_html("x", &diff(&[" a", "-<b>", "+c", " d", "\\ No newline"]));
+        for part in [
+            "<i>7</i><i> </i>a",
+            "is-removed\"><i>4</i><i>-</i>&lt;b&gt;",
+            "is-added\"><i>8</i><i>+</i>c",
+            "<i>9</i><i> </i>d",
+        ] {
+            assert!(html.contains(part), "{part} in {html}");
+        }
+        assert!(!to_html("x", &diff(&[" a\r", "+b\r"])).contains("000D"));
+        assert!(to_html("x", &diff(&["-a\r", "+a"])).contains("000D"));
+    }
+}

@@ -1,0 +1,436 @@
+/* The changes since the last commit: a section over the chat, and the ways to open it.
+   Loaded after app.css. */
+
+.changes-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: var(--control);
+  height: var(--control);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  font-weight: 500;
+}
+
+.changes-button:hover,
+.changes-button[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--strong);
+}
+
+.changes-row.group {
+  padding: 6px 0;
+}
+
+.changes-row > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--control);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--strong);
+  font-weight: 600;
+  text-align: left;
+}
+
+.changes-row .changes-value {
+  flex: 1;
+  color: var(--text);
+  font-size: inherit;
+  text-align: right;
+}
+
+.changes-row .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.changes-value {
+  color: var(--muted);
+  font-size: var(--size-meta);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* In the same place as the chat, which stays there. */
+.changes-place {
+  z-index: 1;
+  grid-area: 1 / 2;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.body:has(> .changes-place) > .stage {
+  grid-area: 1 / 2;
+}
+
+.changes {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.changes-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 52px;
+  padding: 4px 8px 4px var(--gutter);
+  border-bottom: 1px solid var(--line);
+}
+
+.changes-head > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.changes-head h2 {
+  outline: 0;
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.changes-head p {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.changes-head [aria-busy="true"] .icon {
+  opacity: 0.4;
+}
+
+.changes-body {
+  flex: 1;
+  min-height: 0;
+  padding: 12px var(--gutter) 24px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.changes-body > .error-box {
+  margin-bottom: 12px;
+}
+
+.changes-note {
+  color: var(--muted);
+  font-size: var(--size-meta);
+  overflow-wrap: anywhere;
+}
+
+.changes input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--text);
+}
+
+.changes-push {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-block);
+}
+
+.changes-push-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.changes-push-line > p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.changes-push-line .changes-value {
+  margin-left: 8px;
+  white-space: nowrap;
+}
+
+.changes-question {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.changes-question > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.changes-commits {
+  max-height: 160px;
+  overflow: hidden auto;
+  font-size: var(--size-meta);
+}
+
+.changes-commits li {
+  display: flex;
+  gap: 8px;
+}
+
+.changes-commits code {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.changes-commits span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.changes-all {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--control);
+  padding-left: 12px;
+  color: var(--muted);
+}
+
+.changes-files {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.changes-file {
+  overflow: clip;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-block);
+}
+
+.changes-file-head {
+  display: flex;
+  background: var(--surface);
+}
+
+.changes-file-head > label {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+}
+
+.changes-file-head > button {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 12px 6px 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.changes-file-head > button:focus-visible {
+  outline-offset: -2px;
+}
+
+.changes-path {
+  flex: 1 1 96px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.changes-path b {
+  color: var(--strong);
+}
+
+.changes-file-head .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.changes-file-head [aria-expanded="true"] .icon {
+  transform: rotate(90deg);
+}
+
+.changes-file .tag {
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.changes-file .tag.is-secret {
+  color: var(--high);
+}
+
+.changes-file .diff {
+  border-top: 1px solid var(--line);
+}
+
+.changes-file .diff .line i:first-child {
+  width: 5ch;
+  padding: 0;
+  text-align: right;
+}
+
+.changes-file .diff .line i:nth-child(2) {
+  width: 3ch;
+  padding: 0;
+  text-align: center;
+}
+
+.changes-file > .changes-note {
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.changes-files + .changes-note {
+  margin-top: 12px;
+}
+
+.changes-outcome {
+  flex: none;
+}
+
+.changes-outcome > * {
+  max-height: 180px;
+  margin: 8px var(--gutter);
+  overflow: hidden auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.changes-outcome > .error-box {
+  font: var(--size-meta) / 18px var(--mono);
+}
+
+.changes-done {
+  display: flex;
+  gap: 8px;
+}
+
+.changes-done .icon {
+  margin-top: 2px;
+  color: var(--ok);
+}
+
+.changes-foot {
+  display: grid;
+  flex: none;
+  gap: 8px;
+  padding: 10px var(--gutter) calc(12px + var(--bottom));
+  border-top: 1px solid var(--line);
+}
+
+.changes-warning {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--high);
+  font-size: var(--size-meta);
+  overflow-wrap: anywhere;
+}
+
+.changes-message {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.changes-message textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 56px;
+  max-height: min(24dvh, 200px);
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-block);
+  outline: 0;
+  background: var(--field);
+  font-size: var(--size-text);
+  line-height: 20px;
+  resize: none;
+  field-sizing: content;
+}
+
+.changes-message textarea:focus {
+  border-color: var(--edge);
+}
+
+/* The slim shortcut panel of iPadOS floats over the end of the page. */
+.has-panel .changes-foot {
+  padding-bottom: calc(12px + var(--panel-room));
+}
+
+.has-keyboard .changes-foot {
+  padding-bottom: 8px;
+}
+
+/* The whole page. */
+@media (max-width: 800px) {
+  .changes-place {
+    position: absolute;
+    z-index: 14;
+    grid-area: auto;
+    inset: 0;
+    padding: var(--top) var(--right) 0 var(--left);
+  }
+
+  .body:has(> .changes-place) > .stage {
+    grid-area: auto;
+  }
+}
+
+/* The title needs the room more; the side panel has the same. */
+@media (max-width: 600px) {
+  .changes-button {
+    display: none;
+  }
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .changes-all,
+  .changes-warning:has(input),
+  .changes-file-head > button {
+    min-height: 44px;
+  }
+
+  .changes-file-head > label {
+    width: 44px;
+  }
+
+  .changes-all {
+    padding-left: 14px;
+  }
+
+  .changes input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+  }
+
+  /* iOS zooms into any field with smaller text. */
+  .changes-message textarea {
+    font-size: 1rem;
+  }
+}

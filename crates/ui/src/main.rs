@@ -6,6 +6,7 @@ mod ask;
 mod attachments;
 mod blocks;
 mod btw;
+mod changes;
 mod chat;
 mod chime;
 mod chunks;

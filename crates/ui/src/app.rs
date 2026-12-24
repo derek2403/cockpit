@@ -4,6 +4,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::btw::SideQuestions;
+use crate::changes::ChangesView;
 use crate::chat::ChatView;
 use crate::connect::{ConnectScreen, SettingsDialog};
 use crate::dom::{fragment, is_hidden, listen, media, now_ms, sleep, storage};
@@ -228,6 +229,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             cockpit.sidebar_open.set(false);
         } else if event.key() == "Escape" && untrack(|| side.is_covering()) {
             side.close();
+        } else if event.key() == "Escape" && untrack(|| cockpit.changes.is_open()) {
+            cockpit.changes.close();
         } else if event.key() == "Escape" && !event.is_composing() {
             files.escape();
         }
@@ -283,7 +286,12 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <div class="body">
                 <Sidebar on_settings=move |()| settings_open.set(true) />
                 <div class="scrim" on:click=move |_| cockpit.sidebar_open.set(false)></div>
-                <main class="stage" inert=move || covered() || cockpit.files_open.get()>
+                <main
+                    class="stage"
+                    inert=move || {
+                        covered() || cockpit.files_open.get() || cockpit.changes.is_open()
+                    }
+                >
                     <Show
                         when=move || has_folder.get()
                         fallback=move || view! {
@@ -331,6 +339,9 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                 </main>
                 <Show when=move || cockpit.files_open.get()>
                     <FilesSection covered=Signal::derive(covered) />
+                </Show>
+                <Show when=move || cockpit.changes.is_open()>
+                    <div class="changes-place" inert=covered><ChangesView /></div>
                 </Show>
                 <div class="scrim side-scrim" on:click=move |_| side.dismiss()></div>
                 <SidePanel />

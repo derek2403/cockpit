@@ -10,6 +10,7 @@ use protocol::{
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure, Link, LinkEvent};
+use crate::changes::Review;
 use crate::chat::Chat;
 use crate::chime;
 use crate::composer::drafts;
@@ -80,6 +81,7 @@ pub struct Cockpit {
     pub opener: Opener,
     pub mac: MacSection,
     pub tabs: Tabs,
+    pub changes: Review,
     /// What the prompt box can offer; `None` with a daemon that offers no choice.
     pub options: RwSignal<Option<PromptOptions>>,
     /// How the chat on screen runs its prompts. The chat remembers what is set here.
@@ -247,6 +249,7 @@ impl Cockpit {
             opener: Opener::new(),
             mac: MacSection::new(),
             tabs: Tabs::new(),
+            changes: Review::new(),
             options: RwSignal::new(None),
             choice: RwSignal::default(),
             now: RwSignal::new(now_ms()),
@@ -269,6 +272,7 @@ impl Cockpit {
         self.refresh_folders();
         chime::watch(self);
         push::watch(self);
+        self.changes.watch(self);
         Effect::new(move |before: Option<bool>| {
             let open = self.panel_open.get();
             if before.is_some_and(|before| before != open) {
@@ -409,8 +413,14 @@ impl Cockpit {
                     });
                 }
                 Ok(DashboardEvent::RunFinished {
-                    is_error, aborted, ..
-                }) => chime::run_finished(self, is_error, aborted),
+                    folder,
+                    is_error,
+                    aborted,
+                    ..
+                }) => {
+                    chime::run_finished(self, is_error, aborted);
+                    self.changes.run_finished(self, &folder);
+                }
                 Ok(DashboardEvent::QuestionAsked { by_subagent, .. }) => {
                     chime::question_asked(self, by_subagent)
                 }

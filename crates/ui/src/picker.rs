@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlElement, Node};
 
+use crate::changes::ChangesButton;
 use crate::composer::drafts;
 use crate::dom::listen;
 use crate::format::{age, plural};
@@ -225,6 +226,7 @@ pub fn ChatBar() -> impl IntoView {
                 </Show>
                 <Icon glyph=Glyph::Chevron />
             </button>
+            <ChangesButton />
             <span class="spacer"></span>
             <button type="button" class="button new-chat" title="New chat" on:click=move |_| cockpit.new_chat()>
                 <Icon glyph=Glyph::Plus /><span>"New chat"</span>

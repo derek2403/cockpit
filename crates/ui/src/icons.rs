@@ -10,6 +10,7 @@ pub enum Glyph {
     Bell,
     BellOff,
     Check,
+    Changes,
     Chevron,
     Close,
     Copy,
@@ -53,6 +54,7 @@ impl Glyph {
                 "M5.5 3.6A3.5 3.5 0 0 1 11.5 6c0 1.3.2 2.2.5 2.9M4.5 6.5C4.4 9.3 3 10.1 3 11h7.5M6.7 13.3a1.5 1.5 0 0 0 2.6 0M2.5 2.5l11 11"
             }
             Glyph::Check => "m3.5 8.5 3 3 6-7",
+            Glyph::Changes => "M8 2.5v7M4.5 6h7M4.5 13h7",
             Glyph::Chevron => "m6 4 4 4-4 4",
             Glyph::Close | Glyph::Cross => "m4 4 8 8M12 4l-8 8",
             Glyph::Copy => "M6 6h7.5v7.5H6zM10 6V2.5H2.5V10H6",
