@@ -17,6 +17,7 @@ mod dom;
 mod entry;
 mod explorer;
 mod files;
+mod filetypes;
 mod fold;
 mod format;
 mod header;

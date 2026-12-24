@@ -15,6 +15,7 @@ use crate::changes::{folder_on_screen, is_running};
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::sleep;
 use crate::files::Files;
+use crate::filetypes::TypeIcon;
 use crate::icons::{Glyph, Icon};
 use crate::state::{Cockpit, Connection, use_cockpit};
 
@@ -472,7 +473,7 @@ pub fn ExplorerPage() -> impl IntoView {
                                 view! {
                                     <li class="tree-row">
                                         <button type="button" class="tree-open" title=path.clone() on:click={ let path = path.clone(); move |_| open_match(&path) }>
-                                            <Icon glyph=if is_folder { Glyph::Folder } else { Glyph::File } />
+                                            <TypeIcon name=name.to_owned() is_folder=is_folder />
                                             <span class="tree-name">{name.to_owned()}</span>
                                             <span class="tree-parents">{parents.to_owned()}</span>
                                         </button>
@@ -599,7 +600,7 @@ fn Row(path: String, entry: FileEntry, depth: usize) -> impl IntoView {
                     on:contextmenu=move |event| { event.prevent_default(); set(Act::Choose) }
                 >
                     <span class="tree-turn" class:is-open=is_open>{is_folder.then(|| view! { <Icon glyph=Glyph::Chevron /> })}</span>
-                    <Icon glyph=if is_folder { Glyph::Folder } else { Glyph::File } />
+                    <TypeIcon name=name.get_value() is_folder=is_folder open=is_open />
                     <span class="tree-name">{name.get_value()}</span>
                 </button>
                 <button

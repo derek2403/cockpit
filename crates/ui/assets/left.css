@@ -205,6 +205,11 @@
   color: var(--muted);
 }
 
+.tree-item.is-dim .type-icon,
+.tree-open:disabled .type-icon {
+  opacity: 0.55;
+}
+
 .tree-dots {
   width: 28px;
   height: 24px;
