@@ -12,6 +12,7 @@ use crate::previews::PreviewsButton;
 use crate::schedule::ScheduleButton;
 use crate::sidebar::ChatsPage;
 use crate::state::{Cockpit, use_cockpit};
+use crate::theme::ThemeButton;
 
 const PAGE_KEY: &str = "cockpit.left";
 /// The panel lies over the page there. As in app.rs and app.css.
@@ -107,6 +108,7 @@ pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 >
                     {move || view! { <Icon glyph=if cockpit.chime.get() { Glyph::Bell } else { Glyph::BellOff } /> }}
                 </button>
+                <ThemeButton />
                 <button type="button" class="rail-button" aria-label="Settings" title="Settings" on:click=move |_| on_settings.run(())>
                     <Icon glyph=Glyph::Settings />
                 </button>

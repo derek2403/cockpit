@@ -1561,7 +1561,7 @@
     inset: 0;
   }
 
-  /* The title needs the room more, and the settings have the choice as well. */
+  /* The title needs the room more. On a phone the button is in the strip of the left panel. */
   .topbar .theme-button {
     display: none;
   }

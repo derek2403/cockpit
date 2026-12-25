@@ -36,6 +36,26 @@
   color: var(--strong);
 }
 
+/* For phones, whose top bar has no room for it. */
+.rail > .theme-button {
+  display: none;
+  width: 100%;
+  height: 40px;
+  color: var(--muted);
+}
+
+.rail > .theme-button .icon {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.1;
+}
+
+@media (max-width: 600px) {
+  .rail > .theme-button {
+    display: grid;
+  }
+}
+
 .rail-button:focus-visible {
   outline-offset: -3px;
 }
