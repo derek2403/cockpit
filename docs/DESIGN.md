@@ -361,6 +361,11 @@ told why it asks, nor the id of the call.
   - *Limits*: a closed lid can win, and after a restart of the Mac nothing runs until somebody
     has logged in.
   - A daemon with another `HOME` than the user's own, as in tests, never uses the real `sudo`.
+- **On a phone** cockpit is for upright use: held sideways it only asks to be turned (end of
+  `app.css`), as iOS lets no page hold the rotation. The prompt box has a button that closes the
+  keyboard, and light and dark is in the strip of the left panel.
+- **The page never scrolls** (`overflow: clip` on `body`), as panels wait below the screen. The
+  Finder takes the focus with `preventScroll`, and `fit_to_keyboard` undoes what iOS moves.
 - **The space bar** leads to the end of the prompt box from anywhere on the page, but not from a
   field, a file, the Finder, a dialog, the screen of the Mac or a button reached with Tab.
 - **Command with 1 to 9** leads to the folder at that place of the list, also from a field.

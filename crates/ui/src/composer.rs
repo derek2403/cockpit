@@ -435,6 +435,16 @@ pub fn Composer(
                             })
                         }}
                     </div>
+                    // iOS has its own way, but it is easily missed. Shown on phones only.
+                    <div class="keyboard-down">
+                        <button type="button" class="icon-button" aria-label="Close the keyboard" title="Close the keyboard" on:click=move |_| {
+                            if let Some(field) = field.get_untracked() {
+                                let _ = field.blur();
+                            }
+                        }>
+                            <Icon glyph=Glyph::Chevron />
+                        </button>
+                    </div>
                     <textarea
                         node_ref=field
                         rows="1"

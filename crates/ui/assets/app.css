@@ -2213,6 +2213,36 @@ b.state-word {
   background: var(--surface);
 }
 
+/* Beside the first line of the text, while a keyboard covers the page of a phone. */
+.keyboard-down {
+  display: none;
+  position: relative;
+  z-index: 1;
+  height: 0;
+}
+
+.keyboard-down button {
+  position: absolute;
+  top: 0;
+  right: 2px;
+}
+
+.keyboard-down .icon {
+  width: 20px;
+  height: 20px;
+  transform: rotate(90deg);
+}
+
+@media (max-width: 600px) {
+  .has-keyboard .composer-box:focus-within .keyboard-down {
+    display: block;
+  }
+
+  .has-keyboard .composer-box:focus-within textarea {
+    padding-right: 48px;
+  }
+}
+
 /* Who the text goes to, if not to Claude, or what has happened to it. */
 .aim {
   display: flex;
@@ -3167,5 +3197,26 @@ kbd {
 
   .composer-foot:has(.is-message) .rings {
     display: none;
+  }
+}
+
+/* A phone is used upright only. iOS lets no page hold the rotation, so it asks for that. Not
+   seen on an iPad or in a low window of the Mac, which are higher or have a mouse. */
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) and (pointer: coarse) {
+  /* With what is in dialogs, which lie above everything. */
+  body > * {
+    visibility: hidden !important;
+  }
+
+  body::after {
+    content: "Turn your phone upright";
+    position: fixed;
+    z-index: 200;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 1rem;
   }
 }
