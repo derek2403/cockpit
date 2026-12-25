@@ -20,7 +20,6 @@ use crate::dom::sleep;
 use crate::format::{plural, strip_ansi};
 use crate::highlight;
 use crate::icons::{Glyph, Icon};
-use crate::left::{self, Page};
 use crate::opener::{Standing, standing};
 use crate::route::{Route, encode};
 use crate::state::{Cockpit, Connection, Drawer, Remote, use_cockpit};
@@ -422,43 +421,6 @@ fn is_trusted(cockpit: Cockpit) -> bool {
 
 pub fn is_running(cockpit: Cockpit) -> bool {
     of_folder(cockpit, |folder| folder.running)
-}
-
-/// What there is, such as `3 files` and `2 to push`.
-fn in_short(review: Review) -> Vec<String> {
-    review.read(|changes| {
-        let files = (changes.total > 0).then(|| plural(changes.total, "file"));
-        let ahead = changes.push.ahead;
-        let push = (ahead > 0 && changes.push.remote.is_some()).then(|| format!("{ahead} to push"));
-        files.into_iter().chain(push).collect()
-    })
-}
-
-/// Brings up the list, from beside the name of the chat.
-#[component]
-pub fn ChangesButton() -> impl IntoView {
-    let cockpit = use_cockpit();
-    let review = cockpit.changes;
-    let is_there = Memo::new(move |_| review.read(|changes| changes.is_repository));
-    let count = move || Some(review.count()).filter(|&n| n > 0);
-    let label = move || match in_short(review) {
-        parts if parts.is_empty() => "Changes: none".to_owned(),
-        parts => format!("Changes: {}", parts.join(", ")),
-    };
-    view! {
-        <Show when=move || is_there.get()>
-            <button
-                type="button"
-                class="changes-button"
-                aria-label=label
-                title=label
-                on:click=move |_| left::show(cockpit, Page::Git)
-            >
-                <Icon glyph=Glyph::Changes />
-                {move || count().map(|count| view! { <span class="count">{count}</span> })}
-            </button>
-        </Show>
-    }
 }
 
 #[component]

@@ -1,28 +1,6 @@
 /* The changes since the last commit: the list in the left panel, and one file's diff over
    the chat. Loaded after app.css, files.css and left.css. */
 
-.changes-button {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  min-width: var(--control);
-  height: var(--control);
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--radius);
-  background: none;
-  color: var(--muted);
-  font-size: var(--size-meta);
-  font-weight: 500;
-}
-
-.changes-button:hover {
-  background: var(--hover);
-  color: var(--strong);
-}
-
 .changes-value {
   color: var(--muted);
   font-size: var(--size-meta);
@@ -500,13 +478,6 @@
 
 .changes-message textarea:focus {
   border-color: var(--edge);
-}
-
-/* The title needs the room more; the left panel has the same. */
-@media (max-width: 600px) {
-  .changes-button {
-    display: none;
-  }
 }
 
 @media (max-width: 800px), (pointer: coarse) {

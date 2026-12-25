@@ -12,7 +12,6 @@ pub enum Glyph {
     Branch,
     Chats,
     Check,
-    Changes,
     Chevron,
     Clock,
     Close,
@@ -70,7 +69,6 @@ impl Glyph {
             }
             Glyph::Chats => "M2.5 3h11v8H8l-3 2.500V11H2.500z",
             Glyph::Check => "m3.5 8.5 3 3 6-7",
-            Glyph::Changes => "M8 2.5v7M4.5 6h7M4.5 13h7",
             Glyph::Chevron => "m6 4 4 4-4 4",
             Glyph::Clock => "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 4.5V8l2.5 1.5",
             Glyph::Close | Glyph::Cross => "m4 4 8 8M12 4l-8 8",

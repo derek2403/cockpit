@@ -232,9 +232,9 @@ pub fn SidePanel() -> impl IntoView {
     let has_chat = move || side.chat.with(Option::is_some);
 
     view! {
-        <aside class="side" id="side" aria-label="Session" node_ref=root inert=move || !side.is_open()>
+        <aside class="side" id="side" aria-label="Session settings" node_ref=root inert=move || !side.is_open()>
             <div class="side-head">
-                <h2>"Session"</h2>
+                <h2>"Session settings"</h2>
                 <button type="button" class="icon-button" aria-label="Close panel" title="Close panel" node_ref=close on:click=move |_| side.close()>
                     <Icon glyph=Glyph::Close />
                 </button>

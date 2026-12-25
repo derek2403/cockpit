@@ -1,4 +1,4 @@
-//! The top bar: the chat on screen, compact limits and what opens beside the chat.
+//! The top bar: the chat on screen and what opens beside the chat.
 
 use leptos::prelude::*;
 
@@ -6,7 +6,6 @@ use crate::files::FilesButton;
 use crate::icons::{Glyph, Icon, Logo};
 use crate::mac::MacButton;
 use crate::opener::{Standing, standing};
-use crate::panel::use_side;
 use crate::picker::ChatBar;
 use crate::state::{Connection, Drawer, use_cockpit};
 use crate::theme::ThemeButton;
@@ -14,7 +13,6 @@ use crate::theme::ThemeButton;
 #[component]
 pub fn Header() -> impl IntoView {
     let cockpit = use_cockpit();
-    let side = use_side();
     let connection = move || match cockpit.connection.get() {
         Connection::Online => ("connection is-online", "Mac online"),
         Connection::Connecting => ("connection", "Connecting"),
@@ -58,17 +56,6 @@ pub fn Header() -> impl IntoView {
                 on:click=move |_| cockpit.toggle_drawer()
             >
                 <Icon glyph=Glyph::Terminal />
-            </button>
-            <button
-                type="button"
-                class="icon-button"
-                aria-label="Session panel"
-                title="Model, context, limits and subagents"
-                aria-expanded=move || side.is_open().to_string()
-                aria-controls="side"
-                on:click=move |_| side.toggle()
-            >
-                <Icon glyph=Glyph::Panel />
             </button>
             <MacButton />
             <ThemeButton />

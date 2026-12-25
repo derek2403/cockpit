@@ -785,7 +785,7 @@ button:disabled {
 
 .new-chat {
   flex: none;
-  margin-right: 12px;
+  margin-left: 8px;
   padding: 0 12px 0 8px;
 }
 
@@ -878,7 +878,17 @@ button:disabled {
 }
 
 .side-head {
-  display: none;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 40px;
+  padding: 0 8px 0 16px;
+}
+
+.side-head h2 {
+  color: var(--strong);
+  font-weight: 600;
 }
 
 /* Positioned, for the offsets of its sections. */
@@ -2687,27 +2697,13 @@ kbd {
   /* The title needs the room more. */
   .new-chat {
     width: var(--control);
-    margin-right: 4px;
+    margin-left: 4px;
     padding: 0;
     border-color: transparent;
   }
 
   .new-chat span {
     display: none;
-  }
-
-  .side-head {
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: space-between;
-    min-height: var(--bar);
-    padding: 0 8px 0 16px;
-  }
-
-  .side-head h2 {
-    color: var(--strong);
-    font-weight: 600;
   }
 
   .side-body .group:first-child {
