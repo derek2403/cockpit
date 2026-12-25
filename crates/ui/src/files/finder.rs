@@ -27,8 +27,11 @@ use crate::route::encode;
 /// How long a finger rests on something for its menu, and how far it may move meanwhile.
 const PRESS_MS: u32 = 500;
 const PRESS_ROOM: f64 = 10.0;
+/// Where projects are kept, by a custom that macOS knows but does not begin itself.
+const DEVELOPER: &str = "Developer";
 /// Names of these in the home folder are favourites, if they exist.
-const FAVOURITES: [&str; 6] = [
+const FAVOURITES: [&str; 7] = [
+    DEVELOPER,
     "Desktop",
     "Documents",
     "Downloads",
@@ -365,11 +368,13 @@ fn Places() -> impl IntoView {
         };
         let mut all = vec![("Home".to_owned(), home.clone())];
         files.listings.with(|listings| {
-            // Until home has been listed, all of them, as macOS does not let them be deleted.
+            // Until home has been listed, those that macOS does not let anybody delete.
             let known = listings.get(&home);
-            let exists = |name: &str| {
-                let is_it = |e: &FileEntry| e.name == name && e.kind == FileKind::Folder;
-                known.is_none_or(|listing| listing.entries.iter().any(is_it))
+            let exists = |name: &&str| {
+                let is_it = |e: &FileEntry| e.name == *name && e.kind == FileKind::Folder;
+                known.map_or(*name != DEVELOPER, |listing| {
+                    listing.entries.iter().any(is_it)
+                })
             };
             let there = FAVOURITES.iter().filter(|name| exists(name));
             all.extend(there.map(|name| ((*name).to_owned(), join(&home, name))));
