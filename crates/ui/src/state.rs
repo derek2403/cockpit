@@ -27,6 +27,7 @@ use crate::settings::Settings;
 use crate::tabs::{Tabs, drawer_at_start};
 use crate::terminal;
 use crate::terminals::Terminals;
+use crate::wake::Wake;
 
 /// Decides between the connection screen and the dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +84,7 @@ pub struct Cockpit {
     pub terminals: Terminals,
     pub opener: Opener,
     pub mac: MacSection,
+    pub wake: Wake,
     pub tabs: Tabs,
     pub changes: Review,
     /// What the prompt box can offer; `None` with a daemon that offers no choice.
@@ -254,6 +256,7 @@ impl Cockpit {
             terminals: Terminals::new(),
             opener: Opener::new(),
             mac: MacSection::new(),
+            wake: Wake::new(),
             tabs: Tabs::new(),
             changes: Review::new(),
             options: RwSignal::new(None),
@@ -401,6 +404,7 @@ impl Cockpit {
                 Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
                 Ok(DashboardEvent::JobsChanged) => self.schedule.refresh(self),
                 Ok(DashboardEvent::AwakeChanged) => self.mac.refresh(self),
+                Ok(DashboardEvent::WakeChanged) => self.wake.refresh(self),
                 Ok(DashboardEvent::TerminalsChanged) => self.terminals.refresh(self),
                 Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
                 Ok(DashboardEvent::FoldersChanged) => {
@@ -470,6 +474,7 @@ impl Cockpit {
     fn refresh_all(self) {
         self.quick.refresh(self);
         self.schedule.refresh(self);
+        self.wake.refresh(self);
         self.terminals.refresh(self);
         self.refresh_folders();
         self.refresh_sessions();

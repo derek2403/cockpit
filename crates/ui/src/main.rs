@@ -52,6 +52,7 @@ mod terminals;
 mod theme;
 mod timeline;
 mod tools;
+mod wake;
 mod working;
 
 fn main() {

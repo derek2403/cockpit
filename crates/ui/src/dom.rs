@@ -50,8 +50,17 @@ pub fn local_time(at_ms: u64) -> String {
 
 /// Like [`local_time`], but without the seconds.
 pub fn local_minute(at_ms: u64) -> String {
+    in_style(at_ms, &[("dateStyle", "medium"), ("timeStyle", "short")])
+}
+
+/// Only hour and minute.
+pub fn local_clock(at_ms: u64) -> String {
+    in_style(at_ms, &[("timeStyle", "short")])
+}
+
+fn in_style(at_ms: u64, style: &[(&str, &str)]) -> String {
     let options = js_sys::Object::new();
-    for (key, value) in [("dateStyle", "medium"), ("timeStyle", "short")] {
+    for &(key, value) in style {
         let _ = js_sys::Reflect::set(&options, &key.into(), &value.into());
     }
     js_sys::Date::new(&JsValue::from_f64(at_ms as f64))

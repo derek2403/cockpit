@@ -15,6 +15,7 @@ use crate::format::countdown;
 use crate::icons::{Glyph, Icon};
 use crate::quick::first_words;
 use crate::state::{Cockpit, use_cockpit};
+use crate::wake::WakeRow;
 
 const HOUR: u64 = 3_600_000;
 /// Chats offered in the form.
@@ -501,7 +502,8 @@ fn JobList() -> impl IntoView {
             <Icon glyph=Glyph::Plus />
             "New scheduled prompt"
         </button>
-        <p class="job-note">"The Mac has to be awake and logged in. A prompt that was due while it slept is sent once when it wakes."</p>
+        <WakeRow />
+        <p class="job-note">"Best with the Mac plugged in and its lid open. After a restart, somebody has to log in there first. A prompt that was due while the Mac slept is sent once when it wakes."</p>
     }
 }
 

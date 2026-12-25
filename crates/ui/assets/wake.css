@@ -1,0 +1,57 @@
+/* Waking the Mac, below the list of scheduled prompts. Loaded after schedule.css. */
+
+.wake {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: var(--size-meta);
+}
+
+.wake p {
+  margin: 0;
+}
+
+.wake .is-error {
+  color: var(--error-text);
+  overflow-wrap: anywhere;
+}
+
+.wake .switch-row {
+  margin-top: 0;
+}
+
+.wake-command {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--field);
+}
+
+.wake-command code {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.wake-command .copy-button {
+  position: relative;
+  top: auto;
+  right: auto;
+  flex: none;
+}
+
+.wake-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--muted);
+}
