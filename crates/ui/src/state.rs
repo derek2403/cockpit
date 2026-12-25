@@ -96,8 +96,7 @@ pub struct Cockpit {
     pub sidebar_open: RwSignal<bool>,
     /// The page of the panel on the left.
     pub left: RwSignal<Page>,
-    /// The side panel with the run options, context and tasks. Remembered on wide
-    /// screens; on others it covers the chat and always starts closed.
+    /// The side panel with the run options, context and tasks. Always closed at first.
     pub panel_open: RwSignal<bool>,
     pub drawer: RwSignal<Drawer>,
     /// Whether a single file lies over the chat. The Finder is a window of its own.
@@ -219,27 +218,6 @@ fn landing(sessions: &[SessionSummary], drafts: Vec<String>) -> Option<String> {
         .or_else(|| sessions.first().map(id))
 }
 
-mod panel {
-    use crate::dom::{media, storage};
-
-    const KEY: &str = "cockpit.panel";
-
-    /// Has room for the panel beside the chat. The stylesheet has the same limit.
-    fn is_wide() -> bool {
-        media("(min-width: 1101px)")
-    }
-
-    pub fn at_start() -> bool {
-        is_wide() && storage::get(KEY).as_deref() != Some("closed")
-    }
-
-    pub fn remember(open: bool) {
-        if is_wide() {
-            storage::set(KEY, if open { "open" } else { "closed" });
-        }
-    }
-}
-
 impl Cockpit {
     pub fn new(gate: RwSignal<Gate>, settings: Settings) -> Self {
         let drawer = drawer_at_start(&settings);
@@ -264,7 +242,7 @@ impl Cockpit {
             now: RwSignal::new(now_ms()),
             sidebar_open: RwSignal::new(false),
             left: RwSignal::new(Page::remembered()),
-            panel_open: RwSignal::new(panel::at_start()),
+            panel_open: RwSignal::new(false),
             drawer: RwSignal::new(drawer),
             file_open: RwSignal::new(false),
             chime: RwSignal::new(chime::is_on()),
@@ -283,14 +261,6 @@ impl Cockpit {
         chime::watch(self);
         push::watch(self);
         self.changes.watch(self);
-        Effect::new(move |before: Option<bool>| {
-            let open = self.panel_open.get();
-            if before.is_some_and(|before| before != open) {
-                panel::remember(open);
-            }
-            open
-        });
-
         let settings = self.settings.get_value();
         let link = Link::open(&settings, "/ws/events", true, move |_, event| {
             self.on_link(event)
