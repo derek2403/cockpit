@@ -485,6 +485,10 @@ pub fn Composer(
                             disabled=Signal::derive(move || blocked() || chat.sending.get())
                         />
                         <BtwButton on_click=open_btw />
+                        // Far from the other end, where Send comes and goes under the finger.
+                        <Show when=can_wait>
+                            <SendLaterButton on_click=send_later />
+                        </Show>
                         <button
                             type="button"
                             class="run-options"
@@ -503,9 +507,6 @@ pub fn Composer(
                         </button>
                         <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
                         <ShowQuickPrompts />
-                        <Show when=can_wait>
-                            <SendLaterButton on_click=send_later />
-                        </Show>
                         // Before the other one, so that Stop stays where it is.
                         <Show when=move || chat.running.get() && has_draft()>
                             <button type="button" class="send is-message" aria-label="Send" title="Send" disabled=move || !can_submit() on:click=move |_| submit()>

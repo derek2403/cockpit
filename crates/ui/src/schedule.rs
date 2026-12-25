@@ -5,6 +5,7 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use protocol::{Job, RunOptions, SessionSummary, UsageSnapshot, When};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure};
@@ -136,6 +137,8 @@ pub struct Schedule {
     /// What is being written, as it was at first.
     form: RwSignal<Option<Job>>,
     origin: StoredValue<Option<Origin>>,
+    /// Opened from the prompt box, which gets the focus back.
+    from_box: StoredValue<bool>,
     error: RwSignal<Option<String>>,
     busy: RwSignal<bool>,
 }
@@ -147,6 +150,7 @@ impl Schedule {
             jobs: RwSignal::new(None),
             form: RwSignal::new(None),
             origin: StoredValue::new(None),
+            from_box: StoredValue::new(false),
             error: RwSignal::new(None),
             busy: RwSignal::new(false),
         }
@@ -181,6 +185,7 @@ impl Schedule {
             ..blank(folder.clone())
         });
         self.origin.set_value(Some((folder, session, draft)));
+        self.from_box.set_value(true);
         self.open.set(true);
     }
 
@@ -199,6 +204,23 @@ impl Schedule {
     fn close(self) {
         self.open.set(false);
         self.leave_form();
+    }
+
+    /// The browser gives the focus back to the clock, where the next Enter, meant for the
+    /// prompt, would open the dialog again.
+    fn closed(self) {
+        self.close();
+        let find = |selector| {
+            let found = document().query_selector(selector).ok().flatten();
+            found.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+        };
+        if self.from_box.get_value() {
+            if let Some(field) = find(".composer-box textarea") {
+                let _ = field.focus();
+            }
+        } else if let Some(clock) = find(".schedule-button:focus") {
+            let _ = clock.blur();
+        }
     }
 
     fn send(self, cockpit: Cockpit, request: Request) {
@@ -295,6 +317,7 @@ pub fn ScheduleButton() -> impl IntoView {
     let show = move |_| {
         cockpit.sidebar_open.set(false);
         schedule.refresh(cockpit);
+        schedule.from_box.set_value(false);
         schedule.open.set(true);
     };
     view! {
@@ -347,7 +370,7 @@ pub fn ScheduleDialog() -> impl IntoView {
         })
     };
     view! {
-        <dialog class="dialog schedule" node_ref=dialog aria-labelledby="schedule-title" on:close=move |_| schedule.close() on:keydown=on_keydown>
+        <dialog class="dialog schedule" node_ref=dialog aria-labelledby="schedule-title" on:close=move |_| schedule.closed() on:keydown=on_keydown>
             <div class="dialog-head">
                 <h2 id="schedule-title">{title}</h2>
                 <button type="button" class="icon-button" aria-label="Close" on:click=move |_| schedule.close()>
