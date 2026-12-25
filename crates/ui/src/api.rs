@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use leptos::prelude::window;
 use protocol::{
-    ApiError, FileMatch, FileName, FilePreview, FileTicket, FolderInfo, FolderListing, HistoryPage,
-    Listing, NewSession, OpenFolder, PlaceFile, Previews, PromptOptions, Prompts, SavePrompts,
-    SessionSummary, SharePreview, SideAnswer, SideQuestion, StoredFile, TerminalInfo,
-    TicketRequest, TrashFile, UsageSnapshot,
+    ApiError, CloneRepo, FileMatch, FileName, FilePreview, FileTicket, FolderInfo, FolderListing,
+    HistoryPage, Listing, NewSession, OpenFolder, PinFolder, PlaceFile, Previews, PromptOptions,
+    Prompts, SavePrompts, SessionSummary, SharePreview, SideAnswer, SideQuestion, StoredFile,
+    TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -21,6 +21,8 @@ use crate::dom::{page_origin, sleep, string_array};
 use crate::route::encode;
 use crate::settings::Settings;
 
+/// A little longer than the daemon lets git try.
+const CLONE_TIMEOUT_MS: u32 = 31 * 60_000;
 pub const REQUEST_TIMEOUT_MS: u32 = 20_000;
 /// Tailscale may take its time, and the daemon waits for it several times.
 const SHARE_TIMEOUT_MS: u32 = 45_000;
@@ -141,6 +143,28 @@ pub async fn close_folder(settings: &Settings, name: &str) -> Result<Vec<FolderI
         &format!("/api/folders/{}", encode(name)),
     )
     .await
+}
+
+/// Answers with all folders in their new order.
+pub async fn pin_folder(
+    settings: &Settings,
+    name: &str,
+    pinned: bool,
+) -> Result<Vec<FolderInfo>, Failure> {
+    let path = format!("/api/folders/{}/pin", encode(name));
+    let json = serde_json::to_string(&PinFolder { pinned }).ok();
+    exchange(settings, "PUT", &path, json, REQUEST_TIMEOUT_MS).await
+}
+
+pub async fn clone_repo(settings: &Settings, url: String) -> Result<FolderInfo, Failure> {
+    let json = serde_json::to_string(&CloneRepo { url }).ok();
+    exchange(settings, "POST", "/api/clone", json, CLONE_TIMEOUT_MS).await
+}
+
+/// To the Trash of the Mac.
+pub async fn delete_session(settings: &Settings, session: &str) -> Result<(), Failure> {
+    let path = format!("/api/sessions/{}", encode(session));
+    request(settings, "DELETE", &path).await
 }
 
 /// Daemons that open all folders by themselves answer with [`Failure::NotFound`].

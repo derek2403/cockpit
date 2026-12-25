@@ -15,7 +15,7 @@ use crate::header::Header;
 use crate::keyrow::KeyRow;
 use crate::left::LeftPanel;
 use crate::mac::MacDialog;
-use crate::opener::{self, FolderNotice, OpenFolderDialog, Standing, standing};
+use crate::opener::{self, CloneDialog, FolderNotice, OpenFolderDialog, Standing, standing};
 use crate::panel::{Side, SidePanel};
 use crate::picker::SessionsError;
 use crate::previews::{Previews, PreviewsDialog};
@@ -451,6 +451,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             </div>
             <SettingsDialog open=settings_open on_change=on_change />
             <OpenFolderDialog />
+            <CloneDialog />
             <MacDialog />
             <PreviewsDialog />
         </div>

@@ -4,6 +4,7 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlElement, Node};
 
 use crate::changes::ChangesButton;
@@ -25,6 +26,8 @@ pub fn ChatBar() -> impl IntoView {
     let root = NodeRef::<html::Div>::new();
     let trigger = NodeRef::<html::Button>::new();
     let panel = NodeRef::<html::Div>::new();
+    // The chat that is to be deleted, once the user has confirmed it.
+    let asking = RwSignal::new(None::<String>);
 
     let folder = move || {
         cockpit
@@ -97,6 +100,9 @@ pub fn ChatBar() -> impl IntoView {
         let step = match event.key().as_str() {
             "Escape" if open.get_untracked() => {
                 event.stop_propagation();
+                if asking.with_untracked(Option::is_some) {
+                    return asking.set(None);
+                }
                 return close(true);
             }
             "ArrowDown" => 1,
@@ -107,7 +113,7 @@ pub fn ChatBar() -> impl IntoView {
             return;
         };
         event.prevent_default();
-        let Ok(items) = panel.query_selector_all("button") else {
+        let Ok(items) = panel.query_selector_all(".session, .session-ask button") else {
             return;
         };
         let focused = document().active_element();
@@ -134,9 +140,45 @@ pub fn ChatBar() -> impl IntoView {
         cockpit.navigate(folder(), Some(session), false);
         close(true);
     };
+    let row = move |id: String, title: String, meta: AnyView, busy: Option<&'static str>| {
+        let is_asked = Memo::new({
+            let id = id.clone();
+            move |_| asking.with(|asked| asked.as_ref() == Some(&id))
+        });
+        let is_current = cockpit
+            .route
+            .with(|route| route.session.as_ref() == Some(&id));
+        let id = StoredValue::new(id);
+        let label = format!("Delete {title}");
+        view! {
+            <li class="session-row">
+                <button
+                    type="button"
+                    class="session"
+                    aria-current=is_current.then_some("true")
+                    on:click=move |_| untrack(|| choose(id.get_value()))
+                >
+                    <span class="session-title">{title}</span>
+                    <span class="session-meta">{meta}</span>
+                </button>
+                <button
+                    type="button"
+                    class="icon-button session-delete"
+                    aria-label=label
+                    title=busy.unwrap_or("Delete this chat")
+                    disabled=busy.is_some()
+                    on:click=move |_| asking.set(Some(id.get_value()))
+                >
+                    <Icon glyph=Glyph::Trash />
+                </button>
+                <Show when=move || is_asked.get()>
+                    <DeleteChat folder=untrack(folder) session=id.get_value() asking=asking />
+                </Show>
+            </li>
+        }
+    };
     let list = move || {
         let sessions = cockpit.sessions.get();
-        let current = cockpit.route.with(|route| route.session.clone());
         if let (None, error) = (&sessions.value, &sessions.error) {
             let text = error
                 .clone()
@@ -150,37 +192,20 @@ pub fn ChatBar() -> impl IntoView {
                 .into_any();
         }
         let unsent = unsent.into_iter().map(|id| {
-            let is_current = current.as_ref() == Some(&id);
             let text = drafts::get(&id);
             let title = text.trim().lines().next().unwrap_or("Image").to_owned();
-            view! {
-                <li>
-                    <button
-                        type="button"
-                        class="session"
-                        aria-current=is_current.then_some("true")
-                        on:click=move |_| untrack(|| choose(id.clone()))
-                    >
-                        <span class="session-title">{title}</span>
-                        <span class="session-meta"><span class="tag">"Not sent"</span></span>
-                    </button>
-                </li>
-            }
+            let meta = view! { <span class="tag">"Not sent"</span> };
+            row(id, title, meta.into_any(), None)
         });
         let unsent = unsent.collect_view();
         let rows = list.into_iter().map(|session| {
-            let is_current = current.as_ref() == Some(&session.session_id);
-            let id = session.session_id.clone();
-            view! {
-                <li>
-                    <button
-                        type="button"
-                        class="session"
-                        aria-current=is_current.then_some("true")
-                        on:click=move |_| untrack(|| choose(id.clone()))
-                    >
-                        <span class="session-title">{session.title}</span>
-                        <span class="session-meta">
+            let busy = if session.running {
+                Some("Claude is working in this chat. Stop it first.")
+            } else {
+                let elsewhere = "This chat is open elsewhere on the Mac. Close it there first.";
+                session.open_elsewhere.then_some(elsewhere)
+            };
+            let meta = view! {
                             {session.waiting.then(|| view! {
                                 <span class="needs-answer">"Waits for your answer"</span>
                             })}
@@ -193,10 +218,8 @@ pub fn ChatBar() -> impl IntoView {
                             {session.open_elsewhere.then(|| view! { <span class="tag">"Open elsewhere"</span> })}
                             <span>{move || age(cockpit.now.get(), session.updated_at_ms)}</span>
                             <span>{plural(session.message_count, "message")}</span>
-                        </span>
-                    </button>
-                </li>
-            }
+            };
+            row(session.session_id, session.title, meta.into_any(), busy)
         });
         view! { <ul>{unsent}{rows.collect_view()}</ul> }.into_any()
     };
@@ -215,6 +238,7 @@ pub fn ChatBar() -> impl IntoView {
                 on:click=move |_| {
                     if !open.get_untracked() {
                         cockpit.refresh_sessions();
+                        asking.set(None);
                     }
                     open.update(|open| *open = !*open);
                 }
@@ -234,6 +258,47 @@ pub fn ChatBar() -> impl IntoView {
             <Show when=move || open.get()>
                 <div class="picker" node_ref=panel role="group" aria-label="Chats in this folder">{list}</div>
             </Show>
+        </div>
+    }
+}
+
+/// Over the row of the chat in the list.
+#[component]
+fn DeleteChat(folder: String, session: String, asking: RwSignal<Option<String>>) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let sure = NodeRef::<html::Button>::new();
+    Effect::new(move || {
+        if let Some(sure) = sure.get() {
+            let _ = sure.focus();
+        }
+    });
+    let delete = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let (folder, session) = (folder.clone(), session.clone());
+        spawn_local(async move {
+            match cockpit.delete_chat(folder, session).await {
+                Ok(()) => {
+                    asking.try_set(None);
+                }
+                Err(reason) => {
+                    error.try_set(Some(reason));
+                    busy.try_set(false);
+                }
+            }
+        });
+    };
+    view! {
+        <div class="session-ask" role="group" aria-label="Delete this chat?">
+            <span class:is-error=move || error.with(Option::is_some) role="status">
+                {move || error.get().unwrap_or_else(|| "Move this chat to the Trash?".into())}
+            </span>
+            <button type="button" class="button is-small" node_ref=sure disabled=busy on:click=delete>"Delete"</button>
+            <button type="button" class="button is-small" on:click=move |_| asking.set(None)>"Cancel"</button>
         </div>
     }
 }

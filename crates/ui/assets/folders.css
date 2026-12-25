@@ -54,12 +54,80 @@
   gap: 4px;
 }
 
+/* Deleting a chat */
+
+.session-row {
+  position: relative;
+}
+
+.session-row .session {
+  padding-right: 40px;
+}
+
+.session-delete {
+  position: absolute;
+  top: calc(50% - 14px);
+  right: 4px;
+  width: 28px;
+  height: 28px;
+  opacity: 0;
+}
+
+.session-row:is(:hover, :focus-within) .session-delete {
+  opacity: 1;
+}
+
+.session-row:is(:hover, :focus-within) .session-delete:disabled {
+  opacity: 0.35;
+}
+
+.session-ask {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.session-ask > span {
+  flex: 1;
+  min-width: 0;
+  line-height: 16px;
+}
+
+.session-ask .is-error {
+  color: var(--error-text);
+  font-size: var(--size-label);
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .session-row .session {
+    padding-right: 48px;
+  }
+
+  .session-delete {
+    top: calc(50% - 22px);
+    right: 0;
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+
+  .session-delete:disabled {
+    opacity: 0.35;
+  }
+}
+
 /* Sidebar */
 
 .folder-row {
   position: relative;
 }
 
+.folder-pin,
 .folder-close {
   position: absolute;
   top: 2px;
@@ -69,18 +137,63 @@
   opacity: 0;
 }
 
+.folder-pin {
+  right: 30px;
+}
+
+.folder-pin .icon,
 .folder-close .icon {
   width: 14px;
   height: 14px;
 }
 
+.folder-pin[aria-pressed="true"] {
+  background: none;
+}
+
+.folder-age .icon {
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+
+/* Below the list, which takes the room above it. */
+.clone-button {
+  flex: none;
+  margin: 4px 8px 8px;
+}
+
+.clone input {
+  width: 100%;
+  height: var(--control);
+  padding: 0 8px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.clone-note {
+  margin: 8px 0 12px;
+  color: var(--muted);
+}
+
+.clone .error-box {
+  margin-bottom: 12px;
+}
+
+.clone .button {
+  width: 100%;
+}
+
 /* It takes the place of the age. */
 @media (min-width: 801px) and (pointer: fine) {
-  .folder-row:is(:hover, :focus-within) .folder-close {
+  .folder-row:is(:hover, :focus-within) :is(.folder-pin, .folder-close) {
     opacity: 1;
   }
 
   .folder-row:is(:hover, :focus-within) .folder-age {
+    min-width: 48px;
     visibility: hidden;
   }
 }
@@ -327,14 +440,27 @@
 /* Otherwise the button is always there. */
 @media (max-width: 800px), (pointer: coarse) {
   .folder-row .folder {
-    padding-right: 44px;
+    padding-right: 84px;
   }
 
-  .folder-row .folder-close {
+  .folder-row :is(.folder-pin, .folder-close) {
     top: calc(50% - 22px);
     right: 0;
-    width: 44px;
+    width: 40px;
     height: 44px;
     opacity: 1;
+  }
+
+  .folder-row .folder-pin {
+    right: 40px;
+  }
+
+  /* The button says it. */
+  .folder-age .icon {
+    display: none;
+  }
+
+  .clone input {
+    height: 44px;
   }
 }

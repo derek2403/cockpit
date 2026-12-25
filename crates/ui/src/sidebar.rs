@@ -84,6 +84,10 @@ pub fn ChatsPage() -> impl IntoView {
                 </For>
             </ul>
             {move || message().map(|text| view! { <p class="sidebar-note">{text}</p> })}
+            <button type="button" class="foot-button clone-button" on:click=move |_| cockpit.opener.cloning.set(true)>
+                <Icon glyph=Glyph::Download />
+                <span>"Clone repository\u{2026}"</span>
+            </button>
     }
 }
 
@@ -123,6 +127,11 @@ fn FolderRow(name: String) -> impl IntoView {
         let name = name.clone();
         move |_| opener::close(cockpit, name.clone())
     };
+    let pinned = Memo::new(move |_| info.with(|f| f.as_ref().is_some_and(|f| f.pinned)));
+    let pin = {
+        let name = name.clone();
+        move |_| opener::pin(cockpit, name.clone(), !pinned.get_untracked())
+    };
     let waiting = move || info.with(|f| f.as_ref().is_some_and(|f| f.waiting));
     let running = move || info.with(|f| f.as_ref().is_some_and(|f| f.running && !f.waiting));
     let branch = move || info.with(|f| f.as_ref()?.git_branch.clone());
@@ -142,6 +151,7 @@ fn FolderRow(name: String) -> impl IntoView {
                 </Show>
                 <RunMark running=Signal::derive(running) flag=Signal::derive(flag) />
                 <span class="folder-age" title=move || last().map(|at| format!("Last used {}", age_words(cockpit.now.get(), at)))>
+                    {move || pinned.get().then(|| view! { <Icon glyph=Glyph::Pin /> })}
                     {move || last().map(|at| age(cockpit.now.get(), at))}
                 </span>
                 <span class="folder-meta">
@@ -150,6 +160,16 @@ fn FolderRow(name: String) -> impl IntoView {
                         {move || if missing() { "not found on the Mac".into() } else { match count() { 0 => "no chats".into(), n => plural(n, "chat") } }}
                     </span>
                 </span>
+            </button>
+            <button
+                type="button"
+                class="icon-button folder-pin"
+                aria-label=move || format!("Keep {} on top", shown.get())
+                title=move || if pinned.get() { "Unpin" } else { "Pin: keeps the folder at the top of this list" }
+                aria-pressed=move || pinned.get().to_string()
+                on:click=pin
+            >
+                <Icon glyph=Glyph::Pin />
             </button>
             <button
                 type="button"

@@ -434,6 +434,15 @@ pub fn drafted(session: &str) -> bool {
     storage::get(&stored_key(session)).is_some()
 }
 
+/// For a chat that is no more.
+pub fn forget(session: &str) {
+    storage::set(&stored_key(session), "");
+    let shelf = SHELVES.with_borrow_mut(|shelves| shelves.remove(session));
+    if let Some(shelf) = shelf {
+        shelf.items.set(Vec::new());
+    }
+}
+
 impl Shelf {
     fn of(folder: &str, session: &str) -> Self {
         let known = SHELVES.with_borrow(|shelves| shelves.get(session).cloned());

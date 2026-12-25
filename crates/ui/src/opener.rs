@@ -20,6 +20,8 @@ const MAX_ROWS: usize = 300;
 #[derive(Clone, Copy)]
 pub struct Opener {
     pub dialog: RwSignal<bool>,
+    /// The dialog to clone a repository.
+    pub cloning: RwSignal<bool>,
     /// Why the last request failed.
     pub error: RwSignal<Option<String>>,
 }
@@ -28,6 +30,7 @@ impl Opener {
     pub fn new() -> Self {
         Self {
             dialog: RwSignal::new(false),
+            cloning: RwSignal::new(false),
             error: RwSignal::new(None),
         }
     }
@@ -92,26 +95,152 @@ pub fn open(cockpit: Cockpit, wanted: OpenFolder) {
             Ok(folder) => folder,
             Err(failure) => return cockpit.opener.failed(cockpit, &failure),
         };
-        let name = folder.name.clone();
-        let shown = cockpit.folders.try_update(|folders| {
-            let list = folders.value.get_or_insert_default();
-            list.retain(|other| other.name != folder.name);
-            list.insert(0, folder);
-        });
-        if shown.is_none() {
+        go_to(cockpit, folder);
+    });
+}
+
+/// Goes to a folder that has just been opened.
+fn go_to(cockpit: Cockpit, folder: FolderInfo) {
+    let name = folder.name.clone();
+    let shown = cockpit.folders.try_update(|folders| {
+        let list = folders.value.get_or_insert_default();
+        list.retain(|other| other.name != folder.name);
+        list.insert(0, folder);
+    });
+    if shown.is_none() {
+        return;
+    }
+    cockpit.opener.dialog.set(false);
+    cockpit.sidebar_open.set(false);
+    cockpit.refresh_folders();
+    let is_here = cockpit
+        .route
+        .with_untracked(|route| route.folder.as_ref() == Some(&name));
+    // A link that was waiting for the folder keeps its chat.
+    if !is_here {
+        cockpit.navigate(name, None, false);
+    }
+}
+
+/// Keeps a folder at the top of the list, or no longer.
+pub fn pin(cockpit: Cockpit, name: String, pinned: bool) {
+    cockpit.opener.error.set(None);
+    spawn_local(async move {
+        let Some(settings) = cockpit.settings.try_get_value() else {
             return;
-        }
-        cockpit.opener.dialog.set(false);
-        cockpit.sidebar_open.set(false);
-        cockpit.refresh_folders();
-        let is_here = cockpit
-            .route
-            .with_untracked(|route| route.folder.as_ref() == Some(&name));
-        // A link that was waiting for the folder keeps its chat.
-        if !is_here {
-            cockpit.navigate(name, None, false);
+        };
+        match api::pin_folder(&settings, &name, pinned).await {
+            Ok(folders) => {
+                cockpit
+                    .folders
+                    .try_update(|known| known.value = Some(folders));
+            }
+            Err(failure) => cockpit.opener.failed(cockpit, &failure),
         }
     });
+}
+
+/// Clones a repository into the projects of the Mac, and goes to a new chat in it.
+#[component]
+pub fn CloneDialog() -> impl IntoView {
+    let cockpit = use_cockpit();
+    let open = cockpit.opener.cloning;
+    let dialog = NodeRef::<html::Dialog>::new();
+    let field = NodeRef::<html::Input>::new();
+    let url = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    Effect::new(move || {
+        let Some(dialog) = dialog.get() else { return };
+        if open.get() && !dialog.open() {
+            // iPadOS looks at it as the field gets the focus.
+            if let Some(field) = field.get_untracked() {
+                let _ = field.set_attribute("autocorrect", "off");
+            }
+            let _ = dialog.show_modal();
+            focus(field.get_untracked());
+        } else if !open.get() && dialog.open() {
+            dialog.close();
+        }
+    });
+    let clone = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        let wanted = url.get_untracked().trim().to_owned();
+        if wanted.is_empty() || busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let Some(settings) = cockpit.settings.try_get_value() else {
+                return;
+            };
+            let result = api::clone_repo(&settings, wanted).await;
+            if busy.try_set(false).is_some() {
+                return;
+            }
+            match result {
+                Ok(folder) => {
+                    url.set(String::new());
+                    // Somebody who has closed the dialog is busy with something else.
+                    if open.get_untracked() {
+                        open.set(false);
+                        go_to(cockpit, folder);
+                    } else {
+                        cockpit.refresh_folders();
+                    }
+                }
+                Err(Failure::Unreachable) => error.set(Some(
+                    "The connection was lost. The Mac goes on by itself: when it is done, the \
+                     folder is in the list."
+                        .into(),
+                )),
+                Err(failure) => {
+                    cockpit.check(&failure);
+                    error.set(Some(failure.message()));
+                }
+            }
+        });
+    };
+    view! {
+        <dialog class="dialog clone" node_ref=dialog aria-labelledby="clone-title" on:close=move |_| open.set(false)>
+            <div class="dialog-head">
+                <h2 id="clone-title">"Clone repository"</h2>
+                <button type="button" class="icon-button" aria-label="Close" on:click=move |_| open.set(false)>
+                    <Icon glyph=Glyph::Close />
+                </button>
+            </div>
+            <form on:submit=clone>
+                <input
+                    type="text"
+                    node_ref=field
+                    placeholder="https://github.com/owner/name"
+                    aria-label="Address of the repository"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    inputmode="url"
+                    enterkeyhint="go"
+                    readonly=busy
+                    prop:value=url
+                    on:input=move |event| url.set(event_target_value(&event))
+                />
+                <p class="clone-note" role="status">
+                    {move || if busy.get() {
+                        "Cloning\u{2026} You can close this. The folder is in the list when it is done."
+                    } else {
+                        "Clones it into your projects folder on the Mac and opens a new chat there."
+                    }}
+                </p>
+                {move || error.get().map(|error| view! {
+                    <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}</span></div>
+                })}
+                <button type="submit" class="button is-primary" disabled=move || busy.get() || url.with(|url| url.trim().is_empty())>
+                    {move || if busy.get() { "Cloning\u{2026}" } else { "Clone and open" }}
+                </button>
+            </form>
+        </dialog>
+    }
 }
 
 /// Takes a folder off the list. Nothing in it changes, and what runs there goes on.
@@ -517,6 +646,7 @@ mod tests {
             trusted: true,
             missing: false,
             flag: None,
+            pinned: false,
         };
         let all = ["/w/a/app", "/w/b/app", "/w/lib"].map(folder);
         let labels = all.each_ref().map(|folder| label(&all, folder));

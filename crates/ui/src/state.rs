@@ -539,6 +539,35 @@ impl Cockpit {
         }
     }
 
+    /// Moves a chat to the Trash of the Mac, or forgets one that was not sent. `Err` has the
+    /// reason why it is still there.
+    pub async fn delete_chat(self, folder: String, session: String) -> Result<(), String> {
+        let Some(settings) = self.settings.try_get_value() else {
+            return Ok(());
+        };
+        match api::delete_session(&settings, &session).await {
+            Ok(()) | Err(Failure::NotFound) => {}
+            Err(failure) => {
+                self.check(&failure);
+                return Err(failure.message());
+            }
+        }
+        drafts::forget(&folder, &session);
+        self.sessions.try_update(|sessions| {
+            if let Some(list) = &mut sessions.value {
+                list.retain(|other| other.session_id != session);
+            }
+        });
+        let shown = Route {
+            folder: Some(folder.clone()),
+            session: Some(session),
+        };
+        if self.route.try_get_untracked() == Some(shown) {
+            self.navigate(folder, None, true);
+        }
+        Ok(())
+    }
+
     async fn create_session(self, folder: String, replace: bool) {
         let Some(settings) = self.settings.try_get_value() else {
             return;

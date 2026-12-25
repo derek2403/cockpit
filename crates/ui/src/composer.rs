@@ -52,6 +52,12 @@ pub mod drafts {
         }
     }
 
+    /// For a chat that is no more.
+    pub fn forget(folder: &str, session: &str) {
+        super::attachments::forget(session);
+        set(folder, session, "");
+    }
+
     fn is_draft(session: &str, text: &str) -> bool {
         !text.trim().is_empty() || super::attachments::drafted(session)
     }
