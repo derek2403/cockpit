@@ -14,9 +14,10 @@ use std::{
 use futures_util::{SinkExt, StreamExt};
 use protocol::{
     About, Activity, ActivityState, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo,
-    HistoryBody, HistoryPage, Listing, LiveMessage, NewSession, Place, PromptOptions, Prompts,
-    Question, QuestionOutcome, RunFlag, RunState, SessionSummary, TaskInfo, TaskKind, TaskState,
-    TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL, Window, WorkingTask,
+    HistoryBody, HistoryPage, Job, Listing, LiveMessage, MAX_JOBS, NewSession, Place,
+    PromptOptions, Prompts, Question, QuestionOutcome, RunFlag, RunState, SessionSummary, TaskInfo,
+    TaskKind, TaskState, TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL, Window,
+    WorkingTask,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -530,6 +531,10 @@ async fn every_route_needs_the_token() {
         (Method::POST, "/api/files/trash"),
         (Method::GET, "/api/prompts"),
         (Method::PUT, "/api/prompts"),
+        (Method::GET, "/api/jobs"),
+        (Method::POST, "/api/jobs"),
+        (Method::DELETE, "/api/jobs/1"),
+        (Method::POST, "/api/jobs/1/run"),
         (Method::GET, "/api/terminals"),
         (Method::DELETE, "/api/terminals/x"),
         (Method::GET, "/api/push"),
@@ -826,6 +831,7 @@ async fn a_run_streams_and_lands_in_history() {
             | DashboardEvent::QuestionAsked { .. }
             | DashboardEvent::QuestionClosed { .. }
             | DashboardEvent::AwakeChanged
+            | DashboardEvent::JobsChanged
             | DashboardEvent::Lagged => {}
         }
     }
@@ -4576,4 +4582,339 @@ fn refuses_unsafe_settings() {
     )
     .unwrap();
     assert!(!run("WATCH_ROOT", "/nope").contains("oops"));
+}
+
+impl Cockpit {
+    async fn job_request(&self, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
+        let request = self.http.request(method, self.url(path)).bearer_auth(TOKEN);
+        let res = request.json(&body).send().await.unwrap();
+        (res.status(), res.json().await.unwrap())
+    }
+
+    /// Saves a job that must be fine, and returns it as it is then.
+    async fn save_job(&self, job: Value) -> Job {
+        let before: Vec<u64> = self.jobs().await.iter().map(|job| job.id).collect();
+        let id = job["id"].as_u64();
+        let (status, body) = self.job_request(Method::POST, "/api/jobs", job).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let jobs: Vec<Job> = serde_json::from_value(body).unwrap();
+        let is_it = |job: &Job| id.map_or(!before.contains(&job.id), |id| job.id == id);
+        jobs.into_iter().find(is_it).unwrap()
+    }
+
+    async fn jobs(&self) -> Vec<Job> {
+        self.json("/api/jobs").await
+    }
+
+    async fn job(&self, id: u64) -> Job {
+        let jobs = self.jobs().await;
+        jobs.into_iter().find(|job| job.id == id).unwrap()
+    }
+
+    /// Waits until a job has had its turn again.
+    async fn job_after(&self, id: u64, last_ms: u64) -> Job {
+        let start = Instant::now();
+        loop {
+            let job = self.job(id).await;
+            if job.last.as_ref().is_some_and(|last| last.at_ms > last_ms) {
+                return job;
+            }
+            assert!(start.elapsed() < PATIENCE, "it had no turn");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// How often a prompt was sent to any chat, by the transcripts.
+    fn times_sent(&self, text: &str) -> usize {
+        let Ok(projects) = fs::read_dir(self.path("cc/projects")) else {
+            return 0;
+        };
+        let files = projects.flat_map(|dir| fs::read_dir(dir.unwrap().path()).unwrap());
+        let texts = files.map(|file| fs::read_to_string(file.unwrap().path()).unwrap());
+        texts
+            .map(|t| t.matches(&format!("\"{text}\"")).count())
+            .sum()
+    }
+}
+
+/// Jobs as a daemon that is off has left them. Each has the next id.
+fn leave_jobs(home: &Path, jobs: &[Value]) {
+    let mut jobs = jobs.to_vec();
+    for (n, job) in jobs.iter_mut().enumerate() {
+        job["id"] = json!(n + 1);
+    }
+    let saved = json!({"last_id": jobs.len(), "jobs": jobs});
+    fs::write(home.join("state/jobs.json"), saved.to_string()).unwrap();
+}
+
+fn once(text: &str, at_ms: u64) -> Value {
+    json!({"folder": "app", "text": text, "when": {"type": "once", "at_ms": at_ms}})
+}
+
+/// On a day that is far enough away not to come during a test.
+fn yearly(text: &str) -> Value {
+    json!({"folder": "app", "text": text, "when": {"type": "cron", "line": "0 0 29 2 *"}})
+}
+
+/// The same job, already due.
+fn due(mut job: Value) -> Value {
+    job["next_ms"] = json!(now_ms() - 3_600_000);
+    job
+}
+
+#[tokio::test]
+async fn a_prompt_is_sent_when_its_time_comes_and_only_then() {
+    let cockpit = Cockpit::start();
+    let mut events = cockpit.ws("/ws/events").await;
+    let at = now_ms() + 1000;
+    let job = cockpit.save_job(once("PRIVATE hi", at)).await;
+    assert_eq!((job.next_ms, &job.last), (Some(at), &None));
+    let mut changes = 0;
+    while changes < 2 {
+        changes += usize::from(next_event(&mut events).await == DashboardEvent::JobsChanged);
+    }
+    let sent = cockpit.job(job.id).await;
+    let last = sent.last.clone().unwrap();
+    assert_eq!((sent.next_ms, last.error), (None, None));
+    assert!((at..at + 5000).contains(&last.at_ms));
+    let mut ws = cockpit.chat(&last.session_id).await;
+    whole_run(&mut ws).await;
+    let history = cockpit.history(&last.session_id).await;
+    assert!(!history.items.is_empty());
+    assert_eq!(cockpit.times_sent("PRIVATE hi"), 1);
+
+    // Whoever was still editing it does not send it again.
+    let mut late = once("PRIVATE hi", at);
+    late["id"] = json!(job.id);
+    let (status, body) = cockpit.job_request(Method::POST, "/api/jobs", late).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let mode = fs::metadata(cockpit.path("state/jobs.json")).unwrap();
+    assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    assert!(!cockpit.log.lock().unwrap().contains("PRIVATE"));
+    let cockpit = cockpit.restart();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(cockpit.jobs().await, [sent]);
+    assert_eq!(cockpit.times_sent("PRIVATE hi"), 1);
+    assert!(!cockpit.log.lock().unwrap().contains("PRIVATE"));
+}
+
+#[tokio::test]
+async fn missed_prompts_are_sent_once() {
+    let home = prepare();
+    let hour_ago = now_ms() - 3_600_000;
+    let mut paused = once("paused", hour_ago);
+    paused["paused"] = json!(true);
+    // Two for the same chat at the same time.
+    let [same_1, same_2] = ["same 1", "same 2"].map(|text| {
+        let mut job = due(once(text, hour_ago));
+        job["session_id"] = json!(ID);
+        job
+    });
+    let missed = due(once("missed", hour_ago));
+    let jobs = [missed, due(yearly("again")), paused, same_1, same_2];
+    leave_jobs(home.path(), &jobs);
+    let mut cockpit = Cockpit::start_in(home);
+    for restarted in [false, true] {
+        if restarted {
+            cockpit = cockpit.restart();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        for id in [1, 2, 4, 5] {
+            let job = cockpit.job_after(id, 0).await;
+            assert_eq!(job.last.unwrap().error, None, "{id}");
+            assert_eq!(job.next_ms.is_some_and(|at| at > now_ms()), id == 2);
+        }
+        for text in ["missed", "again", "same 1", "same 2"] {
+            eventually(|| cockpit.times_sent(text) > 0).await;
+            assert_eq!(cockpit.times_sent(text), 1, "{text}");
+        }
+    }
+    assert_eq!(cockpit.times_sent("paused"), 0);
+    assert_eq!(cockpit.job(3).await.last, None);
+}
+
+#[tokio::test]
+async fn a_prompt_for_a_busy_chat_waits_there() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    cockpit.wait_for_file("started").await;
+    let mut job = once("then this", now_ms() + 300);
+    job["session_id"] = json!(ID);
+    let job = cockpit.save_job(job).await;
+    let is_waiting = |e: &ChatEvent| matches!(e, ChatEvent::Waiting { .. });
+    let frames = until(&mut ws, is_waiting).await;
+    assert_eq!(waiting(&frames), [["then this"]]);
+    let last = cockpit.job_after(job.id, 0).await.last.unwrap();
+    assert_eq!((last.session_id.as_str(), last.error), (ID, None));
+    fs::write(cockpit.path("go"), "").unwrap();
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(heard(&frames)[0].text, "then this");
+    assert_eq!(cockpit.times_sent("then this"), 1);
+}
+
+#[tokio::test]
+async fn repeating_prompts_do_not_pile_up() {
+    let home = prepare();
+    let soon = now_ms() + 4000;
+    let mut same = yearly("again");
+    same["session_id"] = json!(ID);
+    // The chat of the last time is still at work.
+    let mut fresh = yearly("again");
+    fresh["last"] = json!({"at_ms": 1, "session_id": ID});
+    for job in [&mut same, &mut fresh] {
+        job["next_ms"] = json!(soon);
+    }
+    leave_jobs(home.path(), &[same, fresh]);
+    let cockpit = Cockpit::start_in(home);
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    cockpit.wait_for_file("started").await;
+    for id in [1, 2] {
+        let job = cockpit.job_after(id, 1).await;
+        assert!(job.next_ms.unwrap() > soon);
+        let last = job.last.unwrap();
+        assert!(last.error.unwrap().contains("busy"));
+        assert_eq!(last.session_id, ID);
+    }
+    fs::write(cockpit.path("go"), "").unwrap();
+    let frames = whole_run(&mut ws).await;
+    assert!(waiting(&frames).is_empty());
+    assert_eq!(cockpit.times_sent("again"), 0);
+}
+
+#[tokio::test]
+async fn refused_scheduled_prompts() {
+    let home = prepare();
+    fs::create_dir_all(home.path().join("Developer/cloned")).unwrap();
+    let cockpit = Cockpit::start_in(home);
+    cockpit.open("Developer/cloned").await;
+    cockpit.write_chat("my_app", ID);
+    let later = now_ms() + 3_600_000;
+    let with = |field: &str, value: Value| {
+        let mut job = once("PRIVATE", later);
+        job[field] = value;
+        job
+    };
+    let cron = |line: &str| with("when", json!({"type": "cron", "line": line}));
+    for (job, reason) in [
+        (with("text", json!(" \n")), "empty"),
+        (with("text", json!("x".repeat((1 << 20) + 1))), "1 MB"),
+        (with("folder", json!("cloned")), "not trusted"),
+        (with("folder", json!("missing")), "not open"),
+        (with("folder", json!("../outside")), "not open"),
+        (once("PRIVATE", now_ms() - 360_000), "already passed"),
+        (cron("* * * *"), "five fields"),
+        (cron("61 * * * *"), "61"),
+        (cron("0 0 31 2 *"), "no such date"),
+        (with("session_id", json!("../x")), "not a chat"),
+        (with("session_id", json!(ID)), "different folder"),
+        (with("options", json!({"model": "--evil"})), "model"),
+        (with("options", json!({"effort": "none"})), "effort"),
+    ] {
+        let (status, body) = cockpit.job_request(Method::POST, "/api/jobs", job).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reason}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{error}");
+    }
+    let odd = with("when", json!("PRIVATE"));
+    let (status, body) = cockpit.job_request(Method::POST, "/api/jobs", odd).await;
+    assert!(status.is_client_error() && !body.to_string().contains("PRIVATE"));
+
+    for (method, path, body) in [
+        (Method::POST, "/api/jobs", with("id", json!(7))),
+        (Method::DELETE, "/api/jobs/7", Value::Null),
+        (Method::POST, "/api/jobs/7/run", Value::Null),
+    ] {
+        let (status, body) = cockpit.job_request(method, path, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(body["error"].is_string());
+    }
+    assert!(cockpit.jobs().await.is_empty());
+
+    // A time that is as good as never must not overflow.
+    cockpit.save_job(once("PRIVATE", u64::MAX)).await;
+    for _ in 1..MAX_JOBS {
+        cockpit.save_job(once("PRIVATE", later)).await;
+    }
+    let more = once("PRIVATE", later);
+    let (status, body) = cockpit.job_request(Method::POST, "/api/jobs", more).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("already"));
+    assert_eq!(cockpit.jobs().await.len(), MAX_JOBS);
+    // Changing one is still possible, also to the largest prompt at its largest on the wire.
+    let mut largest = with("id", json!(cockpit.jobs().await[0].id));
+    largest["text"] = json!("\u{1}".repeat(1 << 20));
+    cockpit.save_job(largest).await;
+    assert!(!cockpit.log.lock().unwrap().contains("PRIVATE"));
+}
+
+#[tokio::test]
+async fn scheduled_prompts_can_be_changed() {
+    let cockpit = Cockpit::start();
+    let run = async |id: u64| {
+        let path = format!("/api/jobs/{id}/run");
+        let sent = cockpit.job_request(Method::POST, &path, Value::Null).await;
+        assert_eq!(sent.0, StatusCode::OK, "{}", sent.1);
+        cockpit.job(id).await
+    };
+    let daily = json!({"folder": "app", "text": "one", "options": {"model": "opus"},
+        "when": {"type": "cron", "line": " 0  9 * * * "}});
+    let job = cockpit.save_job(daily).await;
+    assert_eq!(
+        job.when,
+        protocol::When::Cron {
+            line: "0 9 * * *".into()
+        }
+    );
+    let next = job.next_ms;
+    assert!(next.unwrap() > now_ms());
+    let job = run(job.id).await;
+    let last = job.last.clone().unwrap();
+    assert_eq!((job.next_ms, &last.error), (next, &None));
+    eventually(|| cockpit.times_sent("one") == 1).await;
+    let args = fs::read_to_string(cockpit.path("args")).unwrap();
+    assert!(args.contains("--model opus") && args.contains(&last.session_id));
+
+    // What a client says about the past and the future does not count.
+    let mut paused = job.clone();
+    (paused.text, paused.paused) = ("two".into(), true);
+    (paused.last, paused.next_ms) = (None, Some(1));
+    let paused = cockpit.save_job(json!(paused)).await;
+    assert_eq!((paused.text.as_str(), paused.next_ms), ("two", None));
+    assert_eq!(paused.last, job.last);
+    let mut resumed = paused;
+    resumed.paused = false;
+    let resumed = cockpit.save_job(json!(resumed)).await;
+    assert!(resumed.next_ms == next && resumed.last == job.last);
+
+    // One that cannot be sent any more says why.
+    assert_eq!(cockpit.close("app").await, StatusCode::OK);
+    let last = run(job.id).await.last.unwrap();
+    assert!(last.error.unwrap().contains("not open"));
+    cockpit.open("Developer/app").await;
+
+    let later = cockpit.save_job(once("three", now_ms() + 3_600_000)).await;
+    assert!(later.next_ms.is_some());
+    let later = run(later.id).await;
+    assert_eq!((later.next_ms, later.last.unwrap().error), (None, None));
+    eventually(|| cockpit.times_sent("three") == 1).await;
+
+    let path = format!("/api/jobs/{}", job.id);
+    let (status, left) = cockpit
+        .job_request(Method::DELETE, &path, Value::Null)
+        .await;
+    assert_eq!(
+        (status, left.as_array().unwrap().len()),
+        (StatusCode::OK, 1)
+    );
+    let cockpit = cockpit.restart();
+    let ids: Vec<u64> = cockpit.jobs().await.iter().map(|job| job.id).collect();
+    assert_eq!(ids, [later.id]);
+    // Ids are not used again.
+    let new = cockpit.save_job(yearly("four")).await;
+    assert!(new.id > later.id);
 }

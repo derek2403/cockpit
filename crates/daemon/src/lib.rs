@@ -28,6 +28,7 @@ pub mod push;
 pub mod questions;
 pub mod routes;
 pub mod runner;
+pub mod schedule;
 pub mod screen;
 pub mod scrollback;
 pub mod server;
@@ -108,6 +109,7 @@ impl Daemon {
             .tasks
             .spawn_blocking(move || uploads::clean_up(&expiring.config.state_dir));
         state.tasks.spawn(mac::keep_awake(state.clone()));
+        state.tasks.spawn(schedule::keep(state.clone()));
         let router = routes::router(state.clone());
         let mut addresses = Vec::new();
         for listener in listeners {

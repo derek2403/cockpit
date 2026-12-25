@@ -30,7 +30,7 @@ use crate::{
     auth, browse, btw, changes, chat, files, flags, folders, live, mac, mentions, opened, outside,
     previews,
     prompts::Refusal,
-    push, screen, sessions,
+    push, schedule, screen, sessions,
     state::Shared,
     terminal::{self, Caller, Target},
     transcript::{self, HistoryError, Page},
@@ -44,6 +44,9 @@ const MAX_CHAT_MESSAGE: usize = 8 << 20;
 const MAX_TERMINAL_MESSAGE: usize = 4 << 20;
 /// Room for all saved prompts with JSON escapes, which can take six bytes for one.
 const MAX_PROMPTS_BODY: usize = 6 * MAX_SAVED_PROMPTS * MAX_PROMPT_BYTES + (1 << 20);
+
+/// Room for one prompt with JSON escapes.
+const MAX_JOB_BODY: usize = 6 * MAX_PROMPT_BYTES + (1 << 16);
 
 /// An error response with an [`ApiError`] body.
 #[derive(Debug)]
@@ -82,6 +85,14 @@ pub fn router(state: Shared) -> Router {
                 .put(save_prompts)
                 .layer(DefaultBodyLimit::max(MAX_PROMPTS_BODY)),
         )
+        .route(
+            "/api/jobs",
+            get(schedule::list)
+                .post(schedule::save)
+                .layer(DefaultBodyLimit::max(MAX_JOB_BODY)),
+        )
+        .route("/api/jobs/{id}", delete(schedule::remove))
+        .route("/api/jobs/{id}/run", post(schedule::run_now))
         .route("/api/previews", get(previews::list).post(previews::share))
         .route("/api/previews/{port}", delete(previews::stop))
         .route("/api/terminals", get(terminals))

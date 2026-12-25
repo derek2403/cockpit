@@ -545,6 +545,59 @@ pub struct SavePrompts {
     pub saved: Vec<SavedPrompt>,
 }
 
+// ---------------------------------------------------------------- schedule
+
+/// How many scheduled prompts there can be, those already sent included.
+pub const MAX_JOBS: usize = 50;
+
+/// A prompt that the daemon sends by itself. `GET /api/jobs` lists them, as do the answers to
+/// the other requests: `POST /api/jobs` adds one, or replaces the one with the same `id`;
+/// `DELETE /api/jobs/{id}` removes one; `POST /api/jobs/{id}/run` sends one now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Job {
+    /// Given by the daemon; send 0 for a new one.
+    #[serde(default)]
+    pub id: u64,
+    pub folder: String,
+    /// The chat it goes to; `None` for a new chat each time.
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub options: RunOptions,
+    pub when: When,
+    #[serde(default)]
+    pub paused: bool,
+    /// Decided by the daemon; `None` if it will not be sent by itself any more.
+    #[serde(default)]
+    pub next_ms: Option<u64>,
+    /// Kept by the daemon.
+    #[serde(default)]
+    pub last: Option<JobRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum When {
+    Once {
+        at_ms: u64,
+    },
+    /// A line as in a crontab, such as `0 9 * * 1-5`, in the time zone of the Mac.
+    Cron {
+        line: String,
+    },
+}
+
+/// The last time that a job was due.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobRun {
+    pub at_ms: u64,
+    pub session_id: String,
+    /// Why nothing was sent.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 // ---------------------------------------------------------------- terminals
 
 /// How many terminals can be open at a time, in all folders together.
@@ -1049,6 +1102,8 @@ pub enum DashboardEvent {
     },
     /// The saved or recent prompts have changed; fetch them again.
     PromptsChanged,
+    /// The scheduled prompts have changed; fetch them again.
+    JobsChanged,
     /// A terminal was opened, ended, gained or lost its client, or runs another program;
     /// fetch the list again.
     TerminalsChanged,
