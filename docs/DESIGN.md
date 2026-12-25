@@ -180,6 +180,14 @@ told why it asks, nor the id of the call.
     its parent added. Closed folders keep their name, so an old link cannot lead to another
     folder; for the same reason a name in `WATCH_ROOT` is not given to a folder elsewhere.
   - *Closing* only takes a folder off the list. Runs and terminals in it go on.
+  - *Pinned* folders are at the top, in the order in which they were pinned, so Command with a
+    number keeps leading to the same one. Closing a folder also unpins it.
+- **Cloning** (`changes/clone.rs`, `POST /api/clone`) puts a repository into `WATCH_ROOT` and
+  opens it. Only addresses of other machines are taken, and nothing that git reads as an option
+  or a helper. An existing folder is never touched. It goes on when the page goes away, and says
+  nothing about trust, so the first prompt still asks.
+- **Deleting a chat** (`DELETE /api/sessions/{id}`) moves its transcript, and the directory
+  beside it, to the Trash. Not while it runs or is open in Claude Code elsewhere.
   - *Watching* covers the parents of the open folders. The watcher starts anew when these
     change, which can drop events, so clients are then told to fetch everything (`Lagged`).
 - **Flags** (`flags.rs`, `flags.json`) mark chats whose run has ended, like unread messages:
