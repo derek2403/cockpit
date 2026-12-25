@@ -8,6 +8,7 @@ pub mod btw;
 pub mod changes;
 pub mod chat;
 pub mod config;
+pub mod cron;
 pub mod files;
 pub mod flags;
 pub mod folders;
