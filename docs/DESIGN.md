@@ -326,6 +326,17 @@ told why it asks, nor the id of the call.
   is never logged. The row is absent with a daemon that lacks the route.
   - *A click sends it at once*, or queues it during a run, and leaves what is in the box alone.
     If nothing can be sent now, or only its start is known, it goes into the box instead.
+- **Scheduled prompts** (`schedule.rs`, `cron.rs`, `jobs.json`, 0600) are sent by the daemon, so
+  no page has to be open. The clock above the globe lists them; the one in the prompt box takes
+  over the draft. A job goes to one chat, or to a new one each time.
+  - *When*: once, or by a cron line in the time zone of the Mac. The form writes the usual lines.
+  - *Never twice*: a job is moved on and saved before it is sent. Dying in between loses one.
+  - *Missed*, as the Mac slept or the daemon was off: sent once afterwards, however many times it
+    was due. Timers stand still during sleep, so the clock is looked at every 20 s, and only
+    while something is scheduled.
+  - *Busy*: a prompt for a chat at work is queued there. A repeating one is left out instead, also
+    if its last new chat is still at work, or slow ones would pile up.
+  - It has no rights of its own: the folder must be open and trusted when the time comes.
 - **The space bar** leads to the end of the prompt box from anywhere on the page, but not from a
   field, a file, the Finder, a dialog, the screen of the Mac or a button reached with Tab.
 - **Command with 1 to 9** leads to the folder at that place of the list, also from a field.

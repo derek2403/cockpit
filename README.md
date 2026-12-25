@@ -15,6 +15,8 @@ one IDE window at a time.
 - **Your settings at hand**: model, effort, plan mode, context window and usage limits in
   a side panel.
 - **Made for quick prompting**: paste images, mention files with `@` and keep the prompts you use most one tap away.
+- **Later, or every morning**: schedule a prompt for a time, for when your limit resets, or
+  again and again like a cron job.
 - **Review and ship**: see what has changed file by file, commit what you tick and push it.
 - **A real terminal** in every project folder.
 - **The files of your project** at the left, as in an editor: a tree, search and what changed.
