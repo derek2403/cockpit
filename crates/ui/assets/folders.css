@@ -54,17 +54,17 @@
   gap: 4px;
 }
 
-/* Deleting a chat */
+/* Renaming and deleting a chat */
 
 .session-row {
   position: relative;
 }
 
 .session-row .session {
-  padding-right: 40px;
+  padding-right: 68px;
 }
 
-.session-delete {
+:is(.session-rename, .session-delete) {
   position: absolute;
   top: calc(50% - 14px);
   right: 4px;
@@ -73,7 +73,11 @@
   opacity: 0;
 }
 
-.session-row:is(:hover, :focus-within) .session-delete {
+.session-rename {
+  right: 32px;
+}
+
+.session-row:is(:hover, :focus-within) :is(.session-rename, .session-delete) {
   opacity: 1;
 }
 
@@ -98,6 +102,39 @@
   line-height: 16px;
 }
 
+.session-ask :is(b, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-ask b {
+  font-weight: 600;
+}
+
+.session-ask small {
+  color: var(--muted);
+  font-size: var(--size-label);
+}
+
+.session-ask .is-delete {
+  border-color: transparent;
+  background: var(--error-soft);
+  color: var(--error-text);
+}
+
+.session-ask input {
+  flex: 2;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--text);
+}
+
 .session-ask .is-error {
   color: var(--error-text);
   font-size: var(--size-label);
@@ -105,15 +142,25 @@
 
 @media (max-width: 800px), (pointer: coarse) {
   .session-row .session {
-    padding-right: 48px;
+    padding-right: 92px;
   }
 
-  .session-delete {
+  :is(.session-rename, .session-delete) {
     top: calc(50% - 22px);
     right: 0;
     width: 44px;
     height: 44px;
     opacity: 1;
+  }
+
+  .session-rename {
+    right: 44px;
+  }
+
+  /* iOS zooms in on smaller text. */
+  .session-ask input {
+    height: 40px;
+    font-size: 1rem;
   }
 
   .session-delete:disabled {

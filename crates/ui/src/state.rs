@@ -548,6 +548,24 @@ impl Cockpit {
         Ok(())
     }
 
+    /// `Err` has the reason why it still has its old name.
+    pub async fn rename_chat(self, session: String, title: String) -> Result<(), String> {
+        let Some(settings) = self.settings.try_get_value() else {
+            return Ok(());
+        };
+        if let Err(failure) = api::rename_session(&settings, &session, title.clone()).await {
+            self.check(&failure);
+            return Err(failure.message());
+        }
+        self.sessions.try_update(|sessions| {
+            let mut list = sessions.value.iter_mut().flatten();
+            if let Some(chat) = list.find(|chat| chat.session_id == session) {
+                chat.title = title;
+            }
+        });
+        Ok(())
+    }
+
     async fn create_session(self, folder: String, replace: bool) {
         let Some(settings) = self.settings.try_get_value() else {
             return;

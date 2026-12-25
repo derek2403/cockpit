@@ -7,8 +7,8 @@ use leptos::prelude::window;
 use protocol::{
     ApiError, CloneRepo, FileMatch, FileName, FilePreview, FileTicket, FolderInfo, FolderListing,
     HistoryPage, Job, Listing, NewSession, OpenFolder, PinFolder, PlaceFile, Previews,
-    PromptOptions, Prompts, SavePrompts, SessionSummary, SharePreview, SideAnswer, SideQuestion,
-    StoredFile, TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
+    PromptOptions, Prompts, RenameSession, SavePrompts, SessionSummary, SharePreview, SideAnswer,
+    SideQuestion, StoredFile, TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -165,6 +165,16 @@ pub async fn clone_repo(settings: &Settings, url: String) -> Result<FolderInfo, 
 pub async fn delete_session(settings: &Settings, session: &str) -> Result<(), Failure> {
     let path = format!("/api/sessions/{}", encode(session));
     request(settings, "DELETE", &path).await
+}
+
+pub async fn rename_session(
+    settings: &Settings,
+    session: &str,
+    title: String,
+) -> Result<(), Failure> {
+    let path = format!("/api/sessions/{}/title", encode(session));
+    let json = serde_json::to_string(&RenameSession { title }).ok();
+    exchange(settings, "PUT", &path, json, REQUEST_TIMEOUT_MS).await
 }
 
 /// Daemons that open all folders by themselves answer with [`Failure::NotFound`].

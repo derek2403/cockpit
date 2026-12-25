@@ -16,6 +16,15 @@ use crate::opener::label;
 use crate::state::{unsent, use_cockpit};
 use protocol::RunFlag;
 
+/// What is asked over the row of a chat.
+#[derive(Clone, PartialEq)]
+enum Ask {
+    /// Whether to delete it.
+    Delete(String),
+    /// For its new name.
+    Rename(String),
+}
+
 const UNTITLED: &str = "New chat";
 
 #[component]
@@ -25,8 +34,9 @@ pub fn ChatBar() -> impl IntoView {
     let root = NodeRef::<html::Div>::new();
     let trigger = NodeRef::<html::Button>::new();
     let panel = NodeRef::<html::Div>::new();
-    // The chat that is to be deleted, once the user has confirmed it.
-    let asking = RwSignal::new(None::<String>);
+    let asking = RwSignal::new(None::<Ask>);
+    // Kept here, as the rows are made anew whenever something happens in a chat.
+    let new_name = RwSignal::new(String::new());
 
     let folder = move || {
         cockpit
@@ -139,16 +149,24 @@ pub fn ChatBar() -> impl IntoView {
         cockpit.navigate(folder(), Some(session), false);
         close(true);
     };
-    let row = move |id: String, title: String, meta: AnyView, busy: Option<&'static str>| {
-        let is_asked = Memo::new({
-            let id = id.clone();
-            move |_| asking.with(|asked| asked.as_ref() == Some(&id))
+    let row = move |id: String,
+                    title: String,
+                    meta: AnyView,
+                    busy: Option<&'static str>,
+                    is_sent: bool| {
+        let asked = Memo::new({
+            let (delete, rename) = (Ask::Delete(id.clone()), Ask::Rename(id.clone()));
+            move |_| {
+                asking.with(|asked| asked.clone().filter(|ask| *ask == delete || *ask == rename))
+            }
         });
         let is_current = cockpit
             .route
             .with(|route| route.session.as_ref() == Some(&id));
         let id = StoredValue::new(id);
         let label = format!("Delete {title}");
+        let rename_label = format!("Rename {title}");
+        let name = StoredValue::new(title.clone());
         view! {
             <li class="session-row">
                 <button
@@ -160,19 +178,38 @@ pub fn ChatBar() -> impl IntoView {
                     <span class="session-title">{title}</span>
                     <span class="session-meta">{meta}</span>
                 </button>
+                {is_sent.then(|| view! {
+                    <button
+                        type="button"
+                        class="icon-button session-rename"
+                        aria-label=rename_label
+                        title="Rename this chat"
+                        on:click=move |_| {
+                            new_name.set(name.get_value());
+                            asking.set(Some(Ask::Rename(id.get_value())));
+                        }
+                    >
+                        <Icon glyph=Glyph::Pencil />
+                    </button>
+                })}
                 <button
                     type="button"
                     class="icon-button session-delete"
                     aria-label=label
                     title=busy.unwrap_or("Delete this chat")
                     disabled=busy.is_some()
-                    on:click=move |_| asking.set(Some(id.get_value()))
+                    on:click=move |_| asking.set(Some(Ask::Delete(id.get_value())))
                 >
                     <Icon glyph=Glyph::Trash />
                 </button>
-                <Show when=move || is_asked.get()>
-                    <DeleteChat folder=untrack(folder) session=id.get_value() asking=asking />
-                </Show>
+                {move || asked.get().map(|ask| match ask {
+                    Ask::Delete(session) => view! {
+                        <DeleteChat folder=untrack(folder) session=session title=name.get_value() asking=asking />
+                    }.into_any(),
+                    Ask::Rename(session) => view! {
+                        <RenameChat session=session title=name.get_value() text=new_name asking=asking />
+                    }.into_any(),
+                })}
             </li>
         }
     };
@@ -194,7 +231,7 @@ pub fn ChatBar() -> impl IntoView {
             let text = drafts::get(&id);
             let title = text.trim().lines().next().unwrap_or("Image").to_owned();
             let meta = view! { <span class="tag">"Not sent"</span> };
-            row(id, title, meta.into_any(), None)
+            row(id, title, meta.into_any(), None, false)
         });
         let unsent = unsent.collect_view();
         let rows = list.into_iter().map(|session| {
@@ -218,7 +255,13 @@ pub fn ChatBar() -> impl IntoView {
                             <span>{move || age(cockpit.now.get(), session.updated_at_ms)}</span>
                             <span>{plural(session.message_count, "message")}</span>
             };
-            row(session.session_id, session.title, meta.into_any(), busy)
+            row(
+                session.session_id,
+                session.title,
+                meta.into_any(),
+                busy,
+                true,
+            )
         });
         view! { <ul>{unsent}{rows.collect_view()}</ul> }.into_any()
     };
@@ -262,14 +305,20 @@ pub fn ChatBar() -> impl IntoView {
 
 /// Over the row of the chat in the list.
 #[component]
-fn DeleteChat(folder: String, session: String, asking: RwSignal<Option<String>>) -> impl IntoView {
+fn DeleteChat(
+    folder: String,
+    session: String,
+    title: String,
+    asking: RwSignal<Option<Ask>>,
+) -> impl IntoView {
     let cockpit = use_cockpit();
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
-    let sure = NodeRef::<html::Button>::new();
+    // Not the other one: a key pressed once too often deletes nothing.
+    let cancel = NodeRef::<html::Button>::new();
     Effect::new(move || {
-        if let Some(sure) = sure.get() {
-            let _ = sure.focus();
+        if let Some(cancel) = cancel.get() {
+            let _ = cancel.focus();
         }
     });
     let delete = move |_| {
@@ -293,11 +342,94 @@ fn DeleteChat(folder: String, session: String, asking: RwSignal<Option<String>>)
     view! {
         <div class="session-ask" role="group" aria-label="Delete this chat?">
             <span class:is-error=move || error.with(Option::is_some) role="status">
-                {move || error.get().unwrap_or_else(|| "Move this chat to the Trash?".into())}
+                {move || match error.get() {
+                    Some(error) => error.into_any(),
+                    None => view! { <b>"Delete \u{201c}"{title.clone()}"\u{201d}?"</b><small>"It goes to the Trash of the Mac."</small> }.into_any(),
+                }}
             </span>
-            <button type="button" class="button is-small" node_ref=sure disabled=busy on:click=delete>"Delete"</button>
-            <button type="button" class="button is-small" on:click=move |_| asking.set(None)>"Cancel"</button>
+            <button type="button" class="button is-small is-delete" disabled=busy on:click=delete>"Delete"</button>
+            <button type="button" class="button is-small" node_ref=cancel on:click=move |_| asking.set(None)>"Cancel"</button>
         </div>
+    }
+}
+
+/// Over the row of the chat in the list. `text` is what was typed so far.
+#[component]
+fn RenameChat(
+    session: String,
+    title: String,
+    text: RwSignal<String>,
+    asking: RwSignal<Option<Ask>>,
+) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let field = NodeRef::<html::Input>::new();
+    let is_new = text.with_untracked(|text| *text == title);
+    Effect::new(move || {
+        if let Some(field) = field.get() {
+            // Before the focus, as that is when iPadOS reads it.
+            let _ = field.set_attribute("autocorrect", "off");
+            let _ = field.focus();
+            if is_new {
+                field.select();
+            } else {
+                let _ = field.set_selection_range(u32::MAX, u32::MAX);
+            }
+        }
+    });
+    let save = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        let typed =
+            text.with_untracked(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+        if busy.get_untracked() || typed.is_empty() {
+            return;
+        }
+        if typed == title {
+            return asking.set(None);
+        }
+        busy.set(true);
+        let session = session.clone();
+        spawn_local(async move {
+            match cockpit.rename_chat(session.clone(), typed).await {
+                Ok(()) => {
+                    // Another chat may be asked about by now.
+                    let done = Some(Ask::Rename(session));
+                    if asking.try_with_untracked(|ask| *ask == done) == Some(true) {
+                        asking.set(None);
+                    }
+                }
+                Err(reason) => {
+                    error.try_set(Some(reason));
+                    busy.try_set(false);
+                }
+            }
+        });
+    };
+    view! {
+        <form class="session-ask" aria-label="Rename this chat" on:submit=save>
+            <input
+                type="text"
+                node_ref=field
+                aria-label="New name"
+                aria-invalid=move || error.with(Option::is_some).to_string()
+                title=move || error.get()
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                enterkeyhint="done"
+                maxlength="100"
+                // Not as a property, which would come later and move the cursor.
+                value=text.get_untracked()
+                on:input=move |event| {
+                    error.set(None);
+                    text.set(event_target_value(&event));
+                }
+            />
+            {move || error.get().map(|error| view! { <span class="is-error" role="alert">{error}</span> })}
+            <button type="submit" class="button is-small is-primary" disabled=move || busy.get() || text.with(|text| text.trim().is_empty())>"Save"</button>
+            <button type="button" class="button is-small" on:click=move |_| asking.set(None)>"Cancel"</button>
+        </form>
     }
 }
 
