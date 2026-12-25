@@ -535,6 +535,8 @@ async fn every_route_needs_the_token() {
         (Method::POST, "/api/jobs"),
         (Method::DELETE, "/api/jobs/1"),
         (Method::POST, "/api/jobs/1/run"),
+        (Method::GET, "/api/wake"),
+        (Method::PUT, "/api/wake"),
         (Method::GET, "/api/terminals"),
         (Method::DELETE, "/api/terminals/x"),
         (Method::GET, "/api/push"),
@@ -831,6 +833,7 @@ async fn a_run_streams_and_lands_in_history() {
             | DashboardEvent::QuestionAsked { .. }
             | DashboardEvent::QuestionClosed { .. }
             | DashboardEvent::AwakeChanged
+            | DashboardEvent::WakeChanged
             | DashboardEvent::JobsChanged
             | DashboardEvent::Lagged => {}
         }

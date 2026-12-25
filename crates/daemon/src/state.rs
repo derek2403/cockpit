@@ -38,6 +38,7 @@ use crate::{
     trust::TrustStore,
     ui::ScriptHashes,
     usage::{RateLimitInfo, UsageStore},
+    wake::Wake,
     windows::WindowStore,
 };
 
@@ -62,6 +63,7 @@ pub struct AppState {
     pub previews: PreviewStore,
     pub push: PushStore,
     pub mac: Mac,
+    pub wake: Wake,
     pub screens: Screens,
     pub guests: Guests,
     pub transcripts: TranscriptCache,
@@ -93,6 +95,7 @@ impl AppState {
             previews: PreviewStore::load(&config),
             push: PushStore::load(&config),
             mac: Mac::load(&config.state_dir),
+            wake: Wake::load(&config.state_dir),
             screens: Screens::default(),
             guests: Guests::default(),
             runner: Runner::new(),

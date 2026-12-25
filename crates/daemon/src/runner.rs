@@ -1396,6 +1396,7 @@ impl Drop for Run {
                 let failed = self.outcome.is_error;
                 push::run_finished(&self.state, &run.folder, self.session.id, run.title, failed);
             }
+            self.state.wake.ended(self.session.id);
             self.state.notify(DashboardEvent::RunFinished {
                 folder: run.folder,
                 session_id: self.session.id.to_string(),

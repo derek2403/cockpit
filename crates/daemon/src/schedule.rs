@@ -114,6 +114,12 @@ impl JobStore {
         })
     }
 
+    /// When each of them is due next. Blocking.
+    pub fn due(&self) -> Vec<u64> {
+        let current = lock(&self.current);
+        current.jobs.iter().filter_map(|job| job.next_ms).collect()
+    }
+
     fn next(&self) -> Option<u64> {
         lock(&self.current)
             .jobs
@@ -169,7 +175,10 @@ async fn send(state: Shared, job: Job, by_hand: bool) {
     let result = if !may_wait && before.is_some_and(is_busy) {
         Err(BUSY.to_owned())
     } else {
-        deliver(&state, &job, id, may_wait).await
+        state.wake.starting(id);
+        let result = deliver(&state, &job, id, may_wait).await;
+        state.wake.started(id, result.is_ok());
+        result
     };
     let is_cut_off = result.is_err() && !by_hand && state.shutdown.is_cancelled();
     if let Err(reason) = &result {
@@ -258,6 +267,7 @@ fn settle<T>(state: &Shared, result: io::Result<T>) -> Result<T, ApiFailure> {
         ApiFailure(StatusCode::INTERNAL_SERVER_ERROR, message)
     })?;
     state.jobs.changed.notify_one();
+    state.wake.look();
     state.notify(DashboardEvent::JobsChanged);
     Ok(result)
 }

@@ -25,7 +25,8 @@ pub fn put(path: &Path, home: &Path) -> io::Result<()> {
     move_to_free(path, &trash, &name).map(drop)
 }
 
-fn own_home() -> Option<PathBuf> {
+/// That of the user in the system, whatever `HOME` says.
+pub(crate) fn own_home() -> Option<PathBuf> {
     let mut buffer = [0 as c_char; 4096];
     let mut found = ptr::null_mut();
     // SAFETY: `entry` and the strings it points to live in `entry` and `buffer`, which

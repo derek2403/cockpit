@@ -149,8 +149,8 @@ fn command(program: &Path, env_file: &Path) -> Result<String, String> {
     Ok(format!("{}{MARK}{}", quoted(program)?, quoted(env_file)?))
 }
 
-/// For the shell that runs the hook.
-fn quoted(path: &Path) -> Result<String, String> {
+/// For the shell.
+pub(crate) fn quoted(path: &Path) -> Result<String, String> {
     let path = path.to_str().ok_or("a path here is not valid text")?;
     Ok(format!("'{}'", path.replace('\'', r"'\''")))
 }

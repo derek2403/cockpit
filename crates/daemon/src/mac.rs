@@ -53,7 +53,7 @@ const BUSY_PERCENT: f32 = 5.0;
 // ---------------------------------------------------------------- Tools of macOS
 
 /// First on the daemon's `PATH`, then where macOS has them, as launchd's is short.
-fn tool(name: &str) -> PathBuf {
+pub(crate) fn tool(name: &str) -> PathBuf {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let usual = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
     std::env::split_paths(&path)
@@ -64,7 +64,7 @@ fn tool(name: &str) -> PathBuf {
         .unwrap_or_else(|| name.into())
 }
 
-fn command(name: &str, args: &[&str]) -> Command {
+pub(crate) fn command(name: &str, args: &[&str]) -> Command {
     let mut command = Command::new(tool(name));
     command.args(args).current_dir("/").kill_on_drop(true);
     for key in scrubbed_env() {
@@ -168,13 +168,13 @@ impl Mac {
     }
 }
 
-fn is_low(battery: Option<Battery>) -> bool {
+pub(crate) fn is_low(battery: Option<Battery>) -> bool {
     battery.is_some_and(|b| !b.on_power && b.percent < LOW_BATTERY_PERCENT)
 }
 
 /// `-i` also holds on battery, unlike `-s`, and lets the display sleep. With `-w` it ends
 /// with the daemon, however that ends.
-fn caffeinate() -> io::Result<Child> {
+pub(crate) fn caffeinate() -> io::Result<Child> {
     let daemon = std::process::id().to_string();
     command("caffeinate", &["-i", "-w", &daemon])
         .stdin(Stdio::null())
@@ -288,7 +288,7 @@ pub async fn set_awake(
 
 // ---------------------------------------------------------------- Status
 
-async fn battery() -> Option<Battery> {
+pub(crate) async fn battery() -> Option<Battery> {
     parse_battery(&text_of("pmset", &["-g", "batt"]).await?)
 }
 

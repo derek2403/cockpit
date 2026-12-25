@@ -1109,7 +1109,34 @@ pub enum DashboardEvent {
     TerminalsChanged,
     /// Whether the Mac is kept awake has changed; fetch it again.
     AwakeChanged,
+    /// Something in [`WakeStatus`] has changed; fetch it again.
+    WakeChanged,
     Lagged,
+}
+
+// ---------------------------------------------------------------- Waking the Mac
+
+/// `GET /api/wake`, which looks anew whether it is allowed, and the answer to a `PUT` of
+/// [`SetWake`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct WakeStatus {
+    /// Whether the user has allowed the daemon to wake the Mac, with `command`.
+    pub allowed: bool,
+    /// The user's choice. It counts once it is allowed.
+    pub on: bool,
+    /// When the Mac wakes next for a scheduled prompt.
+    #[serde(default)]
+    pub next_ms: Option<u64>,
+    /// Why the Mac may not wake in time.
+    #[serde(default)]
+    pub problem: Option<String>,
+    /// To be run once in a terminal on the Mac.
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetWake {
+    pub on: bool,
 }
 
 // ---------------------------------------------------------------- The Mac itself

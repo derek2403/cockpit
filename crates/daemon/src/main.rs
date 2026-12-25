@@ -1,6 +1,6 @@
 use std::{path::PathBuf, process::ExitCode};
 
-use cockpit::{Daemon, config::Config, hook, hooks, server};
+use cockpit::{Daemon, config::Config, hook, hooks, server, wake};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
@@ -10,6 +10,7 @@ Web control plane for Claude Code on this Mac
 Usage: cockpit [--env-file <path>]
        cockpit hooks install|uninstall [--dry-run] [--env-file <path>]
                                            [--settings <path>]
+       sudo cockpit wake install|uninstall
 
 Options:
       --env-file <path>  Read settings from this file instead of ./.env
@@ -22,6 +23,10 @@ of the file; hooks uninstall removes the hook.
       --dry-run          Only print what would change
       --settings <path>  The file to change [settings.json in Claude Code's directory]
       --env-file <path>  Where the hook finds the token [the installed daemon's file]
+
+wake install lets the daemon wake the Mac for scheduled prompts, and nothing more: it
+allows you to run pmset for this one purpose without a password. wake uninstall takes
+that back.
 
 Settings (environment variables win over the file):
   AGENT_AUTH_TOKEN        Required bearer token, 32 or more characters
@@ -44,6 +49,7 @@ enum Action {
         env_file: Option<PathBuf>,
     },
     Hooks(hooks::Request),
+    Wake(hooks::Change),
     /// What Claude Code runs. Not in the help, as it is of no use by hand.
     Ask {
         env_file: PathBuf,
@@ -79,11 +85,34 @@ fn parse_hooks_args(mut args: impl Iterator<Item = String>) -> Result<Action, St
     }))
 }
 
+fn parse_wake_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
+    match (args.next().as_deref(), args.next()) {
+        (Some("install"), None) => Ok(Action::Wake(hooks::Change::Install)),
+        (Some("uninstall"), None) => Ok(Action::Wake(hooks::Change::Uninstall)),
+        _ => Err("wake needs install or uninstall, and nothing else; see --help".into()),
+    }
+}
+
+/// What a command that ends at once has to say.
+fn tell(result: Result<String, String>) -> ExitCode {
+    match result {
+        Ok(report) => {
+            println!("{report}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("cockpit: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> {
     let mut env_file = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "hooks" if env_file.is_none() => return parse_hooks_args(args),
+            "wake" if env_file.is_none() => return parse_wake_args(args),
             "-h" | "--help" => return Ok(Action::Print(HELP.into())),
             "-V" | "--version" => {
                 return Ok(Action::Print(
@@ -109,18 +138,8 @@ fn main() -> ExitCode {
             println!("{text}");
             return ExitCode::SUCCESS;
         }
-        Ok(Action::Hooks(request)) => {
-            return match hooks::run(request) {
-                Ok(report) => {
-                    println!("{report}");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => {
-                    eprintln!("cockpit: {e}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
+        Ok(Action::Hooks(request)) => return tell(hooks::run(request)),
+        Ok(Action::Wake(change)) => return tell(wake::permission::run(change)),
         // Always a success: the failure of a hook could show up in the user's chat.
         Ok(Action::Ask { env_file }) => {
             match hook::ask(&env_file) {

@@ -42,6 +42,7 @@ pub mod trust;
 pub mod ui;
 pub mod uploads;
 pub mod usage;
+pub mod wake;
 pub mod watcher;
 pub mod windows;
 pub mod working;
@@ -110,6 +111,7 @@ impl Daemon {
             .spawn_blocking(move || uploads::clean_up(&expiring.config.state_dir));
         state.tasks.spawn(mac::keep_awake(state.clone()));
         state.tasks.spawn(schedule::keep(state.clone()));
+        state.tasks.spawn(wake::keep(state.clone()));
         let router = routes::router(state.clone());
         let mut addresses = Vec::new();
         for listener in listeners {

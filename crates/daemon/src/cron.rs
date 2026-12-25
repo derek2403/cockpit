@@ -124,7 +124,7 @@ fn field(text: &str, min: u32, max: u32, names: &[&str]) -> Result<u64, String> 
     Ok(set)
 }
 
-fn local(seconds: i64) -> Option<libc::tm> {
+pub(crate) fn local(seconds: i64) -> Option<libc::tm> {
     let mut tm = MaybeUninit::<libc::tm>::uninit();
     // SAFETY: both pointers are valid for the call, and `tm` is read only if it was filled.
     unsafe {
