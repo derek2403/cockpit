@@ -266,8 +266,9 @@ impl Mentions {
         }
     }
 
+    /// Also called as the box leaves the page with the focus, when all of this is gone.
     pub fn close(self) {
-        if self.word.with_untracked(Option::is_some) {
+        if self.word.try_with_untracked(Option::is_some) == Some(true) {
             self.word.set(None);
             self.matches.set(Vec::new());
             self.active.set(None);
