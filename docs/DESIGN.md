@@ -186,6 +186,9 @@ told why it asks, nor the id of the call.
   opens it. Only addresses of other machines are taken, and nothing that git reads as an option
   or a helper. An existing folder is never touched. It goes on when the page goes away, and says
   nothing about trust, so the first prompt still asks.
+- **Renaming a chat** (`PUT /api/sessions/{id}/title`) adds the `custom-title` line that `/rename`
+  of the CLI writes, so the name shows there as well. Possible at any time, as it is a single
+  write at the end of the file. The time of the file stays, and so the place in the list.
 - **Deleting a chat** (`DELETE /api/sessions/{id}`) moves its transcript, and the directory
   beside it, to the Trash. Not while it runs or is open in Claude Code elsewhere.
   - *Watching* covers the parents of the open folders. The watcher starts anew when these

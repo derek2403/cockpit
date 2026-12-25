@@ -1,6 +1,11 @@
-//! The session list of a folder, and deleting one of them.
+//! The session list of a folder, and renaming or deleting one of them.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use axum::http::StatusCode;
 use protocol::SessionSummary;
@@ -16,6 +21,7 @@ use crate::{
 };
 
 const UNTITLED: &str = "Untitled session";
+const MAX_NAME_CHARS: usize = 100;
 
 pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionSummary> {
     let shared = Arc::clone(state);
@@ -109,6 +115,46 @@ pub fn delete(state: &Shared, id: Uuid) -> Result<(), ApiFailure> {
         }
     }
     tracing::info!(session = %id, "chat moved to the Trash");
+    Ok(())
+}
+
+/// Gives a chat a name, also while it is in use. Blocking.
+pub fn rename(state: &Shared, id: Uuid, name: &str) -> Result<(), ApiFailure> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let name: String = words.join(" ").chars().take(MAX_NAME_CHARS).collect();
+    if name.is_empty() {
+        let why = "The name is empty".into();
+        return Err(ApiFailure(StatusCode::UNPROCESSABLE_ENTITY, why));
+    }
+    let transcripts = folders::transcripts_of(state, id);
+    if transcripts.is_empty() {
+        let why = "This chat is not saved yet. Try again in a moment.".into();
+        return Err(ApiFailure(StatusCode::NOT_FOUND, why));
+    }
+    for transcript in transcripts {
+        add_title(&transcript, id, &name).map_err(|e| {
+            tracing::warn!("cannot rename {}: {e}", transcript.display());
+            let why = "The chat cannot be renamed".into();
+            ApiFailure(StatusCode::INTERNAL_SERVER_ERROR, why)
+        })?;
+    }
+    Ok(())
+}
+
+/// The line that `/rename` of the CLI adds. In one write at the end of the file, so that it
+/// does not mix with what the CLI writes meanwhile.
+fn add_title(transcript: &Path, id: Uuid, title: &str) -> io::Result<()> {
+    let record = serde_json::json!({
+        "type": "custom-title", "customTitle": title, "sessionId": id.to_string(),
+    });
+    let mut file = fs::OpenOptions::new().append(true).open(transcript)?;
+    let before = file.metadata()?;
+    let line = format!("{record}\n");
+    file.write_all(line.as_bytes())?;
+    // A name is no activity: the chat keeps its place in the list, unless Claude wrote as well.
+    if file.metadata()?.len() == before.len() + line.len() as u64 {
+        file.set_modified(before.modified()?)?;
+    }
     Ok(())
 }
 

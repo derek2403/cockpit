@@ -3318,6 +3318,39 @@ async fn deleted_chats_go_to_the_trash() {
     assert_eq!(delete(ID).await, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+#[tokio::test]
+async fn chats_can_be_renamed() {
+    let cockpit = Cockpit::start();
+    let rename = async |id: &str, title: &str| {
+        let url = cockpit.url(&format!("/api/sessions/{id}/title"));
+        let request = cockpit.http.put(url).bearer_auth(TOKEN);
+        let request = request.json(&json!({"title": title}));
+        request.send().await.unwrap().status()
+    };
+    let chats = async || -> Vec<SessionSummary> { cockpit.json("/api/folders/app/sessions").await };
+    assert_eq!(rename(ID, "a").await, StatusCode::NOT_FOUND);
+    cockpit.write_transcript("app", ID, &[cockpit.user("app", "x")]);
+    let before = chats().await;
+    assert_eq!(before[0].title, "x");
+    assert_eq!(rename(ID, " \n").await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(rename("none", "a").await, StatusCode::BAD_REQUEST);
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        rename(ID, "  My \"own\"\n name ").await,
+        StatusCode::NO_CONTENT
+    );
+    let after = chats().await;
+    assert_eq!(after[0].title, "My \"own\" name");
+    assert_eq!(after[0].updated_at_ms, before[0].updated_at_ms);
+    assert_eq!(after[0].message_count, 1);
+    assert_eq!(
+        rename(ID, &"\u{e9}".repeat(300)).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(chats().await[0].title, "\u{e9}".repeat(100));
+}
+
 fn names(places: &[Place]) -> Vec<&str> {
     places.iter().map(|place| place.name.as_str()).collect()
 }

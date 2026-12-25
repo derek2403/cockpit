@@ -17,7 +17,7 @@ use axum::{
 use protocol::{
     ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, Listing,
     MAX_PROMPT_BYTES, MAX_SAVED_PROMPTS, NewSession, OpenFolder, PinFolder, PromptOptions, Prompts,
-    SavePrompts, SessionSummary, TerminalInfo, UsageSnapshot, WS_PROTOCOL,
+    RenameSession, SavePrompts, SessionSummary, TerminalInfo, UsageSnapshot, WS_PROTOCOL,
 };
 use serde::{Deserialize, de::DeserializeOwned};
 use tower_http::{
@@ -77,6 +77,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/folders/{name}/files", get(mentions::find))
         .merge(changes::router())
         .route("/api/sessions/{id}", delete(delete_session))
+        .route("/api/sessions/{id}/title", put(rename_session))
         .route("/api/sessions/{id}/history", get(history))
         .route("/api/sessions/{id}/btw", post(btw::ask))
         .route(
@@ -284,6 +285,19 @@ async fn delete_session(
     let shared = state.clone();
     blocking(move || sessions::delete(&shared, id)).await??;
     flags::seen(&state, id);
+    state.notify(DashboardEvent::FoldersChanged);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn rename_session(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    body: Result<Json<RenameSession>, JsonRejection>,
+) -> Result<StatusCode, ApiFailure> {
+    let id = session_id(&id)?;
+    let Json(wanted) = body.map_err(|e| ApiFailure(e.status(), e.body_text()))?;
+    let shared = state.clone();
+    blocking(move || sessions::rename(&shared, id, &wanted.title)).await??;
     state.notify(DashboardEvent::FoldersChanged);
     Ok(StatusCode::NO_CONTENT)
 }

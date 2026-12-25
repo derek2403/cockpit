@@ -255,6 +255,13 @@ pub struct SessionSummary {
 /// `DELETE /api/sessions/{id}` moves a chat of an open folder to the Trash, unless it runs or is
 /// open elsewhere, and answers with 204.
 ///
+/// `PUT /api/sessions/{id}/title` gives a chat a name, as `/rename` of Claude Code does. 204.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameSession {
+    /// Its white space is tidied, and what is too long is cut off.
+    pub title: String,
+}
+
 /// `POST /api/folders/{name}/sessions`. Nothing is written to disk: the transcript
 /// appears when the first prompt runs with `claude --session-id <session_id>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
