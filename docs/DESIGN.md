@@ -296,6 +296,9 @@ told why it asks, nor the id of the call.
   - *Privacy settings of macOS*: Documents and the like answer `EPERM` until the user has
     allowed them, and calls hang while macOS asks. So they get 12 s and 8 threads at most, and
     the message says where to allow it.
+    macOS remembers what was allowed by the signature of the program, and a build without one
+    is a new program each time. So the installer (`deploy/sign.sh`) signs with a certificate that
+    it makes once, in a keychain of its own in `~/.cockpit/signing`, trusted for nothing else.
   - *The Finder* is a window that floats over the page, which can be used behind it: sidebar,
     icons, list and columns, path bar, selection, keys and context menu work as on the Mac. It
     starts in the project on screen, or where it was last with that project. Choosing a chat, a

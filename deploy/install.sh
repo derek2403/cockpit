@@ -245,6 +245,10 @@ esac
 # Everything is staged next to its destination, so the swap below is only renames.
 cp "$BUILT_BIN" "$BIN.new"
 chmod 755 "$BIN.new"
+# So that macOS keeps what the user has allowed, such as opening Documents.
+if ! "$REPO/deploy/sign.sh" "$PREFIX" "$BIN.new"; then
+    warn "could not sign cockpit; macOS will ask again for access to Documents and the like"
+fi
 cp "$REPO/deploy/login-url.sh" "$PREFIX/bin/cockpit-login.new"
 chmod 755 "$PREFIX/bin/cockpit-login.new"
 rm -rf "$PREFIX/ui.new" "$PREFIX/ui.old"

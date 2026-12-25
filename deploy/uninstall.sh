@@ -75,6 +75,10 @@ rm -rf "$PREFIX/ui.new" "$PREFIX/ui.old"
 rmdir "$PREFIX/bin" 2>/dev/null || true
 
 if [ "$PURGE" -eq 1 ]; then
+    if [ -f "$PREFIX/signing/cockpit.keychain-db" ]; then
+        security delete-keychain "$PREFIX/signing/cockpit.keychain-db" || true
+        rm -rf "$PREFIX/signing" "$PREFIX/signing.new"
+    fi
     if [ -f "$PREFIX/env" ]; then
         rm -f "$PREFIX/env" "$PREFIX/env.new" "$PREFIX/logs/daemon.log" "$PREFIX/logs/daemon.log.1"
         rm -rf "$PREFIX/state"
