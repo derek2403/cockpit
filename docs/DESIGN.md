@@ -320,6 +320,9 @@ told why it asks, nor the id of the call.
     If nothing can be sent now, or only its start is known, it goes into the box instead.
 - **The space bar** leads to the end of the prompt box from anywhere on the page, but not from a
   field, a file, the Finder, a dialog, the screen of the Mac or a button reached with Tab.
+- **Command with 1 to 9** leads to the folder at that place of the list, also from a field.
+  **Command with W** closes what is in front: a dialog, the Finder, a file or a diff, else the
+  folder. It is always caught, as the browser would close the page, where it lets the page.
 - **Mentions** (`mentions.rs`, and `mention.rs` in the UI): `@` in the prompt box lists files
   and folders of the project. The text is sent as it is, also during a run, see above.
   - *The list* is what `git ls-files` tracks or would add, else that of a walk that skips hidden

@@ -15,7 +15,7 @@ use crate::header::Header;
 use crate::keyrow::KeyRow;
 use crate::left::LeftPanel;
 use crate::mac::MacDialog;
-use crate::opener::{FolderNotice, OpenFolderDialog, Standing, standing};
+use crate::opener::{self, FolderNotice, OpenFolderDialog, Standing, standing};
 use crate::panel::{Side, SidePanel};
 use crate::picker::SessionsError;
 use crate::previews::{Previews, PreviewsDialog};
@@ -227,6 +227,50 @@ fn jump_to_prompt(event: &web_sys::KeyboardEvent, tabbed: bool) -> bool {
     true
 }
 
+/// Command with a digit leads to the folder at that place of the list, and with W closes what
+/// is in front: a dialog, the Finder, a file or a diff, else the folder on screen. Tells
+/// whether the key is ours, even if there is nothing to do: the browser would close the page.
+fn command_key(cockpit: Cockpit, files: Files, event: &web_sys::KeyboardEvent) -> bool {
+    let is_plain = !event.ctrl_key() && !event.alt_key() && !event.shift_key();
+    let find = |selector| document().query_selector(selector).ok().flatten();
+    if !event.meta_key() || !is_plain || event.default_prevented() || find(".mac-screen").is_some()
+    {
+        return false;
+    }
+    let code = event.code();
+    let place = code.strip_prefix("Digit").and_then(|n| n.parse().ok());
+    let is_close = event.key().eq_ignore_ascii_case("w");
+    if !is_close && !matches!(place, Some(1..=9)) {
+        return false;
+    }
+    if event.repeat() {
+        return true;
+    }
+    let dialog = find("dialog[open]");
+    if let Some(place) = place {
+        let name = cockpit.folders.with_untracked(|folders| {
+            let list = folders.value.as_deref().unwrap_or_default();
+            list.get(place - 1_usize).map(|folder| folder.name.clone())
+        });
+        if let Some(name) = name.filter(|_| dialog.is_none()) {
+            cockpit.open_folder(name);
+        }
+    } else if let Some(dialog) = dialog {
+        dialog
+            .unchecked_into::<web_sys::HtmlDialogElement>()
+            .close();
+    } else if files.has_focus() {
+        files.close();
+    } else if untrack(|| cockpit.changes.is_open()) {
+        cockpit.changes.close();
+    } else if cockpit.file_open.get_untracked() {
+        files.close_alone();
+    } else if let Some(name) = cockpit.route.with_untracked(|route| route.folder.clone()) {
+        opener::close(cockpit, name);
+    }
+    true
+}
+
 fn types_prompt() -> bool {
     document().active_element().is_some_and(|field| {
         field
@@ -272,7 +316,8 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             if cockpit.tabs.run(cockpit, shortcut) {
                 event.prevent_default();
             }
-        } else if jump_to_prompt(&event, tabbed.get_value()) {
+        } else if command_key(cockpit, files, &event) || jump_to_prompt(&event, tabbed.get_value())
+        {
             event.prevent_default();
         } else if event.key() == "Escape" && files.has_focus() {
             // Before anything behind that window. Nor does it close from elsewhere.

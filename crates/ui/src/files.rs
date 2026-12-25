@@ -321,7 +321,7 @@ impl Files {
     }
 
     /// Closes the window. The next one starts afresh, though in the same place.
-    fn close(self) {
+    pub fn close(self) {
         self.put_away();
         self.stand.set(Stand::Closed);
         self.picked.set(Selection::default());
