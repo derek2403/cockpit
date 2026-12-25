@@ -337,6 +337,25 @@ told why it asks, nor the id of the call.
   - *Busy*: a prompt for a chat at work is queued there. A repeating one is left out instead, also
     if its last new chat is still at work, or slow ones would pile up.
   - It has no rights of its own: the folder must be open and trusted when the time comes.
+- **Waking the Mac** (`wake.rs`, `wake.json`, 0600) for the five soonest scheduled prompts, each
+  2 minutes ahead, by `pmset schedule wake`, which only root can use.
+  - *Opt-in*: the user runs `sudo cockpit wake install` once, which the page shows with the real
+    path. It writes `/etc/sudoers.d/cockpit-wake`: no password for `/usr/bin/pmset`, for this
+    user, with arguments that fit one regular expression, so only to set and cancel wake times of
+    the owner `cockpit`. `visudo` checks the file before a rename puts it in place. It does not
+    look into regular expressions, so a test does. `wake uninstall` removes the file.
+  - *Whether it is allowed* is what `sudo -n -l` says of such a command, if the file is there:
+    without it, the answer can be yes for what takes a password. The daemon looks when the list
+    of scheduled prompts opens, else at most every 15 minutes, and only if it has a use for it.
+  - *Set and cancelled* only where the wanted times differ from those in `wake.json`. A time is
+    noted there before it is set, so one that a crash left in doubt is cancelled and set anew.
+  - *Staying awake* needs no permission: `caffeinate`, apart from the user's own choice, while a
+    prompt is due within 5 minutes or one is at work, but not below 15% on battery. A time that
+    is this near gets no wake time, so a cron line for every few minutes sets none, and keeps the
+    Mac awake.
+  - *Limits*: a closed lid can win, and after a restart of the Mac nothing runs until somebody
+    has logged in.
+  - A daemon with another `HOME` than the user's own, as in tests, never uses the real `sudo`.
 - **The space bar** leads to the end of the prompt box from anywhere on the page, but not from a
   field, a file, the Finder, a dialog, the screen of the Mac or a button reached with Tab.
 - **Command with 1 to 9** leads to the folder at that place of the list, also from a field.
@@ -530,8 +549,8 @@ told why it asks, nor the id of the call.
     folder in the home folder are asked with a request without `Host`, which most servers refuse
     before the site does any work. It is done only when the dialog opens, or comes back.
   - On the Mac itself, over loopback, the dialog links to localhost.
-- **Idle cost**: no polling timers in the daemon, unless it keeps the Mac awake; FSEvents
-  drive updates.
+- **Idle cost**: no polling timers in the daemon, unless it keeps the Mac awake or something is
+  scheduled; FSEvents drive updates.
 
 ## Working rules for this repo
 
