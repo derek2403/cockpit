@@ -1,4 +1,4 @@
-//! The commits that led to the last one, and what each has changed. All of it only reads.
+//! The commits of all branches, and what each has changed. All of it only reads.
 
 use std::ffi::OsStr;
 
@@ -52,14 +52,20 @@ pub async fn list(
         "--no-color",
         "--no-show-signature",
         "--decorate=short",
-        "--format=%H%x1f%h%x1f%an%x1f%at%x1f%D%x1f%s",
+        // So that no line has to go up again in the tree.
+        "--date-order",
+        "--format=%H%x1f%h%x1f%an%x1f%at%x1f%D%x1f%P%x1f%s",
         &count,
         &skip,
         "HEAD",
-        "--",
+        "--branches",
+        "--remotes",
     ];
     if !within.is_empty() {
-        args.push(&within);
+        // The parents then are commits of the list too.
+        args.extend(["--parents", "--", &within]);
+    } else {
+        args.push("--");
     }
     let out = repo.git.read(None, args, Vec::new()).await?;
     let lines = out.split(|&b| b == 0).filter(|line| !line.is_empty());
@@ -71,7 +77,7 @@ pub async fn list(
 
 fn commit(line: &[u8]) -> Option<PastCommit> {
     let line = String::from_utf8_lossy(line);
-    let mut parts = line.splitn(6, '\u{1f}');
+    let mut parts = line.splitn(7, '\u{1f}');
     let mut next = || parts.next().map(str::to_owned);
     let (id, short, author) = (next()?, next()?, next()?);
     let time: u64 = next()?.parse().unwrap_or(0);
@@ -80,12 +86,14 @@ fn commit(line: &[u8]) -> Option<PastCommit> {
     // The branch itself is `HEAD -> main`.
     let refs = refs.map(|name| name.strip_prefix("HEAD -> ").unwrap_or(name));
     let refs = refs.filter(|name| *name != "HEAD" && !name.ends_with("/HEAD"));
+    let parents = next()?;
     Some(PastCommit {
         id,
         short,
         author,
         time_ms: time * 1000,
         refs: refs.map(str::to_owned).collect(),
+        parents: parents.split_whitespace().map(str::to_owned).collect(),
         subject: next()?,
     })
 }
@@ -177,10 +185,11 @@ mod tests {
     #[test]
     fn commits() {
         let line = "aa\u{1f}a\u{1f}Ann\u{1f}12\u{1f}HEAD -> main, tag: v1, origin/main, \
-                    origin/HEAD\u{1f}Say \u{1f} this";
+                    origin/HEAD\u{1f}bb cc\u{1f}Say \u{1f} this";
         let commit = commit(line.as_bytes()).unwrap();
         assert_eq!(commit.refs, ["main", "tag: v1", "origin/main"]);
         assert_eq!((commit.time_ms, commit.author.as_str()), (12_000, "Ann"));
+        assert_eq!(commit.parents, ["bb", "cc"]);
         assert_eq!(commit.subject, "Say \u{1f} this");
     }
 }

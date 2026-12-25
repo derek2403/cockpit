@@ -10,8 +10,8 @@ use std::{
 };
 
 use protocol::{
-    ApiError, ChangeKind, ChangedFile, Changes, CommitRequest, Committed, DiffRequest, FileDiff,
-    History, PastFiles, PickedFile, PushRequest,
+    ApiError, BranchRequest, Branches, ChangeKind, ChangedFile, Changes, CommitRequest, Committed,
+    DiffRequest, FileDiff, History, PastFiles, PickedFile, PushRequest,
 };
 use reqwest::StatusCode;
 use serde::{Serialize, de::DeserializeOwned};
@@ -987,4 +987,151 @@ async fn who_may_see_commits_and_which() {
         .get::<PastFiles>("app/changes/history/1234567")
         .await;
     assert!(refused.unwrap_err().1.contains("not here any more"));
+}
+
+fn at(shown: &Changes, name: &str, remote: Option<&str>) -> BranchRequest {
+    BranchRequest {
+        branch: shown.branch.clone(),
+        name: name.into(),
+        remote: remote.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn the_tree_has_all_branches() {
+    let (cockpit, app) = Cockpit::with_commit();
+    let before = cockpit.changes().await.refs;
+    app.git(&["switch", "-qc", "side"]);
+    app.git(&["commit", "-q", "--allow-empty", "-m", "Side"]);
+    app.git(&["switch", "-q", "main"]);
+    app.git(&["commit", "-q", "--allow-empty", "-m", "Main"]);
+    assert_ne!(cockpit.changes().await.refs, before);
+    let all = cockpit.history("app/changes/history").await;
+    let of = |subject: &str| all.commits.iter().find(|c| c.subject == subject).unwrap();
+    assert_eq!(all.commits.len(), 3);
+    assert_eq!(of("Side").parents, [of("First").id.clone()]);
+    assert_eq!(of("Main").parents, of("Side").parents);
+    assert_eq!(of("Side").refs, ["side"]);
+    assert!(of("First").parents.is_empty());
+
+    // In a part, the parents are the nearest commits of the list.
+    let big = cockpit.work("big");
+    big.git(&["init", "-q"]);
+    for (n, path) in ["apps/web/a", "lib/b", "apps/web/c"].iter().enumerate() {
+        big.write(path, "x\n");
+        big.git(&["add", "."]);
+        big.git(&["commit", "-qm", &format!("{n}")]);
+    }
+    let part = cockpit.history("web/changes/history").await.commits;
+    assert_eq!(part.len(), 2);
+    assert_eq!(part[0].parents, [part[1].id.clone()]);
+}
+
+#[tokio::test]
+async fn switches_and_creates_branches() {
+    let (cockpit, app) = Cockpit::with_commit();
+    let shown = cockpit.changes().await;
+    app.write("a.txt", "mine\n");
+    let create = "app/changes/create";
+    for bad in ["", "-f", "a b", "@{-1}", "a..b", "HEAD"] {
+        let refused = cockpit
+            .post::<Changes>(create, &at(&shown, bad, None))
+            .await;
+        assert_eq!(refused.unwrap_err().0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // What is not committed comes along.
+    let on: Changes = cockpit
+        .post(create, &at(&shown, "fix/a", None))
+        .await
+        .unwrap();
+    assert_eq!(
+        (on.branch.as_deref(), names(&on)),
+        (Some("fix/a"), vec!["a.txt"])
+    );
+    let again = cockpit
+        .post::<Changes>(create, &at(&on, "main", None))
+        .await;
+    assert!(again.unwrap_err().1.contains("already exists"));
+
+    let switch = "app/changes/switch";
+    let late = cockpit
+        .post::<Changes>(switch, &at(&shown, "main", None))
+        .await;
+    assert_eq!(late.unwrap_err().0, StatusCode::CONFLICT);
+    let on = cockpit.commit(&on, &["a.txt"]).await.unwrap().changes;
+    // git refuses to lose anything.
+    app.write("a.txt", "newer\n");
+    let refused = cockpit
+        .post::<Changes>(switch, &at(&on, "main", None))
+        .await;
+    assert!(refused.unwrap_err().1.contains("overwritten"));
+    assert_eq!(
+        fs::read_to_string(app.dir.join("a.txt")).unwrap(),
+        "newer\n"
+    );
+    app.git(&["checkout", "-q", "a.txt"]);
+    let on: Changes = cockpit.post(switch, &at(&on, "main", None)).await.unwrap();
+    assert_eq!(on.branch.as_deref(), Some("main"));
+    let gone = cockpit
+        .post::<Changes>(switch, &at(&on, "nothing", None))
+        .await;
+    assert!(gone.unwrap_err().1.contains("not here any more"));
+}
+
+#[tokio::test]
+async fn gets_what_the_remote_has() {
+    let (cockpit, app) = Cockpit::with_commit();
+    let remote = app.add_remote();
+    app.git(&["push", "-qu", "origin", "main"]);
+    let other = app.at(&app.home.join("other"));
+    let there = remote.dir.to_str().unwrap();
+    app.git(&["clone", "-q", there, other.dir.to_str().unwrap()]);
+    other.write("a.txt", "theirs\n");
+    other.git(&["commit", "-qam", "Theirs"]);
+    other.git(&["push", "-q"]);
+    other.git(&["switch", "-qc", "topic/x"]);
+    other.git(&["push", "-qu", "origin", "topic/x"]);
+
+    let shown = cockpit.changes().await;
+    let fetched: Changes = cockpit
+        .post("app/changes/fetch", &at(&shown, "", None))
+        .await
+        .unwrap();
+    assert_eq!((fetched.push.behind, &fetched.head), (1, &shown.head));
+    assert_ne!(fetched.refs, shown.refs);
+    let pull = "app/changes/pull";
+    let pulled: Changes = cockpit.post(pull, &at(&fetched, "", None)).await.unwrap();
+    assert_eq!((pulled.push.behind, pulled.push.ahead), (0, 0));
+    assert_eq!(
+        fs::read_to_string(app.dir.join("a.txt")).unwrap(),
+        "theirs\n"
+    );
+
+    let all: Branches = cockpit.get("app/changes/branches").await.unwrap();
+    let mut all: Vec<_> = all.list.into_iter().map(|b| (b.remote, b.name)).collect();
+    all.sort();
+    let origin = || Some("origin".to_owned());
+    assert_eq!(
+        all,
+        [
+            (None, "main".to_owned()),
+            (origin(), "main".to_owned()),
+            (origin(), "topic/x".to_owned())
+        ]
+    );
+    let switch = "app/changes/switch";
+    let on: Changes = cockpit
+        .post(switch, &at(&pulled, "topic/x", Some("origin")))
+        .await
+        .unwrap();
+    assert_eq!(on.push.upstream.as_deref(), Some("origin/topic/x"));
+
+    // Both sides have gone on.
+    other.git(&["commit", "-q", "--allow-empty", "-m", "More"]);
+    other.git(&["push", "-q"]);
+    app.git(&["commit", "-q", "--allow-empty", "-m", "Mine"]);
+    let shown = cockpit.changes().await;
+    let refused = cockpit.post::<Changes>(pull, &at(&shown, "", None)).await;
+    assert!(refused.unwrap_err().1.contains("Ask Claude to merge"));
+    assert_eq!(cockpit.changes().await.head, shown.head);
 }

@@ -1,9 +1,10 @@
-//! What differs from the last commit in a folder, and committing and pushing it.
+//! What differs from the last commit in a folder, committing and pushing it, and its branches.
 //!
-//! Nothing here amends, forces, resets, discards, checks out or stashes. The comparison uses
+//! Nothing here amends, forces, resets, discards or stashes. The comparison uses
 //! an index of our own, with the files of the last commit, so that it does not matter what is
 //! staged. A commit is made from such an index as well, which leaves the user's alone.
 
+mod branches;
 mod clone;
 mod diff;
 mod git;
@@ -59,6 +60,11 @@ pub fn router() -> Router<Shared> {
         )
         .route("/api/folders/{name}/changes/commit", post(commit))
         .route("/api/folders/{name}/changes/push", post(push))
+        .route("/api/folders/{name}/changes/branches", get(branches::list))
+        .route("/api/folders/{name}/changes/switch", post(branches::switch))
+        .route("/api/folders/{name}/changes/create", post(branches::create))
+        .route("/api/folders/{name}/changes/fetch", post(branches::fetch))
+        .route("/api/folders/{name}/changes/pull", post(branches::pull))
 }
 
 /// git in an open and trusted folder.
@@ -109,9 +115,10 @@ async fn list(State(state): State<Shared>, Path(name): Path<String>) -> Reply<Ch
 
 async fn changes(repo: &Repo) -> Result<Changes, ApiFailure> {
     let place = repo.place().await?;
-    let (snapshot, push) = tokio::join!(
+    let (snapshot, push, refs) = tokio::join!(
         Snapshot::take(repo, &place, None),
-        push_state(repo, place.branch.as_deref(), place.head.as_deref())
+        push_state(repo, place.branch.as_deref(), place.head.as_deref()),
+        branches::digest(repo)
     );
     let snapshot = snapshot?;
     Ok(Changes {
@@ -125,6 +132,7 @@ async fn changes(repo: &Repo) -> Result<Changes, ApiFailure> {
         total: snapshot.total,
         files: snapshot.entries.into_iter().map(|e| e.file).collect(),
         push: push?,
+        refs: refs?,
     })
 }
 
@@ -162,7 +170,7 @@ async fn finish<T: Send + 'static>(
     let permit = WRITER.try_acquire().map_err(|_| {
         ApiFailure(
             StatusCode::TOO_MANY_REQUESTS,
-            "Another commit or push is still going on".into(),
+            "Something else is still going on in git".into(),
         )
     })?;
     let task = state.tasks.spawn(async move {

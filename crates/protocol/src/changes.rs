@@ -21,6 +21,9 @@ pub struct Changes {
     /// How many there are; `files` has only the first 1,000.
     pub total: u32,
     pub push: PushState,
+    /// Another one whenever a branch, here or of a remote, points to another commit.
+    #[serde(default)]
+    pub refs: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +89,8 @@ pub struct DiffRequest {
     pub fingerprint: String,
 }
 
-/// `GET /api/folders/{name}/changes/history?skip=`: the commits up to the last one, newest first.
+/// `GET /api/folders/{name}/changes/history?skip=`: the commits of all branches, newest first, and
+/// none before one that builds on it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct History {
     pub commits: Vec<PastCommit>,
@@ -103,6 +107,44 @@ pub struct PastCommit {
     /// Branches and tags that point to it, such as `main` and `origin/main`.
     pub refs: Vec<String>,
     pub subject: String,
+    /// The ids of the commits that it builds on; more than one for a merge. In a part of a
+    /// repository these are the nearest ones that have changed that part.
+    #[serde(default)]
+    pub parents: Vec<String>,
+}
+
+/// `GET /api/folders/{name}/changes/branches`: the latest first.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Branches {
+    pub list: Vec<Branch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Branch {
+    /// Without the remote, such as `main`.
+    pub name: String,
+    /// The remote that has it, such as `origin`, as of the last fetch; `None` for one here.
+    pub remote: Option<String>,
+    /// Of its last commit.
+    pub time_ms: u64,
+    pub subject: String,
+    /// Checked out in another folder, so it cannot be here as well.
+    pub elsewhere: bool,
+}
+
+/// `POST /api/folders/{name}/changes/switch`, `create`, `fetch` and `pull`. They answer with
+/// the new [`Changes`], or 409 if `branch` is not the one that is checked out now. Changes
+/// that are not committed stay, or else git refuses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BranchRequest {
+    /// As shown.
+    pub branch: Option<String>,
+    /// To switch to or to create; empty for `fetch` and `pull`.
+    #[serde(default)]
+    pub name: String,
+    /// Switches to a new branch that follows the one there.
+    #[serde(default)]
+    pub remote: Option<String>,
 }
 
 /// `GET /api/folders/{name}/changes/history/{id}`: what a commit has changed, for a merge
