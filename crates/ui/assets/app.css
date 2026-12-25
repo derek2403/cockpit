@@ -163,6 +163,8 @@
 html {
   height: 100%;
   overflow: hidden;
+  /* Two fingers on a trackpad scroll, and never leave the page. */
+  overscroll-behavior: none;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }

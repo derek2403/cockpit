@@ -95,13 +95,11 @@ pub fn fragment() -> String {
     window().location().hash().unwrap_or_default()
 }
 
-pub fn set_fragment(fragment: &str, replace: bool) {
+/// Always in place of the entry before: with nothing to go back to, a swipe from the edge does
+/// not change what is on screen.
+pub fn set_fragment(fragment: &str) {
     if let Ok(history) = window().history() {
-        let _ = if replace {
-            history.replace_state_with_url(&JsValue::NULL, "", Some(fragment))
-        } else {
-            history.push_state_with_url(&JsValue::NULL, "", Some(fragment))
-        };
+        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(fragment));
     }
 }
 

@@ -42,7 +42,7 @@ pub fn follow(back_to: &str, offered: RwSignal<Option<String>>) -> Link {
     let Some(token) = token_from(&fragment()) else {
         return Link::None;
     };
-    set_fragment(back_to, true);
+    set_fragment(back_to);
     let link = judge(&Settings::load().token, &token);
     match link {
         Link::SignedIn { new: true } => save(token),

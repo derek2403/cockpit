@@ -583,7 +583,7 @@ impl Cockpit {
             }
             return;
         }
-        set_fragment(&route.fragment(), replace);
+        set_fragment(&route.fragment());
         self.route.set(route);
     }
 
@@ -605,7 +605,7 @@ impl Cockpit {
 
     /// Back to the page without a folder.
     pub fn leave_folder(self) {
-        set_fragment(&Route::default().fragment(), false);
+        set_fragment(&Route::default().fragment());
         self.route.set(Route::default());
     }
 
