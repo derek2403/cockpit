@@ -20,6 +20,7 @@ use crate::panel::{Side, SidePanel};
 use crate::picker::SessionsError;
 use crate::previews::{Previews, PreviewsDialog};
 use crate::route::{Route, token_from};
+use crate::schedule::ScheduleDialog;
 use crate::screen::ScreenLayer;
 use crate::settings::Settings;
 use crate::signin::{self, Link, ReplaceToken};
@@ -454,6 +455,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <CloneDialog />
             <MacDialog />
             <PreviewsDialog />
+            <ScheduleDialog />
         </div>
         <Show when=move || cockpit.mac.screen_open.get()>
             <ScreenLayer />

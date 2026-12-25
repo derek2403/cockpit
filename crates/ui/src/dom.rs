@@ -48,6 +48,36 @@ pub fn local_time(at_ms: u64) -> String {
         .into()
 }
 
+/// Like [`local_time`], but without the seconds.
+pub fn local_minute(at_ms: u64) -> String {
+    let options = js_sys::Object::new();
+    for (key, value) in [("dateStyle", "medium"), ("timeStyle", "short")] {
+        let _ = js_sys::Reflect::set(&options, &key.into(), &value.into());
+    }
+    js_sys::Date::new(&JsValue::from_f64(at_ms as f64))
+        .to_locale_string("default", &options)
+        .into()
+}
+
+/// As `<input type="datetime-local">` has it: `2026-12-25T22:30`, in the time zone of this
+/// device.
+pub fn local_field(at_ms: u64) -> String {
+    let date = js_sys::Date::new(&JsValue::from_f64(at_ms as f64));
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date(),
+        date.get_hours(),
+        date.get_minutes()
+    )
+}
+
+pub fn parse_local(field: &str) -> Option<u64> {
+    let at = js_sys::Date::parse(field);
+    (at.is_finite() && at > 0.0).then_some(at as u64)
+}
+
 pub fn page_origin() -> String {
     window().location().origin().unwrap_or_default()
 }

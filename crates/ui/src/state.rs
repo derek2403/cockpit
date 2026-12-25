@@ -21,6 +21,7 @@ use crate::opener::{Opener, Standing, standing};
 use crate::push;
 use crate::quick::Quick;
 use crate::route::Route;
+use crate::schedule::Schedule;
 use crate::seen;
 use crate::settings::Settings;
 use crate::tabs::{Tabs, drawer_at_start};
@@ -78,6 +79,7 @@ pub struct Cockpit {
     /// Sessions of the selected folder, newest first.
     pub sessions: RwSignal<Remote<Vec<SessionSummary>>>,
     pub quick: Quick,
+    pub schedule: Schedule,
     pub terminals: Terminals,
     pub opener: Opener,
     pub mac: MacSection,
@@ -248,6 +250,7 @@ impl Cockpit {
             folders: RwSignal::default(),
             sessions: RwSignal::default(),
             quick: Quick::new(),
+            schedule: Schedule::new(),
             terminals: Terminals::new(),
             opener: Opener::new(),
             mac: MacSection::new(),
@@ -396,6 +399,7 @@ impl Cockpit {
                     self.mac.refresh(self);
                 }
                 Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
+                Ok(DashboardEvent::JobsChanged) => self.schedule.refresh(self),
                 Ok(DashboardEvent::AwakeChanged) => self.mac.refresh(self),
                 Ok(DashboardEvent::TerminalsChanged) => self.terminals.refresh(self),
                 Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
@@ -465,6 +469,7 @@ impl Cockpit {
 
     fn refresh_all(self) {
         self.quick.refresh(self);
+        self.schedule.refresh(self);
         self.terminals.refresh(self);
         self.refresh_folders();
         self.refresh_sessions();

@@ -1,0 +1,765 @@
+//! Prompts for later: the clock in the strip at the left, the list behind it and the form.
+//! The daemon keeps and sends them, so no page has to be open by then.
+
+use leptos::ev;
+use leptos::html;
+use leptos::prelude::*;
+use protocol::{Job, RunOptions, SessionSummary, UsageSnapshot, When};
+use wasm_bindgen_futures::spawn_local;
+
+use crate::api::{self, Failure};
+use crate::composer::drafts;
+use crate::dom::{local_field, local_minute, now_ms, parse_local};
+use crate::format::countdown;
+use crate::icons::{Glyph, Icon};
+use crate::quick::first_words;
+use crate::state::{Cockpit, use_cockpit};
+
+const HOUR: u64 = 3_600_000;
+/// Chats offered in the form.
+const MAX_CHATS: usize = 30;
+const DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// The usual lines of a crontab, for those who do not write them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rhythm {
+    Once,
+    Hourly,
+    Daily,
+    Weekdays,
+    Weekly,
+    Custom,
+}
+
+impl Rhythm {
+    const ALL: [(Self, &str, &str); 6] = [
+        (Self::Once, "once", "Once"),
+        (Self::Hourly, "hourly", "Every hour"),
+        (Self::Daily, "daily", "Every day"),
+        (Self::Weekdays, "weekdays", "Monday to Friday"),
+        (Self::Weekly, "weekly", "Every week"),
+        (Self::Custom, "custom", "Cron line"),
+    ];
+
+    fn key(self) -> &'static str {
+        let found = Self::ALL.iter().find(|(this, ..)| *this == self);
+        found.map_or("", |(_, key, _)| key)
+    }
+
+    fn parse(key: &str) -> Self {
+        let found = Self::ALL.iter().find(|(_, this, _)| *this == key);
+        found.map_or(Self::Once, |(this, ..)| *this)
+    }
+}
+
+/// What a cron line comes down to: how often, the time as `09:00`, and the day of the week.
+fn read_line(line: &str) -> (Rhythm, String, usize) {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let number = |text: &str, max: usize| text.parse::<usize>().ok().filter(|n| *n <= max);
+    let custom = (Rhythm::Custom, "09:00".to_owned(), 1);
+    let [minute, hour, "*", "*", day] = fields[..] else {
+        return custom;
+    };
+    if (minute, hour, day) == ("0", "*", "*") {
+        return (Rhythm::Hourly, custom.1, 1);
+    }
+    let (Some(minute), Some(hour)) = (number(minute, 59), number(hour, 23)) else {
+        return custom;
+    };
+    let time = format!("{hour:02}:{minute:02}");
+    match (day, number(day, 6)) {
+        ("*", _) => (Rhythm::Daily, time, 1),
+        ("1-5", _) => (Rhythm::Weekdays, time, 1),
+        (_, Some(day)) => (Rhythm::Weekly, time, day),
+        _ => custom,
+    }
+}
+
+fn write_line(rhythm: Rhythm, time: &str, day: usize, line: &str) -> Option<String> {
+    let days = match rhythm {
+        Rhythm::Once => return None,
+        Rhythm::Custom => return Some(line.trim().to_owned()).filter(|line| !line.is_empty()),
+        Rhythm::Hourly => return Some("0 * * * *".into()),
+        Rhythm::Daily => "*".to_owned(),
+        Rhythm::Weekdays => "1-5".to_owned(),
+        Rhythm::Weekly => day.to_string(),
+    };
+    // Some browsers add the seconds.
+    let mut parts = time.split(':').map(|part| part.parse::<u32>().ok());
+    let (hour, minute) = (parts.next()??, parts.next()??);
+    Some(format!("{minute} {hour} * * {days}"))
+}
+
+fn describe(line: &str) -> String {
+    let (rhythm, time, day) = read_line(line);
+    match rhythm {
+        Rhythm::Hourly => "Every hour".into(),
+        Rhythm::Daily => format!("Every day at {time}"),
+        Rhythm::Weekdays => format!("Monday to Friday at {time}"),
+        Rhythm::Weekly => format!("Every {} at {time}", DAYS[day]),
+        _ => format!("Cron {line}"),
+    }
+}
+
+/// When Claude can be used again: the end of a window that is used up, else that of the one
+/// that ends first. A little later, as the clocks may differ.
+fn limit_reset(usage: &UsageSnapshot, now: u64) -> Option<u64> {
+    let windows = [&usage.five_hour, &usage.seven_day];
+    let ends = |full: bool| {
+        windows
+            .into_iter()
+            .flatten()
+            .filter(move |window| !full || window.used_percent >= 99.5)
+            .filter_map(|window| window.resets_at_ms)
+            .filter(move |at| *at > now)
+    };
+    let at = ends(true).max().or_else(|| ends(false).min())?;
+    Some(at + 60_000)
+}
+
+/// Where a prompt came from, to be cleared once it is scheduled.
+type Origin = (String, String, RwSignal<String>);
+
+#[derive(Clone, Copy)]
+pub struct Schedule {
+    open: RwSignal<bool>,
+    /// `None` until the daemon has answered.
+    jobs: RwSignal<Option<Vec<Job>>>,
+    /// What is being written, as it was at first.
+    form: RwSignal<Option<Job>>,
+    origin: StoredValue<Option<Origin>>,
+    error: RwSignal<Option<String>>,
+    busy: RwSignal<bool>,
+}
+
+impl Schedule {
+    pub fn new() -> Self {
+        Self {
+            open: RwSignal::new(false),
+            jobs: RwSignal::new(None),
+            form: RwSignal::new(None),
+            origin: StoredValue::new(None),
+            error: RwSignal::new(None),
+            busy: RwSignal::new(false),
+        }
+    }
+
+    pub fn refresh(self, cockpit: Cockpit) {
+        spawn_local(async move {
+            let Some(settings) = cockpit.settings.try_get_value() else {
+                return;
+            };
+            match api::jobs(&settings).await {
+                Ok(jobs) => {
+                    self.jobs.try_set(Some(jobs));
+                }
+                Err(failure) => cockpit.check(&failure),
+            }
+        });
+    }
+
+    /// Opens the form with what is in the prompt box.
+    pub fn send_later(
+        self,
+        cockpit: Cockpit,
+        folder: String,
+        session: String,
+        draft: RwSignal<String>,
+    ) {
+        self.begin(Job {
+            session_id: Some(session.clone()),
+            text: draft.get_untracked(),
+            options: cockpit.choice.get_untracked(),
+            ..blank(folder.clone())
+        });
+        self.origin.set_value(Some((folder, session, draft)));
+        self.open.set(true);
+    }
+
+    fn begin(self, job: Job) {
+        self.error.set(None);
+        self.origin.set_value(None);
+        self.form.set(Some(job));
+    }
+
+    fn leave_form(self) {
+        self.origin.set_value(None);
+        self.form.set(None);
+        self.error.set(None);
+    }
+
+    fn close(self) {
+        self.open.set(false);
+        self.leave_form();
+    }
+
+    fn send(self, cockpit: Cockpit, request: Request) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        self.error.set(None);
+        spawn_local(async move {
+            let Some(settings) = cockpit.settings.try_get_value() else {
+                return;
+            };
+            let result = match &request {
+                Request::Save(job) => api::save_job(&settings, job).await,
+                Request::Remove(id) => api::remove_job(&settings, *id).await,
+                Request::Run(id) => api::run_job(&settings, *id).await,
+            };
+            if self.busy.try_set(false).is_some() {
+                return;
+            }
+            match result {
+                Ok(jobs) => {
+                    self.jobs.set(Some(jobs));
+                    if matches!(request, Request::Save(_)) {
+                        self.clear_origin();
+                        self.leave_form();
+                    }
+                }
+                Err(Failure::NotFound) => {
+                    self.error.set(Some("It was deleted meanwhile.".into()));
+                    self.refresh(cockpit);
+                }
+                Err(failure) => {
+                    self.error.set(Some(failure.message()));
+                    cockpit.check(&failure);
+                }
+            }
+        });
+    }
+
+    /// The prompt box is behind the dialog, so nothing can have changed in it.
+    fn clear_origin(self) {
+        let origin = self.origin.try_update_value(Option::take).flatten();
+        if let Some((folder, session, draft)) = origin {
+            drafts::set(&folder, &session, "");
+            draft.try_set(String::new());
+        }
+    }
+}
+
+enum Request {
+    Save(Box<Job>),
+    Remove(u64),
+    Run(u64),
+}
+
+fn blank(folder: String) -> Job {
+    Job {
+        id: 0,
+        folder,
+        session_id: None,
+        text: String::new(),
+        options: RunOptions::default(),
+        when: When::Once {
+            at_ms: now_ms() + HOUR,
+        },
+        paused: false,
+        next_ms: None,
+        last: None,
+    }
+}
+
+#[component]
+pub fn ScheduleButton() -> impl IntoView {
+    let cockpit = use_cockpit();
+    let schedule = cockpit.schedule;
+    let count = Memo::new(move |_| {
+        schedule.jobs.with(|jobs| {
+            let jobs = jobs.iter().flatten();
+            jobs.filter(|job| job.next_ms.is_some()).count()
+        })
+    });
+    // One that was to be sent once and was not needs somebody to look at it.
+    let failed = Memo::new(move |_| {
+        schedule.jobs.with(|jobs| {
+            let mut jobs = jobs.iter().flatten();
+            jobs.any(|job| {
+                job.next_ms.is_none()
+                    && !job.paused
+                    && job.last.as_ref().is_some_and(|last| last.error.is_some())
+            })
+        })
+    });
+    let show = move |_| {
+        cockpit.sidebar_open.set(false);
+        schedule.refresh(cockpit);
+        schedule.open.set(true);
+    };
+    view! {
+        <button type="button" class="rail-button schedule-button" aria-label="Scheduled prompts" title="Scheduled prompts: send one later, or again and again" on:click=show>
+            <Icon glyph=Glyph::Clock />
+            {move || if failed.get() {
+                view! { <i class="rail-dot is-failed" title="A scheduled prompt was not sent"></i> }.into_any()
+            } else if count.get() > 0 {
+                view! { <span class="rail-count">{count}</span> }.into_any()
+            } else {
+                ().into_any()
+            }}
+        </button>
+    }
+}
+
+/// In the prompt box.
+#[component]
+pub fn SendLaterButton(on_click: impl Fn() + 'static) -> impl IntoView {
+    view! {
+        <button type="button" class="icon-button send-later" aria-label="Send later" title="Send later" on:click=move |_| on_click()>
+            <Icon glyph=Glyph::Clock />
+        </button>
+    }
+}
+
+#[component]
+pub fn ScheduleDialog() -> impl IntoView {
+    let schedule = use_cockpit().schedule;
+    let dialog = NodeRef::<html::Dialog>::new();
+    Effect::new(move || {
+        let Some(dialog) = dialog.get() else { return };
+        if schedule.open.get() && !dialog.open() {
+            let _ = dialog.show_modal();
+        } else if !schedule.open.get() && dialog.open() {
+            dialog.close();
+        }
+    });
+    // The browser closes the dialog, and nothing behind it.
+    let on_keydown = |event: ev::KeyboardEvent| {
+        if event.key() == "Escape" {
+            event.stop_propagation();
+        }
+    };
+    let title = move || {
+        schedule.form.with(|form| match form {
+            None => "Scheduled prompts",
+            Some(job) if job.id == 0 => "Send later",
+            Some(_) => "Change scheduled prompt",
+        })
+    };
+    view! {
+        <dialog class="dialog schedule" node_ref=dialog aria-labelledby="schedule-title" on:close=move |_| schedule.close() on:keydown=on_keydown>
+            <div class="dialog-head">
+                <h2 id="schedule-title">{title}</h2>
+                <button type="button" class="icon-button" aria-label="Close" on:click=move |_| schedule.close()>
+                    <Icon glyph=Glyph::Close />
+                </button>
+            </div>
+            <Show when=move || schedule.open.get()>
+                {move || schedule.error.get().map(|error| view! {
+                    <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}</span></div>
+                })}
+                {move || match schedule.form.get() {
+                    Some(job) => view! { <JobForm job=job /> }.into_any(),
+                    None => view! { <JobList /> }.into_any(),
+                }}
+            </Show>
+        </dialog>
+    }
+}
+
+#[component]
+fn JobList() -> impl IntoView {
+    let cockpit = use_cockpit();
+    let schedule = cockpit.schedule;
+    let asking = RwSignal::new(None::<u64>);
+    let add = move |_| {
+        let folder = cockpit.route.with_untracked(|route| route.folder.clone());
+        let first = || {
+            cockpit.folders.with_untracked(|folders| {
+                let mut list = folders.value.iter().flatten();
+                list.find(|f| f.trusted).map(|f| f.name.clone())
+            })
+        };
+        schedule.begin(blank(folder.or_else(first).unwrap_or_default()));
+    };
+    let row = move |job: Job| {
+        let id = job.id;
+        let next = job.next_ms;
+        let label = first_words(&job.text, 60);
+        let how = match &job.when {
+            When::Once { at_ms } => local_minute(*at_ms),
+            When::Cron { line } => describe(line),
+        };
+        let place = if job.session_id.is_some() {
+            "same chat"
+        } else {
+            "new chat"
+        };
+        let repeats = matches!(job.when, When::Cron { .. });
+        let paused = job.paused;
+        let (folder, last) = (job.folder.clone(), job.last.clone());
+        let (edited, toggled) = (job.clone(), job.clone());
+        let toggle = move |_| {
+            let paused = !toggled.paused;
+            let job = Job {
+                paused,
+                ..toggled.clone()
+            };
+            schedule.send(cockpit, Request::Save(Box::new(job)));
+        };
+        let busy = move || schedule.busy.get();
+        view! {
+            <li class="job" class:is-over=next.is_none()>
+                <div class="job-text">
+                    <strong title=job.text.clone()>{label}</strong>
+                    <span class="muted">{format!("{} \u{b7} {place} \u{b7} {how}", job.folder)}</span>
+                    {next.map(|at| view! {
+                        <span title=local_minute(at)>{move || match at.saturating_sub(cockpit.now.get()) {
+                            0 => "Sending\u{2026}".to_owned(),
+                            left => format!("Next in {}", countdown(left)),
+                        }}</span>
+                    })}
+                    {paused.then(|| view! { <span>"Paused"</span> })}
+                    {last.map(|last| {
+                        let at = local_minute(last.at_ms);
+                        match last.error {
+                            Some(error) => view! { <span class="is-error">{format!("Not sent, {at}: {error}")}</span> }.into_any(),
+                            None => view! {
+                                <span>
+                                    {format!("Sent {at} \u{b7} ")}
+                                    <button type="button" class="job-link" on:click=move |_| {
+                                        schedule.close();
+                                        cockpit.navigate(folder.clone(), Some(last.session_id.clone()), false);
+                                    }>"Open the chat"</button>
+                                </span>
+                            }.into_any(),
+                        }
+                    })}
+                </div>
+                {move || if asking.get() == Some(id) {
+                    view! {
+                        <div class="job-actions">
+                            <button type="button" class="button is-small" disabled=busy on:click=move |_| schedule.send(cockpit, Request::Remove(id))>"Delete"</button>
+                            <button type="button" class="button is-small is-quiet" on:click=move |_| asking.set(None)>"Keep"</button>
+                        </div>
+                    }.into_any()
+                } else {
+                    let (edited, toggle) = (edited.clone(), toggle.clone());
+                    view! {
+                        <div class="job-actions">
+                            {repeats.then(|| view! {
+                                <button type="button" class="button is-small is-quiet" disabled=busy on:click=toggle>{if paused { "Resume" } else { "Pause" }}</button>
+                            })}
+                            <button type="button" class="icon-button" aria-label="Send now" title="Send now" disabled=busy on:click=move |_| schedule.send(cockpit, Request::Run(id))>
+                                <Icon glyph=Glyph::Send />
+                            </button>
+                            <button type="button" class="icon-button" aria-label="Change" title="Change" on:click=move |_| schedule.begin(edited.clone())>
+                                <Icon glyph=Glyph::Pencil />
+                            </button>
+                            <button type="button" class="icon-button" aria-label="Delete" title="Delete" on:click=move |_| asking.set(Some(id))>
+                                <Icon glyph=Glyph::Trash />
+                            </button>
+                        </div>
+                    }.into_any()
+                }}
+            </li>
+        }
+    };
+    view! {
+        <ul class="job-list" aria-label="Scheduled prompts">
+            {move || schedule.jobs.get().into_iter().flatten().map(row).collect_view()}
+        </ul>
+        {move || schedule.jobs.with(|jobs| match jobs {
+            None => Some("Asking the Mac\u{2026}"),
+            Some(jobs) if jobs.is_empty() => Some("Nothing is scheduled."),
+            _ => None,
+        }).map(|text| view! { <p class="job-note" role="status">{text}</p> })}
+        <button type="button" class="button is-primary" on:click=add>
+            <Icon glyph=Glyph::Plus />
+            "New scheduled prompt"
+        </button>
+        <p class="job-note">"The Mac has to be awake and logged in. A prompt that was due while it slept is sent once when it wakes."</p>
+    }
+}
+
+#[component]
+fn JobForm(job: Job) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let schedule = cockpit.schedule;
+    let (rhythm, time, day) = match &job.when {
+        When::Once { .. } => (Rhythm::Once, "09:00".to_owned(), 1),
+        When::Cron { line } => read_line(line),
+    };
+    let at = match &job.when {
+        // One that is over is most likely wanted again.
+        When::Once { at_ms } if *at_ms > now_ms() => *at_ms,
+        _ => now_ms() + HOUR,
+    };
+    let line = match &job.when {
+        When::Cron { line } => line.clone(),
+        When::Once { .. } => String::new(),
+    };
+    let text = RwSignal::new(job.text.clone());
+    let folder = RwSignal::new(job.folder.clone());
+    let chat = RwSignal::new(job.session_id.clone());
+    let rhythm = RwSignal::new(rhythm);
+    let at = RwSignal::new(local_field(at));
+    let time = RwSignal::new(time);
+    let day = RwSignal::new(day);
+    let line = RwSignal::new(line);
+    let chats = RwSignal::new(Vec::<SessionSummary>::new());
+    let is_waiting = job.next_ms.is_some() || job.paused;
+    let base = StoredValue::new(job);
+    let field = NodeRef::<html::Textarea>::new();
+
+    Effect::new(move || {
+        let Some(field) = field.get() else { return };
+        // iPadOS looks at it as the field gets the focus.
+        let _ = field.set_attribute("autocorrect", "off");
+        if base.with_value(|job| job.text.is_empty()) {
+            let _ = field.focus();
+        }
+    });
+    Effect::new(move || {
+        let folder_name = folder.get();
+        chats.set(Vec::new());
+        if folder_name.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            let Some(settings) = cockpit.settings.try_get_value() else {
+                return;
+            };
+            if let Ok(mut found) = api::sessions(&settings, &folder_name).await
+                && folder.try_get_untracked() == Some(folder_name)
+            {
+                let chosen = chat.try_get_untracked().flatten();
+                let mut left = MAX_CHATS;
+                found.retain(|s| {
+                    let is_kept = left > 0 || chosen.as_ref() == Some(&s.session_id);
+                    left = left.saturating_sub(1);
+                    is_kept
+                });
+                chats.try_set(found);
+            }
+        });
+    });
+
+    let folders = move || {
+        cockpit.folders.with(|folders| {
+            let list = folders.value.iter().flatten();
+            let mut names: Vec<_> = list.filter(|f| f.trusted).map(|f| f.name.clone()).collect();
+            let chosen = folder.get_untracked();
+            if !chosen.is_empty() && !names.contains(&chosen) {
+                names.push(chosen);
+            }
+            names
+        })
+    };
+    let when = move || match rhythm.get() {
+        Rhythm::Once => parse_local(&at.get()).map(|at_ms| When::Once { at_ms }),
+        rhythm => {
+            write_line(rhythm, &time.get(), day.get(), &line.get()).map(|line| When::Cron { line })
+        }
+    };
+    let wanted = move || {
+        let is_ready = text.with(|text| !text.trim().is_empty()) && !folder.with(String::is_empty);
+        let when = when().filter(|_| is_ready)?;
+        // A change does not start one that is paused, but only repeating ones can be resumed.
+        let paused = base.with_value(|job| job.paused) && matches!(when, When::Cron { .. });
+        Some(Job {
+            text: text.get(),
+            folder: folder.get(),
+            session_id: chat.get(),
+            when,
+            paused,
+            ..base.get_value()
+        })
+    };
+    let save = move |event: ev::SubmitEvent| {
+        event.prevent_default();
+        if let Some(job) = untrack(wanted) {
+            schedule.send(cockpit, Request::Save(Box::new(job)));
+        }
+    };
+    let set_at = move |ms: u64| at.set(local_field(ms));
+    let reset = Memo::new(move |_| cockpit.usage.with(|usage| limit_reset(usage, now_ms())));
+    let has_time = move || {
+        matches!(
+            rhythm.get(),
+            Rhythm::Daily | Rhythm::Weekdays | Rhythm::Weekly
+        )
+    };
+
+    view! {
+        <form class="job-form" on:submit=save>
+            <label>
+                <span>"Prompt"</span>
+                <textarea
+                    node_ref=field
+                    rows="4"
+                    placeholder="What should Claude do?"
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    prop:value=text
+                    on:input=move |event| text.set(event_target_value(&event))
+                ></textarea>
+            </label>
+            <div class="job-pair">
+                <label>
+                    <span>"Folder"</span>
+                    <select on:change=move |event| {
+                        chat.set(None);
+                        folder.set(event_target_value(&event));
+                    }>
+                        {move || folders().into_iter().map(|name| {
+                            let is_chosen = folder.get_untracked() == name;
+                            view! { <option value=name.clone() selected=is_chosen>{name.clone()}</option> }
+                        }).collect_view()}
+                    </select>
+                </label>
+                <label>
+                    <span>"Chat"</span>
+                    <select on:change=move |event| chat.set(Some(event_target_value(&event)).filter(|id| !id.is_empty()))>
+                        {move || {
+                            let chosen = chat.get_untracked();
+                            let mut list: Vec<_> = chats.get().into_iter().map(|s| (s.session_id, first_words(&s.title, 40))).collect();
+                            if let Some(id) = &chosen && !list.iter().any(|(other, _)| other == id) {
+                                list.insert(0, (id.clone(), "This chat".into()));
+                            }
+                            view! {
+                                <option value="" selected=chosen.is_none()>"New chat"</option>
+                                {list.into_iter().map(|(id, title)| {
+                                    let is_chosen = chosen.as_ref() == Some(&id);
+                                    view! { <option value=id selected=is_chosen>{title}</option> }
+                                }).collect_view()}
+                            }
+                        }}
+                    </select>
+                </label>
+            </div>
+            <div class="job-pair">
+                <label>
+                    <span>"How often"</span>
+                    <select on:change=move |event| rhythm.set(Rhythm::parse(&event_target_value(&event)))>
+                        {Rhythm::ALL.map(|(this, key, name)| view! {
+                            <option value=key selected=rhythm.get_untracked().key() == this.key()>{name}</option>
+                        }).collect_view()}
+                    </select>
+                </label>
+                <Show when=move || rhythm.get() == Rhythm::Once>
+                    <label>
+                        <span>"When"</span>
+                        <input type="datetime-local" required prop:value=at on:input=move |event| at.set(event_target_value(&event)) />
+                    </label>
+                </Show>
+                <Show when=move || rhythm.get() == Rhythm::Weekly>
+                    <label>
+                        <span>"Day"</span>
+                        <select on:change=move |event| day.set(event_target_value(&event).parse().unwrap_or(1))>
+                            {[1, 2, 3, 4, 5, 6, 0].map(|n| view! {
+                                <option value=n.to_string() selected=day.get_untracked() == n>{DAYS[n]}</option>
+                            }).collect_view()}
+                        </select>
+                    </label>
+                </Show>
+                <Show when=has_time>
+                    <label>
+                        <span>"Time"</span>
+                        <input type="time" required prop:value=time on:input=move |event| time.set(event_target_value(&event)) />
+                    </label>
+                </Show>
+                <Show when=move || rhythm.get() == Rhythm::Custom>
+                    <label>
+                        <span>"Cron line"</span>
+                        <input
+                            type="text"
+                            class="job-cron"
+                            placeholder="*/30 9-17 * * 1-5"
+                            title="Minute, hour, day of the month, month, weekday"
+                            autocomplete="off"
+                            autocapitalize="off"
+                            spellcheck="false"
+                            prop:value=line
+                            on:input=move |event| line.set(event_target_value(&event))
+                        />
+                    </label>
+                </Show>
+            </div>
+            <Show when=move || rhythm.get() == Rhythm::Once>
+                <div class="job-chips">
+                    <button type="button" class="button is-small" on:click=move |_| set_at(now_ms() + HOUR)>"In 1 hour"</button>
+                    <button type="button" class="button is-small" on:click=move |_| {
+                        // The day after, whatever the clocks do.
+                        let tomorrow = local_field(now_ms() + 24 * HOUR);
+                        if let Some((date, _)) = tomorrow.split_once('T') {
+                            at.set(format!("{date}T09:00"));
+                        }
+                    }>"Tomorrow 09:00"</button>
+                    {move || reset.get().map(|ms| view! {
+                        <button type="button" class="button is-small" title=local_minute(ms) on:click=move |_| set_at(ms)>"When the limit resets"</button>
+                    })}
+                </div>
+            </Show>
+            <div class="job-foot">
+                <button type="button" class="button" on:click=move |_| schedule.leave_form()>"Back"</button>
+                <button type="submit" class="button is-primary" disabled=move || schedule.busy.get() || wanted().is_none()>{if is_waiting { "Save" } else { "Schedule" }}</button>
+            </div>
+        </form>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::UsageWindow;
+
+    #[test]
+    fn lines() {
+        for (line, rhythm, words) in [
+            ("0 * * * *", Rhythm::Hourly, "Every hour"),
+            ("5 9 * * *", Rhythm::Daily, "Every day at 09:05"),
+            (
+                "0 18 * * 1-5",
+                Rhythm::Weekdays,
+                "Monday to Friday at 18:00",
+            ),
+            ("30 8 * * 0", Rhythm::Weekly, "Every Sunday at 08:30"),
+            ("*/5 * * * *", Rhythm::Custom, "Cron */5 * * * *"),
+            ("0 9 1 * *", Rhythm::Custom, "Cron 0 9 1 * *"),
+            ("0 9 * * 7", Rhythm::Custom, "Cron 0 9 * * 7"),
+            ("61 9 * * *", Rhythm::Custom, "Cron 61 9 * * *"),
+        ] {
+            let (found, time, day) = read_line(line);
+            assert_eq!(found, rhythm, "{line}");
+            assert_eq!(describe(line), words);
+            assert_eq!(write_line(found, &time, day, line).as_deref(), Some(line));
+        }
+        assert_eq!(write_line(Rhythm::Daily, "", 1, ""), None);
+        assert_eq!(write_line(Rhythm::Custom, "09:00", 1, " "), None);
+        let with_seconds = write_line(Rhythm::Daily, "07:30:00", 1, "");
+        assert_eq!(with_seconds.as_deref(), Some("30 7 * * *"));
+    }
+
+    #[test]
+    fn resets() {
+        let window = |used_percent, at| {
+            Some(UsageWindow {
+                used_percent,
+                resets_at_ms: Some(at),
+            })
+        };
+        let usage = |five_hour, seven_day| UsageSnapshot {
+            five_hour,
+            seven_day,
+            updated_at_ms: None,
+        };
+        let minute = 60_000;
+        let soonest = usage(window(40.0, 5_000), window(80.0, 9_000));
+        assert_eq!(limit_reset(&soonest, 1_000), Some(5_000 + minute));
+        let week_is_full = usage(window(40.0, 5_000), window(100.0, 9_000));
+        assert_eq!(limit_reset(&week_is_full, 1_000), Some(9_000 + minute));
+        assert_eq!(limit_reset(&soonest, 10_000), None);
+    }
+}

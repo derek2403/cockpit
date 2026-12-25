@@ -9,6 +9,7 @@ use crate::dom::{media, storage};
 use crate::explorer::ExplorerPage;
 use crate::icons::{Glyph, Icon};
 use crate::previews::PreviewsButton;
+use crate::schedule::ScheduleButton;
 use crate::sidebar::ChatsPage;
 use crate::state::{Cockpit, use_cockpit};
 
@@ -93,6 +94,7 @@ pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 {tab(Page::Explorer, Glyph::Files, "Explorer")}
                 {tab(Page::Git, Glyph::Branch, "Source control")}
                 <span class="spacer"></span>
+                <ScheduleButton />
                 <PreviewsButton />
                 <button
                     type="button"

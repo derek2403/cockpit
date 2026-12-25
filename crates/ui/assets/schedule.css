@@ -1,0 +1,185 @@
+/* Prompts for later. Loaded after app.css and left.css. */
+
+.rail-dot.is-failed {
+  background: var(--error);
+}
+
+.schedule {
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(var(--page-height, 100%) - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.has-keyboard .schedule {
+  margin-top: 12px;
+}
+
+.schedule .error-box {
+  margin-bottom: 8px;
+}
+
+.job {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.job-text {
+  display: grid;
+  flex: 1 1 240px;
+  gap: 1px;
+  min-width: 0;
+  font-size: var(--size-meta);
+  overflow-wrap: anywhere;
+}
+
+.job-text strong {
+  color: var(--strong);
+  font-size: var(--size-ui);
+  font-weight: 600;
+}
+
+.job.is-over .job-text strong {
+  color: var(--muted);
+}
+
+.job-text .is-error {
+  color: var(--error-text);
+}
+
+.job-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--strong);
+  font: inherit;
+  text-decoration: underline;
+}
+
+.job-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.job-note {
+  padding: 10px 0 0;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.job-form {
+  display: grid;
+  gap: 12px;
+}
+
+.job-form label {
+  display: grid;
+  flex: 1 1 140px;
+  gap: 4px;
+  min-width: 0;
+}
+
+.job-form label > span {
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.job-form :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  height: max(32px, var(--control));
+  margin: 0;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--field);
+  color: inherit;
+  font: inherit;
+}
+
+.job-form textarea {
+  height: auto;
+  min-height: 88px;
+  max-height: 40vh;
+  padding: 8px;
+  resize: vertical;
+}
+
+.job-form .job-cron {
+  font-family: var(--mono);
+}
+
+.job-pair,
+.job-chips,
+.job-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.job-foot .button {
+  flex: 1;
+}
+
+.send-later {
+  flex: none;
+}
+
+/* The date and the time do not fit in half the width of a phone. */
+.job-form label:has([type="datetime-local"]) {
+  flex-basis: 200px;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  /* iOS zooms into any field with smaller text. */
+  .job-form :is(input, select, textarea) {
+    font-size: 1rem;
+  }
+}
+
+/* Phones: the buttons are below the text, their icons in line with its edge. */
+@media (max-width: 440px) {
+  .job {
+    row-gap: 0;
+    padding-bottom: 2px;
+  }
+
+  .job-actions {
+    margin-right: -14px;
+  }
+
+  .job-actions:has(.button:last-child) {
+    margin: 4px 0 6px auto;
+  }
+
+  /* With one more button there is no room for the name of the model. */
+  .composer-foot:has(.send-later) .run-model {
+    display: none;
+  }
+
+  .composer-foot:has(.send-later) > :not(.send) {
+    flex: 0 1 44px;
+    min-width: 32px;
+    padding-inline: 0;
+  }
+
+  .composer-foot:has(.send-later) > .run-options {
+    justify-content: center;
+  }
+
+  /* And with yet another one while Claude works, none for anything in between. */
+  .composer-foot:has(.send-later):has(.is-message) {
+    gap: 0;
+  }
+
+  .composer-foot:has(.send-later):has(.is-message) > :not(.send, .run-options) {
+    margin: 0;
+  }
+}

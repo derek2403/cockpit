@@ -14,6 +14,7 @@ use crate::icons::{Glyph, Icon};
 use crate::mention::{MentionButton, MentionList, Mentions};
 use crate::panel::{next_run, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
+use crate::schedule::SendLaterButton;
 use crate::state::use_cockpit;
 use crate::working::headline;
 
@@ -374,6 +375,17 @@ pub fn Composer(
             let _ = field.focus();
         }
     };
+    // Images are kept for a while only, so a prompt with some cannot wait.
+    let can_wait = move || {
+        draft.with(|text| !text.trim().is_empty())
+            && images.is_empty()
+            && !asks.get()
+            && chat.aim.with(Option::is_none)
+    };
+    let send_later = move || {
+        let (folder, session) = place.get_value();
+        cockpit.schedule.send_later(cockpit, folder, session, draft);
+    };
     let has_draft = move || draft.with(|text| !text.trim().is_empty()) || !images.is_empty();
     let no_images = Signal::derive(move || blocked() || untrusted.get());
 
@@ -491,6 +503,9 @@ pub fn Composer(
                         </button>
                         <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
                         <ShowQuickPrompts />
+                        <Show when=can_wait>
+                            <SendLaterButton on_click=send_later />
+                        </Show>
                         // Before the other one, so that Stop stays where it is.
                         <Show when=move || chat.running.get() && has_draft()>
                             <button type="button" class="send is-message" aria-label="Send" title="Send" disabled=move || !can_submit() on:click=move |_| submit()>

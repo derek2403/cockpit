@@ -6,9 +6,9 @@ use std::rc::Rc;
 use leptos::prelude::window;
 use protocol::{
     ApiError, CloneRepo, FileMatch, FileName, FilePreview, FileTicket, FolderInfo, FolderListing,
-    HistoryPage, Listing, NewSession, OpenFolder, PinFolder, PlaceFile, Previews, PromptOptions,
-    Prompts, SavePrompts, SessionSummary, SharePreview, SideAnswer, SideQuestion, StoredFile,
-    TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
+    HistoryPage, Job, Listing, NewSession, OpenFolder, PinFolder, PlaceFile, Previews,
+    PromptOptions, Prompts, SavePrompts, SessionSummary, SharePreview, SideAnswer, SideQuestion,
+    StoredFile, TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -271,6 +271,25 @@ pub async fn prompts(settings: &Settings) -> Result<Prompts, Failure> {
 pub async fn save_prompts(settings: &Settings, wanted: &SavePrompts) -> Result<Prompts, Failure> {
     let json = serde_json::to_string(wanted).ok();
     exchange(settings, "PUT", "/api/prompts", json, REQUEST_TIMEOUT_MS).await
+}
+
+/// Daemons that predate the schedule answer with [`Failure::NotFound`].
+pub async fn jobs(settings: &Settings) -> Result<Vec<Job>, Failure> {
+    request(settings, "GET", "/api/jobs").await
+}
+
+/// Like the other changes, it answers with the whole list.
+pub async fn save_job(settings: &Settings, job: &Job) -> Result<Vec<Job>, Failure> {
+    let json = serde_json::to_string(job).ok();
+    exchange(settings, "POST", "/api/jobs", json, REQUEST_TIMEOUT_MS).await
+}
+
+pub async fn remove_job(settings: &Settings, id: u64) -> Result<Vec<Job>, Failure> {
+    request(settings, "DELETE", &format!("/api/jobs/{id}")).await
+}
+
+pub async fn run_job(settings: &Settings, id: u64) -> Result<Vec<Job>, Failure> {
+    request(settings, "POST", &format!("/api/jobs/{id}/run")).await
 }
 
 /// Daemons that predate previews answer with [`Failure::NotFound`].
