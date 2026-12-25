@@ -291,6 +291,7 @@ async fn without_permission_it_only_stays_awake() {
     for n in 0..4 {
         mac.job(0, "a", once(minutes(60 + n))).await;
     }
+    eventually(|| !mac.read("asked").is_empty()).await;
     mac.calm().await;
     // Asked once, however often the schedule changes, and never told anything.
     assert_eq!(mac.read("asked").lines().count(), 1);
