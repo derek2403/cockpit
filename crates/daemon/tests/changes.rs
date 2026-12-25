@@ -524,6 +524,49 @@ async fn odd_names() {
 }
 
 #[tokio::test]
+async fn cloning_opens_the_new_folder() {
+    let (cockpit, app) = Cockpit::with_commit();
+    let home = cockpit.home.path().canonicalize().unwrap();
+    fs::rename(app.dir.join(".git"), home.join("tool.git")).unwrap();
+    // As addresses of this Mac are refused, one of another stands for it.
+    let config = format!(
+        "[url \"{}/\"]\ninsteadOf = https://git.test/me/\n",
+        home.display()
+    );
+    fs::write(home.join(".gitconfig"), config).unwrap();
+    let clone = |url: &str| {
+        let request = cockpit
+            .http
+            .post(format!("http://{}/api/clone", cockpit.address));
+        request
+            .json(&json!({ "url": url }))
+            .bearer_auth(TOKEN)
+            .send()
+    };
+    let res = clone("git clone https://git.test/me/tool.git")
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let info: protocol::FolderInfo = res.json().await.unwrap();
+    assert_eq!(info.name, "tool");
+    assert!(!info.trusted && info.path.ends_with("/Developer/tool"));
+    assert!(home.join("Developer/tool/a.txt").exists());
+
+    for (url, status, words) in [
+        ("https://git.test/me/tool", 422, "already"),
+        ("https://git.test/me/none.git", 422, "none.git"),
+        ("file:///etc", 400, "address"),
+        ("--upload-pack=x", 400, "address"),
+    ] {
+        let res = clone(url).await.unwrap();
+        assert_eq!(res.status(), status, "{url}");
+        let ApiError { error } = res.json().await.unwrap();
+        assert!(error.contains(words), "{error}");
+    }
+    assert!(!home.join("Developer/none").exists());
+}
+
+#[tokio::test]
 async fn a_folder_inside_a_larger_repository() {
     let cockpit = Cockpit::start();
     let big = cockpit.work("big");

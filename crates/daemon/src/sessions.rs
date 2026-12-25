@@ -1,13 +1,17 @@
-//! The session list of a folder.
+//! The session list of a folder, and deleting one of them.
 
 use std::{path::PathBuf, sync::Arc};
 
+use axum::http::StatusCode;
 use protocol::SessionSummary;
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 use crate::{
+    files::trash,
     folders::{self, SessionFile},
     live,
+    routes::ApiFailure,
     state::{Shared, millis},
 };
 
@@ -72,6 +76,40 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
     sessions
+}
+
+/// Moves a chat to the Trash. Blocking.
+pub fn delete(state: &Shared, id: Uuid) -> Result<(), ApiFailure> {
+    let refused = |why: &str| Err(ApiFailure(StatusCode::UNPROCESSABLE_ENTITY, why.into()));
+    if state.runner.session(id).is_active() {
+        return refused("Claude is working in this chat. Stop it first.");
+    }
+    if live::held_since(&state.config.live_sessions_dir(), id, &[]).is_some() {
+        return refused(
+            "This chat is open in Claude Code elsewhere on the Mac. Close it there first.",
+        );
+    }
+    let transcripts = folders::transcripts_of(state, id);
+    if transcripts.is_empty() {
+        return Err(ApiFailure(StatusCode::NOT_FOUND, "no such chat".into()));
+    }
+    for transcript in transcripts {
+        // Beside it, a directory of the same name has its subagents and long results.
+        for path in [transcript.clone(), transcript.with_extension("")] {
+            if path.symlink_metadata().is_err() {
+                continue;
+            }
+            trash::put(&path, &state.config.home).map_err(|e| {
+                tracing::warn!("cannot delete {}: {e}", path.display());
+                ApiFailure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "The chat cannot be moved to the Trash".into(),
+                )
+            })?;
+        }
+    }
+    tracing::info!(session = %id, "chat moved to the Trash");
+    Ok(())
 }
 
 fn summarize(state: &Shared, file: SessionFile) -> Option<SessionSummary> {

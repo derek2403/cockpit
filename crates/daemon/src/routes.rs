@@ -12,11 +12,11 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post},
+    routing::{any, delete, get, post, put},
 };
 use protocol::{
     ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, Listing,
-    MAX_PROMPT_BYTES, MAX_SAVED_PROMPTS, NewSession, OpenFolder, PromptOptions, Prompts,
+    MAX_PROMPT_BYTES, MAX_SAVED_PROMPTS, NewSession, OpenFolder, PinFolder, PromptOptions, Prompts,
     SavePrompts, SessionSummary, TerminalInfo, UsageSnapshot, WS_PROTOCOL,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -27,7 +27,7 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, browse, btw, changes, chat, files, folders, live, mac, mentions, opened, outside,
+    auth, browse, btw, changes, chat, files, flags, folders, live, mac, mentions, opened, outside,
     previews,
     prompts::Refusal,
     push, screen, sessions,
@@ -64,6 +64,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/options", get(prompt_options))
         .route("/api/folders", get(list_folders).post(open_folder))
         .route("/api/folders/{name}", delete(close_folder))
+        .route("/api/folders/{name}/pin", put(pin_folder))
         .route("/api/browse", get(browse))
         .route(
             "/api/folders/{name}/sessions",
@@ -72,6 +73,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/folders/{name}/trust", post(trust_folder))
         .route("/api/folders/{name}/files", get(mentions::find))
         .merge(changes::router())
+        .route("/api/sessions/{id}", delete(delete_session))
         .route("/api/sessions/{id}/history", get(history))
         .route("/api/sessions/{id}/btw", post(btw::ask))
         .route(
@@ -241,6 +243,37 @@ async fn close_folder(
     .ok_or_else(not_open)?;
     state.notify(DashboardEvent::FoldersChanged);
     Ok(Json(left))
+}
+
+async fn pin_folder(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    body: Result<Json<PinFolder>, JsonRejection>,
+) -> Reply<Vec<FolderInfo>> {
+    let Json(wanted) = body.map_err(|e| ApiFailure(e.status(), e.body_text()))?;
+    let shared = state.clone();
+    let folders = blocking(move || {
+        let is_open = shared.opened.pin(&name, wanted.pinned)?;
+        Ok(is_open.then(|| folders::list(&shared)))
+    })
+    .await?
+    .map_err(|e: std::io::Error| not_saved("folders.json", &e))?
+    .ok_or_else(not_open)?;
+    state.notify(DashboardEvent::FoldersChanged);
+    Ok(Json(folders))
+}
+
+/// To the Trash, with what belongs to it, so that it can be put back.
+async fn delete_session(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiFailure> {
+    let id = session_id(&id)?;
+    let shared = state.clone();
+    blocking(move || sessions::delete(&shared, id)).await??;
+    flags::seen(&state, id);
+    state.notify(DashboardEvent::FoldersChanged);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
@@ -507,11 +540,11 @@ pub async fn resolve(state: &Shared, name: &str) -> Result<std::path::PathBuf, A
         .ok_or_else(not_open)
 }
 
-fn not_open() -> ApiFailure {
+pub fn not_open() -> ApiFailure {
     ApiFailure(StatusCode::NOT_FOUND, "this folder is not open".into())
 }
 
-fn not_saved(file: &str, e: &std::io::Error) -> ApiFailure {
+pub fn not_saved(file: &str, e: &std::io::Error) -> ApiFailure {
     tracing::error!("cannot save {file}: {e}");
     ApiFailure(
         StatusCode::INTERNAL_SERVER_ERROR,

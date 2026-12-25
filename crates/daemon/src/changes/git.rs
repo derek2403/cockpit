@@ -177,6 +177,21 @@ impl Git {
         command
     }
 
+    /// `plain`, for talking to another machine. Nothing can answer ssh here, so it must not
+    /// ask. The agent and the credential helper are those of the user's session: launchd
+    /// passes on SSH_AUTH_SOCK.
+    pub async fn remote(&self) -> Result<Command, ApiFailure> {
+        let own = self.line(&["config", "--get", "core.sshCommand"]).await?;
+        let inherited = std::env::var("GIT_SSH_COMMAND").ok();
+        let ssh = inherited.or(own).unwrap_or_else(|| "ssh".into());
+        let mut command = self.plain();
+        command.env(
+            "GIT_SSH_COMMAND",
+            format!("{ssh} -o BatchMode=yes -o ConnectTimeout=20"),
+        );
+        Ok(command)
+    }
+
     pub fn reading(&self, index: Option<&Path>) -> Command {
         let mut command = self.plain();
         command

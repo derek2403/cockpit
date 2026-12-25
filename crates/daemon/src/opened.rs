@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 use crate::{
     config::Config,
     folders::last_part,
-    state::{lock, read_private, write_private},
+    state::{lock, now_ms, read_private, write_private},
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26,6 +26,9 @@ pub struct Folder {
     /// Canonical.
     pub path: PathBuf,
     open: bool,
+    /// Since when it is, if it is pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_ms: Option<u64>,
 }
 
 /// `folders.json` in the state directory.
@@ -136,6 +139,7 @@ impl OpenFolders {
                 name: self.name_for(&path, &folders),
                 path,
                 open: false,
+                pinned_ms: None,
             });
             folders.len() - 1
         });
@@ -155,7 +159,22 @@ impl OpenFolders {
             return Ok(false);
         };
         folder.open = false;
+        folder.pinned_ms = None;
         self.store(&mut known, folders)?;
+        Ok(true)
+    }
+
+    /// Returns whether there is such an open folder. Blocking.
+    pub fn pin(&self, name: &str, pinned: bool) -> io::Result<bool> {
+        let mut known = lock(&self.known);
+        let mut folders = known.folders.clone();
+        let Some(folder) = folders.iter_mut().find(|f| f.open && f.name == name) else {
+            return Ok(false);
+        };
+        if folder.pinned_ms.is_some() != pinned {
+            folder.pinned_ms = pinned.then(now_ms);
+            self.store(&mut known, folders)?;
+        }
         Ok(true)
     }
 

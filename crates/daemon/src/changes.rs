@@ -4,6 +4,7 @@
 //! an index of our own, with the files of the last commit, so that it does not matter what is
 //! staged. A commit is made from such an index as well, which leaves the user's alone.
 
+mod clone;
 mod diff;
 mod git;
 mod history;
@@ -44,6 +45,7 @@ static WRITER: Semaphore = Semaphore::const_new(1);
 
 pub fn router() -> Router<Shared> {
     Router::new()
+        .route("/api/clone", post(clone::clone))
         .route("/api/folders/{name}/changes", get(list))
         .route("/api/folders/{name}/changes/diff", post(file_diff))
         .route("/api/folders/{name}/changes/history", get(history::list))
@@ -442,21 +444,8 @@ async fn make_push(repo: &Repo, wanted: PushRequest) -> Result<Changes, ApiFailu
         },
         None => return Err(bad_request("This branch has no upstream yet")),
     };
-    // Nothing can answer ssh here, so it must not ask. The agent and the credential helper
-    // are those of the user's session: launchd passes on SSH_AUTH_SOCK.
-    let own = repo
-        .git
-        .line(&["config", "--get", "core.sshCommand"])
-        .await?;
-    let inherited = std::env::var("GIT_SSH_COMMAND").ok();
-    let ssh = inherited.or(own).unwrap_or_else(|| "ssh".into());
-    let mut command = repo.git.plain();
-    command
-        .env(
-            "GIT_SSH_COMMAND",
-            format!("{ssh} -o BatchMode=yes -o ConnectTimeout=20"),
-        )
-        .arg("push");
+    let mut command = repo.git.remote().await?;
+    command.arg("push");
     if is_new {
         command.arg("--set-upstream");
     }

@@ -34,7 +34,8 @@ pub struct ApiError {
 }
 
 /// One entry of `GET /api/folders`, which has the folders that the user has opened, sorted
-/// by `last_activity_ms` descending (folders without history last, then by name). Also the
+/// by `last_activity_ms` descending (folders without history last, then by name), after those
+/// that are pinned, in the order in which they were. Also the
 /// answer to `POST /api/folders`, which opens one. `DELETE /api/folders/{name}` closes it
 /// and answers with the new list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,6 +64,22 @@ pub struct FolderInfo {
     /// The gravest of its chats' flags.
     #[serde(default)]
     pub flag: Option<RunFlag>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+/// `PUT /api/folders/{name}/pin`. The answer is the new list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinFolder {
+    pub pinned: bool,
+}
+
+/// `POST /api/clone`: clones into `WATCH_ROOT`, opens the folder and answers with its
+/// `FolderInfo`. It goes on if the client goes away. Also takes `owner/name` for GitHub, and
+/// a whole `git clone` command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneRepo {
+    pub url: String,
 }
 
 /// Body of `POST /api/folders`.
@@ -235,6 +252,9 @@ pub struct SessionSummary {
     pub flag: Option<RunFlag>,
 }
 
+/// `DELETE /api/sessions/{id}` moves a chat of an open folder to the Trash, unless it runs or is
+/// open elsewhere, and answers with 204.
+///
 /// `POST /api/folders/{name}/sessions`. Nothing is written to disk: the transcript
 /// appears when the first prompt runs with `claude --session-id <session_id>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

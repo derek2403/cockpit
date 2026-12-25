@@ -77,6 +77,22 @@ pub fn owner_of(state: &AppState, transcript: &Path) -> Option<String> {
     owner.map(|folder| folder.name)
 }
 
+/// The transcripts of a chat in the open folders. Blocking.
+pub fn transcripts_of(state: &AppState, id: Uuid) -> Vec<PathBuf> {
+    let projects = state.config.projects_dir();
+    let file = format!("{id}.jsonl");
+    let mut found: Vec<PathBuf> = Vec::new();
+    for folder in state.opened.usable() {
+        for dir in history_dirs(&projects, &folder.path) {
+            let path = dir.join(&file);
+            if !found.contains(&path) && lists(state, &folder.path, &path) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
 fn lists(state: &AppState, folder: &Path, transcript: &Path) -> bool {
     let is_in = |dir: PathBuf| transcript.parent() == Some(&dir);
     let mut dirs = history_dirs(&state.config.projects_dir(), folder).into_iter();
@@ -152,7 +168,7 @@ pub fn find_transcript(projects: &Path, id: Uuid) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-/// Every open folder with its badges, most recently active first. Blocking.
+/// Every open folder with its badges: the pinned ones, then the most recently active. Blocking.
 pub fn list(state: &AppState) -> Vec<FolderInfo> {
     let snapshot = Snapshot::take(state);
     let mut folders: Vec<FolderInfo> = snapshot
@@ -160,9 +176,19 @@ pub fn list(state: &AppState) -> Vec<FolderInfo> {
         .iter()
         .map(|folder| snapshot.describe(state, folder))
         .collect();
+    let pinned: HashMap<&str, u64> = snapshot
+        .folders
+        .iter()
+        .filter_map(|folder| Some((folder.name.as_str(), folder.pinned_ms?)))
+        .collect();
+    let place = |folder: &FolderInfo| {
+        let pinned = pinned.get(folder.name.as_str());
+        pinned.copied().unwrap_or(u64::MAX)
+    };
     folders.sort_by(|a, b| {
-        b.last_activity_ms
-            .cmp(&a.last_activity_ms)
+        place(a)
+            .cmp(&place(b))
+            .then_with(|| b.last_activity_ms.cmp(&a.last_activity_ms))
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     folders
@@ -196,7 +222,12 @@ impl Snapshot {
     }
 
     fn describe(&self, state: &AppState, folder: &Folder) -> FolderInfo {
-        let Folder { name, path, .. } = folder;
+        let Folder {
+            name,
+            path,
+            pinned_ms,
+            ..
+        } = folder;
         let sessions = session_files(state, path);
         FolderInfo {
             session_count: sessions.len() as u32,
@@ -206,6 +237,7 @@ impl Snapshot {
             git_branch: git_branch(path),
             trusted: state.trust.is_trusted(path),
             missing: !state.opened.is_there(folder),
+            pinned: pinned_ms.is_some(),
             flag: sessions.iter().filter_map(|s| state.flags.get(s.id)).max(),
             path: path.to_string_lossy().into_owned(),
             name: name.clone(),

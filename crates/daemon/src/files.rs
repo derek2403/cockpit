@@ -4,7 +4,7 @@
 //! Every path from a client goes through [`Area`]. Names of files are not logged.
 
 mod serve;
-mod trash;
+pub mod trash;
 mod upload;
 
 use std::{

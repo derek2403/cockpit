@@ -3244,6 +3244,71 @@ impl Cockpit {
     }
 }
 
+#[tokio::test]
+async fn pinned_folders_come_first() {
+    let cockpit = Cockpit::start();
+    let pin = async |name: &str, pinned: bool| {
+        let request = cockpit
+            .http
+            .put(cockpit.url(&format!("/api/folders/{name}/pin")));
+        let request = request.bearer_auth(TOKEN).json(&json!({"pinned": pinned}));
+        request.send().await.unwrap().status()
+    };
+    cockpit.write_transcript("app", ID, &[cockpit.user("app", "x")]);
+    assert_eq!(cockpit.folder_names().await, ["app", "my_app"]);
+    assert_eq!(pin("my_app", true).await, StatusCode::OK);
+    assert_eq!(cockpit.folder_names().await, ["my_app", "app"]);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert_eq!(pin("app", true).await, StatusCode::OK);
+    assert_eq!(cockpit.folder_names().await, ["my_app", "app"]);
+    let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
+    assert!(folders.iter().all(|folder| folder.pinned));
+    assert_eq!(pin("my_app", false).await, StatusCode::OK);
+    assert_eq!(cockpit.folder_names().await, ["app", "my_app"]);
+    assert_eq!(pin("none", true).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn deleted_chats_go_to_the_trash() {
+    let cockpit = Cockpit::start();
+    let delete = async |id: &str| {
+        let request = cockpit
+            .http
+            .delete(cockpit.url(&format!("/api/sessions/{id}")));
+        request.bearer_auth(TOKEN).send().await.unwrap().status()
+    };
+    cockpit.write_transcript("app", ID, &[cockpit.user("app", "x")]);
+    let session: Vec<SessionSummary> = cockpit.json("/api/folders/app/sessions").await;
+    assert_eq!(session.len(), 1);
+    assert_eq!(delete("none").await, StatusCode::BAD_REQUEST);
+
+    let me = std::process::id();
+    let held = cockpit.path(&format!("cc/sessions/{me}.json"));
+    fs::create_dir_all(cockpit.path("cc/sessions")).unwrap();
+    let live = json!({"pid": me, "sessionId": ID, "cwd": cockpit.path("Developer/app"),
+                      "status": "idle", "startedAt": 4_000_000_000_000_u64});
+    fs::write(&held, live.to_string()).unwrap();
+    assert_eq!(delete(ID).await, StatusCode::UNPROCESSABLE_ENTITY);
+    fs::remove_file(held).unwrap();
+
+    // One of a folder that is not open is as good as none.
+    assert_eq!(cockpit.close("app").await, StatusCode::OK);
+    assert_eq!(delete(ID).await, StatusCode::NOT_FOUND);
+    cockpit.open("Developer/app").await;
+
+    assert_eq!(delete(ID).await, StatusCode::NO_CONTENT);
+    assert!(cockpit.path(&format!(".Trash/{ID}.jsonl")).exists());
+    let session: Vec<SessionSummary> = cockpit.json("/api/folders/app/sessions").await;
+    assert!(session.is_empty());
+    assert_eq!(delete(ID).await, StatusCode::NOT_FOUND);
+
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    cockpit.wait_for_file("started").await;
+    assert_eq!(delete(ID).await, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
 fn names(places: &[Place]) -> Vec<&str> {
     places.iter().map(|place| place.name.as_str()).collect()
 }
