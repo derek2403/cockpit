@@ -5,7 +5,8 @@ use leptos::prelude::*;
 use protocol::FileKind;
 
 use super::items::name_of;
-use super::{Files, focus_view, use_files};
+use super::window::is_phone;
+use super::{Files, View, focus_view, use_files};
 use crate::dom::copy_text;
 
 /// Where it opens, within the section.
@@ -35,8 +36,20 @@ fn choices(files: Files) -> Vec<Vec<(&'static str, Act)>> {
             ),
         ];
         first.extend(paste());
+        // Elsewhere the toolbar has them.
+        let mut views: Vec<(&'static str, Act)> = Vec::new();
+        if is_phone() {
+            views.push(match files.view.get() {
+                View::Icons => ("Show as List", Box::new(|files| files.set_view(View::List))),
+                _ => (
+                    "Show as Icons",
+                    Box::new(|files| files.set_view(View::Icons)),
+                ),
+            });
+        }
         return vec![
             first,
+            views,
             vec![
                 (
                     if hidden {

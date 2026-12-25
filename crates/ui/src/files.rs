@@ -170,7 +170,8 @@ impl Files {
         let order = RwSignal::new(order.unwrap_or(Order::USUAL));
         let view = RwSignal::new(match storage::get(VIEW_KEY).as_deref() {
             Some("icons") => View::Icons,
-            Some("columns") => View::Columns,
+            // Not offered there, as one column fills the screen.
+            Some("columns") if !is_phone() => View::Columns,
             _ => View::List,
         });
         let rows = Memo::new(move |_| {

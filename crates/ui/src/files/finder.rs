@@ -17,6 +17,7 @@ use super::select::{Selection, Way};
 use super::upload::UploadTray;
 use super::view::{Content, FileView};
 use super::window::Lights;
+use super::window::is_phone;
 use super::{ErrorLine, Files, ORDER_KEY, ROWS, View, focus, focus_view, use_files};
 use crate::attachments::{has_files, list};
 use crate::dom::{media, now_ms, sleep, storage};
@@ -178,6 +179,10 @@ pub fn Finder() -> impl IntoView {
             return;
         };
         focus(".finder-view");
+        if target.closest(".file-more").is_ok_and(|t| t.is_some()) {
+            open_menu(&target, event.client_x(), event.client_y());
+            return;
+        }
         let Some(path) = closest(&target, "data-path") else {
             if let Some(folder) = closest(&target, "data-into") {
                 go_to_column(files, &folder);
@@ -449,6 +454,12 @@ fn Toolbar() -> impl IntoView {
         None => "Files".into(),
     };
     let is_out = move |way| files.history.with(|history| history.next(way).is_none());
+    // On a phone, back is always the folder around this one.
+    let is_top = move || {
+        files
+            .here
+            .with(|here| here.is_none() || *here == files.home.get())
+    };
     let nowhere = move || files.here.with(Option::is_none);
     let switch = move |view: View, glyph: Glyph, name: &'static str| {
         view! {
@@ -462,10 +473,10 @@ fn Toolbar() -> impl IntoView {
             <button type="button" class="icon-button finder-shows-places" aria-label="Places" title="Places" aria-expanded=move || files.places_open.get().to_string() on:click=move |_| files.places_open.update(|open| *open = !*open)>
                 <Icon glyph=Glyph::Panel />
             </button>
-            <button type="button" class="icon-button finder-back" aria-label="Back" title="Back (\u{2318}[)" disabled=move || is_out(Way::Back) on:click=move |_| files.turn(Way::Back)>
+            <button type="button" class="icon-button finder-back" aria-label="Back" title="Back (\u{2318}[)" disabled=move || if is_phone() { is_top() } else { is_out(Way::Back) } on:click=move |_| if is_phone() { files.up() } else { files.turn(Way::Back) }>
                 <Icon glyph=Glyph::Chevron />
             </button>
-            <button type="button" class="icon-button" aria-label="Forward" title="Forward (\u{2318}])" disabled=move || is_out(Way::Forward) on:click=move |_| files.turn(Way::Forward)>
+            <button type="button" class="icon-button finder-forward" aria-label="Forward" title="Forward (\u{2318}])" disabled=move || is_out(Way::Forward) on:click=move |_| files.turn(Way::Forward)>
                 <Icon glyph=Glyph::Chevron />
             </button>
             <h2>{title}</h2>
@@ -507,6 +518,12 @@ fn Toolbar() -> impl IntoView {
                     />
                 </div>
             </div>
+            <button type="button" class="icon-button finder-more" aria-label="More" title="More" disabled=nowhere on:click=move |_| {
+                files.picked.set(Selection::default());
+                files.menu.set(Some(Menu { x: 0.0, y: 0.0 }));
+            }>
+                <Icon glyph=Glyph::More />
+            </button>
             // On a phone, where there are no lights. One comes back to where one was.
             <button type="button" class="icon-button finder-close" aria-label="Close the files" title="Close (Esc)" on:click=move |_| files.put_away()>
                 <Icon glyph=Glyph::Close />
@@ -840,6 +857,9 @@ fn ListView(by_touch: RwSignal<bool>) -> impl IntoView {
                                 <span class="file-date">{date(entry.modified_ms, now)}</span>
                                 <span class="file-size">{size(&entry)}</span>
                                 <span class="file-kind">{kind(&entry)}</span>
+                                <button type="button" class="file-more" tabindex="-1" aria-label=format!("More about {}", entry.name)>
+                                    <Icon glyph=Glyph::More />
+                                </button>
                             </Entry>
                         }
                     }

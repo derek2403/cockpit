@@ -228,7 +228,9 @@
 }
 
 .finder-shade,
-.finder-shows-places {
+.finder-shows-places,
+.finder-more,
+.file-more {
   display: none;
 }
 
@@ -1327,6 +1329,235 @@
   .is-window .finder,
   .file-view.is-alone {
     inset: var(--top) var(--right) 0 var(--left);
+  }
+
+  /* As the Files app of an iPhone: the places as a row of buttons, high rows with a line
+     below the name, and menus from the bottom of the screen. */
+  .files.is-window .finder-page {
+    grid-template: "bar" auto "places" auto "main" minmax(0, 1fr) "foot" auto / minmax(0, 1fr);
+  }
+
+  .files.is-window :is(.finder-shows-places, .finder-forward, .finder-shade),
+  .is-window :is(.finder-views, .finder-tools > .icon-button, .finder-head),
+  .is-window :is(.finder-path, .finder-status, .file-twist, .file-no-twist, .finder-places h3) {
+    display: none;
+  }
+
+  .files.is-window .finder-bar {
+    gap: 0;
+    padding: 4px 6px 8px;
+    border: 0;
+  }
+
+  .is-window .finder-bar > .icon-button:not(.finder-shows-places, .finder-forward) {
+    display: inline-grid;
+    width: 44px;
+    height: 44px;
+  }
+
+  .is-window .finder-bar .icon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .is-window .finder-bar h2 {
+    font-size: 1.25rem;
+    line-height: 28px;
+  }
+
+  .is-window .finder-tools {
+    flex: 1 0 100%;
+    order: 1;
+    padding: 4px 10px 0;
+  }
+
+  .is-window .finder-tools .filter {
+    flex: 1;
+    width: auto;
+    padding: 0;
+  }
+
+  .is-window .finder-tools .filter input {
+    height: 40px;
+    padding-left: 38px;
+    border-color: transparent;
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 1rem;
+  }
+
+  .is-window .finder-tools .filter .icon {
+    left: 12px;
+    width: 16px;
+    height: 16px;
+    transform: translateY(-50%);
+  }
+
+  .files.is-window .finder-places {
+    position: static;
+    display: flex;
+    gap: 8px;
+    width: auto;
+    padding: 4px 16px 12px;
+    overflow: auto hidden;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    background: none;
+    box-shadow: none;
+    scrollbar-width: none;
+    transform: none;
+    transition: none;
+    visibility: visible;
+  }
+
+  .is-window .finder-places::-webkit-scrollbar {
+    display: none;
+  }
+
+  .is-window .finder-place {
+    flex: none;
+    order: 2;
+    width: auto;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    font-size: 0.875rem;
+  }
+
+  /* Home, then the projects, then the rest. */
+  .is-window .finder-place:first-of-type {
+    order: 0;
+  }
+
+  .is-window .finder-places h3 ~ h3 ~ .finder-place {
+    order: 1;
+  }
+
+  .is-window .finder-place[aria-current] {
+    border-color: transparent;
+  }
+
+  .is-window .finder-list .finder-view {
+    padding: 4px 0 calc(16px + var(--room));
+  }
+
+  .is-window .finder-list .file {
+    grid-template: "picture name name more" 24px "picture date size more" 18px / 60px auto minmax(0, 1fr) 52px;
+    align-content: center;
+    min-height: 64px;
+    padding-left: 6px;
+    border-radius: 0;
+    background: none;
+  }
+
+  /* From one name to the next. */
+  .is-window .finder-list .file + .file {
+    background: linear-gradient(var(--line), var(--line)) 66px 0 / 100% 1px no-repeat;
+  }
+
+  .is-window .finder-list .file:is([aria-selected="true"], .is-target) {
+    background: var(--selected);
+  }
+
+  .files.is-window:focus-within .finder-list .file[aria-selected="true"] {
+    color: var(--text);
+  }
+
+  .files.is-window:focus-within .finder-list .file[aria-selected="true"] :is(.file-date, .file-size) {
+    color: var(--muted);
+  }
+
+  .is-window .file-main {
+    display: contents;
+  }
+
+  .is-window .finder-list .file-picture {
+    grid-area: picture;
+    justify-self: center;
+    width: 36px;
+    height: 36px;
+  }
+
+  .is-window .finder-list :is(.file-name, .file-field) {
+    grid-area: name;
+    font-size: 1rem;
+  }
+
+  .is-window .finder-list .file-field {
+    height: 28px;
+    margin-top: -4px;
+  }
+
+  .is-window .finder-list :is(.file-date, .file-size) {
+    display: block;
+    padding: 0;
+    font-size: 0.8125rem;
+    text-align: left;
+  }
+
+  .is-window .finder-list .file-date {
+    grid-area: date;
+  }
+
+  .is-window .finder-list .file-size {
+    grid-area: size;
+  }
+
+  .is-window .finder-list .file-size::before {
+    content: "\00a0\00b7\00a0";
+  }
+
+  .is-window .finder-list .file[data-into] .file-size {
+    display: none;
+  }
+
+  .is-window .file-more {
+    display: grid;
+    grid-area: more;
+    place-items: center;
+    align-self: stretch;
+    margin: -11px 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+  }
+
+  .is-window .finder-icons {
+    padding-bottom: calc(16px + var(--room));
+  }
+
+  .is-window .finder-foot {
+    padding-bottom: 0;
+    border: 0;
+  }
+
+  .is-window .finder-veil {
+    background: var(--veil);
+  }
+
+  .is-window .finder-menu {
+    top: auto !important;
+    right: 0;
+    bottom: 0;
+    left: 0 !important;
+    max-height: 80%;
+    padding: 8px 8px calc(12px + var(--room));
+    border-width: 1px 0 0;
+    border-radius: 18px 18px 0 0;
+  }
+
+  .is-window .finder-menu button {
+    min-height: 48px;
+    padding: 0 16px;
+    border-radius: 10px;
+    font-size: 1rem;
+  }
+
+  .is-window .file-view:not(.is-alone) {
+    border: 0;
+    border-radius: 0;
+    inset: 0;
   }
 
   /* The title needs the room more, and the settings have the choice as well. */

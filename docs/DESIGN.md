@@ -311,6 +311,9 @@ told why it asks, nor the id of the call.
       page grows again. It is above the panels and below dialogs and what comes out over the page.
     - Its layout follows its own width by container queries, not that of the page. On phones it
       has the whole screen, and goes away when another chat or the terminal is wanted.
+    - On a phone it looks as the Files app there: places in a row to swipe, high rows with a
+      button for the menu, which comes from the bottom, and list or icons but no columns. Back
+      goes to the folder around this one.
     - `Escape` counts for it only with the focus inside, and then before everything else.
     - Folders are listed once each by path (`listings`), and again after a change or when one
       goes there. Nothing is polled, and nothing loads while the window is closed.
