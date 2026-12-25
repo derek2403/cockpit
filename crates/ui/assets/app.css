@@ -1,5 +1,5 @@
-/* Colour is kept for what it says: the state of a step, kinds of tokens, diffs, errors
-   and limits. Everything else is a neutral grey, black on white or white on near-black. */
+/* Colour is kept for what it says: the state of a step, kinds of tokens, diffs, errors,
+   limits and branches. Everything else is a neutral grey, black on white or white on near-black. */
 
 :root {
   color-scheme: light;
@@ -43,6 +43,15 @@
   --tk-number: #8f4b00;
   --tk-comment: #666666;
   --link: #0a56b5;
+
+  /* The branches in the tree of commits; the first is the one that is checked out. */
+  --lane-0: #0a66d0;
+  --lane-1: #b8468f;
+  --lane-2: #b56a00;
+  --lane-3: #1f8a5b;
+  --lane-4: #7a4fd0;
+  --lane-5: #c2412f;
+  --lane-6: #10808f;
 
   --shadow: 0 8px 24px rgb(0 0 0 / 14%);
   --veil: rgb(0 0 0 / 32%);
@@ -112,6 +121,14 @@
   --tk-number: #e8b878;
   --tk-comment: #9a9a9a;
   --link: #80b8ff;
+
+  --lane-0: #59a4f9;
+  --lane-1: #ec85c4;
+  --lane-2: #e9b04e;
+  --lane-3: #62c793;
+  --lane-4: #b796f5;
+  --lane-5: #f0796b;
+  --lane-6: #55c2d0;
 
   --shadow: 0 10px 28px rgb(0 0 0 / 50%);
   --veil: rgb(0 0 0 / 55%);

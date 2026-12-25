@@ -1,6 +1,8 @@
 //! What differs from the last commit in the folder on screen, to look at, commit and push.
 //! The list is a page of the panel on the left, and one file's diff lies over the chat.
 
+mod branches;
+mod graph;
 mod history;
 
 use std::collections::HashMap;
@@ -24,6 +26,7 @@ use crate::opener::{Standing, standing};
 use crate::route::{Route, encode};
 use crate::state::{Cockpit, Connection, Drawer, Remote, use_cockpit};
 use crate::tools::spelled_out;
+use branches::BranchBar;
 use history::{Commits, Past};
 
 /// The daemon gives up earlier and says so.
@@ -34,6 +37,10 @@ const REST_MS: u32 = 1_000;
 enum Doing {
     Commit,
     Push,
+    Pull,
+    Fetch,
+    Switch,
+    Create,
 }
 
 /// The file whose diff is on screen.
@@ -343,6 +350,10 @@ impl Review {
         let action = match doing {
             Doing::Commit => "commit",
             Doing::Push => "push",
+            Doing::Pull => "pull",
+            Doing::Fetch => "fetch",
+            Doing::Switch => "switch",
+            Doing::Create => "create",
         };
         let json = serde_json::to_string(&wanted).ok();
         self.doing.set(Some(doing));
@@ -384,6 +395,10 @@ fn reason(failure: &Failure, doing: Doing) -> String {
     let done = match doing {
         Doing::Commit => "committed",
         Doing::Push => "pushed",
+        Doing::Pull => "pulled",
+        Doing::Fetch => "fetched",
+        Doing::Switch => "switched",
+        Doing::Create => "created",
     };
     match failure {
         Failure::Conflict => format!(
@@ -492,7 +507,7 @@ pub fn GitPage() -> impl IntoView {
                 </button>
             </div>
             <Show when=move || is_there.get()>
-                <p class="changes-branch" title=place><Icon glyph=Glyph::Branch /><span>{place}</span></p>
+                <BranchBar review=review place=Signal::derive(place) />
             </Show>
             <Show when=move || has_files.get()>
                 <CommitForm review=review />
@@ -588,7 +603,7 @@ fn Push(review: Review) -> impl IntoView {
                 </button>
             </div>
             {(behind > 0).then(|| view! {
-                <p class="changes-note">"The remote had commits that are not here when git last looked, so it would reject a push. Pull first, or ask Claude to."</p>
+                <p class="changes-note">"The remote had commits that are not here when git last looked, so it would reject a push. Pull first."</p>
             })}
             <Show when=move || is_asking.get()>
                 <div class="changes-question" role="group" aria-label="Confirm the push">

@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use protocol::{ChangedFile, Changes, History, PastCommit, PastFiles};
 use wasm_bindgen_futures::spawn_local;
 
+use super::graph::{Graph, Row, rows};
 use super::{FileButton, Opened, Review, folder_on_screen, url};
 use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
 use crate::dom::local_time;
@@ -13,8 +14,9 @@ use crate::format::age_words;
 use crate::state::{Cockpit, Remote, use_cockpit};
 use crate::tools::spelled_out;
 
-/// What the list depends on: the last commit, the upstream, and how far apart they are.
-type Point = (String, Option<String>, u32, u32);
+/// What the list depends on: the last commit, the branch, where all branches are, the upstream,
+/// and how far apart they are.
+type Point = (String, Option<String>, String, Option<String>, u32, u32);
 
 /// The commits of the folder on screen.
 #[derive(Clone, Copy)]
@@ -64,7 +66,11 @@ impl Past {
     fn follow(self, cockpit: Cockpit, changes: &Changes) {
         let push = &changes.push;
         let head = changes.head.clone();
-        let point = head.map(|head| (head, push.upstream.clone(), push.ahead, push.behind));
+        let point = head.map(|head| {
+            let place = (changes.branch.clone(), changes.refs.clone());
+            let there = push.upstream.clone();
+            (head, place.0, place.1, there, push.ahead, push.behind)
+        });
         if point.is_some() && point != self.point.get_value() {
             self.point.set_value(point);
             self.load(cockpit, 0);
@@ -190,12 +196,15 @@ pub fn Commits(review: Review) -> impl IntoView {
             }
         });
     });
-    let commits = move || {
-        let commits = |list: &History| list.commits.clone();
-        past.list
-            .with(|list| list.value.as_ref().map(commits))
-            .unwrap_or_default()
-    };
+    let head = Memo::new(move |_| review.read(|changes| changes.head.clone()));
+    let commits = Memo::new(move |_| {
+        past.list.with(|list| {
+            let commits = list.value.as_ref().map(|list| &list.commits[..]);
+            let commits = commits.unwrap_or_default();
+            let rows = head.with(|head| rows(commits, head.as_deref()));
+            commits.iter().cloned().zip(rows).collect::<Vec<_>>()
+        })
+    });
     let has_more = Memo::new(move |_| {
         past.list
             .with(|list| list.value.as_ref().is_some_and(|list| list.more))
@@ -213,10 +222,14 @@ pub fn Commits(review: Review) -> impl IntoView {
         <Show when=move || is_there.get()>
             <section class="past" aria-labelledby="past-title">
                 <h3 id="past-title">"Commits"</h3>
-                <ul class="past-list" class:has-more=has_more>
-                    // The labels move from one commit to another.
-                    <For each=commits key=|commit| (commit.id.clone(), commit.refs.clone()) let:commit>
-                        <CommitRow review=review commit=commit />
+                <ul class="past-list">
+                    // The labels move from one commit to another, and so do the lines.
+                    <For
+                        each=move || commits.get()
+                        key=|(commit, row)| (commit.id.clone(), commit.refs.clone(), row.clone())
+                        let((commit, row))
+                    >
+                        <CommitRow review=review commit=commit row=row />
                     </For>
                 </ul>
                 {move || error.get().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
@@ -236,7 +249,7 @@ pub fn Commits(review: Review) -> impl IntoView {
 }
 
 #[component]
-fn CommitRow(review: Review, commit: PastCommit) -> impl IntoView {
+fn CommitRow(review: Review, commit: PastCommit, row: Row) -> impl IntoView {
     let cockpit = use_cockpit();
     let past = review.past;
     let PastCommit {
@@ -246,6 +259,7 @@ fn CommitRow(review: Review, commit: PastCommit) -> impl IntoView {
         time_ms,
         refs,
         subject,
+        parents: _,
     } = commit;
     let id = StoredValue::new(id);
     let subject = spelled_out(&subject);
@@ -277,11 +291,21 @@ fn CommitRow(review: Review, commit: PastCommit) -> impl IntoView {
             None => (spelled_out(&name), false),
         };
         let title = format!("{} {name}", if is_tag { "Tag" } else { "Branch" });
-        view! { <span class="past-label" class:is-tag=is_tag title=title>{name}</span> }
+        let is_here = {
+            let name = name.clone();
+            move || !is_tag && review.read(|changes| changes.branch.as_ref() == Some(&name))
+        };
+        view! { <span class="past-label" class:is-tag=is_tag class:is-here=is_here title=title>{name}</span> }
     });
     let labels = labels.collect_view();
+    let place = format!(
+        "--graph:{}px;--lane:var(--lane-{})",
+        row.width(),
+        row.colour()
+    );
     view! {
-        <li class:is-local=is_local>
+        <li style=place>
+            <Graph row=row is_local=is_local />
             <button
                 type="button"
                 class="past-commit"
@@ -356,6 +380,7 @@ mod tests {
                     time_ms: 0,
                     refs: Vec::new(),
                     subject: String::new(),
+                    parents: Vec::new(),
                 })
                 .collect(),
             more,

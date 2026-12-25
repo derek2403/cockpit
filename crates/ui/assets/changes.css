@@ -20,20 +20,132 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 0 12px 8px;
-  color: var(--muted);
-  font-size: var(--size-meta);
+  padding: 0 12px 8px 6px;
 }
 
-.changes-branch .icon {
+.branch-button {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: var(--control);
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+.branch-button:hover {
+  background: var(--hover);
+}
+
+.branch-button .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+}
+
+.branch-button .icon:last-child {
+  transform: rotate(90deg);
+}
+
+.branch-button[aria-expanded="true"] .icon:last-child {
+  transform: rotate(-90deg);
+}
+
+.branch-button span,
+.branch-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branches {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  max-height: 50%;
+  margin: 0 8px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-block);
+  background: var(--bg);
+}
+
+.branches > .changes-warning {
+  padding: 4px 12px;
+}
+
+.branch-list {
+  min-height: 0;
+  padding: 0 4px 4px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.branch-list li > button,
+.branch-new {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  font-size: var(--size-meta);
+  text-align: left;
+}
+
+.branch-list :is(li > button, .branch-new):not(:disabled):hover {
+  background: var(--hover);
+}
+
+.branch-list li > button:disabled {
+  opacity: 1;
+}
+
+.branch-list [aria-current="true"] .branch-name {
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.branch-list .branch-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.branch-list .muted {
+  flex: none;
+}
+
+.branch-list .icon {
   width: 13px;
   height: 13px;
 }
 
-.changes-branch span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.branch-mark {
+  display: grid;
+  flex: none;
+  width: 13px;
+}
+
+.branch-group {
+  display: flex;
+  align-items: center;
+  margin-top: 4px;
+  padding-left: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.branch-group h3 {
+  flex: 1;
+  color: var(--muted);
+  font-size: var(--size-label);
+  font-weight: 500;
 }
 
 .changes-body {
@@ -239,7 +351,7 @@
   text-align: center;
 }
 
-/* The commits, along a line with a dot for each. */
+/* The commits, beside the lines of their branches. */
 
 .past {
   margin-top: 8px;
@@ -257,54 +369,42 @@
   position: relative;
 }
 
-.past-list > li::before,
-.past-list > li::after {
-  content: "";
+.past-graph {
   position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  overflow: hidden;
   pointer-events: none;
 }
 
-.past-list > li::before {
-  top: 0;
-  bottom: 0;
-  left: 17px;
-  width: 1px;
-  background: var(--line-strong);
+.past-graph :is(path, line) {
+  fill: none;
+  stroke-width: 2;
 }
 
-.past-list > li:first-child::before {
-  top: 14px;
+.past-dot {
+  fill: var(--lane);
+  stroke: var(--lane);
+  stroke-width: 2;
 }
 
-/* The very first commit ends the line. */
-.past-list:not(.has-more) > li:last-child::before {
-  bottom: auto;
-  height: 14px;
+/* Not pushed yet. */
+.past-dot.is-local {
+  fill: var(--side);
 }
 
-.past-list:not(.has-more) > li:only-child::before {
-  display: none;
-}
-
-.past-list > li::after {
-  top: 10px;
-  left: 13px;
-  width: 9px;
-  height: 9px;
-  border: 2px solid var(--edge);
-  border-radius: 50%;
-  background: var(--edge);
-}
-
-.past-list > .is-local::after {
-  background: var(--side);
+.past-head {
+  fill: var(--side);
+  stroke: var(--lane);
+  stroke-width: 1.5;
 }
 
 .past-commit {
   display: block;
   width: 100%;
   min-height: 28px;
-  padding: 5px 12px 5px 32px;
+  padding: 5px 12px 5px var(--graph);
   border: 0;
   background: none;
   font-size: var(--size-meta);
@@ -356,10 +456,17 @@
 .past-about > .past-label {
   max-width: 160px;
   padding: 0 5px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--lane);
   border-radius: 4px;
+  color: var(--lane);
   font-size: var(--size-label);
   line-height: 16px;
+}
+
+.past-about > .past-label.is-here {
+  background: var(--lane);
+  color: var(--bg);
+  font-weight: 600;
 }
 
 .past-about > .past-label.is-tag {
@@ -373,15 +480,15 @@
 }
 
 .past-files .changes-file > button {
-  padding-left: 32px;
+  padding-left: var(--graph);
 }
 
 .past-files > :is(.past-message, .changes-note, .error-box) {
-  margin: 0 12px 6px 32px;
+  margin: 0 12px 6px var(--graph);
 }
 
 .past-files > .changes-note:last-child {
-  margin: 4px 12px 0 32px;
+  margin: 4px 12px 0 var(--graph);
 }
 
 .past-message {
@@ -485,6 +592,10 @@
   .changes-warning:has(input),
   .past-commit,
   .past-more,
+  .branch-button,
+  .changes-branch > .button,
+  .branch-list li > button,
+  .branch-new,
   .changes-file > button {
     min-height: 44px;
   }
@@ -503,7 +614,8 @@
   }
 
   /* iOS zooms into any field with smaller text. */
-  .changes-message textarea {
+  .changes-message textarea,
+  .branches input {
     font-size: 1rem;
   }
 }
