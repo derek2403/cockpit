@@ -498,8 +498,8 @@ told why it asks, nor the id of the call.
   - *Source control* is the list of the changes with Commit and Push. A diff opens over the chat.
   - *Fast enough*: with 50,000 files, 300 of them changed, a page opens in about 60 ms, a
     folder of 5,000 in 40 ms and a diff in 170 ms. The changes are read in 270 ms.
-- **Changes** (`changes.rs`, in the UI too): what differs from the last commit, and Commit and Push.
-  Only for open and trusted folders, as git runs filters and hooks that a repository brings.
+- **Changes** (`changes.rs`, in the UI too): what differs from the last commit, Commit and
+  Push, and branches. Only for open and trusted folders, as git runs filters and hooks that a repository brings.
   - *Comparing* uses a copy of the index, reset to the last commit, with the new files entered.
     So staged or not makes no difference, moved files are found, and the user's index is
     neither locked nor changed. The diffs are against that index, without naming the commit: with
@@ -517,11 +517,20 @@ told why it asks, nor the id of the call.
     as launchd passes `SSH_AUTH_SOCK` on, and so does the keychain helper. Credentials in
     addresses are removed from all that git says.
   - *The commits* are below the changes, 50 at a time, and read only while the page is on screen:
-    again when the last commit, the upstream or the distance to it is another one. A commit
+    again when the last commit, a branch, the upstream or the distance to it is another one. A commit
     unfolds to its message and files, compared with its first parent, and a file opens as a
     diff like any other. Its id must be hexadecimal, so it can be neither an option nor a name.
     A hollow dot is a commit that is not pushed, which is known of the first 50.
-  - *Never* amend, force, reset, discard, checkout or stash, so there are no buttons for that.
+  - *The tree* (`graph.rs`) shows all branches, here and of remotes, by date but never a parent
+    first, so lines only go down. The page works out the lanes from the parents. A branch keeps
+    its lane and colour; the first colour is for the one that is checked out. In a part of a
+    repository git rewrites the parents to the nearest commits of the list. `refs`, a digest of
+    where all branches are, tells the page when to read it again.
+  - *Branches* (`branches.rs`): switch, create, fetch and pull. Switching is a plain
+    `git switch`, which keeps what is not committed or refuses. Pull only moves forward; with
+    new commits on both sides it says so and leaves the merge to Claude. These compare the
+    branch with the one shown, but not the last commit, as Claude may commit at any time.
+  - *Never* amend, force, reset, discard or stash, so there are no buttons for that.
   - Once begun, commit and push go on without the client. It fetches the list when the folder or
     the section is opened, after a reconnect and after each run, never by the clock. If the
     list has changed by itself, Commit rests for a second.
