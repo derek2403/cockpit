@@ -9,7 +9,6 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure};
-use crate::composer::drafts;
 use crate::dom::{local_field, local_minute, now_ms, parse_local};
 use crate::format::countdown;
 use crate::icons::{Glyph, Icon};
@@ -127,9 +126,6 @@ fn limit_reset(usage: &UsageSnapshot, now: u64) -> Option<u64> {
     Some(at + 60_000)
 }
 
-/// Where a prompt came from, to be cleared once it is scheduled.
-type Origin = (String, String, RwSignal<String>);
-
 #[derive(Clone, Copy)]
 pub struct Schedule {
     open: RwSignal<bool>,
@@ -137,9 +133,6 @@ pub struct Schedule {
     jobs: RwSignal<Option<Vec<Job>>>,
     /// What is being written, as it was at first.
     form: RwSignal<Option<Job>>,
-    origin: StoredValue<Option<Origin>>,
-    /// Opened from the prompt box, which gets the focus back.
-    from_box: StoredValue<bool>,
     error: RwSignal<Option<String>>,
     busy: RwSignal<bool>,
 }
@@ -150,8 +143,6 @@ impl Schedule {
             open: RwSignal::new(false),
             jobs: RwSignal::new(None),
             form: RwSignal::new(None),
-            origin: StoredValue::new(None),
-            from_box: StoredValue::new(false),
             error: RwSignal::new(None),
             busy: RwSignal::new(false),
         }
@@ -171,33 +162,12 @@ impl Schedule {
         });
     }
 
-    /// Opens the form with what is in the prompt box.
-    pub fn send_later(
-        self,
-        cockpit: Cockpit,
-        folder: String,
-        session: String,
-        draft: RwSignal<String>,
-    ) {
-        self.begin(Job {
-            session_id: Some(session.clone()),
-            text: draft.get_untracked(),
-            options: cockpit.choice.get_untracked(),
-            ..blank(folder.clone())
-        });
-        self.origin.set_value(Some((folder, session, draft)));
-        self.from_box.set_value(true);
-        self.open.set(true);
-    }
-
     fn begin(self, job: Job) {
         self.error.set(None);
-        self.origin.set_value(None);
         self.form.set(Some(job));
     }
 
     fn leave_form(self) {
-        self.origin.set_value(None);
         self.form.set(None);
         self.error.set(None);
     }
@@ -211,15 +181,10 @@ impl Schedule {
     /// prompt, would open the dialog again.
     fn closed(self) {
         self.close();
-        let find = |selector| {
-            let found = document().query_selector(selector).ok().flatten();
-            found.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
-        };
-        if self.from_box.get_value() {
-            if let Some(field) = find(".composer-box textarea") {
-                let _ = field.focus();
-            }
-        } else if let Some(clock) = find(".schedule-button:focus") {
+        let clock = document().query_selector(".schedule-button:focus");
+        let clock = clock.ok().flatten().map(|e| e.dyn_into());
+        if let Some(Ok(clock)) = clock {
+            let clock: web_sys::HtmlElement = clock;
             let _ = clock.blur();
         }
     }
@@ -246,7 +211,6 @@ impl Schedule {
                 Ok(jobs) => {
                     self.jobs.set(Some(jobs));
                     if matches!(request, Request::Save(_)) {
-                        self.clear_origin();
                         self.leave_form();
                     }
                 }
@@ -260,15 +224,6 @@ impl Schedule {
                 }
             }
         });
-    }
-
-    /// The prompt box is behind the dialog, so nothing can have changed in it.
-    fn clear_origin(self) {
-        let origin = self.origin.try_update_value(Option::take).flatten();
-        if let Some((folder, session, draft)) = origin {
-            drafts::set(&folder, &session, "");
-            draft.try_set(String::new());
-        }
     }
 }
 
@@ -318,7 +273,6 @@ pub fn ScheduleButton() -> impl IntoView {
     let show = move |_| {
         cockpit.sidebar_open.set(false);
         schedule.refresh(cockpit);
-        schedule.from_box.set_value(false);
         schedule.open.set(true);
     };
     view! {
@@ -331,16 +285,6 @@ pub fn ScheduleButton() -> impl IntoView {
             } else {
                 ().into_any()
             }}
-        </button>
-    }
-}
-
-/// In the prompt box.
-#[component]
-pub fn SendLaterButton(on_click: impl Fn() + 'static) -> impl IntoView {
-    view! {
-        <button type="button" class="icon-button send-later" aria-label="Send later" title="Send later" on:click=move |_| on_click()>
-            <Icon glyph=Glyph::Clock />
         </button>
     }
 }

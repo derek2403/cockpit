@@ -327,8 +327,7 @@ told why it asks, nor the id of the call.
   - *A click sends it at once*, or queues it during a run, and leaves what is in the box alone.
     If nothing can be sent now, or only its start is known, it goes into the box instead.
 - **Scheduled prompts** (`schedule.rs`, `cron.rs`, `jobs.json`, 0600) are sent by the daemon, so
-  no page has to be open. The clock above the globe lists them; the one in the prompt box takes
-  over the draft. A job goes to one chat, or to a new one each time.
+  no page has to be open. The clock above the globe lists them. A job goes to one chat, or to a new one each time.
   - *When*: once, or by a cron line in the time zone of the Mac. The form writes the usual lines.
   - *Never twice*: a job is moved on and saved before it is sent. Dying in between loses one.
   - *Missed*, as the Mac slept or the daemon was off: sent once afterwards, however many times it

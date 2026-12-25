@@ -6,7 +6,7 @@ use crate::files::FilesButton;
 use crate::icons::{Glyph, Icon, Logo};
 use crate::mac::MacButton;
 use crate::opener::{Standing, standing};
-use crate::panel::{CompactLimits, use_side};
+use crate::panel::use_side;
 use crate::picker::ChatBar;
 use crate::state::{Connection, Drawer, use_cockpit};
 use crate::theme::ThemeButton;
@@ -46,9 +46,6 @@ pub fn Header() -> impl IntoView {
             </div>
             <Show when=move || has_folder.get() fallback=|| view! { <span class="spacer"></span> }>
                 <ChatBar />
-            </Show>
-            <Show when=move || !side.is_open()>
-                <CompactLimits />
             </Show>
             <FilesButton />
             <button

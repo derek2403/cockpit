@@ -12,9 +12,8 @@ use crate::dom::now_ms;
 use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
 use crate::mention::{MentionButton, MentionList, Mentions};
-use crate::panel::{next_run, use_side};
+use crate::panel::{LimitRings, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
-use crate::schedule::SendLaterButton;
 use crate::state::use_cockpit;
 use crate::working::headline;
 
@@ -363,7 +362,7 @@ pub fn Composer(
             Some(!folder.trusted)
         }) == Some(true)
     });
-    let next = Memo::new(move |_| next_run(cockpit));
+    let plans = Memo::new(move |_| cockpit.choice.with(|choice| choice.plan));
     let title = move || {
         chat.aim
             .with(|aim| Some(first_words(&aim.as_ref()?.title, 40)))
@@ -374,17 +373,6 @@ pub fn Composer(
         if let Some(field) = field.get_untracked() {
             let _ = field.focus();
         }
-    };
-    // Images are kept for a while only, so a prompt with some cannot wait.
-    let can_wait = move || {
-        draft.with(|text| !text.trim().is_empty())
-            && images.is_empty()
-            && !asks.get()
-            && chat.aim.with(Option::is_none)
-    };
-    let send_later = move || {
-        let (folder, session) = place.get_value();
-        cockpit.schedule.send_later(cockpit, folder, session, draft);
     };
     let has_draft = move || draft.with(|text| !text.trim().is_empty()) || !images.is_empty();
     let no_images = Signal::derive(move || blocked() || untrusted.get());
@@ -429,7 +417,7 @@ pub fn Composer(
                     disabled=Signal::derive(move || blocked() || chat.sending.get())
                 />
                 <Questions chat=chat />
-                <div class="composer-box" class:is-blocked=blocked class:is-plan=move || next.with(|next| next.2)>
+                <div class="composer-box" class:is-blocked=blocked class:is-plan=plans>
                     <MentionList mentions=mentions />
                     <div class="aim" role="status">
                         {move || {
@@ -455,7 +443,7 @@ pub fn Composer(
                         placeholder=move || if let Some(title) = title() {
                             format!("Message {title}\u{2026}")
                         } else {
-                            match (blocked(), chat.running.get(), next.with(|next| next.2)) {
+                            match (blocked(), chat.running.get(), plans.get()) {
                                 (true, ..) => "Open elsewhere",
                                 (_, true, _) => "Message Claude while it works\u{2026}",
                                 (.., true) => "Describe what to plan\u{2026}",
@@ -485,27 +473,21 @@ pub fn Composer(
                             disabled=Signal::derive(move || blocked() || chat.sending.get())
                         />
                         <BtwButton on_click=open_btw />
-                        // Far from the other end, where Send comes and goes under the finger.
-                        <Show when=can_wait>
-                            <SendLaterButton on_click=send_later />
-                        </Show>
                         <button
                             type="button"
                             class="run-options"
-                            title="Model, effort and plan mode"
+                            title="Model, effort, plan mode and more"
+                            aria-label="Session settings"
                             aria-controls="side"
                             aria-expanded=move || side.is_open().to_string()
                             on:click=move |_| side.toggle()
                         >
                             <Icon glyph=Glyph::Settings />
-                            <span class="visually-hidden">"Model: "</span>
-                            <span class="run-model">{move || next.with(|next| next.0.clone())}</span>
-                            {move || next.with(|next| next.1.clone()).map(|effort| view! {
-                                <span class="run-extra"><span class="visually-hidden">"Effort: "</span>{effort}</span>
-                            })}
-                            {move || next.with(|next| next.2).then(|| view! { <span class="run-plan">"Plan mode"</span> })}
+                            <span class="run-label">"Session settings"</span>
+                            {move || plans.get().then(|| view! { <span class="run-plan">"Plan mode"</span> })}
                         </button>
                         <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
+                        <LimitRings />
                         <ShowQuickPrompts />
                         // Before the other one, so that Stop stays where it is.
                         <Show when=move || chat.running.get() && has_draft()>

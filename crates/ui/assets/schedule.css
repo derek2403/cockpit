@@ -128,10 +128,6 @@
   flex: 1;
 }
 
-.send-later {
-  flex: none;
-}
-
 /* The date and the time do not fit in half the width of a phone. */
 .job-form label:has([type="datetime-local"]) {
   flex-basis: 200px;
@@ -157,29 +153,5 @@
 
   .job-actions:has(.button:last-child) {
     margin: 4px 0 6px auto;
-  }
-
-  /* With one more button there is no room for the name of the model. */
-  .composer-foot:has(.send-later) .run-model {
-    display: none;
-  }
-
-  .composer-foot:has(.send-later) > :not(.send) {
-    flex: 0 1 44px;
-    min-width: 32px;
-    padding-inline: 0;
-  }
-
-  .composer-foot:has(.send-later) > .run-options {
-    justify-content: center;
-  }
-
-  /* And with yet another one while Claude works, none for anything in between. */
-  .composer-foot:has(.send-later):has(.is-message) {
-    gap: 0;
-  }
-
-  .composer-foot:has(.send-later):has(.is-message) > :not(.send, .run-options) {
-    margin: 0;
   }
 }

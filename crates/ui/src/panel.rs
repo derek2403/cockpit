@@ -20,7 +20,7 @@ use crate::working::{Working, at_work};
 /// Where the panel covers the chat instead of standing beside it.
 const COVERS: &str = "(max-width: 1100px)";
 
-/// What the panel shares with the header and the prompt box.
+/// What the panel shares with the prompt box.
 #[derive(Clone, Copy)]
 pub struct Side {
     cockpit: Cockpit,
@@ -118,6 +118,14 @@ impl Side {
         self.tasks_wanted.update(|n| *n += 1);
     }
 
+    /// Or closes the panel, if they are on screen already.
+    pub fn show_limits(self) {
+        if !untrack(|| self.is_open()) {
+            self.folds.set_open("limits", true);
+        }
+        self.toggle();
+    }
+
     /// Turns the prompt box to a subagent, and puts the cursor there.
     pub fn write_to(self, aim: Aim) {
         let Some(chat) = self.chat.get_untracked() else {
@@ -152,28 +160,6 @@ fn summary(cockpit: Cockpit) -> Option<SessionSummary> {
         let list = sessions.value.as_ref()?;
         list.iter().find(|s| s.session_id == session).cloned()
     })
-}
-
-/// The model and mode of the next prompt, such as `Opus 5.6`, `High` and plan mode.
-pub fn next_run(cockpit: Cockpit) -> (String, Option<String>, bool) {
-    let choice = cockpit.choice.get();
-    let options = cockpit.options.get();
-    let label = |value: &str| {
-        let models = options.iter().flat_map(|options| &options.models);
-        let known = models.into_iter().find(|model| model.value == value);
-        known.map_or_else(|| model_label(value), |model| model.label.clone())
-    };
-    let default = options.as_ref().and_then(|o| o.default_model.clone());
-    let model = match (choice.model, default) {
-        (Some(model), _) | (None, Some(model)) => label(&model),
-        // Not the model that replied last: that one may have been chosen here.
-        (None, None) => "Default model".into(),
-    };
-    (
-        model,
-        choice.effort.as_deref().map(effort_label),
-        choice.plan,
-    )
 }
 
 fn effort_label(effort: &str) -> String {
@@ -577,41 +563,46 @@ fn Limit(
     }
 }
 
-/// The limits as bare figures, for the header while the panel is closed.
+/// Both limits as small rings, for the prompt box. They lead to the panel, which says more.
 #[component]
-pub fn CompactLimits() -> impl IntoView {
+pub fn LimitRings() -> impl IntoView {
     let cockpit = use_cockpit();
-    let figure = move |name: &'static str, short: &'static str, weekly: bool| {
-        let meter = Memo::new(move |_| {
-            cockpit.usage.with(|usage| {
-                let window = if weekly {
-                    &usage.seven_day
-                } else {
-                    &usage.five_hour
-                };
-                format::meter(name, window.as_ref(), cockpit.now.get())
-            })
-        });
+    let side = use_side();
+    let meters = Memo::new(move |_| {
+        let now = cockpit.now.get();
+        cockpit.usage.with(|usage| {
+            [
+                format::meter("Session limit", usage.five_hour.as_ref(), now),
+                format::meter("Weekly limit", usage.seven_day.as_ref(), now),
+            ]
+        })
+    });
+    let title = move || meters.with(|[session, week]| format!("{}\n{}", session.title, week.title));
+    let ring = move |at: usize| {
+        let read = move |f: fn(&format::Meter) -> String| meters.with(|meters| f(&meters[at]));
         view! {
-            <span
-                class=move || meter.with(|m| level_class(m.level).replace("gauge", "figure"))
-                role="meter"
-                aria-label=name
-                aria-valuemin="0"
-                aria-valuemax="100"
-                aria-valuenow=move || meter.with(|m| (m.level != Level::Unknown).then_some(m.fill))
-                aria-valuetext=move || meter.with(|m| m.title.clone())
-                title=move || meter.with(|m| m.title.clone())
-            >
-                {short} " " <b>{move || meter.with(|m| m.value.clone())}</b>
+            <span class=move || read(|m| level_class(m.level).replace("gauge", "ring"))>
+                <svg viewBox="0 0 30 30" aria-hidden="true">
+                    <circle cx="15" cy="15" r="13.5" />
+                    // A length of 100, so that the dash is the percentage.
+                    <circle class="ring-fill" cx="15" cy="15" r="13.5" pathLength="100"
+                        stroke-dasharray=move || read(|m| format!("{} 100", m.fill)) />
+                </svg>
+                // Nothing has been used since the window rolled over.
+                <b aria-hidden="true">{move || read(|m| match m.level {
+                    Level::Reset => "0%".into(),
+                    // The sign would touch the ring.
+                    _ if m.fill == 100 => "100".into(),
+                    _ => m.value.clone(),
+                })}</b>
             </span>
         }
     };
     view! {
-        <div class="meters" role="group" aria-label="Usage limits">
-            {figure("5-hour limit", "5h", false)}
-            {figure("Weekly limit", "Week", true)}
-        </div>
+        <button type="button" class="rings" aria-label=title title=title on:click=move |_| side.show_limits()>
+            {ring(0)}
+            {ring(1)}
+        </button>
     }
 }
 

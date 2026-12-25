@@ -246,7 +246,7 @@ button:disabled {
 .time,
 .size,
 .count,
-.meters,
+.rings,
 .gauge-line,
 .folder-age,
 .session-meta,
@@ -535,35 +535,6 @@ button:disabled {
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
-}
-
-.meters {
-  display: flex;
-  flex: none;
-  gap: 12px;
-  margin-right: 8px;
-  color: var(--muted);
-  font-size: var(--size-meta);
-  white-space: nowrap;
-}
-
-.figure b {
-  color: var(--text);
-  font-weight: 500;
-}
-
-.figure.is-high b {
-  color: var(--high);
-  font-weight: 600;
-}
-
-.figure.is-critical b {
-  color: var(--critical);
-  font-weight: 600;
-}
-
-.figure.is-unknown b {
-  color: var(--muted);
 }
 
 .body {
@@ -2283,11 +2254,57 @@ b.state-word {
   color: var(--strong);
 }
 
-.run-model {
-  overflow: hidden;
+/* How much of the session and of the week is used up. */
+.rings {
+  --fill: var(--muted);
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+}
+
+.ring svg {
+  position: absolute;
+  inset: 0;
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 2;
+  transform: rotate(-90deg);
+}
+
+.ring .ring-fill {
+  stroke: var(--fill);
+}
+
+.ring b {
   color: var(--text);
-  font-weight: 500;
-  text-overflow: ellipsis;
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.ring.is-high {
+  --fill: var(--high-fill);
+}
+
+.ring.is-critical {
+  --fill: var(--critical-fill);
+}
+
+.ring.is-unknown b {
+  color: var(--muted);
 }
 
 .run-plan {
@@ -2836,20 +2853,6 @@ kbd {
     max-height: 64dvh;
   }
 
-  .meters {
-    display: grid;
-    gap: 0;
-    margin: 0 4px;
-    font-size: var(--size-label);
-    line-height: 14px;
-  }
-
-  .figure {
-    display: flex;
-    justify-content: space-between;
-    gap: 6px;
-  }
-
   .side,
   .has-side .side {
     top: auto;
@@ -2891,13 +2894,6 @@ kbd {
   .agent-facts,
   .agent-now {
     white-space: normal;
-  }
-}
-
-/* Limits are out of date while the Mac is offline, so the words come first. */
-@media (max-width: 440px) {
-  .topbar:has(.is-offline) .meters {
-    display: none;
   }
 }
 
@@ -2953,6 +2949,10 @@ kbd {
 
   .run-options {
     padding: 0 12px;
+  }
+
+  .rings {
+    height: 44px;
   }
 
   .send {
@@ -3106,5 +3106,49 @@ kbd {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Icons alone, so that all of it fits beside Send and Stop. */
+@media (max-width: 440px) {
+  .run-label {
+    display: none;
+  }
+
+  .composer-foot {
+    gap: 4px;
+  }
+
+  .composer-foot:has(.is-message) {
+    gap: 0;
+  }
+
+  /* The dashed edge of the box says it, too. */
+  .composer-foot:has(.is-message) .run-plan {
+    display: none;
+  }
+
+  .composer-foot > :not(.send, .rings) {
+    flex: 0 1 44px;
+    min-width: 30px;
+    margin: 0;
+    padding-inline: 0;
+  }
+
+  .composer-foot > .run-options {
+    flex: 0 1 auto;
+    justify-content: center;
+    min-width: 36px;
+    margin-right: auto;
+  }
+}
+
+@media (max-width: 340px) {
+  .composer-foot {
+    gap: 0;
+  }
+
+  .composer-foot:has(.is-message) .rings {
+    display: none;
   }
 }

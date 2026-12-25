@@ -113,10 +113,3 @@ code.mention {
     --row: 44px;
   }
 }
-
-/* While Claude works there are two buttons at the end, which leaves no room for the name. */
-@media (max-width: 440px) {
-  .composer-foot:has(.is-message) .run-model {
-    display: none;
-  }
-}
