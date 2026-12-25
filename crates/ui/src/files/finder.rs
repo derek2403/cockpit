@@ -524,8 +524,8 @@ fn Toolbar() -> impl IntoView {
             }>
                 <Icon glyph=Glyph::More />
             </button>
-            // On a phone, where there are no lights. One comes back to where one was.
-            <button type="button" class="icon-button finder-close" aria-label="Close the files" title="Close (Esc)" on:click=move |_| files.put_away()>
+            // On a phone, where there are no lights. As the red one.
+            <button type="button" class="icon-button finder-close" aria-label="Close the files" title="Close (Esc)" on:click=move |_| files.close()>
                 <Icon glyph=Glyph::Close />
             </button>
         </div>
