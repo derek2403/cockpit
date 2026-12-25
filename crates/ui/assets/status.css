@@ -47,11 +47,10 @@
   animation: none;
 }
 
+/* Not clipped: beside the moving dots, Safari on the iPad gives a clipped box a layer of its
+   own, and can leave that empty in dark mode. The texts are short enough. */
 .doing-text {
-  min-width: 0;
-  overflow: hidden;
   color: var(--text);
-  text-overflow: ellipsis;
 }
 
 .doing .time {
