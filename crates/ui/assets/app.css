@@ -178,6 +178,8 @@ body {
   height: var(--page-height, 100dvh);
   margin: 0;
   overflow: hidden;
+  /* Panels wait below the screen. Hidden alone still lets a script scroll down to them. */
+  overflow: clip;
   overscroll-behavior: none;
   background: var(--bg);
   color: var(--text);

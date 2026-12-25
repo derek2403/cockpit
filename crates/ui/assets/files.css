@@ -26,6 +26,7 @@
   z-index: 9;
   inset: var(--top) 0 0;
   overflow: hidden;
+  overflow: clip;
   pointer-events: none;
 }
 
