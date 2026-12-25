@@ -140,9 +140,10 @@ fn fit_to_keyboard(key_row: KeyRow) {
                     None => style.remove_property(name).map(drop),
                 };
             }
-            // iOS scrolls the page to the focused field, though it already is in view.
+            // The page itself never scrolls, but iOS moves it to what has the focus, though that
+            // already is in view, and does not always bring it back.
             // Somebody who zoomed in is panning around; leave that alone.
-            if (height.is_some() || room.is_some()) && viewport.scale() < 1.01 {
+            if viewport.scale() < 1.01 {
                 window().scroll_to_with_x_and_y(0.0, 0.0);
             }
         }
@@ -184,6 +185,7 @@ fn fit_to_keyboard(key_row: KeyRow) {
     };
     listen(&viewport, "resize", update.clone());
     listen(&viewport, "scroll", update.clone());
+    listen(&window(), "scroll", update.clone());
     // No panel means no event of the viewport either.
     listen(&window(), "focusin", move |event| {
         if types_prompt() {
