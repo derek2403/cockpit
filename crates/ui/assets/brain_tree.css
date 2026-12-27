@@ -26,8 +26,10 @@
 .brain-cluster + .brain-cluster { margin-top: 8px; }
 .brain-cluster > div:last-child { padding: 0 5px 6px; }
 .cluster-title, .cluster-stats { display: flex; align-items: center; }
-.cluster-stats { gap: 6px; margin: 3px 7px; font-size: var(--size-label); }
+.cluster-stats { flex-wrap: wrap; gap: 6px; margin: 3px 7px; font-size: var(--size-label); }
+.cluster-stats .button { order: 1; width: 100%; white-space: normal; }
 .cluster-stats span {
+  max-width: 100%;
   background: var(--surface);
   padding: 1px 6px;
   border-radius: 4px;
