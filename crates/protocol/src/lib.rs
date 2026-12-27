@@ -605,6 +605,9 @@ pub const MAX_JOBS: usize = 50;
 /// `DELETE /api/jobs/{id}` removes one; `POST /api/jobs/{id}/run` sends one now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
+    /// Jobs saved before agent selection always run with Claude.
+    #[serde(default)]
+    pub agent: Agent,
     /// Given by the daemon; send 0 for a new one.
     #[serde(default)]
     pub id: u64,

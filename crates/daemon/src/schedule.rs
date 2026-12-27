@@ -202,9 +202,28 @@ async fn send(state: Shared, job: Job, by_hand: bool) {
     state.notify(DashboardEvent::JobsChanged);
 }
 
+/// Never let a stored job silently switch agents.
+fn target(state: &Shared, job: &Job, id: Uuid) -> Result<(), String> {
+    if job.agent == protocol::Agent::Codex && state.config.codex_bin.is_none() {
+        return Err("Codex is unavailable".into());
+    }
+    if job.session_id.is_some() {
+        let chat = state.chats.get(id);
+        if chat.as_ref().map(|c| c.agent).unwrap_or_default() != job.agent {
+            return Err("Choose a chat for the selected agent".into());
+        }
+        if chat.is_some_and(|c| c.folder != job.folder) {
+            return Err("This chat belongs to a different folder".into());
+        }
+    }
+    Ok(())
+}
+
 /// As a prompt, or as a message if the chat is at work and this one may wait.
 async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<(), String> {
+    target(state, job, id)?;
     if job.session_id.is_none() {
+        let agent = job.agent;
         let shared = state.clone();
         let folder = job.folder.clone();
         blocking(move || {
@@ -212,7 +231,7 @@ async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<
                 id,
                 crate::sessions::Chat {
                     folder,
-                    agent: protocol::Agent::Claude,
+                    agent,
                     thread: None,
                     unconfirmed: false,
                 },
@@ -221,8 +240,6 @@ async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<
         .await
         .map_err(|_| "Cannot create chat")?
         .map_err(|_| "Cannot save chat")?;
-    } else if state.chats.is_codex(id) {
-        return Err("Scheduling needs a Claude chat".into());
     }
     let session = state.runner.session(id);
     let mut tries = 0;
@@ -233,6 +250,13 @@ async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<
             let (folder, options) = (job.folder.clone(), job.options.clone());
             runner::start(state, &session, folder, text, options, Vec::new()).await
         } else if may_wait {
+            let cwd = state
+                .opened
+                .resolve(&job.folder)
+                .ok_or("The folder is no longer open")?;
+            if !state.trust.is_trusted(&cwd) {
+                return Err("Trust this folder first".into());
+            }
             runner::say(state, &session, text, Vec::new(), None).await
         } else {
             Err(BUSY.to_owned())
@@ -253,14 +277,14 @@ fn checked(state: &Shared, job: &mut Job) -> Result<(), String> {
     if job.text.len() > MAX_PROMPT_BYTES {
         return Err("The prompt is larger than 1 MB".into());
     }
-    options::check(&job.options)?;
+    if job.agent == protocol::Agent::Claude {
+        options::check(&job.options)?;
+    }
     let id = match &job.session_id {
         Some(id) => folders::parse_session_id(id).ok_or("That is not a chat")?,
         None => Uuid::new_v4(),
     };
-    if state.chats.is_codex(id) {
-        return Err("Scheduling needs a Claude chat".into());
-    }
+    target(state, job, id)?;
     runner::locate(state, &job.folder, id)?;
     let now = now_ms();
     let next = match &mut job.when {
@@ -390,6 +414,7 @@ mod tests {
 
     fn job(id: u64, when: When) -> Job {
         Job {
+            agent: Default::default(),
             id,
             folder: "app".into(),
             session_id: None,

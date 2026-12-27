@@ -4,7 +4,7 @@
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{Job, RunOptions, SessionSummary, UsageSnapshot, When};
+use protocol::{Agent, Job, RunOptions, SessionSummary, UsageSnapshot, When};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
@@ -235,6 +235,7 @@ enum Request {
 
 fn blank(folder: String) -> Job {
     Job {
+        agent: Agent::Claude,
         id: 0,
         folder,
         session_id: None,
@@ -363,6 +364,11 @@ fn JobList() -> impl IntoView {
         } else {
             "new chat"
         };
+        let agent = match job.agent {
+            Agent::Codex => "Codex · ",
+            Agent::Claude if cockpit.has_codex() => "Claude · ",
+            Agent::Claude => "",
+        };
         let repeats = matches!(job.when, When::Cron { .. });
         let paused = job.paused;
         let (folder, last) = (job.folder.clone(), job.last.clone());
@@ -380,7 +386,7 @@ fn JobList() -> impl IntoView {
             <li class="job" class:is-over=next.is_none()>
                 <div class="job-text">
                     <strong title=job.text.clone()>{label}</strong>
-                    <span class="muted">{format!("{} \u{b7} {place} \u{b7} {how}", job.folder)}</span>
+                    <span class="muted">{format!("{agent}{} \u{b7} {place} \u{b7} {how}", job.folder)}</span>
                     {next.map(|at| view! {
                         <span title=local_minute(at)>{move || match at.saturating_sub(cockpit.now.get()) {
                             0 => "Sending\u{2026}".to_owned(),
@@ -471,6 +477,8 @@ fn JobForm(job: Job) -> impl IntoView {
     let text = RwSignal::new(job.text.clone());
     let folder = RwSignal::new(job.folder.clone());
     let chat = RwSignal::new(job.session_id.clone());
+    let agent = RwSignal::new(job.agent);
+    let codex = move || agent.get() == Agent::Codex;
     let rhythm = RwSignal::new(rhythm);
     let at = RwSignal::new(local_field(at));
     let time = RwSignal::new(time);
@@ -491,7 +499,12 @@ fn JobForm(job: Job) -> impl IntoView {
     });
     Effect::new(move || {
         let folder_name = folder.get();
-        chats.set(Vec::new());
+        let selected = agent.get();
+        // Codex chats can arrive after the first response for this folder.
+        if selected == Agent::Codex {
+            cockpit.folders.track();
+        }
+
         if folder_name.is_empty() {
             return;
         }
@@ -501,11 +514,12 @@ fn JobForm(job: Job) -> impl IntoView {
             };
             if let Ok(mut found) = api::sessions(&settings, &folder_name).await
                 && folder.try_get_untracked() == Some(folder_name)
+                && agent.try_get_untracked() == Some(selected)
             {
                 let chosen = chat.try_get_untracked().flatten();
                 let mut left = MAX_CHATS;
                 found.retain(|s| {
-                    if s.agent != protocol::Agent::Claude {
+                    if s.agent != selected {
                         return false;
                     }
                     let is_kept = left > 0 || chosen.as_ref() == Some(&s.session_id);
@@ -540,6 +554,14 @@ fn JobForm(job: Job) -> impl IntoView {
         // A change does not start one that is paused, but only repeating ones can be resumed.
         let paused = base.with_value(|job| job.paused) && matches!(when, When::Cron { .. });
         Some(Job {
+            agent: agent.get(),
+            options: base.with_value(|job| {
+                if job.agent == agent.get() {
+                    job.options.clone()
+                } else {
+                    RunOptions::default()
+                }
+            }),
             text: text.get(),
             folder: folder.get(),
             session_id: chat.get(),
@@ -555,7 +577,14 @@ fn JobForm(job: Job) -> impl IntoView {
         }
     };
     let set_at = move |ms: u64| at.set(local_field(ms));
-    let reset = Memo::new(move |_| cockpit.usage.with(|usage| limit_reset(usage, now_ms())));
+    let reset = Memo::new(move |_| {
+        let usage = if codex() {
+            cockpit.codex_usage
+        } else {
+            cockpit.usage
+        };
+        usage.with(|usage| limit_reset(usage, now_ms()))
+    });
     let has_time = move || {
         matches!(
             rhythm.get(),
@@ -570,7 +599,7 @@ fn JobForm(job: Job) -> impl IntoView {
                 <textarea
                     node_ref=field
                     rows="4"
-                    placeholder="What should Claude do?"
+                    placeholder=move || if codex() {"What should Codex do?"} else {"What should Claude do?"}
                     autocomplete="off"
                     autocapitalize="off"
                     spellcheck="false"
@@ -578,11 +607,25 @@ fn JobForm(job: Job) -> impl IntoView {
                     on:input=move |event| text.set(event_target_value(&event))
                 ></textarea>
             </label>
+            <Show when=move || cockpit.has_codex() || codex()>
+                <label>
+                    <span>"Agent"</span>
+                    <select on:change=move |event| {
+                        chat.set(None);
+                        chats.set(Vec::new());
+                        agent.set(if event_target_value(&event)=="codex" {Agent::Codex} else {Agent::Claude});
+                    }>
+                        <option value="claude" selected=move || !codex()>"Claude"</option>
+                        <option value="codex" selected=codex>"Codex"</option>
+                    </select>
+                </label>
+            </Show>
             <div class="job-pair">
                 <label>
                     <span>"Folder"</span>
                     <select on:change=move |event| {
                         chat.set(None);
+                        chats.set(Vec::new());
                         folder.set(event_target_value(&event));
                     }>
                         {move || folders().into_iter().map(|name| {

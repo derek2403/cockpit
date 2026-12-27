@@ -5565,3 +5565,60 @@ async fn codex_subagents_only_update_the_working_list() {
         }
     }
 }
+
+#[tokio::test]
+async fn codex_scheduled_prompts_start_a_chat_or_wait_in_one() {
+    let cockpit = Cockpit::with_codex();
+    let mut new = once("hold", now_ms() + 200);
+    new["agent"] = json!("codex");
+    let saved = cockpit.save_job(new).await;
+    assert_eq!(saved.agent, protocol::Agent::Codex);
+    let last = cockpit.job_after(saved.id, 0).await.last.unwrap();
+    assert_eq!(last.error, None);
+    let id = last.session_id;
+    let mut ws = cockpit.chat(&id).await;
+    until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await;
+    assert_eq!(cockpit.history(&id).await.agent, protocol::Agent::Codex);
+    let mut existing = once("scheduled", now_ms() + 300);
+    existing["session_id"] = json!(id);
+    assert_eq!(
+        cockpit
+            .job_request(Method::POST, "/api/jobs", existing.clone())
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    existing["agent"] = json!("codex");
+    let job = cockpit.save_job(existing).await;
+    assert_eq!(next_list(&mut ws).await.0[0].text, "scheduled");
+    let last = cockpit.job_after(job.id, 0).await.last.unwrap();
+    assert_eq!((last.session_id, last.error), (id, None));
+    say(&mut ws, "finish", None).await;
+    let now = next_list(&mut ws).await.0.pop().unwrap();
+    change(&mut ws, "send_now", &now.id).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    let next = whole_run(&mut ws).await;
+    assert!(
+        next.iter()
+            .any(|f| matches!(&f.event,ChatEvent::UserMessage{text,..} if text=="scheduled"))
+    );
+    assert_eq!(done(&next), (false, false));
+    assert!(!cockpit.path("args").exists());
+}
+
+#[tokio::test]
+async fn saved_jobs_default_to_claude_and_unavailable_codex_is_refused() {
+    let home = prepare();
+    leave_jobs(home.path(), &[due(once("legacy", 1))]);
+    let cockpit = Cockpit::start_in(home);
+    let job = cockpit.job_after(1, 0).await;
+    assert_eq!(job.agent, protocol::Agent::Claude);
+    assert_eq!(job.last.unwrap().error, None);
+    cockpit.wait_for_file("args").await;
+    let mut job = yearly("later");
+    job["agent"] = json!("codex");
+    assert_eq!(
+        cockpit.job_request(Method::POST, "/api/jobs", job).await.0,
+        StatusCode::BAD_REQUEST
+    );
+}
