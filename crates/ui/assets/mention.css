@@ -69,10 +69,6 @@
   text-overflow: ellipsis;
 }
 
-.mention-folder:has(bdi:empty) {
-  display: none;
-}
-
 .mention-row mark {
   background: none;
   color: var(--link);

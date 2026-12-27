@@ -587,7 +587,8 @@ fn Rows(mentions: Mentions) -> impl IntoView {
                 >
                     <Icon glyph=if is_folder { Glyph::Folder } else { Glyph::File } />
                     <span class="mention-name">{name}</span>
-                    <span class="mention-folder"><bdi>{folder}</bdi></span>
+                    // A CSS rule with `:has(bdi:empty)` for this crashed WebKit as the rows changed.
+                    {(!folder.is_empty()).then(|| view! { <span class="mention-folder"><bdi>{folder}</bdi></span> })}
                 </div>
             }
         };
