@@ -112,7 +112,12 @@ pub async fn usage(State(state): State<Shared>) -> Reply<UsageSnapshot> {
         .call("account/rateLimits/read", json!({}))
         .await
         .map_err(|e| bad_request(&e))?;
-    Ok(Json(limits(&data["rateLimits"]).unwrap_or_default()))
+    let snapshot = limits(&data["rateLimits"]).unwrap_or_default();
+    state
+        .brain
+        .usage
+        .report_limits(protocol::UsageProvider::Codex, &snapshot);
+    Ok(Json(snapshot))
 }
 
 pub(super) fn limits(data: &Value) -> Option<UsageSnapshot> {

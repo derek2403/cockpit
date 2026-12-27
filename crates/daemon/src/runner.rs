@@ -498,6 +498,8 @@ type ReviewStart = (oneshot::Sender<Result<(), String>>, serde_json::Value);
 
 pub enum Prompt {
     Text(String),
+    Scheduled(String),
+    Followup(String),
     Delegated(String, mcp::Reply),
     Planning(String, crate::brain::planning::ReplySlot),
     /// The handover request waits until the new chat can be opened.
@@ -513,10 +515,14 @@ pub async fn start(
     mut options: RunOptions,
     images: Vec<String>,
 ) -> Result<(), String> {
+    let may_use_budget_confirmation = !matches!(
+        &prompt,
+        Prompt::Scheduled(_) | Prompt::Followup(_) | Prompt::Delegated(..)
+    );
     let mut planning = None;
     let mut delegated = None;
     let (text, review) = match prompt {
-        Prompt::Text(text) => (text, None),
+        Prompt::Text(text) | Prompt::Scheduled(text) | Prompt::Followup(text) => (text, None),
         Prompt::Delegated(text, reply) => {
             delegated = Some(reply);
             (text, None)
@@ -566,6 +572,34 @@ pub async fn start(
         || preset.is_some()
         || (delegated.is_some() && options.plan);
     options.plan |= plan_only;
+    let identity = state.brain.usage_identity(session.id);
+    let provider = if state.chats.is_codex(session.id) {
+        protocol::UsageProvider::Codex
+    } else {
+        protocol::UsageProvider::Claude
+    };
+    if !state.brain.usage.provider_enabled(provider) {
+        return Err("This provider is paused in Brain usage settings".into());
+    }
+    if let Some((task_id, _)) = &identity {
+        match state
+            .brain
+            .usage
+            .authorize_prompt(Some(task_id), may_use_budget_confirmation)
+        {
+            protocol::BudgetDecision::NeedsConfirmation | protocol::BudgetDecision::Stop => {
+                return Err("This task reached its token budget. Confirm one more prompt in Brain usage settings.".into());
+            }
+            protocol::BudgetDecision::Warn => {
+                // The usage panel carries the exact count and threshold; this also gives the
+                // active chat a durable warning before another request is sent.
+                session.tell(ChatEvent::Notice {
+                    text: "This task is at its token warning threshold.".into(),
+                });
+            }
+            protocol::BudgetDecision::Allowed => {}
+        }
+    }
     if !state.chats.is_codex(session.id) {
         options::check(&options)?;
     }
@@ -1628,11 +1662,39 @@ impl Run {
                 self.publish(event);
             }
             Output::Inventory(info) => self.state.inventory.remember(&self.folder, *info),
+            Output::Accounting(counts) => {
+                self.state.brain.record_tokens(
+                    &self.state,
+                    self.session.id,
+                    protocol::UsageProvider::Claude,
+                    None,
+                    counts,
+                );
+            }
+            Output::ChildAccounting {
+                child_id,
+                total_tokens,
+            } => {
+                self.state.brain.record_tokens(
+                    &self.state,
+                    self.session.id,
+                    protocol::UsageProvider::Claude,
+                    Some(&child_id),
+                    protocol::TokenCounts {
+                        unclassified: total_tokens,
+                        ..Default::default()
+                    },
+                );
+            }
             Output::Commands(names, terminal) => {
                 self.state.commands.remember(&self.folder, names, terminal)
             }
             Output::Limits(info) => {
                 if let Some(usage) = self.state.update_usage(&info) {
+                    self.state
+                        .brain
+                        .usage
+                        .report_limits(protocol::UsageProvider::Claude, &usage);
                     self.flush();
                     self.publish(ChatEvent::UsageUpdate { usage });
                 }
@@ -1776,7 +1838,7 @@ fn go_on(
             &state,
             &session,
             folder,
-            Prompt::Text(text.clone()),
+            Prompt::Followup(text.clone()),
             options,
             images.clone(),
         );

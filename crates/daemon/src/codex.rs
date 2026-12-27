@@ -361,6 +361,16 @@ pub async fn turn(
         let Some(method) = message["method"].as_str() else {
             continue;
         };
+        if method == "thread/tokenUsage/updated"
+            && let Some(counts) = events::Events::cumulative_usage(p)
+            && let Some(owner) = p["threadId"].as_str()
+            && (owner == thread || crate::state::lock(&run.session.children).contains(owner))
+        {
+            let child_id = (owner != thread).then_some(owner);
+            state
+                .brain
+                .record_tokens(&state, id, protocol::UsageProvider::Codex, child_id, counts);
+        }
         if method == "thread/started" || p["threadId"] != thread {
             match method {
                 "serverRequest/resolved" => {

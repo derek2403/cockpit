@@ -252,7 +252,7 @@ async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<
                 state,
                 &session,
                 folder,
-                runner::Prompt::Text(text),
+                runner::Prompt::Scheduled(text),
                 options,
                 Vec::new(),
             )

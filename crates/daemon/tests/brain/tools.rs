@@ -247,3 +247,44 @@ async fn stopping_a_caller_stops_its_helper_and_helpers_cannot_delegate() {
     let (answer, _) = tokio::join!(ask, stop);
     assert_eq!(answer["status"], "stopped");
 }
+
+#[tokio::test]
+async fn a_live_budget_interrupts_codex_and_only_the_user_can_reopen_it() {
+    let c = Cockpit::with_codex();
+    let id = create(&c).await;
+    let room = action(
+        &c,
+        json!({"type":"cluster","id":id,"name":"UI","agent":"codex"}),
+    )
+    .await;
+    let change = async |body: Value| {
+        c.http
+            .post(c.url("/api/brain/usage"))
+            .bearer_auth(TOKEN)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    };
+    let confirm = json!({"type":"confirm_next_prompt","task_id":id});
+    let setting = json!({"type":"set_budget","task_id":id,"budget":{"warn_at":50,"stop_at":100}});
+    assert!(change(setting).await.status().is_success());
+    assert!(change(confirm.clone()).await.status().is_client_error());
+    let mut ws = c.chat(&room.members[0].session_id).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "budget test").await;
+    let frames = whole_run(&mut ws).await;
+    assert!(done(&frames).1);
+    assert!(frames.iter().any(
+        |frame| matches!(&frame.event,ChatEvent::Notice{text} if text.contains("warning threshold"))
+    ));
+    let usage = c
+        .json::<protocol::UsageLedgerSnapshot>("/api/brain/usage")
+        .await;
+    assert_eq!(usage.buckets.len(), 1);
+    assert_eq!(usage.buckets[0].counts.total(), 120);
+    assert_eq!(usage.buckets[0].counts.cache_read, 40);
+    assert!(change(confirm).await.status().is_success());
+    prompt(&mut ws, "app", "again").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+}

@@ -18,12 +18,15 @@ use crate::{
     state::{Shared, lock, read_private, write_private},
 };
 
+mod budget;
 mod clusters;
 pub(crate) mod mcp;
 pub(crate) mod planning;
+pub(crate) mod usage;
 pub(crate) use clusters::delegation;
 
 pub(crate) struct Rooms {
+    pub(crate) usage: usage::Ledger,
     pub(crate) tools: mcp::Registry,
     path: PathBuf,
     current: Mutex<Vec<BrainTask>>,
@@ -37,6 +40,7 @@ impl Rooms {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("brain.json");
         Self {
+            usage: usage::Ledger::load(dir),
             tools: Default::default(),
             current: Mutex::new(read_private(&path)),
             planning: Mutex::new(planning::Ledger::load(dir)),

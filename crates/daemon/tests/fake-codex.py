@@ -319,6 +319,12 @@ for line in sys.stdin:
         saved.setdefault(thread, []).insert(0, dict(id=turn, status="inProgress", items=[user]))
         send(id=key, result=dict(turn=dict(id=turn)))
         notify("turn/started", turn=dict(id=turn))
+        if text == "budget test":
+            for total in (50, 50, 120):
+                notify("thread/tokenUsage/updated", tokenUsage=dict(total=dict(
+                    totalTokens=total, inputTokens=total - 5, cachedInputTokens=40, outputTokens=5)))
+            # Only a turn/interrupt should release this turn.
+            continue
         if "Brain planning chat." in text:
             assert p["sandboxPolicy"]["type"] == "readOnly"
             (home / "plan").write_text(text)
