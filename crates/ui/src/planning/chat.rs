@@ -66,6 +66,22 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
     });
     let selected = Memo::new(move |_| members.with(|ms| excluded.with(|off| recipients(ms, off))));
     let busy = move || room.busy.get() || room.pending();
+    let draft_cards = move |_| {
+        let Some(lead) = selected.get_untracked().into_iter().next() else {
+            return;
+        };
+        excluded.set(
+            members
+                .get_untracked()
+                .into_iter()
+                .map(|m| m.session_id)
+                .filter(|id| id != &lead)
+                .collect(),
+        );
+        suggest.run(
+            "Propose cards for our agreed plan. Use one numbered line per card and four fields separated by |. Use exact cluster names, short titles, self-contained instructions and earlier prerequisite numbers separated by commas (- for none). Do not execute the work. Example\n1. Backend | Define API | Specify response fields | -\n2. Frontend | Connect UI | Use the agreed API | 1",
+        );
+    };
     let combine = move |_| {
         // Draft a follow-up to a single lead. The user still chooses who sends
         // the final answer, and can change the wording before spending a turn.
@@ -205,6 +221,7 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
                             }
                         }></textarea>
                     <div class="plan-send">
+                        <button type="button" class="button draft-cards" disabled=move ||busy() || selected.with(Vec::is_empty) || !draft.with(String::is_empty) title="Prefill a card drafting prompt for the first selected lead" on:click=draft_cards>"Draft cards"</button>
                         <span>{move || if room.pending(){
                             "Waiting for leads…".to_owned()
                         }else{match selected.with(Vec::len){
@@ -254,6 +271,7 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
     };
     let at = message.at_ms as u64;
     let text = StoredValue::new(message.text);
+    let message_id = message.id.clone();
     let name = message.author;
     let failed = message.state == PlanState::Failed;
     let save = move |_| {
@@ -289,6 +307,11 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
                 _ if user || failed=>view!{ <p>{text.get_value()}</p> }.into_any(),
                 _=>view!{ <div class="markdown" inner_html=markdown::to_html(&text.get_value())></div> }.into_any(),
             }}
+            {(!user && message.state==PlanState::Done).then(||view!{
+                <button class="plan-keep" type="button" disabled=room.busy on:click=move |_|super::board::import_message(room,message_id.clone())>
+                    <Icon glyph=Glyph::Rows/>"Add to board"
+                </button>
+            })}
             {(!user && message.state==PlanState::Done).then(||view!{
                 <button class="plan-keep" type="button" on:click=save disabled=move || room.editing.get() || room.busy.get()>
                     <Icon glyph=Glyph::Pin/>"Save to memory"
