@@ -94,6 +94,38 @@ sketch below shows this detail view and the planned memory layers.
 - A main agent opens as its normal chat; a subagent opens in the view that exists already
   (`child.rs`), with the name of its parent leading back.
 
+## Board v1
+
+A task is the room. The items on its board are **cards**. Only the user can
+approve a plan, change project checks or accept a result.
+
+1. Choose **Draft cards** in the planning chat. It fills the composer and selects
+   the first invited lead. Review the message before sending it. Choose **Add to
+   board** on the reply. You can also create cards directly on **Board**.
+2. Use **Edit card** to change the instructions, lead and prerequisites. An
+   unknown or ambiguous lead needs a manual assignment. Nothing runs yet.
+3. Open **Check settings**. Enter one trusted shell command per line, in order.
+   Every task in this project shares the commands and concurrency limit. Set at
+   least one check. Avoid secrets, interactive prompts and commands that publish
+   changes. The commands and recent output are saved locally.
+4. **Approve plan** shows the draft cards, their owners and the commands.
+   Confirm to queue them. Up to two cards run at once by default, adjustable
+   from one to eight per project. Parallel work needs separate, trusted, managed
+   worktrees. The original checkout runs one card at a time. Plan-only leads
+   and helpers keep their restrictions.
+5. Cockpit runs the commands itself in the lead's checkout. A failed check
+   sends its output to the same lead for one repair turn. A second failure
+   stops the card for your decision. Select its title to read the result and
+   check output. **Revise** saves feedback as a draft for another approval.
+6. Commit the changes in Source control and **Accept** on the board. If the
+   next lead works on another branch, merge the prerequisite commit into that
+   branch yourself. After an external merge, choose **Check merges**. A squash
+   or cherry-pick creates different commit IDs and cannot satisfy this check.
+   The board never merges or pushes.
+7. **Stop**, a restart or a usage limit interrupts affected work. Check the
+   lead chat and checkout, adjust limits if needed, then edit and approve the
+   card again. Returning to the board or re-enabling a provider spends no turns.
+
 ## Memory
 
 | Layer | Written by | Given to |

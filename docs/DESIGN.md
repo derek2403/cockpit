@@ -253,7 +253,7 @@ told why it asks, nor the id of the call.
   private file. Claude effort is guidance. Codex receives role TOML files and
   optional thread and depth limits. The CLI chooses when and how to delegate.
 - **Checkouts.** The first lead may edit the original project. Additional leads
-  there use plan mode. Dedicated checkouts use the existing managed worktree
+  there use plan mode outside approved board runs. Dedicated checkouts use the existing managed worktree
   registry. Assignment requires the exact registered folder and chat, explicit
   trust and an idle member. Its former chat stays available. Planning and helper
   turns stay in plan mode in every folder. The existing Worktrees preview owns
@@ -267,6 +267,24 @@ told why it asks, nor the id of the call.
   arrive and requires user confirmation for one further prompt. Work already
   billed can exceed the threshold. Continuing with another provider starts
   a fresh member with the task goal and shared memory.
+- **Brain board.** A private `brain-board.json` holds projects with a revision,
+  check commands, parallelism (default two) and cards grouped by task. Dashboard
+  requests to `/api/brain/board` must carry the current revision. A lead's
+  numbered planning lines can populate drafts only. The board has no MCP write
+  tool. Approval reserves cards on disk before invoking the ordinary chat runner.
+  The primary checkout is exclusive. Separate registered, trusted worktrees can
+  run together. A dependent card needs each prerequisite accepted and Git must
+  confirm its commit is an ancestor of the lead's HEAD. Successful cockpit merges
+  wake the scheduler. External merges can be checked from the board.
+- **Verification.** Cockpit runs up to 16 user-configured commands sequentially
+  in the approved checkout with a ten-minute deadline for the sequence. Each
+  starts a separate `/bin/sh -c` process group with a reduced environment.
+  Commands run as the local user and can execute project code. Check results
+  use exit status and bounded output. One failure allows a single repair turn
+  in the same session. A second failure flags the chat and asks for review.
+  A restart interrupts reservations including queued work. Provider pauses and
+  budget stops interrupt the affected cards. Automatic turns cannot consume
+  an allowance for a further manual prompt.
 - **Live tree.** `GET /api/agents` returns recent session snapshots for open folders.
   An empty `AgentsChanged` event wakes a visible Brain page at most once per second.
   Children link to their parent by tool call key for Claude and thread id for Codex.
