@@ -145,6 +145,12 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
                         if id != 1 { continue }
                         json!({"method":"initialized"})
                     }
+                    None if msg["method"] == "account/rateLimits/updated" => {
+                        if let Some(usage) = super::controls::limits(&msg["params"]["rateLimits"]) {
+                            state.notify(protocol::DashboardEvent::CodexUsageUpdate { usage });
+                        }
+                        continue;
+                    }
                     None => {
                         if let Some(tx) = msg["params"]["threadId"].as_str().and_then(|id| streams.get(id))
                             && tx.send(msg).is_ok()

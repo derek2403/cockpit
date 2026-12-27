@@ -505,7 +505,7 @@ pub fn Composer(
                             {move || plans.get().then(|| view! { <span class="run-plan">"Plan mode"</span> })}
                         </button>
                         <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
-                        <Show when=move || !chat.codex.get()><LimitRings /></Show>
+                        <LimitRings />
                         <ShowQuickPrompts />
                         // Before the other one, so that Stop stays where it is.
                         <Show when=move || !chat.codex.get() && chat.running.get() && has_draft()>

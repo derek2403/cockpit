@@ -42,21 +42,41 @@ pub mod choices {
         choice
     }
 
+    pub fn codex(mut choice: RunOptions, models: &[protocol::CodexModel]) -> RunOptions {
+        use protocol::CodexModel;
+        if CodexModel::selected(models, choice.model.as_deref()).is_none() {
+            choice.model = None;
+        }
+        let selected = CodexModel::selected(models, choice.model.as_deref());
+        choice
+            .effort
+            .take_if(|e| !selected.is_some_and(|m| m.efforts.contains(e)));
+        choice
+    }
+
     pub fn of(session: &str) -> Option<RunOptions> {
         read(&key(session))
     }
 
-    pub fn last() -> Option<RunOptions> {
-        read(LAST_KEY)
+    fn last_key(codex: bool) -> &'static str {
+        if codex {
+            "cockpit.codex.options"
+        } else {
+            LAST_KEY
+        }
+    }
+
+    pub fn last(codex: bool) -> Option<RunOptions> {
+        read(last_key(codex))
     }
 
     pub fn save(session: &str, options: &RunOptions) {
         write(&key(session), options);
     }
 
-    pub fn used(session: &str, options: &RunOptions) {
+    pub fn used(session: &str, options: &RunOptions, codex: bool) {
         save(session, options);
-        write(LAST_KEY, options);
+        write(last_key(codex), options);
     }
 }
 
@@ -357,4 +377,28 @@ mod tests {
         assert!(check_token("a b").is_err());
         assert!(check_token("abc/def=").is_err());
     }
+}
+
+#[test]
+fn changing_codex_model_keeps_only_supported_efforts() {
+    use protocol::{CodexModel, RunOptions};
+    let model = CodexModel {
+        value: "small".into(),
+        label: "Small".into(),
+        efforts: vec!["low".into()],
+        default_effort: None,
+        is_default: true,
+    };
+    let models = [model];
+    let mut choice = RunOptions {
+        model: Some("small".into()),
+        effort: Some("high".into()),
+        plan: true,
+    };
+    let changed = choices::codex(choice.clone(), &models);
+    assert!(changed.effort.is_none() && changed.plan);
+    choice.effort = Some("low".into());
+    assert_eq!(choices::codex(choice.clone(), &models), choice);
+    choice.model = Some("gone".into());
+    assert_eq!(choices::codex(choice, &models).model, None);
 }

@@ -838,6 +838,7 @@ async fn a_run_streams_and_lands_in_history() {
                 session = true;
             }
             DashboardEvent::RunFinished { .. }
+            | DashboardEvent::CodexUsageUpdate { .. }
             | DashboardEvent::PromptsChanged
             | DashboardEvent::TerminalsChanged
             | DashboardEvent::QuestionAsked { .. }
@@ -5292,4 +5293,31 @@ async fn codex_history_pages_and_replay_meet_at_the_start_of_a_turn() {
     let after = cockpit.history(&id).await;
     assert_eq!(after.completed_run_id, Some(run));
     assert!(after.items.len() > 8);
+}
+
+#[tokio::test]
+async fn codex_controls_and_limits_are_separate() {
+    let cockpit = Cockpit::with_codex();
+    let models: Vec<protocol::CodexModel> = cockpit.json("/api/codex/models").await;
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[1].efforts, ["low", "xhigh"]);
+    assert_eq!(models[0].default_effort.as_deref(), Some("medium"));
+    let limits: protocol::UsageSnapshot = cockpit.json("/api/codex/usage").await;
+    assert!(limits.five_hour.is_none());
+    assert_eq!(limits.seven_day.unwrap().resets_at_ms, Some(4102444800000));
+    let mut events = cockpit.ws("/ws/events").await;
+    next(&mut events).await;
+    let (_, mut ws) = cockpit.codex_chat().await;
+    for (model, error) in [("unknown", true), ("small", true), ("large", false)] {
+        send(&mut ws,json!({"type":"prompt","folder":"app","text":"selection","options":{"model":model,"effort":"xhigh"}})).await;
+        assert_eq!(done(&whole_run(&mut ws).await), (error, false));
+    }
+    loop {
+        if let DashboardEvent::CodexUsageUpdate { usage } = next_event(&mut events).await {
+            assert_eq!(usage.five_hour.unwrap().used_percent, 32.0);
+            break;
+        }
+    }
+    let claude: protocol::UsageSnapshot = cockpit.json("/api/usage").await;
+    assert!(claude.five_hour.is_none());
 }

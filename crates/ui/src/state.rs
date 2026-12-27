@@ -76,6 +76,8 @@ pub struct Cockpit {
     pub route: RwSignal<Route>,
     pub connection: RwSignal<Connection>,
     pub usage: RwSignal<UsageSnapshot>,
+    pub codex_usage: RwSignal<UsageSnapshot>,
+    pub codex_models: RwSignal<Option<Vec<protocol::CodexModel>>>,
     pub folders: RwSignal<Remote<Vec<FolderInfo>>>,
     /// Sessions of the selected folder, newest first.
     pub sessions: RwSignal<Remote<Vec<SessionSummary>>>,
@@ -227,6 +229,8 @@ impl Cockpit {
             route: RwSignal::new(Route::parse(&fragment())),
             connection: RwSignal::new(Connection::Connecting),
             usage: RwSignal::default(),
+            codex_usage: RwSignal::default(),
+            codex_models: RwSignal::default(),
             folders: RwSignal::default(),
             sessions: RwSignal::default(),
             quick: Quick::new(),
@@ -376,6 +380,7 @@ impl Cockpit {
                 Ok(DashboardEvent::AwakeChanged) => self.mac.refresh(self),
                 Ok(DashboardEvent::WakeChanged) => self.wake.refresh(self),
                 Ok(DashboardEvent::TerminalsChanged) => self.terminals.refresh(self),
+                Ok(DashboardEvent::CodexUsageUpdate { usage }) => self.codex_usage.set(usage),
                 Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
                 Ok(DashboardEvent::FoldersChanged) => {
                     self.refresh_folders();
@@ -430,7 +435,19 @@ impl Cockpit {
             };
             match api::options(&settings).await {
                 Ok(options) => {
+                    let codex = options.codex;
                     self.options.try_set(Some(options));
+                    if codex {
+                        let other = settings.clone();
+                        spawn_local(async move {
+                            if let Ok(usage) = api::codex_usage(&other).await {
+                                self.codex_usage.try_set(usage);
+                            }
+                        });
+                        if let Ok(models) = api::codex_models(&settings).await {
+                            self.codex_models.try_set(Some(models));
+                        }
+                    }
                 }
                 Err(Failure::NotFound) => {
                     self.options.try_set(None);

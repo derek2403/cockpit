@@ -264,6 +264,14 @@ pub async fn is_reachable(settings: &Settings) -> bool {
     !matches!(answer, Err(Failure::Unreachable))
 }
 
+pub async fn codex_models(settings: &Settings) -> Result<Vec<protocol::CodexModel>, Failure> {
+    request(settings, "GET", "/api/codex/models").await
+}
+
+pub async fn codex_usage(settings: &Settings) -> Result<UsageSnapshot, Failure> {
+    request(settings, "GET", "/api/codex/usage").await
+}
+
 pub async fn usage(settings: &Settings) -> Result<UsageSnapshot, Failure> {
     request(settings, "GET", "/api/usage").await
 }

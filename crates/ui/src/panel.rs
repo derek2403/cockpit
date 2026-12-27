@@ -5,7 +5,7 @@
 
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{ContextUsage, SessionSummary, UsageWindow};
+use protocol::{CodexModel, ContextUsage, SessionSummary, UsageWindow};
 
 use crate::btw::{self, Btw};
 use crate::chat::{Aim, Chat};
@@ -215,12 +215,29 @@ pub fn SidePanel() -> impl IntoView {
 
     let five_hour = Signal::derive(move || cockpit.usage.with(|usage| usage.five_hour.clone()));
     let weekly = Signal::derive(move || cockpit.usage.with(|usage| usage.seven_day.clone()));
+    let codex_five =
+        Signal::derive(move || cockpit.codex_usage.with(|usage| usage.five_hour.clone()));
+    let codex_week =
+        Signal::derive(move || cockpit.codex_usage.with(|usage| usage.seven_day.clone()));
+    let codex = move || side.read(|c| c.codex.try_get()) == Some(true);
     let limits = Signal::derive(move || {
+        let (five_hour, weekly) = if codex() {
+            (codex_five, codex_week)
+        } else {
+            (five_hour, weekly)
+        };
+        let agent = if codex() {
+            "Codex "
+        } else if cockpit.has_codex() {
+            "Claude "
+        } else {
+            ""
+        };
         let figure = |window: Option<UsageWindow>| {
             format::meter("", window.as_ref(), cockpit.now.get()).value
         };
         format!(
-            "5h {} \u{b7} Week {}",
+            "{agent}5h {} \u{b7} Week {}",
             figure(five_hour.get()),
             figure(weekly.get())
         )
@@ -244,11 +261,17 @@ pub fn SidePanel() -> impl IntoView {
                     <RunSettings />
                     <Context />
                 </Show>
-                <Show when=move || side.read(|c| c.codex.try_get()) != Some(true)>
-                    <Fold id="limits" title="Usage limits" value=limits>
-                        <Limit name="5-hour limit" short="5 hours" window=five_hour />
-                        <Limit name="Weekly limit" short="Week" window=weekly />
-                    </Fold>
+                <Fold id="limits" title="Usage limits" value=limits>
+                    <Show when=move || cockpit.has_codex()><b>"Claude"</b></Show>
+                    <Limit name="5-hour limit" short="5 hours" window=five_hour />
+                    <Limit name="Weekly limit" short="Week" window=weekly />
+                    <Show when=move || cockpit.has_codex()>
+                        <b>"Codex"</b>
+                        <Limit name="5-hour limit" short="5 hours" window=codex_five />
+                        <Limit name="Weekly limit" short="Week" window=codex_week />
+                    </Show>
+                </Fold>
+                <Show when=move || !codex()>
                     <Show when=has_chat>
                         <Fold id="tasks" title="Subagents" value=working note=working node_ref=tasks>
                             <Working />
@@ -272,7 +295,26 @@ fn RunSettings() -> impl IntoView {
     let model = Signal::derive(move || choice.with(|choice| choice.model.clone()));
     let effort = Signal::derive(move || choice.with(|choice| choice.effort.clone()));
     let running = move || side.read(|chat| chat.running.try_get()) == Some(true);
+    let codex = move || side.read(|c| c.codex.try_get()) == Some(true);
+    let selected = Memo::new(move |_| {
+        if !codex() {
+            return None;
+        }
+        cockpit
+            .codex_models
+            .with(|models| CodexModel::selected(models.as_ref()?, model.get().as_deref()).cloned())
+    });
     let models = Memo::new(move |_| {
+        if codex() {
+            return cockpit.codex_models.with(|models| {
+                with_default(
+                    models
+                        .iter()
+                        .flatten()
+                        .map(|m| (Some(m.value.clone()), m.label.clone())),
+                )
+            });
+        }
         cockpit.options.with(|options| {
             let models = options.iter().flat_map(|options| &options.models);
             let models = models.map(|model| (Some(model.value.clone()), model.label.clone()));
@@ -280,12 +322,26 @@ fn RunSettings() -> impl IntoView {
         })
     });
     let efforts = Memo::new(move |_| {
+        if codex() {
+            return selected.with(|m| {
+                with_default(
+                    m.iter()
+                        .flat_map(|m| &m.efforts)
+                        .map(|e| (Some(e.clone()), effort_label(e))),
+                )
+            });
+        }
         cockpit.options.with(|options| {
             let efforts = options.iter().flat_map(|options| &options.efforts);
             with_default(efforts.map(|effort| (Some(effort.clone()), effort_label(effort))))
         })
     });
     let default_model = move || {
+        if codex() {
+            return cockpit
+                .codex_models
+                .with(|models| Some(CodexModel::selected(models.as_ref()?, None)?.label.clone()));
+        }
         cockpit.options.with(|options| {
             let options = options.as_ref()?;
             let value = options.default_model.as_deref()?;
@@ -294,6 +350,9 @@ fn RunSettings() -> impl IntoView {
         })
     };
     let default_effort = move || {
+        if codex() {
+            return selected.with(|m| m.as_ref()?.default_effort.as_deref().map(effort_label));
+        }
         cockpit.options.with(|options| {
             options
                 .as_ref()?
@@ -320,7 +379,7 @@ fn RunSettings() -> impl IntoView {
     });
     view! {
         <Show when=move || cockpit.options.with(Option::is_some)>
-            <Show when=move || side.read(|c| c.codex.try_get()) != Some(true)>
+            <Show when=move || !codex() || models.with(|m| !m.is_empty())>
                 <Fold id="model" title="Model" value=model_now note=Signal::derive(move || default_note(default_model()))>
                     <Choices name="Model" offers=models current=model
                         choose=move |value| choice.update(|choice| choice.model = value) />
@@ -329,7 +388,7 @@ fn RunSettings() -> impl IntoView {
                     })}
                 </Fold>
                 <Show when=move || efforts.with(|efforts| !efforts.is_empty())>
-                    <Fold id="effort" title="Effort" value=effort_now note=Signal::derive(move || default_note(default_effort()))>
+                    <Fold id="effort" title="Effort" value=effort_now note=Signal::derive(move || default_note(default_effort().or_else(|| codex().then(|| "as in Codex".into()))))>
                         <Choices name="Effort" offers=efforts current=effort
                             choose=move |value| choice.update(|choice| choice.effort = value) />
                     </Fold>
@@ -576,7 +635,12 @@ pub fn LimitRings() -> impl IntoView {
     let side = use_side();
     let meters = Memo::new(move |_| {
         let now = cockpit.now.get();
-        cockpit.usage.with(|usage| {
+        let usage = if side.read(|c| c.codex.try_get()) == Some(true) {
+            cockpit.codex_usage
+        } else {
+            cockpit.usage
+        };
+        usage.with(|usage| {
             [
                 format::meter("Session limit", usage.five_hour.as_ref(), now),
                 format::meter("Weekly limit", usage.seven_day.as_ref(), now),

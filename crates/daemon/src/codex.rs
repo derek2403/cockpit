@@ -1,4 +1,6 @@
 //! Runs over the shared Codex app-server. Each turn listens only to its own thread.
+mod controls;
+pub use controls::{models, usage};
 mod events;
 mod history;
 pub use history::{Cursors, page};
@@ -65,6 +67,24 @@ pub async fn turn(
     if abort.is_cancelled() {
         return Ok(true);
     }
+    let mut settings = json!({});
+    if run.options.model.is_some() || run.options.effort.is_some() {
+        let models = controls::list(&client).await?;
+        let model = protocol::CodexModel::selected(&models, run.options.model.as_deref())
+            .ok_or("Choose an available Codex model")?;
+        settings["model"] = json!(model.value);
+        if let Some(effort) = run
+            .options
+            .effort
+            .as_ref()
+            .or(model.default_effort.as_ref())
+        {
+            if !model.efforts.contains(effort) {
+                return Err("Choose an effort supported by this Codex model".into());
+            }
+            settings["effort"] = json!(effort);
+        }
+    }
     let (approval, sandbox, policy) = if run.options.plan {
         ("never", "read-only", "readOnly")
     } else if state
@@ -113,12 +133,11 @@ pub async fn turn(
             .into_iter()
             .map(|path| json!({"type":"localImage","path":path})),
     );
-    let params = json!({
-        "threadId":thread,
-        "input":input,
-        "approvalPolicy":approval,
-        "sandboxPolicy":{"type":policy}
-    });
+    let mut params = settings;
+    params["threadId"] = json!(thread);
+    params["input"] = Value::Array(input);
+    params["approvalPolicy"] = json!(approval);
+    params["sandboxPolicy"] = json!({"type":policy});
     let reservation = chat
         .thread
         .is_none()

@@ -63,6 +63,8 @@ pub type Reply<T> = Result<Json<T>, ApiFailure>;
 pub fn router(state: Shared) -> Router {
     let api = Router::new()
         .route("/api/health", get(health))
+        .route("/api/codex/models", get(crate::codex::models))
+        .route("/api/codex/usage", get(crate::codex::usage))
         .route("/api/usage", get(usage))
         .route("/api/options", get(prompt_options))
         .route("/api/folders", get(list_folders).post(open_folder))

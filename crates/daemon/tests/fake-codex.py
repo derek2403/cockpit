@@ -89,6 +89,17 @@ for line in sys.stdin:
         assert p["threadId"] == "outside"
         (home / "archived").touch()
         send(id=key, result={})
+    elif method == "model/list":
+        second = p.get("cursor") == "next"
+        efforts = ["low", "xhigh"] if second else ["medium"]
+        model = dict(id="b" if second else "a", displayName="Large" if second else "Small",
+                     model="large" if second else "small", isDefault=not second,
+                     defaultReasoningEffort=efforts[0],
+                     supportedReasoningEfforts=[dict(reasoningEffort=e) for e in efforts])
+        send(id=key, result=dict(data=[model], nextCursor=None if second else "next"))
+    elif method == "account/rateLimits/read":
+        week = dict(usedPercent=17, resetsAt=4102444800, windowDurationMins=10080)
+        send(id=key, result=dict(rateLimits=dict(primary=week, secondary=None)))
     elif method == "account/read":
         account = None if (home / "signed-out").exists() else {"type": "apiKey"}
         send(id=key, result=dict(account=account, requiresOpenaiAuth=True))
@@ -114,6 +125,10 @@ for line in sys.stdin:
         if text == "refuse":
             send(id=key, error=dict(code=-32600, message="turn refused"))
             continue
+        if text == "selection":
+            assert (p["model"], p["effort"]) == ("large", "xhigh")
+            window = dict(usedPercent=32, resetsAt=4102444800, windowDurationMins=300)
+            send(method="account/rateLimits/updated", params=dict(rateLimits=dict(primary=window)))
         if text == "limited":
             assert p["approvalPolicy"] == "on-request"
             assert p["sandboxPolicy"]["type"] == "workspaceWrite"

@@ -476,7 +476,9 @@ pub async fn start(
     images: Vec<String>,
 ) -> Result<(), String> {
     check_text(&text, &images)?;
-    options::check(&options)?;
+    if !state.chats.is_codex(session.id) {
+        options::check(&options)?;
+    }
     if state.shutdown.is_cancelled() {
         return Err("The daemon is shutting down".into());
     }

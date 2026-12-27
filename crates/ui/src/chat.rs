@@ -463,19 +463,32 @@ impl Chat {
     }
 
     // How to run prompts. A chat keeps its own choice; without one it follows the user's
-    // Claude settings, except that a new chat starts from what was used last.
+    // agent settings, except that a new chat starts from what was used last.
 
     fn follow_choice(self) {
         let session = self.session.get_value();
         self.show_choice(choices::of(&session).unwrap_or_default());
         Effect::new(move || {
             let mut choice = self.cockpit.choice.get();
-            if let Some(options) = self.cockpit.options.get() {
-                let offered = choices::offered(choice.clone(), &options);
-                if offered != choice {
-                    self.cockpit.choice.set(offered.clone());
-                    choice = offered;
-                }
+            if self.phase.get() != Phase::Ready {
+                return;
+            }
+            let offered = if self.codex.get() {
+                self.cockpit
+                    .codex_models
+                    .with(|models| models.as_ref().map(|m| choices::codex(choice.clone(), m)))
+            } else {
+                self.cockpit.options.with(|options| {
+                    options
+                        .as_ref()
+                        .map(|o| choices::offered(choice.clone(), o))
+                })
+            };
+            if let Some(offered) = offered
+                && offered != choice
+            {
+                self.cockpit.choice.set(offered.clone());
+                choice = offered;
             }
             if self.known_choice.with_value(|known| *known != choice) {
                 choices::save(&session, &choice);
@@ -488,13 +501,12 @@ impl Chat {
         let chosen = self
             .known_choice
             .with_value(|known| *known != self.cockpit.choice.get_untracked());
-        if !self.codex.get_untracked()
-            && !chosen
+        if !chosen
             && self
                 .session
                 .with_value(|session| choices::of(session))
                 .is_none()
-            && let Some(last) = choices::last()
+            && let Some(last) = choices::last(self.codex.get_untracked())
         {
             self.show_choice(last);
         }
@@ -915,10 +927,8 @@ impl Chat {
             images,
         };
         if self.deliver(&command, pending) {
-            if !self.codex.get_untracked() {
-                self.session
-                    .with_value(|session| choices::used(session, &options));
-            }
+            self.session
+                .with_value(|session| choices::used(session, &options, self.codex.get_untracked()));
             self.jump_to_latest();
         }
     }

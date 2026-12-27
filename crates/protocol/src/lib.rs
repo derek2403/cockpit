@@ -425,13 +425,13 @@ pub struct ContextUsage {
 
 // ---------------------------------------------------------------- run options
 
-/// How to run a prompt. Whatever is left out follows the user's Claude settings.
+/// How to run a prompt. Omitted values use the agent's defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunOptions {
-    /// An alias or full model name, passed to `claude --model`.
+    /// An alias or model name for the selected agent.
     #[serde(default)]
     pub model: Option<String>,
-    /// One of [`PromptOptions::efforts`], passed to `claude --effort`.
+    /// An effort offered for that model.
     #[serde(default)]
     pub effort: Option<String>,
     /// Plan only, without changing anything. There is deliberately no way to ask for
@@ -457,6 +457,28 @@ pub struct ModelOption {
     /// For [`RunOptions::model`].
     pub value: String,
     pub label: String,
+}
+
+/// One entry of GET /api/codex/models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexModel {
+    pub value: String,
+    pub label: String,
+    pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    pub is_default: bool,
+}
+
+impl CodexModel {
+    pub fn selected<'a>(models: &'a [Self], value: Option<&str>) -> Option<&'a Self> {
+        match value {
+            Some(value) => models.iter().find(|m| m.value == value),
+            None => models
+                .iter()
+                .find(|m| m.is_default)
+                .or_else(|| models.first()),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- uploads
@@ -1096,6 +1118,9 @@ pub enum DashboardEvent {
         session_id: String,
     },
     UsageUpdate {
+        usage: UsageSnapshot,
+    },
+    CodexUsageUpdate {
         usage: UsageSnapshot,
     },
     /// Sent exactly once per run, after it is over; never replayed.
