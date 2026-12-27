@@ -1,5 +1,8 @@
 //! Dashboard state shared by the components, and the requests that fill it.
 
+mod brain;
+use brain::Brain;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -82,6 +85,7 @@ pub struct Cockpit {
     pub folders: RwSignal<Remote<Vec<FolderInfo>>>,
     /// Sessions of the selected folder, newest first.
     pub sessions: RwSignal<Remote<Vec<SessionSummary>>>,
+    pub brain: Brain,
     pub quick: Quick,
     pub schedule: Schedule,
     pub terminals: Terminals,
@@ -235,6 +239,7 @@ impl Cockpit {
             codex_models: RwSignal::default(),
             folders: RwSignal::default(),
             sessions: RwSignal::default(),
+            brain: Brain::new(),
             quick: Quick::new(),
             schedule: Schedule::new(),
             terminals: Terminals::new(),
@@ -268,6 +273,11 @@ impl Cockpit {
         chime::watch(self);
         push::watch(self);
         self.changes.watch(self);
+        Effect::new(move || {
+            if self.left.get() == Page::Brain {
+                self.refresh_agents();
+            }
+        });
         let settings = self.settings.get_value();
         let link = Link::open(&settings, "/ws/events", true, move |_, event| {
             self.on_link(event)
@@ -278,6 +288,7 @@ impl Cockpit {
         seen::report(self, link);
         on_cleanup(move || link.with_value(Link::close));
         on_wake(move |force| {
+            self.refresh_agents();
             watch.borrow_mut().woke(now_ms());
             self.now.set(now_ms());
             link.with_value(|link| link.kick(force));
@@ -379,8 +390,8 @@ impl Cockpit {
                     self.mac.refresh(self);
                     self.update.connected(self);
                 }
-                Ok(DashboardEvent::BrainChanged) => self.refresh_sessions(),
-                Ok(DashboardEvent::AgentsChanged) => {}
+                Ok(DashboardEvent::BrainChanged) => self.refresh_brain(),
+                Ok(DashboardEvent::AgentsChanged) => self.refresh_agents(),
                 Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
                 Ok(DashboardEvent::JobsChanged) => self.schedule.refresh(self),
                 Ok(DashboardEvent::AwakeChanged) => self.mac.refresh(self),
@@ -476,6 +487,7 @@ impl Cockpit {
     }
 
     fn refresh_all(self) {
+        self.refresh_brain();
         self.quick.refresh(self);
         self.schedule.refresh(self);
         self.wake.refresh(self);

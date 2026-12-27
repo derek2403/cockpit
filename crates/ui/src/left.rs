@@ -24,6 +24,7 @@ pub enum Page {
     Chats,
     Explorer,
     Git,
+    Brain,
 }
 
 impl Page {
@@ -31,6 +32,7 @@ impl Page {
         match storage::get(PAGE_KEY).as_deref() {
             Some("explorer") => Self::Explorer,
             Some("git") => Self::Git,
+            Some("brain") => Self::Brain,
             _ => Self::Chats,
         }
     }
@@ -40,6 +42,7 @@ impl Page {
             Self::Chats => "",
             Self::Explorer => "explorer",
             Self::Git => "git",
+            Self::Brain => "brain",
         }
     }
 }
@@ -89,11 +92,12 @@ pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
         }
     };
     view! {
-        <nav class="sidebar" id="sidebar" aria-label="Chats, files and changes">
+        <nav class="sidebar" id="sidebar" aria-label="Chats, files, changes and Brain">
             <div class="rail">
                 {tab(Page::Chats, Glyph::Chats, "Chats")}
                 {tab(Page::Explorer, Glyph::Files, "Explorer")}
                 {tab(Page::Git, Glyph::Branch, "Source control")}
+                {tab(Page::Brain, Glyph::Brain, "Brain")}
                 <span class="spacer"></span>
                 <ScheduleButton />
                 <PreviewsButton />
@@ -118,6 +122,7 @@ pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                     Page::Chats => view! { <ChatsPage /> }.into_any(),
                     Page::Explorer => view! { <ExplorerPage /> }.into_any(),
                     Page::Git => view! { <GitPage /> }.into_any(),
+                    Page::Brain => view! { <crate::brain::BrainPage /> }.into_any(),
                 }}
             </div>
         </nav>

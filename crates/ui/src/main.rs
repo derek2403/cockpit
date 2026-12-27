@@ -6,6 +6,8 @@ mod app;
 mod ask;
 mod attachments;
 mod blocks;
+mod brain;
+mod brain_tree;
 mod btw;
 mod changes;
 mod chat;

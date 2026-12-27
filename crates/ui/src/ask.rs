@@ -348,11 +348,24 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
         }
     });
     let is_choice = matches!(about, About::Choices { .. });
+    let exiting_plan = !codex
+        && elsewhere.is_none()
+        && (matches!(about, About::Plan { .. })
+            || matches!(&about, About::Tool { name, .. } if name == "ExitPlanMode"));
+    let cockpit = crate::state::use_cockpit();
+    let plan_only = move || exiting_plan && cockpit.plan_only();
+    let heading = Memo::new(move |_| {
+        if plan_only() {
+            "This agent must stay in plan mode".to_owned()
+        } else {
+            title.clone()
+        }
+    });
 
     view! {
-        <section class="ask" role="group" aria-label=title.clone()>
+        <section class="ask" role="group" aria-label=heading>
             <div class="ask-head">
-                <h2 class="ask-title" role="status">{title.clone()}</h2>
+                <h2 class="ask-title" role="status">{heading}</h2>
                 {agent.as_ref().map(|agent| view! { <span class="ask-from">{asker(agent)}</span> })}
                 {move || count().map(|text| view! { <span class="ask-count">{text}</span> })}
             </div>
@@ -384,14 +397,14 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
                     }
                 }}
                 {save_rule.map(|rule|view!{
-                    <section class="ask-persistent">
+                    <Show when=move || !plan_only()><section class="ask-persistent">
                         <p class="ask-said">{spelled_out(&rule)}</p>
                         <button type="button" class="button" disabled=move || !ready() || has_text()
                             on:mousedown=keep_focus
                             on:focus=move |_|{focused_at.set_value(now_ms());strayed.set_value(false);}
                             on:keydown=on_allow_keydown
                             on:click=move |_|send(Answer::AllowAlways)>"Always allow this"</button>
-                    </section>
+                    </section></Show>
                 })}
             </div>
             // Outside of what scrolls, so that it is always in view.
@@ -419,6 +432,7 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
                     ></textarea>
                 })}
                 <div class="ask-buttons">
+                    <Show when=move || !plan_only()>
                     // Shown on the right, but first here, so that Shift Tab out of the prompt
                     // box ends on the no.
                     <button
@@ -445,6 +459,7 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
                     >
                         {move || if sent.get() { "Sending\u{2026}" } else { allow }}
                     </button>
+                    </Show>
                     <button
                         type="button"
                         class="button"

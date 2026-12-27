@@ -477,6 +477,18 @@ impl Chat {
     fn follow_choice(self) {
         let session = self.session.get_value();
         self.show_choice(choices::of(&session).unwrap_or_default());
+        // The first prompt may have started on another device. A local choice
+        // still wins, including later changes to model and effort.
+        Effect::new(move |_| {
+            let id = self.session.get_value();
+            if let Some(member) = self.cockpit.brain.member(&id)
+                && choices::of(&id).is_none()
+                && self.known_choice.get_value() == self.cockpit.choice.get_untracked()
+            {
+                choices::save(&id, &member.options);
+                self.show_choice(member.options);
+            }
+        });
         Effect::new(move || {
             let mut choice = self.cockpit.choice.get();
             if self.phase.get() != Phase::Ready {
@@ -1234,6 +1246,20 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
     });
     chat.follow_choice();
     chat.follow_match();
+    // A tree click can switch sessions. Wait for the matching chat and
+    // its agent identity before opening its child's transcript.
+    Effect::new(move || {
+        if chat.phase.get() == Phase::Ready
+            && let Some((id, stack)) = cockpit.brain.open_child.get()
+            && chat.is_session(&id)
+            && cockpit
+                .route
+                .with(|route| route.session.as_ref() == Some(&id))
+        {
+            cockpit.brain.open_child.set(None);
+            chat.children.set(stack);
+        }
+    });
     chat.start();
 
     Effect::new(move || {

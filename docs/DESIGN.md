@@ -209,6 +209,29 @@ told why it asks, nor the id of the call.
   that belong to one Mac only. A page compares the name of its script with the one its server
   has now, and offers to reload.
 
+### Brain rooms
+
+- **Room and roster.** Each task belongs to one open folder. Its title, goal, open or
+  done state and ordered list of named chat ids live in private `brain.json`. A chat
+  can belong to one task. Adding an existing idle chat keeps its history and draft.
+  Inviting a new member sends its first message as written. The goal is visible in
+  Task details. Marking a task done closes it to new members. Removing a member
+  leaves its chat in the project.
+- **One editor per task.** The first member can edit. The daemon forces subsequent
+  members into plan mode on every start, including scheduled and queued prompts.
+  Claude runs in its CLI plan mode and cockpit refuses approval to leave it. Codex
+  uses a read-only sandbox. The restriction applies to chats run through cockpit.
+  Removing the first member lets the next member edit on its next run. A membership
+  change holds the chat's start lock and refuses a running chat.
+- **Live tree.** `GET /api/agents` returns recent session snapshots for open folders.
+  An empty `AgentsChanged` event wakes a visible Brain page at most once per second.
+  Children link to their parent by tool call key for Claude and thread id for Codex.
+  Opening a descendant goes through the member chat so questions and stop requests
+  use the right session. Claude's nested transcript id comes from the daemon's
+  task reports. The live tree survives page reloads, retaining up to 256 recent
+  sessions plus active work and the last 256 children per finished session in
+  memory. Restarting the daemon clears this cache. The task roster stays on disk.
+
 ### Agent sessions
 
 - **Codex chats** share one app-server. The daemon starts it on demand and closes its
@@ -663,8 +686,8 @@ told why it asks, nor the id of the call.
     After a crash no file changes, so while such a process is at work its pid is checked
     every 2 s.
   - The space for the line is always taken, so that nothing moves.
-- **The left panel** (`left.rs`) is a strip of icons and one page: Chats, Explorer or Source
-  control. Only the page on screen exists, so the others cost nothing, and none asks by the clock.
+- **The left panel** (`left.rs`) is a strip of icons and one page: Chats, Explorer, Source
+  control or Brain. Only the page on screen exists, so the others cost nothing, and none asks by the clock.
   - *Explorer* (`explorer.rs`) reads a folder when it is opened, and the open ones again after a
     run and a reconnect. It shows 200 rows of a folder until asked for more, as one of 5,000
     files is slow to lay out. The search is that of the mentions. A file opens over the chat.
