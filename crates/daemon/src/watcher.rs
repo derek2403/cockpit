@@ -25,12 +25,14 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 #[derive(Debug, Default, PartialEq)]
 struct Changes {
     any: bool,
+    codex: bool,
     transcripts: HashSet<PathBuf>,
     /// The kernel dropped events, so anything may have changed.
     lost: bool,
 }
 
 struct Places {
+    codex: Option<PathBuf>,
     projects: PathBuf,
     live: PathBuf,
 }
@@ -38,6 +40,12 @@ struct Places {
 impl Places {
     fn of(config: &Config) -> Self {
         Self {
+            codex: config.codex_bin.as_ref().map(|_| {
+                let home = std::env::var_os("CODEX_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| config.home.join(".codex"));
+                crate::config::canonical_prefix(&home)
+            }),
             projects: config.projects_dir(),
             live: config.live_sessions_dir(),
         }
@@ -50,6 +58,13 @@ impl Places {
             .chain([self.live.as_path()])
             .map(|path| (path.to_path_buf(), RecursiveMode::NonRecursive))
             .chain([(self.projects.clone(), RecursiveMode::Recursive)])
+            .chain(self.codex.iter().flat_map(|home| {
+                [
+                    (home.clone(), RecursiveMode::NonRecursive),
+                    (home.join("sessions"), RecursiveMode::Recursive),
+                    (home.join("archived_sessions"), RecursiveMode::Recursive),
+                ]
+            }))
             .collect()
     }
 
@@ -83,7 +98,15 @@ impl Places {
             return;
         }
         for path in &event.paths {
-            if let Ok(inside) = path.strip_prefix(&self.projects) {
+            if let Some(home) = &self.codex
+                && (home.starts_with(path)
+                    || path == &home.join("session_index.jsonl")
+                    || path.starts_with(home.join("sessions"))
+                    || path.starts_with(home.join("archived_sessions")))
+            {
+                changes.any = true;
+                changes.codex = true;
+            } else if let Ok(inside) = path.strip_prefix(&self.projects) {
                 match inside.components().count() {
                     0 | 1 => changes.any = true,
                     2 if folders::session_id_of(path).is_some() => {
@@ -264,6 +287,9 @@ async fn refresh(
         if batch.lost || changed && previous.is_some() {
             state.notify(DashboardEvent::Lagged);
         }
+        if batch.codex {
+            state.notify(DashboardEvent::FoldersChanged);
+        }
         for path in batch.transcripts {
             if let Some(folder) = folders::owner_of(&state, &path)
                 && let Some(id) = folders::session_id_of(&path)
@@ -293,6 +319,7 @@ mod tests {
     fn events_are_sorted() {
         let folders = ["/w/app".into(), "/w/in/deep".into()];
         let places = Places {
+            codex: Some("/c/codex".into()),
             projects: "/c/projects".into(),
             live: "/c/sessions".into(),
         };
@@ -323,6 +350,9 @@ mod tests {
         assert_eq!(sort("/c/sessions/12.json".into()), (true, 0));
         assert_eq!(sort("/c/sessions/12.abc.key".into()), (false, 0));
         for (path, matters) in [
+            ("/c/codex/sessions/new.jsonl", true),
+            ("/c/codex/session_index.jsonl", true),
+            ("/c/codex/logs", false),
             ("/w/app", true),
             ("/w/in", true),
             ("/c", true),

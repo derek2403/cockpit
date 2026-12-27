@@ -5163,3 +5163,89 @@ async fn codex_only_replaces_an_empty_thread() {
     assert_eq!(done(&whole_run(&mut ws).await), (true, false));
     assert_eq!(good, mapping());
 }
+
+impl Cockpit {
+    async fn external_chat(&self) -> SessionSummary {
+        fs::create_dir_all(self.path("fake")).unwrap();
+        fs::write(self.path("fake/external"), "").unwrap();
+        timeout(PATIENCE, async {
+            loop {
+                let rows: Vec<SessionSummary> = self.json("/api/folders/app/sessions").await;
+                if let Some(row) = rows
+                    .into_iter()
+                    .find(|row| row.agent == protocol::Agent::Codex)
+                {
+                    return row;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn codex_chats_arrive_after_claude_and_can_be_renamed_and_archived() {
+    let cockpit = Cockpit::with_codex();
+    cockpit.write_chat("app", ID);
+    fs::create_dir_all(cockpit.path("fake")).unwrap();
+    fs::write(cockpit.path("fake/slow"), "").unwrap();
+    let list = async || -> Vec<SessionSummary> { cockpit.json("/api/folders/app/sessions").await };
+    let first = list().await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].agent, protocol::Agent::Claude);
+    cockpit.wait_for_file("fake/listing").await;
+    fs::remove_file(cockpit.path("fake/slow")).unwrap();
+    let chat = cockpit.external_chat().await;
+    assert_eq!(chat.title, "Earlier");
+    let rows = list().await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].session_id, ID);
+    let path = format!("/api/sessions/{}", chat.session_id);
+    let res = cockpit
+        .http
+        .put(cockpit.url(&format!("{path}/title")))
+        .bearer_auth(TOKEN)
+        .json(&json!({"title":" New   title "}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert_eq!(cockpit.external_chat().await.title, "New title");
+    let res = cockpit
+        .http
+        .delete(cockpit.url(&path))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NO_CONTENT);
+    assert!(cockpit.path("fake/archived").exists());
+    assert_eq!(list().await.len(), 1);
+}
+
+#[tokio::test]
+async fn codex_rollouts_refresh_the_list_without_a_reload() {
+    let cockpit = Cockpit::with_codex();
+    let mut events = cockpit.ws("/ws/events").await;
+    next(&mut events).await;
+    fs::create_dir_all(cockpit.path("fake/sessions")).unwrap();
+    fs::write(cockpit.path("fake/external"), "").unwrap();
+    fs::write(cockpit.path("fake/sessions/rollout.jsonl"), "").unwrap();
+    timeout(PATIENCE, async {
+        loop {
+            if matches!(
+                next_event(&mut events).await,
+                DashboardEvent::FoldersChanged | DashboardEvent::Lagged
+            ) {
+                let list: Vec<SessionSummary> = cockpit.json("/api/folders/app/sessions").await;
+                if list.iter().any(|s| s.agent == protocol::Agent::Codex) {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+}

@@ -54,6 +54,41 @@ impl Chats {
         self.get(id).is_some_and(|chat| chat.agent == Agent::Codex)
     }
 
+    /// Resolve the ids of a whole page in one write. A thread started here
+    /// keeps its original cockpit id, even after a restart.
+    pub fn identify(&self, folder: &str, rows: &mut [SessionSummary]) -> io::Result<()> {
+        let _writer = lock(&self.writer);
+        let mut next = lock(&self.entries).clone();
+        let known: HashMap<_, _> = next
+            .iter()
+            .filter(|(_, c)| c.folder == folder && c.agent == Agent::Codex)
+            .filter_map(|(id, c)| Some((c.thread.clone()?, id.clone())))
+            .collect();
+        let old = next.len();
+        for row in rows {
+            if let Some(id) = known.get(&row.session_id) {
+                row.session_id = id.clone();
+            } else {
+                let id = Uuid::new_v4().to_string();
+                let thread = std::mem::replace(&mut row.session_id, id.clone());
+                next.insert(
+                    id,
+                    Chat {
+                        folder: folder.into(),
+                        agent: Agent::Codex,
+                        thread: Some(thread),
+                        unconfirmed: false,
+                    },
+                );
+            }
+        }
+        if old != next.len() {
+            write_private(&self.path, &serde_json::to_vec(&next)?)?;
+            *lock(&self.entries) = next;
+        }
+        Ok(())
+    }
+
     pub fn save(&self, id: Uuid, chat: Chat) -> io::Result<()> {
         // Readers do not wait for the disk.
         let _writer = lock(&self.writer);
@@ -69,6 +104,7 @@ const UNTITLED: &str = "Untitled session";
 const MAX_NAME_CHARS: usize = 100;
 
 pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionSummary> {
+    state.codex_index.refresh(state, &name);
     let shared = Arc::clone(state);
     let (files, live) = tokio::task::spawn_blocking(move || {
         let groups = shared.process_groups();
@@ -93,10 +129,17 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
     }
     let mut sessions: Vec<SessionSummary> = scans.join_all().await.into_iter().flatten().collect();
 
+    for mut row in state.codex_index.rows(&name) {
+        row.flag = folders::parse_session_id(&row.session_id).and_then(|id| state.flags.get(id));
+        sessions.push(row);
+    }
     for run in state.runner.active_in(&name) {
         let session_id = run.id.to_string();
         match sessions.iter_mut().find(|s| s.session_id == session_id) {
             Some(session) => {
+                if session.agent == Agent::Codex {
+                    session.updated_at_ms = session.updated_at_ms.max(run.started_ms);
+                }
                 session.running = true;
                 session.waiting = run.waiting;
             }
@@ -165,13 +208,18 @@ pub fn delete(state: &Shared, id: Uuid) -> Result<(), ApiFailure> {
 }
 
 /// Gives a chat a name, also while it is in use. Blocking.
-pub fn rename(state: &Shared, id: Uuid, name: &str) -> Result<(), ApiFailure> {
+pub fn title(name: &str) -> Result<String, ApiFailure> {
     let words: Vec<&str> = name.split_whitespace().collect();
     let name: String = words.join(" ").chars().take(MAX_NAME_CHARS).collect();
     if name.is_empty() {
         let why = "The name is empty".into();
         return Err(ApiFailure(StatusCode::UNPROCESSABLE_ENTITY, why));
     }
+    Ok(name)
+}
+
+pub fn rename(state: &Shared, id: Uuid, name: &str) -> Result<(), ApiFailure> {
+    let name = title(name)?;
     let transcripts = folders::transcripts_of(state, id);
     if transcripts.is_empty() {
         let why = "This chat is not saved yet. Try again in a moment.".into();

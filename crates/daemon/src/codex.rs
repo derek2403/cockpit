@@ -1,5 +1,7 @@
 //! Runs over the shared Codex app-server. Each turn listens only to its own thread.
 mod events;
+mod list;
+pub use list::Index;
 mod server;
 use crate::{runner::Run, transcript::trim_output};
 use protocol::ChatEvent;
@@ -191,4 +193,40 @@ async fn save(
         .await
         .map_err(|_| "Cannot save this chat")?
         .map_err(|_| "Cannot save this chat".into())
+}
+
+pub async fn change(
+    state: &crate::state::Shared,
+    id: uuid::Uuid,
+    title: Option<String>,
+) -> Result<(), crate::routes::ApiFailure> {
+    use crate::routes::{bad_request, not_open, resolve};
+    let session = state.runner.session(id);
+    let _guard = session.starting.lock().await;
+    let chat = state.chats.get(id).ok_or_else(not_open)?;
+    let cwd = resolve(state, &chat.folder).await?;
+    if !state.trust.is_trusted(&cwd) {
+        return Err(bad_request("Trust this folder first"));
+    }
+    if title.is_none() && session.is_active() {
+        return Err(bad_request("Stop Codex before archiving this chat"));
+    }
+    let thread = chat
+        .thread
+        .ok_or_else(|| bad_request("This chat has not been saved yet"))?;
+    let client = state
+        .codex
+        .connect(state)
+        .await
+        .map_err(|e| bad_request(&e))?;
+    let (method, params) = match &title {
+        Some(name) => ("thread/name/set", json!({"threadId":thread,"name":name})),
+        None => ("thread/archive", json!({"threadId":thread})),
+    };
+    client
+        .call(method, params)
+        .await
+        .map_err(|e| bad_request(&e))?;
+    state.codex_index.changed(state, &chat.folder, id, title);
+    Ok(())
 }

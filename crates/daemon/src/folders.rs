@@ -234,16 +234,29 @@ impl Snapshot {
             ..
         } = folder;
         let sessions = session_files(state, path);
+        let codex = state.codex_index.rows(name);
         FolderInfo {
-            session_count: sessions.len() as u32,
-            last_activity_ms: sessions.iter().map(|s| millis(s.modified)).max(),
+            session_count: (sessions.len() + codex.len()) as u32,
+            last_activity_ms: sessions
+                .iter()
+                .map(|s| millis(s.modified))
+                .chain(codex.iter().map(|s| s.updated_at_ms))
+                .max(),
             running: self.active.contains_key(name) || self.is_busy(path),
             waiting: self.active.get(name).copied().unwrap_or(false) || self.asking.contains(name),
             git_branch: git_branch(path),
             trusted: state.trust.is_trusted(path),
             missing: !state.opened.is_there(folder),
             pinned: pinned_ms.is_some(),
-            flag: sessions.iter().filter_map(|s| state.flags.get(s.id)).max(),
+            flag: sessions
+                .iter()
+                .filter_map(|s| state.flags.get(s.id))
+                .chain(
+                    codex
+                        .iter()
+                        .filter_map(|s| state.flags.get(parse_session_id(&s.session_id)?)),
+                )
+                .max(),
             path: path.to_string_lossy().into_owned(),
             name: name.clone(),
         }

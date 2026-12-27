@@ -45,6 +45,27 @@ for line in sys.stdin:
     p = msg["params"]
     if method == "initialize":
         send(id=key, result={})
+    elif method == "thread/list":
+        import time
+        (home / "listing").touch()
+        while (home / "slow").exists():
+            time.sleep(0.02)
+        rows = []
+        if (home / "external").exists() and not (home / "archived").exists():
+            name = (home / "name").read_text() if (home / "name").exists() else None
+            row = dict(id="outside", cwd=p["cwd"], preview="Earlier", name=name,
+                       source="cli", updatedAt=1)
+            rows = [row, dict(row, id="child", parentThreadId="outside"),
+                    dict(row, id="wrong", cwd="elsewhere")]
+        send(id=key, result=dict(data=rows, nextCursor=None))
+    elif method == "thread/name/set":
+        assert p["threadId"] == "outside"
+        (home / "name").write_text(p["name"])
+        send(id=key, result={})
+    elif method == "thread/archive":
+        assert p["threadId"] == "outside"
+        (home / "archived").touch()
+        send(id=key, result={})
     elif method == "account/read":
         account = None if (home / "signed-out").exists() else {"type": "apiKey"}
         send(id=key, result=dict(account=account, requiresOpenaiAuth=True))

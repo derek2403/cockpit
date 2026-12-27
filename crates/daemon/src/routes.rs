@@ -287,7 +287,11 @@ async fn delete_session(
 ) -> Result<StatusCode, ApiFailure> {
     let id = session_id(&id)?;
     let shared = state.clone();
-    blocking(move || sessions::delete(&shared, id)).await??;
+    if state.chats.is_codex(id) {
+        crate::codex::change(&state, id, None).await?;
+    } else {
+        blocking(move || sessions::delete(&shared, id)).await??;
+    }
     flags::seen(&state, id);
     state.notify(DashboardEvent::FoldersChanged);
     Ok(StatusCode::NO_CONTENT)
@@ -301,7 +305,11 @@ async fn rename_session(
     let id = session_id(&id)?;
     let Json(wanted) = body.map_err(|e| ApiFailure(e.status(), e.body_text()))?;
     let shared = state.clone();
-    blocking(move || sessions::rename(&shared, id, &wanted.title)).await??;
+    if state.chats.is_codex(id) {
+        crate::codex::change(&state, id, Some(sessions::title(&wanted.title)?)).await?;
+    } else {
+        blocking(move || sessions::rename(&shared, id, &wanted.title)).await??;
+    }
     state.notify(DashboardEvent::FoldersChanged);
     Ok(StatusCode::NO_CONTENT)
 }

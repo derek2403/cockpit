@@ -76,7 +76,7 @@ pub struct Runner {
 pub struct Session {
     pub id: Uuid,
     /// Held while a prompt is being checked, so two cannot start together.
-    starting: tokio::sync::Mutex<()>,
+    pub(crate) starting: tokio::sync::Mutex<()>,
     /// What the run has started and not ended; `None` without a run.
     pub open_tasks: watch::Sender<Option<Vec<OpenTask>>>,
     /// Marked as changed whenever the CLI has written files of this session.

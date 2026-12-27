@@ -411,7 +411,7 @@ fn is_executable(path: &Path) -> bool {
 
 /// Canonicalizes the part that exists, since FSEvents reports canonical paths and the
 /// directory may only be created later.
-fn canonical_prefix(path: &Path) -> PathBuf {
+pub(crate) fn canonical_prefix(path: &Path) -> PathBuf {
     if let Ok(real) = path.canonicalize() {
         return real;
     }

@@ -154,7 +154,8 @@ pub fn ChatBar() -> impl IntoView {
                     title: String,
                     meta: AnyView,
                     busy: Option<&'static str>,
-                    is_sent: bool| {
+                    is_sent: bool,
+                    codex: bool| {
         let asked = Memo::new({
             let (delete, rename) = (Ask::Delete(id.clone()), Ask::Rename(id.clone()));
             move |_| {
@@ -205,7 +206,7 @@ pub fn ChatBar() -> impl IntoView {
                 </button>
                 {move || asked.get().map(|ask| match ask {
                     Ask::Delete(session) => view! {
-                        <DeleteChat folder=untrack(folder) session=session title=name.get_value() asking=asking />
+                        <DeleteChat codex=codex folder=untrack(folder) session=session title=name.get_value() asking=asking />
                     }.into_any(),
                     Ask::Rename(session) => view! {
                         <RenameChat session=session title=name.get_value() text=new_name asking=asking />
@@ -249,12 +250,12 @@ pub fn ChatBar() -> impl IntoView {
             let text = drafts::get(&id);
             let title = text.trim().lines().next().unwrap_or("Image").to_owned();
             let meta = view! { <span class="tag">"Not sent"</span> };
-            row(id, title, meta.into_any(), None, false)
+            row(id, title, meta.into_any(), None, false, false)
         });
         let unsent = unsent.collect_view();
         let rows = list.into_iter().map(|session| {
             let codex = session.agent == Agent::Codex;
-            let busy = if codex {
+            let busy = if codex && session.running {
                 Some("Codex is working in this chat.")
             } else if session.running {
                 Some("Claude is working in this chat. Stop it first.")
@@ -275,14 +276,14 @@ pub fn ChatBar() -> impl IntoView {
                             })}
                             {session.open_elsewhere.then(|| view! { <span class="tag">"Open elsewhere"</span> })}
                             <span>{move || age(cockpit.now.get(), session.updated_at_ms)}</span>
-                            <span>{plural(session.message_count, "message")}</span>
+                            {(!codex).then(||view!{<span>{plural(session.message_count, "message")}</span>})}
             };
             row(
                 session.session_id,
                 session.title,
                 meta.into_any(),
                 busy,
-                !codex,
+                true,codex,
             )
         });
         view! { <ul>{unsent}{rows.collect_view()}</ul> }.into_any()
@@ -343,6 +344,7 @@ pub fn ChatBar() -> impl IntoView {
 /// Over the row of the chat in the list.
 #[component]
 fn DeleteChat(
+    codex: bool,
     folder: String,
     session: String,
     title: String,
@@ -381,7 +383,7 @@ fn DeleteChat(
             <span class:is-error=move || error.with(Option::is_some) role="status">
                 {move || match error.get() {
                     Some(error) => error.into_any(),
-                    None => view! { <b>"Delete \u{201c}"{title.clone()}"\u{201d}?"</b><small>"It goes to the Trash of the Mac."</small> }.into_any(),
+                    None => view! { <b>"Delete \u{201c}"{title.clone()}"\u{201d}?"</b><small>{if codex { "Codex archives it. You can restore it in Codex." } else { "It goes to the Trash of the Mac." }}</small> }.into_any(),
                 }}
             </span>
             <button type="button" class="button is-small is-delete" disabled=busy on:click=delete>"Delete"</button>
