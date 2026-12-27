@@ -1377,6 +1377,57 @@ button:disabled {
   padding: 4px 0 12px 22px;
 }
 
+.reply-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin: 6px 0 0 -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--muted);
+  font-size: var(--size-label);
+}
+
+.reply-copy:hover {
+  background: var(--surface);
+  color: var(--strong);
+}
+
+.reply-copy .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* More steps follow: only under the mouse, and without moving anything. */
+.entry.is-claude:has(+ .is-step) > .reply-copy,
+.chunk.is-followed > .entry.is-claude:last-child > .reply-copy {
+  position: absolute;
+  top: 0;
+  right: 0;
+  margin: 0;
+  background: var(--surface);
+  opacity: 0;
+}
+
+.entry.is-claude:hover > .reply-copy,
+.entry.is-claude > .reply-copy:focus-visible {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .reply-copy {
+    height: 40px;
+  }
+
+  .entry.is-claude:has(+ .is-step) > .reply-copy,
+  .chunk.is-followed > .entry.is-claude:last-child > .reply-copy {
+    display: none;
+  }
+}
+
 .thought {
   color: var(--muted);
 }
@@ -1851,8 +1902,12 @@ pre code {
   color: var(--error-text);
 }
 
+.part {
+  position: relative;
+}
+
 /* Room for the copy button. */
-.part.is-in .part-body {
+.part:is(.is-in, .is-out) .part-body {
   padding-right: 24px;
 }
 

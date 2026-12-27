@@ -243,8 +243,10 @@ fn output(outcome: &Arc<Outcome>, lines: usize, label: &'static str) -> AnyView 
         lines
     };
     let truncated = outcome.truncated;
+    let copied = content.clone();
     view! {
         <Part label=label class=class>
+            <CopyButton text=copied label="Copy output" />
             <Clip text=content lines=lines raw=true />
             {truncated.then(|| view! {
                 <p class="truncated">"Shortened. The full text is in the transcript on the Mac."</p>

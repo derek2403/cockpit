@@ -5,6 +5,7 @@ use leptos::prelude::*;
 
 use crate::attachments::SentImages;
 use crate::blocks::ToolView;
+use crate::copy::{Copier, CopyIcon};
 use crate::dom::local_time;
 use crate::format::{elapsed, plural};
 use crate::markdown;
@@ -61,6 +62,24 @@ pub fn EntryView(entry: Entry) -> impl IntoView {
     }
 }
 
+/// Copies a reply as it was written, in Markdown. The style shows it below the last reply
+/// of a turn, and on the others only under the mouse.
+#[component]
+fn CopyReply(text: ArcRwSignal<String>) -> impl IntoView {
+    let copier = Copier::new();
+    let label = move || match copier.result() {
+        None => "Copy",
+        Some(true) => "Copied",
+        Some(false) => "Copy failed",
+    };
+    view! {
+        <button type="button" class="reply-copy" title="Copy this reply" on:click=move |_| copier.copy(text.get_untracked())>
+            <CopyIcon copier=copier />
+            <span role="status">{label}</span>
+        </button>
+    }
+}
+
 /// Finished text renders once. Streaming text renders block by block: settled blocks
 /// are appended and left alone, and only the last block is replaced.
 #[component]
@@ -68,6 +87,7 @@ fn ProseView(prose: Prose, at_ms: Option<u64>) -> impl IntoView {
     let settled = NodeRef::<html::Div>::new();
     let tail = NodeRef::<html::Div>::new();
     let Prose { text, streaming } = prose;
+    let (written, is_live) = (text.clone(), streaming.clone());
     let was_streaming = streaming.get_untracked();
     let initial = if was_streaming {
         String::new()
@@ -101,10 +121,13 @@ fn ProseView(prose: Prose, at_ms: Option<u64>) -> impl IntoView {
         });
     }
     view! {
-        <article class="entry is-step is-claude" aria-label="Claude" title=at_ms.map(local_time)>
+        <article class="entry is-step is-claude" aria-label="Reply" title=at_ms.map(local_time)>
             <i class="dot" aria-hidden="true"></i>
             <div class="markdown" node_ref=settled inner_html=initial></div>
             <div class="markdown" node_ref=tail></div>
+            <Show when=move || !is_live.get()>
+                <CopyReply text=written.clone() />
+            </Show>
         </article>
     }
 }
