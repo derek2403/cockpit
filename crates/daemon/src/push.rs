@@ -202,7 +202,12 @@ pub fn run_finished(
         let Ok((devices, title)) = found.await else {
             return;
         };
-        let message = message(&folder, id, title.or(prompt).as_deref(), is_error);
+        let agent = if state.chats.is_codex(id) {
+            "Codex"
+        } else {
+            "Claude"
+        };
+        let message = message(agent, &folder, id, title.or(prompt).as_deref(), is_error);
         for device in devices {
             let (shared, message) = (Arc::clone(&state), message.clone());
             state.tasks.spawn(async move {
@@ -221,9 +226,9 @@ fn title(state: &AppState, id: Uuid) -> Option<String> {
 }
 
 /// What `crates/ui/assets/sw.js` shows.
-fn message(folder: &str, id: Uuid, title: Option<&str>, is_error: bool) -> Value {
+fn message(agent: &str, folder: &str, id: Uuid, title: Option<&str>, is_error: bool) -> Value {
     json!({
-        "title": if is_error { "Claude stopped with an error" } else { "Claude finished" },
+        "title": format!("{agent} {}", if is_error { "stopped with an error" } else { "finished" }),
         "body": title.map_or(folder.to_owned(), |title| format!("{folder} \u{b7} {title}")),
         "folder": folder,
         "session_id": id.to_string(),
@@ -361,7 +366,7 @@ pub async fn test(
         .ok_or_else(gone)?;
     let message = json!({
         "title": "Notifications work",
-        "body": "You will see one like this when Claude finishes.",
+        "body": "You will see one like this when a chat finishes.",
     });
     let reason = match send(&state, device, &message).await {
         Ok(()) => return Ok(StatusCode::NO_CONTENT),
@@ -405,6 +410,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_message_names_who_finished() {
+        let title =
+            |agent, is_error| message(agent, "app", Uuid::nil(), None, is_error)["title"].clone();
+        assert_eq!(title("Codex", false), "Codex finished");
+        assert_eq!(title("Codex", true), "Codex stopped with an error");
+        assert_eq!(title("Claude", false), "Claude finished");
+    }
+
+    #[test]
     fn only_known_push_services() {
         for ok in [
             "https://web.push.apple.com/QGuQyavXutnMH",
@@ -434,7 +448,14 @@ mod tests {
     #[test]
     fn long_names_fit_into_a_message() {
         let title = crate::transcript::title_from_prompt(&"\u{1f600}".repeat(500)).unwrap();
-        let text = message(&"\u{1}".repeat(255), Uuid::nil(), Some(&title), true).to_string();
+        let text = message(
+            "Claude",
+            &"\u{1}".repeat(255),
+            Uuid::nil(),
+            Some(&title),
+            true,
+        )
+        .to_string();
         assert!(text.len() < 3993, "{}", text.len());
     }
 }

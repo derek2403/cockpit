@@ -17,7 +17,7 @@ async function show(data) {
   } catch {
     // Browsers expect a notification for every push.
   }
-  const { title = "Claude finished", body = "", folder, session_id } = message;
+  const { title = "A chat has finished", body = "", folder, session_id } = message;
   const watching =
     session_id &&
     (await windows()).some((page) => page.focused && page.visibilityState === "visible");

@@ -2684,7 +2684,7 @@ async fn questions_settled_elsewhere_go_away() {
     assert_eq!(closed(&mut ws).await, withdrawn(&asked));
     hook.end().await;
     answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
-    assert!(refused(&mut ws).await.1.contains("not wait"));
+    assert!(refused(&mut ws).await.1.contains("waits for this"));
     assert_eq!(cockpit.is_waiting().await, (false, false));
 
     // After a yes the session goes on, while the hook still waits.
@@ -5330,7 +5330,22 @@ async fn codex_rollouts_refresh_the_list_without_a_reload() {
 async fn codex_history_pages_and_replay_meet_at_the_start_of_a_turn() {
     let cockpit = Cockpit::with_codex();
     let id = cockpit.external_chat().await.session_id;
-    let url = format!("/api/sessions/{id}/history?limit=1");
+    let url = format!("/api/sessions/{id}/history?limit=100");
+    let all: HistoryPage = cockpit.json(&url).await;
+    assert!(all.prev_cursor.is_none());
+    // Small pages also end within a turn, and lose nothing.
+    for limit in [1, 2, 3, 7] {
+        let url = format!("/api/sessions/{id}/history?limit={limit}");
+        let mut page: HistoryPage = cockpit.json(&url).await;
+        let mut read = page.items;
+        while let Some(before) = page.prev_cursor {
+            page = cockpit.json(&format!("{url}&before={before}")).await;
+            assert!(page.items.len() <= limit + 1);
+            read.splice(0..0, page.items);
+        }
+        assert_eq!(read, all.items);
+    }
+    let url = format!("/api/sessions/{id}/history?limit=7");
     let page: HistoryPage = cockpit.json(&url).await;
     assert_eq!(page.items.len(), 7);
     assert!(

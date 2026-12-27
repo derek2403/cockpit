@@ -230,7 +230,7 @@ pub fn too_late(outcome: &QuestionOutcome) -> &'static str {
     match outcome {
         QuestionOutcome::Allowed => "This has already been allowed",
         QuestionOutcome::Denied => "This has already been denied",
-        QuestionOutcome::Withdrawn => "Claude does not wait for this answer any more",
+        QuestionOutcome::Withdrawn => "Nobody waits for this answer any more",
     }
 }
 
@@ -528,7 +528,7 @@ mod tests {
         assert!(refused(&mut questions, "r1").contains("no such question"));
         assert_eq!(questions.withdraw("r2"), None);
         assert_eq!(questions.withdraw("r3").as_ref(), Some(&c));
-        assert!(refused(&mut questions, &c).contains("not wait"));
+        assert!(refused(&mut questions, &c).contains("waits for this"));
         assert_eq!(questions.withdraw_all(), [a]);
         assert!(questions.is_empty());
     }

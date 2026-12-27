@@ -74,7 +74,7 @@ async fn send<T: DeserializeOwned>(
     api::exchange(settings, method, path, json, REQUEST_TIMEOUT_MS)
         .await
         .map_err(|failure| match failure {
-            Failure::NotFound => "The daemon on the Mac is too old for this. Update it.".into(),
+            Failure::NotFound => "cockpit on the Mac is too old for this. Update it.".into(),
             failure => failure.message(),
         })
 }
@@ -253,7 +253,7 @@ pub fn PushChoice() -> impl IntoView {
                 on:click=toggle
             >
                 <span class="switch-text">
-                    <b>"Notify this device when Claude finishes"</b>
+                    <b>"Notify this device when a chat finishes"</b>
                     <span>"Also while cockpit is closed"</span>
                 </span>
                 <span class="switch"></span>
