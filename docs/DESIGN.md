@@ -124,6 +124,67 @@ told why it asks, nor the id of the call.
 
 ## Decisions
 
+### Everyday chat and project controls
+
+- **Saved chats.** Markdown export reads the full saved history on the Mac. Commands
+  and their output are optional. Fences grow past embedded backticks. Safari needs the
+  clipboard promise during the tap. A second tap can finish a plain HTTP copy.
+  Search checks titles first and reads message history a page at a time. New input
+  cancels further pages of an old search. The selected message id lets the chat load
+  older pages until it reaches the hit. Pins and Claude archive marks are private
+  cockpit state. Codex owns its archive. A fork uses the agent's own copy mechanism,
+  with a turn id for Codex or a reply UUID for Claude. Claude uses a local `/context`
+  command to save the copy. Earlier-reply support depends on the installed CLI.
+- **Prompt controls.** The slash menu reads the last Claude init for the folder during
+  the daemon's lifetime, excluding terminal commands. Codex offers enabled skills and
+  supported commands only. Unknown names pass through. `/clear` opens a fresh chat.
+  Claude can report a breakdown with `/context` and take compaction instructions.
+  Codex exposes token counts and accepts only the thread id for explicit compaction.
+  Its Fast control depends on the model's advertised tiers and sets the tier per turn.
+  A limit error and an upcoming reset offer an ordinary one-time job in this same chat,
+  one minute after reset. Only a tap schedules it and it can be cancelled.
+- **Files and comments.** Non-image attachments use private uploads and paths in the
+  prompt. Tool images have type and size checks. A file reference opens through the
+  existing file browser. Diff notes collect file and line, old-side markers for
+  deletions, and commit ids on historical diffs. Send combines the notes into one
+  prompt or waiting message. They belong to the current chat and leave its draft alone.
+- **Questions and children.** A question still waiting after a short delay can trigger
+  one push to a chat that is out of sight. A visible page, a prompt answer or a
+  withdrawn request suppresses it. Child questions count. A child finishing stays
+  silent. The parent stays mounted while the child transcript is open. Claude gets
+  an explicit relay request while the child runs. Only the child's own transcript
+  can confirm what arrived. Codex steers the active child turn or starts a new turn
+  on a finished child still attached to the parent's run. Saved transcripts remain
+  readable after that. Individual stop uses Claude's task id or Codex's child turn id.
+  Codex's separate command termination request takes a client-supplied process id
+  from a command the client started. It cannot stop an arbitrary shell command
+  started inside a model turn.
+- **Permission choices.** Manual approvals can narrow a permissive daemon setting.
+  Plan mode takes priority. Persistent approval is available only for a rule offered
+  by the agent, and the card identifies its destination. Claude's local project rule
+  and Codex's global command prefix have different scopes. The client sends only the
+  decision. The daemon retains the original rule with the pending request.
+- **GitHub and worktrees.** Pull requests use a signed-in `gh` on the Mac and a pushed
+  branch. Publishing requires an explicit action. Worktrees start at the displayed
+  commit on a new branch and get their own folder and chat. Trust is separate. Check
+  both checkouts and preview a diverged merge with Git. Removal refuses dirty or
+  ignored files and leaves the branch intact.
+- **Go back.** The chat option forks before the chosen prompt. The original survives.
+  Save a file checkpoint explicitly before a prompt to enable file restore. It covers
+  existing eligible tracked UTF-8 text files at the same Git HEAD, up to 1 MiB each
+  and 24 MiB total. Sensitive paths and links are excluded. The preview lists the
+  changed files and binds confirmation to the observed state. Save a private undo
+  copy before overwriting. Undo checks for further edits. No files are created or
+  deleted in the project. The undo control lasts for this page session.
+- **Agent settings.** The trusted project's page uses Claude's most recent init and
+  Codex's capability calls. Missing runtime data leaves server status unknown.
+  Plugins and hooks are informational. Only the two project guidance files are
+  editable, with stale-write and link checks. MCP requests share the question UI.
+  Structured fields are validated on the Mac. URL-only, secret and unsupported
+  schemas are declined.
+
+### Agent sessions
+
 - **Codex chats** share one app-server. The daemon starts it on demand and closes its
   input after a minute without requests or turns. Claude uses its own processes as before.
   - *Identity.* Private `chats.json` ties each new chat to its folder and agent. The Codex
@@ -159,12 +220,13 @@ told why it asks, nor the id of the call.
     and the daemon unsubscribes when done. No chat id is assigned to it.
   - *Subagents.* Collaboration items and child thread status update the working list
     of the parent. A child's text and turn endings stay out of the parent stream.
-  - *Review.* The chat offers the other agent when Source Control shows uncommitted
-    changes. The daemon checks the source chat, folder, trust and Git again on click.
-    It creates a fresh chat in the same folder. Codex runs `review/start` inline there
-    with the `uncommittedChanges` target in a read-only sandbox. Claude gets a fixed
-    review prompt in plan mode. The request waits for startup so the original page
-    can report a refusal. Neither the draft nor earlier messages go to the reviewer.
+  - *Review.* The menu defaults to the other agent where available. Check the source
+    folder, trust and Git target again on submit. A branch must exist, and a commit
+    is resolved to a full id. A clean checkout can still be reviewed against a branch
+    or at a commit. Open a fresh chat after startup succeeds. Codex runs a read-only
+    inline review with the selected target, or custom instructions containing both
+    target and focus. Claude gets a scoped `/code-review` in plan mode. Earlier messages
+    and the draft stay with the original chat.
   - *Open elsewhere.* Codex locks `~/.codex/thread-writer-locks/<thread>.lock` while a chat
     is open. `F_GETLK` tells that without taking the lock. Our own server locks its chats too,
     so the ones it has loaded are left out. Whether Codex works there is in the log of

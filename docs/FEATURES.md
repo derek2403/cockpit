@@ -30,7 +30,12 @@ folders; context gauge and limits; Control or Command with 1 to 9 for folders.
 
 ## Steps
 
-### 1. Copy the chat
+A tick marks implementation and testing with the fake agents. The project-specific
+limits and decisions are in [DESIGN.md](DESIGN.md#everyday-chat-and-project-controls).
+Browser checks used Chromium at desktop, tablet and phone widths. Live agent behaviour,
+device push delivery, Safari and GitHub publishing still need a real-device check.
+
+### 1. Copy the chat ✓
 
 - *Copy chat* and *Save as Markdown* in the section *This chat* of the side panel.
 - The whole chat, not only the loaded page: the daemon reads all of it. Prompts and replies as
@@ -40,7 +45,7 @@ folders; context gauge and limits; Control or Command with 1 to 9 for folders.
   `ClipboardItem` a promise, and see `copy_text` in `crates/ui/src/dom.rs` for plain http.
 - A fence must be longer than any run of backticks in what it holds.
 
-### 2. Menu for `/`
+### 2. Menu for `/` ✓
 
 - `/` at the start of the prompt box opens a list of commands and skills with descriptions. It
   filters while typing; arrows, Enter, Tab, Escape and touch work as in the `@` list
@@ -56,7 +61,7 @@ folders; context gauge and limits; Control or Command with 1 to 9 for folders.
   to its app-server call and list only those that are built, plus the skills it reports.
 - An unknown command is sent as typed.
 
-### 3. Notify when an agent asks
+### 3. Notify when an agent asks ✓
 
 - A push when an agent waits for permission or an answer: *Claude needs an answer* or *Codex
   needs an answer*, with folder and chat. A tap opens the chat.
@@ -65,20 +70,20 @@ folders; context gauge and limits; Control or Command with 1 to 9 for folders.
   seconds.
 - A subagent makes no sound of its own, but a question of one does count.
 
-### 4. Stop one task
+### 4. Stop one task ✓
 
 - A stop button on each running subagent and background command in the side panel, next to
   *Message*. The rest goes on.
 - Claude: the control request `stop_task` of the Agent SDK (`stopTask`), sent like the one in
   `messages.rs`. Codex: see the schema.
 
-### 5. Context: compact and breakdown
+### 5. Context: compact and breakdown ✓
 
 - *Compact* beside the context gauge, with an optional line on what to keep. Show that it is
   running, then the new size.
 - What fills the context: Claude answers `/context` as text. For Codex show only what it reports.
 
-### 6. Find and tidy chats
+### 6. Find and tidy chats ✓
 
 - A search box over all folders: titles first, then text. Each hit shows agent, folder and the
   words around it, and opens at that message.
@@ -88,7 +93,7 @@ folders; context gauge and limits; Control or Command with 1 to 9 for folders.
 - Find in the open chat, also in what is not loaded yet.
 - Searching must not slow down typing or streaming; long transcripts have many megabytes.
 
-### 7. Fork a chat
+### 7. Fork a chat ✓
 
 - *Fork* in the row of the chat and under a reply. The copy opens as a new chat, the original
   stays. Name it after the original.
@@ -96,7 +101,7 @@ folders; context gauge and limits; Control or Command with 1 to 9 for folders.
   `resumeSessionAt` of the Agent SDK (*open* with the CLI).
 - Codex: its fork call, already used for side questions (`codex/side.rs`), but kept.
 
-### 8. Go on when the limit resets
+### 8. Go on when the limit resets ✓
 
 - When a run ends at the usage limit, offer *Continue when it resets* with the time. The
   schedule form can already pick that time (`schedule.rs`). One tap plans it in the same chat,
@@ -106,29 +111,29 @@ folders; context gauge and limits; Control or Command with 1 to 9 for folders.
 
 The user does not want it. The number stays, so that the others keep theirs.
 
-### 10. Better reviews
+### 10. Better reviews ✓
 
 - The review button gets a small menu: which agent, and what: uncommitted changes, against a
   branch, or one commit; optionally a line on what to look at.
 - Codex: other targets of `review/start`. Claude: `/code-review` with a target.
 
-### 11. Codex speed
+### 11. Codex speed ✓
 
 - *Fast* beside the effort, for Codex only and only for models that offer it, with a mark in
   the prompt box and a word that it uses the limit faster. No Ultrafast. Claude gets no fast
   mode: the user's plan does not have it.
 
-### 12. Files and pictures
+### 12. Files and pictures ✓
 
 - Attach PDFs and other files, not only images, from any device.
 - Show images that a tool returns; today they become `[image]`.
 - Tap a file name in a reply or a tool row to open it, at its line if there is one.
 
-### 13. Comment on changes (sample first)
+### 13. Comment on changes (sample first) ✓
 
 - Tap a line of a diff to leave a comment; collect several and send them as one message.
 
-### 14. Go into a subagent and prompt it
+### 14. Go into a subagent and prompt it ✓
 
 - A tap on a subagent, in the side panel or at its call in the chat, opens it like a chat of
   its own: its task, replies, commands and output, live while it works. *Back* leads to the main
@@ -149,30 +154,30 @@ The user does not want it. The number stays, so that the others keep theirs.
   that. Its commands may need an answer: show the question in its view as well.
 - Sending to a subagent uses the limits like any prompt. No sound when a subagent ends.
 
-### 15. Permissions
+### 15. Permissions ✓
 
 - *Always allow this* on a question, showing exactly which rule is saved and where.
 - Permission mode per chat. Today `RunOptions` deliberately cannot ask for more than the setting
   of the daemon: keep that. A chat may only be **stricter** than the setting.
 
-### 16. Pull requests
+### 16. Pull requests ✓
 
 - Create one from *Source control*, and show its state and checks. Through the `gh` CLI if it is
   there and signed in; never ask for a token.
 
-### 17. Parallel work in Git worktrees (sample first)
+### 17. Parallel work in Git worktrees (sample first) ✓
 
 - Start a chat in its own worktree, show its branch, and merge or remove it later. Never remove
   one with changes that are not committed without asking.
 
-### 18. Go back (sample first)
+### 18. Go back (sample first) ✓
 
 - Return a chat, its files or both to an earlier prompt. The riskiest step, as work can be lost:
   save the present state first, show which files will change, and offer to undo it.
 - Claude: file checkpoints are off without a terminal unless
   `CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING=true`, and do not cover what commands changed.
 
-### 19. Skills, MCP servers and memory (sample first)
+### 19. Skills, MCP servers and memory (sample first) ✓
 
 - One page that lists them for both agents, with the state of each server and a clear word if
   one failed or needs to sign in. Edit `CLAUDE.md` and `AGENTS.md` there.
