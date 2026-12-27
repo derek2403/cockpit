@@ -393,6 +393,11 @@
   }
 }
 
+.foot-button.search-chats {
+  flex: none;
+  margin: 0 8px;
+}
+
 .library button,
 .find-message,
 .search-chats {
@@ -439,11 +444,17 @@
 
 .go-back {
   display: block;
-  margin-left: auto;
-  font-size: 0.8rem;
-  text-decoration: underline;
-  color: inherit;
-  padding: 0 4px;
+  border: none;
+  background: transparent;
+  font-size: var(--size-meta);
+  color: var(--muted);
+  padding: 0 6px;
+  border-radius: var(--radius);
+}
+
+.go-back:is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--text);
 }
 
 .go-back-dialog {

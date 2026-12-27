@@ -620,7 +620,13 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
                 <Icon glyph=Glyph::Chevron />
             </button>
             <dialog class="dialog review-menu" node_ref=dialog aria-label="Review changes"
-                on:keydown=move |e| {if e.key()=="Enter"{e.prevent_default();} e.stop_propagation();}>
+                on:keydown=move |e| {
+                    use wasm_bindgen::JsCast;
+                    if e.key()=="Enter" && e.target().is_some_and(|t|t.is_instance_of::<web_sys::HtmlInputElement>()){
+                        e.prevent_default();
+                    }
+                    e.stop_propagation();
+                }>
                 <div class="dialog-head"><h2>"Review changes"</h2></div>
                 <Show when=move ||cockpit.has_codex()>
                     <label>"Reviewer"<select prop:value=move ||if codex.get(){"codex"}else{"claude"}
@@ -641,8 +647,8 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
                 </Show>
                 <label>"Focus (optional)"<input maxlength="256" prop:value=focus on:input=move |e|focus.set(event_target_value(&e))/></label>
                 <div class="dialog-actions">
-                    <button type="button" on:click=move |_|if let Some(d)=dialog.get_untracked(){d.close()}>"Cancel"</button>
-                    <button type="button" class="primary" disabled=invalid on:click=start>"Start review"</button>
+                    <button type="button" class="button" on:click=move |_|if let Some(d)=dialog.get_untracked(){d.close()}>"Cancel"</button>
+                    <button type="button" class="button is-primary" disabled=invalid on:click=start>"Start review"</button>
                 </div>
             </dialog>
         </Show>

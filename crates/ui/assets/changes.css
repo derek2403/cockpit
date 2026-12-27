@@ -663,6 +663,7 @@
   font-size: 16px;
 }
 .review-menu button { min-height: 40px; }
+.review-menu .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
 
 .git-tools .tree-branch {
   display: flex;

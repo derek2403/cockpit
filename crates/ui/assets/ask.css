@@ -385,6 +385,7 @@
 }
 
 .ask-preview.mcp-intro {
+  grid-column: 1 / -1;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-family: inherit;

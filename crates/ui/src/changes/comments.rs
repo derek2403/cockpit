@@ -115,17 +115,17 @@ pub(super) fn Notes(review: Review, selection: RwSignal<Option<String>>) -> impl
                     <strong>{move ||selection.get().unwrap_or_default()}</strong>
                     <textarea rows="2" aria-label="Line comment" placeholder="Leave a comment" prop:value=text
                         on:input=move |e|text.set(event_target_value(&e))/>
-                    <div><button type="button" on:click=cancel>"Cancel"</button>
-                    <button type="button" class="primary" on:click=add disabled=move ||text.with(|s|s.trim().is_empty())>"Add comment"</button></div>
+                    <div><button type="button" class="button" on:click=cancel>"Cancel"</button>
+                    <button type="button" class="button is-primary" on:click=add disabled=move ||text.with(|s|s.trim().is_empty())>"Add comment"</button></div>
                 </Show>
                 <Show when=move || selection.with(Option::is_none)>
                     <span class="muted">"Tap a line to comment"</span>
                     <Show when=move ||!notes.with(Vec::is_empty)>
                         <ul>{move ||notes.get().into_iter().enumerate().map(|(i,n)|view!{
-                            <li><span>{n}</span><button type="button" disabled=move ||pending.get().is_some()
+                            <li><span>{n}</span><button type="button" class="button is-quiet" disabled=move ||pending.get().is_some()
                             on:click=move |_|notes.update(|list|{list.remove(i);})>"Remove"</button></li>
                         }).collect_view()}</ul>
-                        <div><button type="button" class="primary" disabled=disabled on:click=send>
+                        <div><button type="button" class="button is-primary" disabled=disabled on:click=send>
                             {move ||format!("Send {}",crate::format::plural(notes.with(Vec::len) as u32,"comment"))}
                         </button></div>
                         {move || current().and_then(|chat|chat.rejected.get()).map(|e|view!{<p role="alert">{e}</p>})}
