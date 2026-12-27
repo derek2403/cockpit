@@ -36,8 +36,9 @@
   padding-bottom: 4px;
 }
 
-/* Everything is in boxes of one kind: four for the numbers, and one for each list. */
+/* Everything is in boxes of one kind: five for the numbers, and one for each list. */
 .mac-card,
+.mac-heat,
 .mac-facts > div {
   border: 1px solid var(--line-strong);
   border-radius: 10px;
@@ -53,6 +54,62 @@
 
 .mac-card > * + * {
   border-top: 1px solid var(--line);
+}
+
+.mac-heat {
+  padding: 12px;
+  font-size: var(--size-meta);
+}
+
+.mac-heat dl {
+  display: flex;
+  align-items: flex-end;
+  gap: 24px;
+  margin: 0;
+}
+
+.mac-heat .mac-chip {
+  flex: 1;
+}
+
+.mac-heat :is(dt, p) {
+  margin: 0;
+  color: var(--muted);
+}
+
+.mac-heat dd {
+  margin: 0;
+  color: var(--strong);
+  font-size: var(--size-title);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.mac-heat .mac-chip dd {
+  font-size: 1.75rem;
+  line-height: 36px;
+}
+
+.mac-heat .mac-bar {
+  display: block;
+  margin: 8px 0 6px;
+}
+
+.mac-heat.is-high :is(.mac-chip dd, p) {
+  color: var(--high);
+}
+
+.mac-heat.is-high .mac-bar i {
+  background: var(--high-fill);
+}
+
+.mac-heat.is-critical :is(.mac-chip dd, p) {
+  color: var(--critical);
+}
+
+.mac-heat.is-critical .mac-bar i {
+  background: var(--critical-fill);
 }
 
 .mac-facts {

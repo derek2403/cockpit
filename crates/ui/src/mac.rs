@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use protocol::{
     AwakeEnd, AwakeFor, Battery, ClipboardText, KeepAwake, LOW_BATTERY_PERCENT,
     MAX_CLIPBOARD_BYTES, MacProcess, MacStatus, MemoryPressure, SetAwake, StopProcess, Stopped,
+    Temperature,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use wasm_bindgen::prelude::*;
@@ -228,6 +229,10 @@ fn Section(uptime: RwSignal<Option<String>>) -> impl IntoView {
             {move || error.get().map(|error| view! {
                 <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}</span></div>
             })}
+            {move || match status.with(|s| s.as_ref().map(|s| s.temperature)) {
+                None => Some(heat(None)),
+                Some(temperature) => temperature.map(|temperature| heat(Some(temperature))),
+            }}
             <dl class="mac-facts">
                 {move || status.with(|s| s.as_ref().map(facts))
                     .unwrap_or_else(|| ["Battery", "Storage used", "Memory used", "Processor"].map(Fact::unknown).into())
@@ -370,6 +375,57 @@ impl Fact {
             note: "\u{a0}".into(),
             is_high: false,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heat {
+    Normal,
+    Hot,
+    VeryHot,
+}
+
+/// Apple's chips are made to work at up to about 100 degrees, and slow down above that.
+fn heat_of(chip: f32) -> Heat {
+    match chip {
+        chip if chip >= 95.0 => Heat::VeryHot,
+        chip if chip >= 80.0 => Heat::Hot,
+        _ => Heat::Normal,
+    }
+}
+
+fn degrees(value: f32) -> String {
+    format!("{value:.0}\u{b0}")
+}
+
+/// How hot it is, across the whole width. Without numbers while they are on their way.
+fn heat(now: Option<Temperature>) -> impl IntoView {
+    let kind = now.map_or(Heat::Normal, |now| heat_of(now.chip));
+    let words = match (now, kind) {
+        (None, _) => "\u{a0}",
+        (_, Heat::Normal) => "Normal",
+        (_, Heat::Hot) => "Hot, from hard work",
+        (_, Heat::VeryHot) => "Very hot, and may slow down",
+    };
+    let part = |name: &'static str, value: Option<f32>| {
+        value.map(|value| view! { <div><dt>{name}</dt><dd>{degrees(value)}</dd></div> })
+    };
+    // From a room to the most that the chip may have.
+    let filled = now.map_or(0.0, |now| (now.chip - 20.0) / 85.0 * 100.0);
+    let filled = filled.clamp(0.0, 100.0);
+    view! {
+        <div class="mac-heat" class:is-high=kind == Heat::Hot class:is-critical=kind == Heat::VeryHot>
+            <dl>
+                <div class="mac-chip">
+                    <dt>"Temperature"</dt>
+                    <dd>{now.map_or("\u{2013}".into(), |now| format!("{:.0} \u{b0}C", now.chip))}</dd>
+                </div>
+                {part("SSD", now.and_then(|now| now.disk))}
+                {part("Battery", now.and_then(|now| now.battery))}
+            </dl>
+            <i class="mac-bar" aria-hidden="true"><i style:width=format!("{filled:.0}%")></i></i>
+            <p>{words}</p>
+        </div>
     }
 }
 
@@ -799,6 +855,7 @@ mod tests {
             memory_total: Some(24 << 30),
             load: Some(18.0),
             cores: 12,
+            temperature: None,
             booted_ms: None,
             servers: vec![],
             busiest: vec![],
@@ -815,6 +872,14 @@ mod tests {
                 (150, "18.0 of 12 cores".to_owned(), false),
             ]
         );
+    }
+
+    #[test]
+    fn heat_in_words() {
+        assert_eq!(degrees(67.6), "68\u{b0}");
+        assert_eq!(heat_of(79.9), Heat::Normal);
+        assert_eq!(heat_of(80.0), Heat::Hot);
+        assert_eq!(heat_of(101.0), Heat::VeryHot);
     }
 
     #[test]
