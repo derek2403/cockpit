@@ -1,5 +1,20 @@
 use super::{Cockpit, StatusCode, Work, fs, json};
 use protocol::{Agent, NewSession, Worktree};
+
+async fn brain_post<T: serde::de::DeserializeOwned>(
+    cockpit: &super::Cockpit,
+    body: &serde_json::Value,
+) -> Result<T, (StatusCode, String)> {
+    let response = cockpit
+        .http
+        .post(format!("http://{}/api/brain", cockpit.address))
+        .bearer_auth(super::TOKEN)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    super::answer(response).await
+}
 const ENDPOINT: &str = "app/changes/worktrees";
 
 async fn start(cockpit: &Cockpit, app: &Work, agent: Agent) -> (NewSession, Work) {
@@ -16,6 +31,86 @@ async fn start(cockpit: &Cockpit, app: &Work, agent: Agent) -> (NewSession, Work
     );
     assert_eq!(app.git(&["branch", "--show-current"]).trim(), "main");
     (chat, child)
+}
+
+#[tokio::test]
+async fn brain_checkout_assignment_requires_the_exact_managed_and_trusted_folder() {
+    let (cockpit, app) = Cockpit::with_commit();
+    let (checkout, _) = start(&cockpit, &app, Agent::Claude).await;
+    let base: NewSession = cockpit
+        .post("app/sessions", &json!({"agent":"claude"}))
+        .await
+        .unwrap();
+    let created: protocol::BrainTask = brain_post(
+        &cockpit,
+        &json!({
+            "type":"create","folder":"app","title":"Checkout","goal":"Work independently"
+        }),
+    )
+    .await
+    .unwrap();
+    let attached: protocol::BrainTask = brain_post(
+        &cockpit,
+        &json!({
+            "type":"attach","id":created.id,"session_id":base.session_id,"name":"Lead"
+        }),
+    )
+    .await
+    .unwrap();
+    let assign = |folder: &str| {
+        json!({
+            "type":"assign_checkout","id":created.id,
+            "session_id":base.session_id,
+            "checkout_session_id":checkout.session_id,
+            "folder":folder
+        })
+    };
+    assert_eq!(
+        brain_post::<protocol::BrainTask>(&cockpit, &assign("app"))
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        brain_post::<protocol::BrainTask>(&cockpit, &assign(&checkout.folder))
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let trusted: protocol::FolderInfo = cockpit
+        .post(&format!("{}/trust", checkout.folder), &json!({}))
+        .await
+        .unwrap();
+    assert!(trusted.trusted);
+    let assigned: protocol::BrainTask = brain_post(&cockpit, &assign(&checkout.folder))
+        .await
+        .unwrap();
+    assert_eq!(attached.members[0].session_id, base.session_id);
+    assert_eq!(assigned.members[0].session_id, checkout.session_id);
+    assert_eq!(
+        assigned.members[0].folder.as_deref(),
+        Some(checkout.folder.as_str())
+    );
+    assert_ne!(assigned.members[0].session_id, base.session_id);
+    let other: protocol::BrainTask = brain_post(
+        &cockpit,
+        &json!({
+            "type":"create","folder":"app","title":"Follow-up","goal":"Keep the original chat"
+        }),
+    )
+    .await
+    .unwrap();
+    let retained: protocol::BrainTask = brain_post(
+        &cockpit,
+        &json!({
+            "type":"attach","id":other.id,"session_id":base.session_id,"name":"Original lead"
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(retained.members[0].session_id, base.session_id);
 }
 
 #[tokio::test]

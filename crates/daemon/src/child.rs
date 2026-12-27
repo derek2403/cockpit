@@ -51,6 +51,9 @@ pub async fn read(
             .and_then(|t| t.id.clone())
     });
     let can_send = active.is_some() && session.is_active();
+    // Nested launches can be absent from the root transcript. Resolve only
+    // ids this session learned from Claude, never a path from the request.
+    let child_id = active.or_else(|| session.child_id(&key));
     let before = before
         .map(|s| s.parse())
         .transpose()
@@ -61,7 +64,7 @@ pub async fn read(
         let parent = folders::session_files(&state, &cwd)
             .into_iter()
             .find(|file| file.id == id)?;
-        transcript::child_page(&parent.path, &key, active, before)
+        transcript::child_page(&parent.path, &key, child_id, before)
     })
     .await?
     .ok_or_else(|| bad_request("Claude has no saved transcript for this subagent yet"))?;

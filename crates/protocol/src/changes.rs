@@ -60,6 +60,8 @@ pub struct ChangedFile {
 /// What a push would do, as of the last contact with the remote.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PushState {
+    #[serde(default)]
+    pub needs_confirmation: bool,
     /// Such as `origin/main`; `None` if the branch has none.
     pub upstream: Option<String>,
     /// The remote of the upstream, else `origin` if there is one.
@@ -210,6 +212,9 @@ pub struct Committed {
 /// that was shown.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PushRequest {
+    /// The user confirmed the displayed destination and commit.
+    #[serde(default)]
+    pub confirmed: bool,
     pub branch: String,
     pub head: String,
     /// The user has confirmed to push a branch without an upstream to `origin`, which then

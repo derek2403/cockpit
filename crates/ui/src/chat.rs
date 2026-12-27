@@ -477,6 +477,26 @@ impl Chat {
     fn follow_choice(self) {
         let session = self.session.get_value();
         self.show_choice(choices::of(&session).unwrap_or_default());
+        // Remember the defaults we last applied. Changing a role or renaming
+        // the cluster should not undo an override in this chat.
+        Effect::new(move |_| {
+            let id = self.session.get_value();
+            let Some(member) = self.cockpit.brain.member(&id) else {
+                return;
+            };
+            let key = format!("brain.{id}");
+            let previous = choices::of(&key);
+            if previous.as_ref() == Some(&member.options) {
+                return;
+            }
+            choices::save(&key, &member.options);
+            if self.known_choice.get_value() == self.cockpit.choice.get_untracked()
+                && let Some(choice) = cluster_choice(choices::of(&id), previous, member.options)
+            {
+                choices::save(&id, &choice);
+                self.show_choice(choice);
+            }
+        });
         Effect::new(move || {
             let mut choice = self.cockpit.choice.get();
             if self.phase.get() != Phase::Ready {
@@ -1234,6 +1254,20 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
     });
     chat.follow_choice();
     chat.follow_match();
+    // A tree click can switch sessions. Wait for the matching chat and
+    // its agent identity before opening its child's transcript.
+    Effect::new(move || {
+        if chat.phase.get() == Phase::Ready
+            && let Some((id, stack)) = cockpit.brain.open_child.get()
+            && chat.is_session(&id)
+            && cockpit
+                .route
+                .with(|route| route.session.as_ref() == Some(&id))
+        {
+            cockpit.brain.open_child.set(None);
+            chat.children.set(stack);
+        }
+    });
     chat.start();
 
     Effect::new(move || {
@@ -1312,5 +1346,61 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                 online=Signal::derive(move || cockpit.connection.get() == Connection::Online)
             />
         </section>
+    }
+}
+
+fn cluster_choice(
+    local: Option<RunOptions>,
+    previous: Option<RunOptions>,
+    defaults: RunOptions,
+) -> Option<RunOptions> {
+    let Some(mut local) = local else {
+        return Some(defaults);
+    };
+    let previous = previous.unwrap_or_default();
+    if previous.model == defaults.model && previous.effort == defaults.effort {
+        return None;
+    }
+    local.model = defaults.model;
+    local.effort = defaults.effort;
+    Some(local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cluster_changes_keep_chat_overrides_until_the_defaults_change() {
+        let saved = RunOptions {
+            model: Some("sonnet".into()),
+            effort: Some("low".into()),
+            ..Default::default()
+        };
+        let mut local = RunOptions {
+            model: Some("opus".into()),
+            ask_first: true,
+            plan: true,
+            ..Default::default()
+        };
+        // Attaching an existing chat or changing a role.
+        assert_eq!(
+            cluster_choice(Some(local.clone()), None, RunOptions::default()),
+            None
+        );
+        assert_eq!(
+            cluster_choice(Some(local.clone()), Some(saved.clone()), saved.clone()),
+            None
+        );
+        // Configuring its lead from another device.
+        let choice = cluster_choice(
+            Some(local.clone()),
+            Some(RunOptions::default()),
+            saved.clone(),
+        );
+        local.model.clone_from(&saved.model);
+        local.effort.clone_from(&saved.effort);
+        assert_eq!(choice, Some(local));
+        assert_eq!(cluster_choice(None, None, saved.clone()), Some(saved));
     }
 }

@@ -27,6 +27,19 @@ fn registry(state: &Shared) -> PathBuf {
     state.config.state_dir.join("worktrees.json")
 }
 
+/// A Brain member may edit in a checkout only when this exact chat was made
+/// by the managed worktree backend for this task's base folder.
+pub(crate) fn is_brain_checkout(state: &Shared, owner: &str, folder: &str, session: &str) -> bool {
+    let trees: Vec<Tree> = read_private(&registry(state));
+    trees.iter().any(|tree| {
+        tree.owner == owner
+            && tree.chat.folder == folder
+            && tree.chat.session_id == session
+            && tree.path.parent() == Some(directory(state).as_path())
+            && state.opened.permit(&tree.path).as_ref() == Some(&tree.path)
+    })
+}
+
 async fn save(state: &Shared, trees: Vec<Tree>) -> Result<(), ApiFailure> {
     let path = registry(state);
     blocking(move || {

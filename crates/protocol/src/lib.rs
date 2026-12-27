@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod brain;
+pub use brain::*;
 mod changes;
 pub use changes::*;
 mod worktrees;
@@ -1190,6 +1192,8 @@ pub enum DashboardCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DashboardEvent {
+    BrainChanged,
+    AgentsChanged,
     /// Sent on connect.
     Hello {
         version: String,
@@ -1210,6 +1214,8 @@ pub enum DashboardEvent {
     },
     /// Sent exactly once per run, after it is over; never replayed.
     RunFinished {
+        #[serde(default)]
+        quiet: bool,
         folder: String,
         session_id: String,
         run_id: u64,
@@ -1797,3 +1803,6 @@ pub struct Rewind {
     pub token: String,
     pub session: Option<String>,
 }
+
+mod usage;
+pub use usage::*;

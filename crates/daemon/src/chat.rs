@@ -173,3 +173,18 @@ pub async fn serve_events(state: Shared, socket: WebSocket) {
         }
     }
 }
+
+/// A burst of tool calls costs the dashboard at most one empty notification
+/// per second. The watch channel keeps the last change during the quiet period.
+pub(crate) async fn agent_updates(state: Shared, mut changes: tokio::sync::watch::Receiver<()>) {
+    let updates = async {
+        while changes.changed().await.is_ok() {
+            state.notify(DashboardEvent::AgentsChanged);
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        () = state.shutdown.cancelled() => {}
+        () = updates => {}
+    }
+}

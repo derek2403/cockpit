@@ -190,6 +190,13 @@ for line in sys.stdin:
         account = None if (home / "signed-out").exists() else {"type": "apiKey"}
         send(id=key, result=dict(account=account, requiresOpenaiAuth=True))
     elif method in ("thread/start", "thread/resume"):
+        agents = p.get("config", {}).get("agents", {})
+        brain = p.get("config", {}).get("mcp_servers", {}).get("cockpit_brain")
+        if brain:
+            assert brain["url"].endswith("/brain/mcp")
+            assert brain["http_headers"]["Authorization"].startswith("Bearer ")
+            assert "memory_read" in p["developerInstructions"]
+            (home / "brain-tools").touch()
         assert Path(p["cwd"]).name == "app"
         assert (p["approvalPolicy"], p["sandbox"]) in (
             ("on-request", "workspace-write"), ("never", "read-only"),
@@ -243,8 +250,11 @@ for line in sys.stdin:
         forks.add(fork)
         send(id=key, result=dict(thread=dict(id=fork, ephemeral=True, forkedFromId=p["threadId"])))
     elif method == "thread/unsubscribe":
-        forks.remove(p["threadId"])
-        (home / "released").touch()
+        if p["threadId"] in forks:
+            forks.remove(p["threadId"])
+            (home / "released").touch()
+        else:
+            (home / "brain-unloaded").touch()
         send(id=key, result={})
     elif method == "turn/start" and p["threadId"] == "child":
         assert p["input"][0]["text"] == "wake up"
@@ -281,6 +291,20 @@ for line in sys.stdin:
             assert (p["model"], p["effort"]) == ("large", "xhigh")
             window = dict(usedPercent=32, resetsAt=4102444800, windowDurationMins=300)
             send(method="account/rateLimits/updated", params=dict(rateLimits=dict(primary=window)))
+        if "cluster settings test" in text:
+            assert (p["model"], p["effort"]) == ("large", "xhigh")
+            assert "Reviewer" in text and "Check the tests" in text
+            role = Path(agents["cockpit-role-1"]["config_file"])
+            assert role.stat().st_mode & 0o777 == 0o600
+            definition = role.read_text()
+            assert 'model = "small"' in definition
+            assert 'model_reasoning_effort = "medium"' in definition
+            assert 'sandbox_mode = "read-only"' in definition
+            assert "Check the tests" in definition
+            (home / "roles-seen").touch()
+        if text == "brain review":
+            assert read_only and p["sandboxPolicy"]["type"] == "readOnly"
+            assert (p["model"], p["effort"]) == ("large", "xhigh")
         if text == "limited":
             assert p["approvalPolicy"] == "on-request"
             assert p["sandboxPolicy"]["type"] == "workspaceWrite"
@@ -295,6 +319,18 @@ for line in sys.stdin:
         saved.setdefault(thread, []).insert(0, dict(id=turn, status="inProgress", items=[user]))
         send(id=key, result=dict(turn=dict(id=turn)))
         notify("turn/started", turn=dict(id=turn))
+        if text == "budget test":
+            for total in (50, 50, 120):
+                notify("thread/tokenUsage/updated", tokenUsage=dict(total=dict(
+                    totalTokens=total, inputTokens=total - 5, cachedInputTokens=40, outputTokens=5)))
+            # Only a turn/interrupt should release this turn.
+            continue
+        if "Brain planning chat." in text:
+            assert p["sandboxPolicy"]["type"] == "readOnly"
+            (home / "plan").write_text(text)
+            item("agentMessage", text="Build the UI against test data first.\nPROJECT MEMORY: Cover empty and error states.")
+            finish("completed")
+            continue
         if text in ("mcp form", "approve", "ask save rule", "deny", "choices", "withdraw", "silent", "skip", "lost"):
             fields = dict(threadId=thread, turnId=turn, itemId="action")
             request = key

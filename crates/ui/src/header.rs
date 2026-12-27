@@ -44,7 +44,13 @@ pub fn Header() -> impl IntoView {
                 </p>
             </div>
             <Show when=move || has_folder.get() fallback=|| view! { <span class="spacer"></span> }>
-                <ChatBar />
+                <Show when=move || cockpit.planning() fallback=||view!{ <ChatBar /> }>
+                    <div class="plan-crumb">
+                        <span>{move || cockpit.route.with(|r|r.folder.clone())}</span>
+                        <Icon glyph=Glyph::Chevron />
+                        <Icon glyph=Glyph::Brain />"Brain"
+                    </div>
+                </Show>
             </Show>
             <UpdateButton />
             <FilesButton />

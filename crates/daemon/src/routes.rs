@@ -72,6 +72,25 @@ pub fn router(state: Shared) -> Router {
                 .put(crate::inventory::save)
                 .post(crate::inventory::switch),
         )
+        .route("/api/agents", get(agents))
+        .route(
+            "/api/brain/usage",
+            get(crate::brain::usage::get).post(crate::brain::usage::change),
+        )
+        .route(
+            "/api/brain/plan",
+            get(crate::brain::planning::get).post(crate::brain::planning::change),
+        )
+        .route(
+            "/api/brain/claude-notes",
+            get(crate::brain::planning::claude_notes),
+        )
+        .route(
+            "/api/brain",
+            get(crate::brain::list)
+                .post(crate::brain::change)
+                .layer(DefaultBodyLimit::max(MAX_JOB_BODY)),
+        )
         .route("/api/health", get(health))
         .route("/api/codex/models", get(crate::codex::models))
         .route("/api/codex/usage", get(crate::codex::usage))
@@ -179,6 +198,10 @@ pub fn router(state: Shared) -> Router {
     let mut router = Router::new()
         .merge(api)
         .merge(sockets)
+        .route(
+            "/brain/mcp",
+            post(crate::brain::mcp::serve).layer(DefaultBodyLimit::max(64 << 10)),
+        )
         // Without the token, for `<video>` and downloads: the ticket in it is the key.
         .route("/files/{ticket}", get(files::serve))
         .method_not_allowed_fallback(|| async {
@@ -362,6 +385,10 @@ async fn browse(
         .await?
         .map(Json)
         .map_err(|reason| bad_request(&reason))
+}
+
+async fn agents(State(state): State<Shared>) -> Reply<Vec<protocol::AgentSnapshot>> {
+    blocking(move || Json(state.runner.agents(&state.opened.usable()))).await
 }
 
 async fn list_sessions(

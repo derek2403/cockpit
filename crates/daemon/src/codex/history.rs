@@ -290,7 +290,7 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path, trim: bool) {
                     Some("text") => {
                         let (visible, files) =
                             uploads::split(part["text"].as_str().unwrap_or_default());
-                        text.push(visible);
+                        text.push(crate::brain::planning::visible(visible));
                         images.extend(files);
                     }
                     Some("image") => image_count += 1,

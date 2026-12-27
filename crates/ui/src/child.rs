@@ -138,6 +138,16 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
     let cockpit = use_cockpit();
     let route = cockpit.route.get_untracked();
     let session = route.session.unwrap_or_default();
+    let parent = chat
+        .children
+        .with_untracked(|stack| {
+            stack
+                .iter()
+                .position(|t| t.key == task.key)?
+                .checked_sub(1)
+                .map(|i| stack[i].title.clone())
+        })
+        .or_else(|| untrack(|| cockpit.brain.member(&session)).map(|m| m.name));
     let path = StoredValue::new(format!("/api/sessions/{session}/child"));
     let query = format!(
         "{}?folder={}&key={}",
@@ -361,7 +371,9 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
             if stack.last().is_some_and(|entry|entry.key==key.get_value()){stack.pop();}
         })>
             <div class="side-head">
-                <button type="button" class="button is-quiet" on:click=move |_| if let Some(d)=dialog.get_untracked(){d.close()}>"Back"</button>
+                <button type="button" class="button is-quiet" on:click=move |_| if let Some(d)=dialog.get_untracked(){d.close()}>
+                    "Back"{parent.map(|name|view!{<span class="child-parent">{name}</span>})}
+                </button>
                 <b>{if codex {"Codex"}else{"Claude"}}" · "{title}</b>
                 <Show when=move||live.get()><StopTask task=task /></Show>
             </div>

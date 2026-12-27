@@ -67,6 +67,17 @@ esac
 echo "$@" > "$HOME/args"
 env > "$HOME/env"
 id=$3
+capture_roles() {
+    while [ "$#" -ge 2 ]; do
+        if [ "$1" = --agents ]; then
+            cp -p "$2" "$HOME/roles.json" || exit 1
+            printf '%s' "$2" > "$HOME/role-path"
+            break
+        fi
+        shift
+    done
+}
+capture_roles "$@"
 # The next message on the input: its id and its text, still escaped for JSON.
 next_message() {
     while IFS= read -r line; do
@@ -138,6 +149,21 @@ esac
 record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
 init
 case "$prompt" in
+    *"brain hold"*) touch "$HOME/brain-started"; wait_for brain-release; result 'done'; exit 0 ;;
+    *"Request from "*)
+        case "$prompt" in
+            *"helper hold"*) touch "$HOME/helper-started"; wait_for helper-release ;;
+        esac
+        result 'helper answer'
+        exit 0 ;;
+    "Planning: ask plan"*"<cockpit-brain>"*) prompt="ask plan" ;;
+    *"Brain planning chat."*)
+        case "$prompt" in
+            "Planning: hold planning"*) touch "$HOME/planning"; wait_for release ;;
+            "Planning: failed planning"*) exit 1 ;;
+        esac
+        result 'Define the API contract before connecting the UI.\nPROJECT MEMORY: Test API compatibility before release.'
+        exit 0 ;;
     "usage exhausted")
         echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":4102444800}}}}'
         echo '{"type":"result","is_error":true,"result":"You hit your usage limit"}'
@@ -150,6 +176,18 @@ case "$prompt" in
         result "Files 200 tokens"
         exit 0 ;;
 esac
+if [ "$prompt" = tree ]; then
+    mkdir -p "$dir/$id/subagents"
+    echo '{"type":"user","isSidechain":true,"message":{"content":"Outer job"}}' > "$dir/$id/subagents/agent-outer.jsonl"
+    echo '{"type":"user","isSidechain":true,"message":{"content":"Inside job"}}' > "$dir/$id/subagents/agent-inner.jsonl"
+    task started outer '"tool_use_id":"t1","description":"Outer","task_type":"local_agent"'
+    task started inner '"tool_use_id":"t2","description":"Inner","parent_task_id":"outer","task_type":"local_agent"'
+    wait_for done
+    task notification inner '"status":"completed"'
+    task notification outer '"status":"completed"'
+    result "Done"
+    exit 0
+fi
 if [ "$prompt" = child ]; then
     record '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Check"}}]}}'
     record '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Started"}]},"toolUseResult":{"status":"async_launched","agentId":"a1"}}'

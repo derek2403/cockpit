@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod auth;
+mod brain;
 pub mod browse;
 pub mod btw;
 pub mod changes;
@@ -121,6 +122,13 @@ impl Daemon {
         state.tasks.spawn(mac::keep_awake(state.clone()));
         state.tasks.spawn(schedule::keep(state.clone()));
         state.tasks.spawn(wake::keep(state.clone()));
+        let changed = state.runner.agent_changes();
+        state
+            .tasks
+            .spawn(chat::agent_updates(state.clone(), changed));
+        for listener in &listeners {
+            state.brain.tools.listen(listener.local_addr()?);
+        }
         let router = routes::router(state.clone());
         let mut addresses = Vec::new();
         for listener in listeners {

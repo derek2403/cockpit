@@ -32,6 +32,14 @@ pub enum Output {
     TakenBack(TakenBack),
     Commands(Vec<String>, Vec<String>),
     Inventory(Box<protocol::AgentInventory>),
+    /// Cumulative main-thread totals; they already include resumed turns and Claude children.
+    Accounting(protocol::TokenCounts),
+    /// A task notification's own reported total, kept informational because the main-thread
+    /// aggregate already includes subagent tokens.
+    ChildAccounting {
+        child_id: String,
+        total_tokens: u64,
+    },
     Limits(RateLimitInfo),
     /// Claude waits for an answer to this.
     Ask(Request),
@@ -83,6 +91,14 @@ struct Line {
 struct ModelUsage {
     context_window: Option<u64>,
     canonical_model: Option<String>,
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    cache_read_input_tokens: u64,
+    #[serde(default)]
+    cache_creation_input_tokens: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,7 +259,13 @@ impl Translator {
                 .map(Output::TakenBack)
                 .into_iter()
                 .collect(),
-            "system" => self.system(line, raw),
+            "system" => {
+                let mut out = self.system(line, raw);
+                if let Some(child) = child_usage(raw) {
+                    out.push(child);
+                }
+                out
+            }
             _ => Vec::new(),
         }
     }
@@ -414,6 +436,22 @@ impl Translator {
     fn result(&mut self, mut line: Line) -> Vec<Output> {
         self.idle = true;
         let mut out = Vec::new();
+        if let Some(usage) = line.model_usage.as_ref() {
+            let totals = usage
+                .values()
+                .fold(protocol::TokenCounts::default(), |sum, model| {
+                    sum.saturating_add(protocol::TokenCounts {
+                        input: model.input_tokens,
+                        output: model.output_tokens,
+                        cache_read: model.cache_read_input_tokens,
+                        cache_write: model.cache_creation_input_tokens,
+                        ..Default::default()
+                    })
+                });
+            if totals.total() > 0 {
+                out.push(Output::Accounting(totals));
+            }
+        }
         out.extend(self.windows(line.model_usage.take()));
         out.extend(self.outcome(line));
         out
@@ -575,6 +613,25 @@ fn system_notice(line: Line) -> Option<String> {
     }
 }
 
+fn child_usage(raw: &[u8]) -> Option<Output> {
+    let value: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    if !matches!(
+        value["subtype"].as_str()?,
+        "task_notification" | "task_progress"
+    ) {
+        return None;
+    }
+    let total_tokens = value["usage"]["total_tokens"].as_u64()?;
+    let child_id = value["task_id"]
+        .as_str()
+        .or_else(|| value["tool_use_id"].as_str())
+        .or_else(|| value["agent_id"].as_str())?;
+    (!child_id.is_empty() && total_tokens > 0).then(|| Output::ChildAccounting {
+        child_id: child_id.to_owned(),
+        total_tokens,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -618,6 +675,13 @@ mod tests {
                         out += &format!("<taken back {id} {done:?}>");
                     }
                     Output::Commands(..) | Output::Inventory(..) => {}
+                    Output::Accounting(counts) => out += &format!("<usage {}>", counts.total()),
+                    Output::ChildAccounting {
+                        child_id,
+                        total_tokens,
+                    } => {
+                        out += &format!("<child usage {child_id} {total_tokens}>");
+                    }
                     Output::Limits(_) => out += "<L>",
                     Output::Ask(request) => out += &format!("<ask {}>", request.request_id),
                     Output::Withdrawn(id) => out += &format!("<withdrawn {id}>"),
@@ -629,6 +693,42 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn result_accounting_reads_cumulative_claude_cache_and_child_totals() {
+        // Invented fake CLI output matching Claude's result.modelUsage schema.
+        let line = serde_json::json!({
+            "type":"result",
+            "is_error":false,
+            "modelUsage":{
+                "claude-sonnet":{
+                    "contextWindow":200000,
+                    "inputTokens":11,
+                    "outputTokens":7,
+                    "cacheReadInputTokens":83,
+                    "cacheCreationInputTokens":5
+                }
+            }
+        });
+        let mut translator = Translator::default();
+        let output = translator.line(line.to_string().as_bytes());
+        assert!(output.iter().any(|o| matches!(o, Output::Accounting(counts)
+            if *counts == (protocol::TokenCounts { input: 11, output: 7, cache_read: 83, cache_write: 5, ..Default::default() }))));
+    }
+
+    #[test]
+    fn child_usage_uses_only_reported_totals_without_guessing_categories() {
+        let line = json!({
+            "type":"system","subtype":"task_notification","task_id":"task-x",
+            "usage":{"total_tokens":91}
+        });
+        let mut translator = Translator::default();
+        let output = translator.line(line.to_string().as_bytes());
+        assert!(output.iter().any(
+            |o| matches!(o, Output::ChildAccounting { child_id, total_tokens }
+            if child_id == "task-x" && *total_tokens == 91)
+        ));
     }
 
     #[test]

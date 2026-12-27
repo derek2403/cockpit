@@ -1,0 +1,553 @@
+/* The planning view shares the stage with the terminal, like an individual chat. */
+.plan-crumb,
+.plan-bar,
+.plan-bar h2,
+.plan-by,
+.plan-by button,
+.plan-keep,
+.plan-wait,
+.plan-send,
+.plan-audience,
+.plan-audience button,
+.plan-note > div,
+.plan-editor,
+.plan-memory-tabs,
+.plan-kind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-memory-tabs, .plan-kind { flex-wrap: wrap; margin: 8px 0; }
+.plan-memory-tabs button, .plan-kind button, .plan-revision {
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+  color: var(--text); padding: 6px 10px; font-size: var(--size-meta);
+}
+.plan-memory-tabs button.active, .plan-kind button.active { border-color: var(--link); color: var(--link); }
+.plan-push-switch { display:flex; align-items:flex-start; gap:10px; padding:12px; border:1px solid var(--line); border-radius:10px; }
+.plan-push-switch input { margin-top:3px; }
+.plan-enforced { font-size:var(--size-meta); color:var(--muted); }
+.plan-note.unread { border-left:3px solid var(--link); padding-left:10px; }
+.plan-note small { color:var(--link); font-size:var(--size-meta); }
+.plan-revision { display:block; margin:5px 0; text-align:left; }
+.plan-import-list { margin:10px 0; padding:10px; border:1px solid var(--line); border-radius:10px; }
+.plan-import-note { border-top:1px solid var(--line); padding:10px 0; }
+.plan-import-note p { max-height:12em; overflow:auto; white-space:pre-wrap; font-size:var(--size-meta); }
+.plan-import-note small { display:block; color:var(--muted); margin:5px 0; }
+
+.plan-crumb {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.plan-crumb span,
+.plan-audience button span,
+.plan-by > span,
+.plan-bar > div h2 {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.plan-crumb span,
+.plan-crumb svg:first-of-type {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.planning {
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(270px, 22vw, 340px);
+  min-height: 0;
+  padding-right: var(--right);
+}
+
+.plan-main,
+.plan-notes {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+
+.plan-bar {
+  justify-content: space-between;
+  flex: none;
+  height: 68px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.plan-bar > div {
+  min-width: 0;
+}
+
+.plan-bar h2 {
+  font-size: var(--size-title);
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -.015em;
+}
+
+.plan-bar span,
+.plan-by,
+.plan-keep,
+.plan-send,
+.plan-editor span,
+.plan-note > div {
+  font-size: var(--size-meta);
+  color: var(--muted);
+}
+
+.plan-bar .plan-open-notes,
+.plan-bar .plan-return {
+  display: none;
+}
+
+.plan-stream,
+.plan-list,
+.plan-welcome {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.plan-stream {
+  display: flex;
+  flex-direction: column;
+}
+
+.plan-welcome {
+  padding: 28px 18px;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: 12px;
+  text-align: center;
+}
+
+.plan-welcome .brain-dialog { text-align: left; }
+
+.plan-welcome > svg {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.plan-welcome > :is(h2,h3) {
+  font-size: 21px;
+  line-height: 1.24;
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+
+.plan-welcome > p {
+  max-width: 400px;
+  color: var(--muted);
+  font-size: var(--size-text);
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.plan-welcome .plan-objective {
+  max-height: 9em;
+  overflow: auto;
+  flex-shrink: 0;
+}
+
+.plan-starters,
+.plan-closed {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 0 0;
+}
+
+.plan-closed {
+  padding: 20px;
+  color: var(--muted);
+}
+
+.plan-welcome > .button, .plan-starters .button {
+  min-height: 36px;
+  border-radius: 9px;
+}
+
+.plan-transcript,
+.plan-compose {
+  margin: 0 auto;
+  width: min(100%, 820px);
+  padding: 20px clamp(18px, 3vw, 48px);
+}
+
+.plan-transcript {
+  padding-bottom: 2px;
+}
+
+.plan-message {
+  font-size: var(--size-text);
+  padding: 0 8px;
+  margin: 0 0 18px;
+  line-height: 1.6;
+}
+
+.plan-message.from-user {
+  background: var(--surface);
+  padding: 12px 16px 16px;
+  border-radius: 14px;
+}
+
+.plan-by {
+  margin-bottom: 5px;
+}
+
+.plan-by b {
+  font-size: var(--size-ui);
+  color: var(--text);
+}
+
+.plan-by button,
+.plan-keep,
+.plan-wait {
+  border: none;
+  padding: 0;
+  background: none;
+  min-height: var(--control);
+}
+
+.plan-by button:hover:not(:disabled) b,
+.plan-wait:hover span,
+.plan-keep:hover {
+  color: var(--link);
+}
+
+.plan-by button {
+  min-width: 0;
+  text-align: left;
+}
+
+.plan-by button svg:last-child {
+  width: 12px;
+}
+
+.plan-by time {
+  flex: none;
+  margin-left: auto;
+}
+
+.plan-message p,
+.plan-note p {
+  white-space: pre-wrap;
+}
+
+.plan-message.failed p,
+.plan-editor .over {
+  color: var(--error-text);
+}
+
+.plan-wait {
+  color: var(--muted);
+}
+
+.plan-wait i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--run);
+}
+
+.plan-wait span {
+  color: var(--text);
+  font-size: var(--size-ui);
+}
+
+.plan-keep {
+  margin-top: 6px;
+  gap: 5px;
+}
+
+.plan-keep svg {
+  width: 14px;
+}
+
+.plan-compose {
+  flex: none;
+  padding-top: 10px;
+  padding-bottom: max(var(--bottom), 20px);
+}
+
+.plan-input {
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  padding: 10px 12px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 5%);
+  background: var(--field);
+}
+
+.plan-input:focus-within {
+  border-color: var(--edge);
+}
+
+.plan-audience {
+  gap: 6px;
+  padding: 3px;
+  overflow-x: auto;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.plan-audience button {
+  flex: none;
+  max-width: min(210px, 78%);
+  gap: 5px;
+  font-weight: 500;
+  border-radius: 20px;
+  min-height: 28px;
+  border: 1px dashed var(--line-strong);
+  background: none;
+  padding: 0 9px;
+}
+
+.plan-audience button[aria-pressed="true"] {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.plan-audience button:hover {
+  border-color: var(--edge);
+}
+
+.plan-audience button svg {
+  flex: none;
+  width: 14px;
+}
+
+.plan-input textarea,
+.plan-editor textarea {
+  flex: none;
+  display: block;
+  width: 100%;
+  resize: none;
+  font-size: var(--size-text);
+  line-height: 1.5;
+  background: var(--field);
+  color: var(--text);
+}
+
+.plan-input textarea {
+  padding: 8px 4px;
+  outline: none;
+  border: 0;
+  min-height: 64px;
+  max-height: min(180px, 22vh);
+  field-sizing: content;
+}
+
+.plan-send {
+  padding-left: 4px;
+  justify-content: space-between;
+}
+
+.plan-send .button {
+  min-height: 34px;
+  min-width: 34px;
+  border-radius: 50%;
+  padding: 0;
+}
+
+.plan-send .button:disabled {
+  background: var(--surface);
+  color: var(--muted);
+  opacity: 1;
+}
+
+.plan-notes {
+  background: var(--side);
+  border-left: 1px solid var(--line);
+}
+
+.plan-notes .plan-bar {
+  padding: 0 18px;
+}
+
+.plan-notes h2 {
+  font-size: var(--size-text);
+}
+
+.plan-list {
+  padding: 16px 18px calc(var(--bottom) + 20px);
+}
+
+.plan-list > p {
+  color: var(--muted);
+  line-height: 1.55;
+  margin-bottom: 12px;
+}
+
+.plan-list > .button {
+  width: 100%;
+  background: var(--field);
+  min-height: 34px;
+}
+
+.plan-list > .button:hover {
+  background: var(--hover);
+}
+
+.plan-editor {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-editor textarea {
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-block);
+}
+
+.plan-editor span,
+.plan-note span {
+  flex: 1;
+}
+
+.plan-note {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.plan-note > div {
+  margin-top: 10px;
+  line-height: 1.45;
+}
+
+.plan-note .button {
+  padding: 0 7px;
+}
+
+.plan-error {
+  position: absolute;
+  top: 74px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(440px, 90%);
+  padding: 10px 14px;
+  border-radius: var(--radius-block);
+  background: var(--error-soft);
+  color: var(--error-text);
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1100px) {
+  .planning { grid-template-columns: minmax(0, 1fr); }
+  .plan-notes { border: 0; }
+  .planning:not(.show-notes) .plan-notes,
+  .planning.show-notes .plan-main { display: none; }
+  .plan-bar .plan-open-notes,
+  .plan-bar .plan-return { display: inline-flex; }
+}
+
+@media (max-width: 800px) {
+  .planning { padding-left: var(--left); }
+  .plan-crumb { padding-left: 12px; gap: 5px; }
+  .plan-crumb > span { max-width: 32vw; }
+  .plan-bar { height: 60px; padding: 0 14px; }
+  .plan-transcript { padding: 12px; }
+  .plan-compose { padding: 6px 10px max(10px, var(--bottom)); }
+  .plan-input { padding: 6px 9px; }
+  .plan-input textarea, .plan-editor textarea { font-size: 16px; }
+  .has-keyboard .plan-input textarea { min-height: 42px; }
+  .has-keyboard .stage:has(.planning:focus-within) > .drawer,
+  .has-keyboard .plan-welcome .plan-starters { display: none; }
+}
+
+@media (max-width: 359px) {
+  .plan-crumb span, .plan-crumb svg:first-of-type { display: none; }
+}
+
+@media (any-pointer: coarse) {
+  .plan-audience button,
+  .plan-send .button,
+  .plan-list > .button,
+  .plan-welcome > .button, .plan-starters .button {
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+
+.plan-notes [hidden] { display: none; }
+.plan-memory-tabs {
+  gap: 3px;
+  margin: 0 0 12px;
+  background: var(--hover);
+  padding: 3px;
+  border-radius: 10px;
+}
+.plan-memory-tabs button {
+  flex: 1;
+  min-height: 34px;
+  padding: 0 5px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 500;
+}
+.plan-memory-tabs button.active {
+  background: var(--field);
+  color: var(--strong);
+  border-color: var(--line);
+  box-shadow: 0 1px 2px #0001;
+}
+.plan-push-switch + p { margin-top: 8px; }
+.plan-import-note, .plan-note, .brain-usage { overflow-wrap: anywhere; }
+.plan-review-import, .plan-seen {
+  color: var(--link);
+  font-size: var(--size-meta);
+  background: transparent;
+  min-height: 34px;
+}
+.plan-review-import { display: block; margin: 4px auto; }
+.plan-note > header { display: flex; align-items: center; justify-content: space-between; margin: 0 0 4px; }
+.plan-note.unread { border-left: 0; padding-left: 0; }
+.plan-note.unread small::before { content: "●"; margin-right: 5px; }
+.plan-note .icon-button { flex-shrink: 0; }
+.plan-deleted, .plan-versions {
+  color: var(--muted);
+  margin: 14px 0;
+  font-size: var(--size-meta);
+}
+.plan-list summary { cursor: pointer; min-height: 28px; }
+.plan-versions p { font-size: var(--size-meta); margin: 6px 0; }
+.plan-deleted { padding-top: 14px; border-top: 1px solid var(--line); }
+.plan-main > .plan-bar > div:first-child { flex: 1; }
+.plan-main > .plan-bar > button { flex: none; }
+@media (max-width: 480px) {
+  .plan-main > .plan-bar { padding: 0 10px; gap: 4px; }
+  .plan-main > .plan-bar > button { padding: 0 8px; }
+  .plan-bar .plan-open-notes svg { display: none; }
+}
+.plan-review-import, .plan-seen {
+  border: 0;
+  padding: 0 4px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.plan-review-import:hover, .plan-seen:hover { background: var(--hover); }
+.plan-notes .plan-return { justify-content: center; }

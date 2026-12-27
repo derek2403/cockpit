@@ -158,6 +158,7 @@ pub async fn turn(
     let (approval, sandbox, policy) = if run.options.plan {
         ("never", "read-only", "readOnly")
     } else if !run.options.ask_first
+        && !state.brain.push_blocked()
         && state
             .settings
             .bypass(state.config.permission_mode.as_deref())
@@ -166,10 +167,20 @@ pub async fn turn(
     } else {
         ("on-request", "workspace-write", "workspaceWrite")
     };
-    let params = json!({
+    let mut params = json!({
         "cwd":cwd, "approvalPolicy":approval, "sandbox":sandbox,
         "approvalsReviewer":"user"
     });
+    if let Some(access) = &mut run.access {
+        access.codex(&mut params, state.brain.codex_agents(id));
+    }
+    if state.brain.tools.refreshing(id, run.access.is_some())
+        && let Some(thread) = &chat.thread
+    {
+        client
+            .call("thread/unsubscribe", json!({"threadId":thread}))
+            .await?;
+    }
     let result = if let Some(thread) = &chat.thread {
         let mut resume = params.clone();
         resume["threadId"] = json!(thread);
@@ -193,6 +204,14 @@ pub async fn turn(
     }
     if abort.is_cancelled() {
         return Ok(true);
+    }
+    if let Some(model) = settings["model"]
+        .as_str()
+        .or_else(|| result["model"].as_str())
+    {
+        run.event(ChatEvent::Model {
+            model: model.to_owned(),
+        });
     }
     let mut stream = client.listen(thread.clone()).await?;
     let mut params = settings;
@@ -342,6 +361,16 @@ pub async fn turn(
         let Some(method) = message["method"].as_str() else {
             continue;
         };
+        if method == "thread/tokenUsage/updated"
+            && let Some(counts) = events::Events::cumulative_usage(p)
+            && let Some(owner) = p["threadId"].as_str()
+            && (owner == thread || crate::state::lock(&run.session.children).contains(owner))
+        {
+            let child_id = (owner != thread).then_some(owner);
+            state
+                .brain
+                .record_tokens(&state, id, protocol::UsageProvider::Codex, child_id, counts);
+        }
         if method == "thread/started" || p["threadId"] != thread {
             match method {
                 "serverRequest/resolved" => {
@@ -351,11 +380,12 @@ pub async fn turn(
                 }
                 "item/started" | "item/completed" => {
                     if let Some(owner) = p["threadId"].as_str() {
+                        agents.activity(&run.session, owner, method, &p["item"]);
                         agents.collaboration(&run.session, owner, &thread, &p["item"]);
                     }
                     run.requests.item(method, &p["item"]);
                 }
-                _ => agents.child(&run.session, method, p),
+                _ => agents.child(&run.session, &thread, method, p),
             }
             continue;
         }

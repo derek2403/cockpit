@@ -409,7 +409,8 @@ pub fn Composer(
             Some(!folder.trusted)
         }) == Some(true)
     });
-    let plans = Memo::new(move |_| cockpit.choice.with(|choice| choice.plan));
+    let plans =
+        Memo::new(move |_| cockpit.plan_only() || cockpit.choice.with(|choice| choice.plan));
     let title = move || {
         chat.aim
             .with(|aim| Some(first_words(&aim.as_ref()?.title, 40)))

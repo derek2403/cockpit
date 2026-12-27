@@ -155,10 +155,14 @@ pub async fn serve(state: Shared, router: Router, listener: TcpListener) {
 }
 
 async fn connection(state: Shared, router: Router, stream: TcpStream) {
+    let local = stream.local_addr().ok();
     let (id, peer) = state.guests.admit();
     let service = service_fn(|req: hyper::Request<Incoming>| {
         let mut req: Request = req.map(axum::body::Body::new);
         req.extensions_mut().insert(ConnectionId(id));
+        if let Some(address) = local {
+            req.extensions_mut().insert(address);
+        }
         router.clone().oneshot(req)
     });
     let io = Watched {

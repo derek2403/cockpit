@@ -209,6 +209,73 @@ told why it asks, nor the id of the call.
   that belong to one Mac only. A page compares the name of its script with the one its server
   has now, and offers to reload.
 
+### Brain rooms
+
+- **Room and roster.** Each task belongs to one open folder. Its title, goal, open or
+  done state and ordered list of named chat ids live in private `brain.json`. A chat
+  can belong to one task. Adding an existing idle chat keeps its history and draft.
+  Each member heads one cluster. Adding a cluster creates a chat without sending
+  a prompt. Older clients can still invite with a first message. Marking a task
+  done closes it to new clusters and planning rounds. Removing a cluster keeps
+  its chat in the project.
+- **Planning chat.** Brain opens the task conversation in the middle. A message
+  starts one plan-mode turn per selected lead in its existing chat. They answer
+  independently. The next round includes recent excerpts from other leads.
+  “Combine into one plan” drafts a follow-up to a single lead. The user can
+  change both the recipients and the text before sending. Only one round can
+  be pending per task. A restart marks unfinished replies as interrupted and
+  never resends. Open a lead to answer questions, stop work or see its tools.
+- **Memory and rules.** Private `planning.json` stores conversations and task
+  notes by task, project notes by the original folder and user rules globally.
+  Leads can append one durable decision to a planning reply or add a note
+  through a tool. The user can save excerpts, review Claude project notes
+  individually, edit entries, restore revisions or recover deleted entries.
+  Notes retain the author, source, time and kind. Only the user can write rules.
+  Ordinary prompts include the current rules (800 characters total). Member
+  prompts also get short, explicitly untrusted excerpts. Native slash commands
+  retain their syntax. Removing a note cannot recall text already sent to a CLI.
+- **Tools.** A member receives a fresh per-run credential for the loopback-only
+  `/brain/mcp` endpoint. It has no dashboard privileges. Claude reads a private
+  temporary config. Codex receives thread configuration after unsubscribing
+  any loaded copy. The daemon infers the caller, project and task.
+  `memory_read`, `memory_search` and `memory_add` cannot edit rules. The Push
+  switch requires confirmation on the cockpit Git endpoint. Arbitrary terminal
+  commands remain outside this check.
+- **Delegation.** A lead can use `ask_agent` for up to four requests in a run,
+  each to another idle member of the task. A delegated turn inherits plan
+  and ask-first restrictions and uses the target's model and effort. The tool
+  waits up to 15 seconds, then gives a call id for polling. Only the user can
+  resolve a pending question. Stopping the caller cancels its delegated work.
+  Delegated runs and the reviewer, researcher and advisor presets stay quiet
+  and cannot call another member. Advisors get roster status and memory.
+- **Roles.** Each cluster has a lead and up to eight roles with work type,
+  model, effort, instructions and file access. Claude gets named agents in a
+  private file. Claude effort is guidance. Codex receives role TOML files and
+  optional thread and depth limits. The CLI chooses when and how to delegate.
+- **Checkouts.** The first lead may edit the original project. Additional leads
+  there use plan mode. Dedicated checkouts use the existing managed worktree
+  registry. Assignment requires the exact registered folder and chat, explicit
+  trust and an idle member. Its former chat stays available. Planning and helper
+  turns stay in plan mode in every folder. The existing Worktrees preview owns
+  the user-confirmed merge.
+- **Usage.** Private `brain-usage.json` tracks cumulative counters, daily UTC
+  differences, reported plan windows, provider switches and per-task limits.
+  The first report for an existing chat can include earlier work. Claude's
+  aggregate includes its children. Separately reported Claude child totals are
+  informational. Codex reports each thread. Cached input is shown separately.
+  On crossing the stop threshold cockpit interrupts running work as reports
+  arrive and requires user confirmation for one further prompt. Work already
+  billed can exceed the threshold. Continuing with another provider starts
+  a fresh member with the task goal and shared memory.
+- **Live tree.** `GET /api/agents` returns recent session snapshots for open folders.
+  An empty `AgentsChanged` event wakes a visible Brain page at most once per second.
+  Children link to their parent by tool call key for Claude and thread id for Codex.
+  Opening a descendant goes through the member chat so questions and stop requests
+  use the right session. Claude's nested transcript id comes from the daemon's
+  task reports. The live tree survives page reloads, retaining up to 256 recent
+  sessions plus active work and the last 256 children per finished session in
+  memory. Restarting the daemon clears this cache. The task roster stays on disk.
+
 ### Agent sessions
 
 - **Codex chats** share one app-server. The daemon starts it on demand and closes its
@@ -666,8 +733,8 @@ told why it asks, nor the id of the call.
     After a crash no file changes, so while such a process is at work its pid is checked
     every 2 s.
   - The space for the line is always taken, so that nothing moves.
-- **The left panel** (`left.rs`) is a strip of icons and one page: Chats, Explorer or Source
-  control. Only the page on screen exists, so the others cost nothing, and none asks by the clock.
+- **The left panel** (`left.rs`) is a strip of icons and one page: Chats, Explorer, Source
+  control or Brain. Only the page on screen exists, so the others cost nothing, and none asks by the clock.
   - *Explorer* (`explorer.rs`) reads a folder when it is opened, and the open ones again after a
     run and a reconnect. It shows 200 rows of a folder until asked for more, as one of 5,000
     files is slow to lay out. The search is that of the mentions. A file opens over the chat.

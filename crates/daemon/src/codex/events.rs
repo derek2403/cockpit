@@ -15,6 +15,22 @@ pub struct Events {
 }
 
 impl Events {
+    /// Codex reports cumulative totals for this thread, including cache separately.
+    pub fn cumulative_usage(p: &Value) -> Option<protocol::TokenCounts> {
+        let total = &p["tokenUsage"]["total"];
+        let input = total["inputTokens"].as_u64()?;
+        let cached = total["cachedInputTokens"].as_u64().unwrap_or_default();
+        Some(protocol::TokenCounts {
+            input: input.saturating_sub(cached),
+            output: total["outputTokens"].as_u64().unwrap_or_default(),
+            cache_read: cached,
+            cache_write: total["cacheCreationInputTokens"]
+                .as_u64()
+                .unwrap_or_default(),
+            ..Default::default()
+        })
+    }
+
     pub fn translate(&mut self, method: &str, p: &Value) -> Option<Event> {
         match method {
             "item/agentMessage/delta" => {
@@ -272,6 +288,24 @@ mod tests {
                 matches!(events.saved(&item,true),Some(Event::ToolResult{pictures,..}) if pictures==["data:image/gif;base64,R0lGODlh"])
             );
         }
+    }
+
+    #[test]
+    fn cumulative_usage_separates_cached_input_from_total_input() {
+        // Invented notification matching thread/tokenUsage/updated.
+        let p = json!({"tokenUsage":{"total":{
+            "inputTokens":120,"cachedInputTokens":80,"outputTokens":9
+        }}});
+        assert_eq!(
+            Events::cumulative_usage(&p),
+            Some(protocol::TokenCounts {
+                input: 40,
+                output: 9,
+                cache_read: 80,
+                cache_write: 0,
+                unclassified: 0,
+            })
+        );
     }
 
     #[test]

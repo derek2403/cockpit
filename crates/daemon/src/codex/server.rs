@@ -193,6 +193,7 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
                     }
                     None if msg["method"] == "account/rateLimits/updated" => {
                         if let Some(usage) = super::controls::limits(&msg["params"]["rateLimits"]) {
+                            state.brain.usage.report_limits(protocol::UsageProvider::Codex,&usage);
                             state.notify(protocol::DashboardEvent::CodexUsageUpdate { usage });
                         }
                         continue;

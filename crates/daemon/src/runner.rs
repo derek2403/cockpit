@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use crate::brain::mcp;
 use axum::extract::ws::Utf8Bytes;
 use protocol::{
     Answer, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, LiveMessage, MAX_PROMPT_BYTES,
@@ -67,13 +68,17 @@ pub fn encode(run_id: u64, seq: u64, event: ChatEvent) -> Frame {
         .into()
 }
 
+mod agents;
+
 pub struct Runner {
+    registry: Arc<agents::Registry>,
     sessions: Mutex<HashMap<Uuid, Arc<Session>>>,
     /// Starts at the clock, so ids also increase across restarts.
     last_run_id: AtomicU64,
 }
 
 pub struct Session {
+    registry: Arc<agents::Registry>,
     pub id: Uuid,
     /// Held while a prompt is being checked, so two cannot start together.
     pub(crate) starting: tokio::sync::Mutex<()>,
@@ -95,6 +100,8 @@ struct SessionState {
 
 struct ActiveRun {
     run_id: u64,
+    planning: Option<crate::brain::planning::ReplySlot>,
+    delegated: Option<mcp::Reply>,
     folder: String,
     title: Option<String>,
     started_ms: u64,
@@ -105,7 +112,7 @@ struct ActiveRun {
     abort: CancellationToken,
     inbox: mpsc::Sender<Word>,
     /// Questions still waiting for an answer.
-    questions: Vec<String>,
+    questions: Vec<protocol::Question>,
     last_seq: u64,
     replay: Replay,
 }
@@ -280,6 +287,7 @@ impl Runner {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::default(),
+            registry: Default::default(),
             last_run_id: AtomicU64::new(now_ms()),
         }
     }
@@ -292,6 +300,7 @@ impl Runner {
         Arc::clone(sessions.entry(id).or_insert_with(|| {
             Arc::new(Session {
                 id,
+                registry: Arc::clone(&self.registry),
                 starting: Default::default(),
                 open_tasks: Default::default(),
                 files: Default::default(),
@@ -457,7 +466,7 @@ impl Session {
         lock(&self.state)
             .active
             .as_ref()
-            .is_some_and(|run| run.questions.iter().any(|q| q == question))
+            .is_some_and(|run| run.questions.iter().any(|q| q.id == question))
     }
 
     pub fn is_active(&self) -> bool {
@@ -468,6 +477,12 @@ impl Session {
 impl SessionState {
     fn publish(&mut self, event: ChatEvent) {
         let Some(run) = &mut self.active else { return };
+        if let Some(slot) = &mut run.planning {
+            slot.observe(&event);
+        }
+        if let Some(reply) = &mut run.delegated {
+            reply.observe(&event);
+        }
         run.last_seq += 1;
         let name = supersedes(&event);
         let frame = encode(run.run_id, run.last_seq, event);
@@ -483,6 +498,10 @@ type ReviewStart = (oneshot::Sender<Result<(), String>>, serde_json::Value);
 
 pub enum Prompt {
     Text(String),
+    Scheduled(String),
+    Followup(String),
+    Delegated(String, mcp::Reply),
+    Planning(String, crate::brain::planning::ReplySlot),
     /// The handover request waits until the new chat can be opened.
     Review(oneshot::Sender<Result<(), String>>, protocol::ReviewRequest),
 }
@@ -493,11 +512,25 @@ pub async fn start(
     session: &Arc<Session>,
     folder: String,
     prompt: Prompt,
-    options: RunOptions,
+    mut options: RunOptions,
     images: Vec<String>,
 ) -> Result<(), String> {
+    let may_use_budget_confirmation = !matches!(
+        &prompt,
+        Prompt::Scheduled(_) | Prompt::Followup(_) | Prompt::Delegated(..)
+    );
+    let mut planning = None;
+    let mut delegated = None;
     let (text, review) = match prompt {
-        Prompt::Text(text) => (text, None),
+        Prompt::Text(text) | Prompt::Scheduled(text) | Prompt::Followup(text) => (text, None),
+        Prompt::Delegated(text, reply) => {
+            delegated = Some(reply);
+            (text, None)
+        }
+        Prompt::Planning(text, reply) => {
+            planning = Some(reply);
+            (text, None)
+        }
         Prompt::Review(ready, review) => {
             let scope=match &review.target{
                 protocol::ReviewTarget::UncommittedChanges=>"the uncommitted changes in this folder, including staged, unstaged and untracked files".into(),
@@ -521,9 +554,6 @@ pub async fn start(
         }
     };
     check_text(&text, &images)?;
-    if !state.chats.is_codex(session.id) {
-        options::check(&options)?;
-    }
     if state.shutdown.is_cancelled() {
         return Err("The daemon is shutting down".into());
     }
@@ -531,19 +561,69 @@ pub async fn start(
     if session.is_active() {
         return Err("This session is already answering a prompt".into());
     }
-    let (cwd, transcript, files) = {
+    // Membership edits also take session.starting. A stale client, scheduled
+    // prompt or queued follow-up cannot opt another member out of plan mode.
+    state.brain.check_checkout(state, session.id).await?;
+    let in_planning = planning.is_some();
+    let preset = state.brain.helper(session.id);
+    let quiet = delegated.is_some() || preset.is_some();
+    let plan_only = state.brain.configure_turn(session.id, &mut options)
+        || in_planning
+        || preset.is_some()
+        || (delegated.is_some() && options.plan);
+    options.plan |= plan_only;
+    let identity = state.brain.usage_identity(session.id);
+    let provider = if state.chats.is_codex(session.id) {
+        protocol::UsageProvider::Codex
+    } else {
+        protocol::UsageProvider::Claude
+    };
+    if !state.brain.usage.provider_enabled(provider) {
+        return Err("This provider is paused in Brain usage settings".into());
+    }
+    if let Some((task_id, _)) = &identity {
+        match state
+            .brain
+            .usage
+            .authorize_prompt(Some(task_id), may_use_budget_confirmation)
+        {
+            protocol::BudgetDecision::NeedsConfirmation | protocol::BudgetDecision::Stop => {
+                return Err("This task reached its token budget. Confirm one more prompt in Brain usage settings.".into());
+            }
+            protocol::BudgetDecision::Warn => {
+                // The usage panel carries the exact count and threshold; this also gives the
+                // active chat a durable warning before another request is sent.
+                session.tell(ChatEvent::Notice {
+                    text: "This task is at its token warning threshold.".into(),
+                });
+            }
+            protocol::BudgetDecision::Allowed => {}
+        }
+    }
+    if !state.chats.is_codex(session.id) {
+        options::check(&options)?;
+    }
+    let (cwd, transcript, files, roles) = {
         let (state, folder, id) = (Arc::clone(state), folder.clone(), session.id);
         let images = images.clone();
         tokio::task::spawn_blocking(move || {
             let (cwd, transcript) = check(&state, &folder, id)?;
             let files = uploads::resolve(&state.config.state_dir, &images)?;
-            Ok::<_, String>((cwd, transcript, files))
+            let roles = state.brain.claude_roles(id, &state.config.state_dir)?;
+            Ok::<_, String>((cwd, transcript, files, roles))
         })
         .await
         .map_err(|_| "Internal error".to_owned())??
     };
 
-    let abort = state.shutdown.child_token();
+    let abort = delegated
+        .as_ref()
+        .map(|reply| reply.stop.clone())
+        .unwrap_or_else(|| state.shutdown.child_token());
+    if abort.is_cancelled() {
+        return Err("Caller stopped".into());
+    }
+    let access = mcp::Access::open(state, session.id, &options, &abort, quiet)?;
     let started_ms = now_ms();
     let (turns, activity) = Turns::begin(started_ms);
     let (sender, inbox) = mpsc::channel(1);
@@ -551,10 +631,14 @@ pub async fn start(
         let mut session_state = lock(&session.state);
         let run_id = state.runner.next_run_id();
         *lock(&session.codex_turn) = (run_id, None);
+        let title = title_from_prompt(&text).or((!images.is_empty()).then(|| IMAGE_TITLE.into()));
+        session.begin_agents(run_id, &folder, options.model.clone(), title.clone());
         session_state.active = Some(ActiveRun {
             run_id,
+            planning,
+            delegated,
             folder: folder.clone(),
-            title: title_from_prompt(&text).or((!images.is_empty()).then(|| IMAGE_TITLE.into())),
+            title,
             started_ms,
             transcript_len: transcript.as_deref().map_or(0, file_len),
             transcript: transcript.clone(),
@@ -576,6 +660,8 @@ pub async fn start(
     }
     session.open_tasks.send_replace(Some(Vec::new()));
     let run = Run {
+        access,
+        quiet,
         state: Arc::clone(state),
         session: Arc::clone(session),
         folder,
@@ -591,7 +677,7 @@ pub async fn start(
         translator: Translator::default(),
         context: None,
         input: None,
-        questions: Questions::default(),
+        questions: Questions::new(plan_only),
         requests: Default::default(),
         unread: Vec::new(),
         dropped: Vec::new(),
@@ -604,8 +690,18 @@ pub async fn start(
         turns,
     };
     state.notify_session(&run.folder, session.id);
-    if run.review.is_none() {
+    if run.review.is_none() && !in_planning && !quiet {
         prompts::record(state, &text);
+    }
+    // Keep the user's own words in the live chat and prompt history.
+    let mut text = state.brain.brief(session.id, text, in_planning);
+    if let Some(preset) = preset
+        && !text.trim_start().starts_with('/')
+    {
+        text = crate::brain::planning::append_context(
+            text,
+            &mcp::helper_context(state, session.id, &preset),
+        );
     }
     if state.chats.is_codex(session.id) {
         state.tasks.spawn(async move {
@@ -633,9 +729,24 @@ pub async fn start(
         return Ok(());
     }
     let mut command = command(state, session.id, &cwd, transcript.is_some(), &options);
+    if let Some(access) = &run.access {
+        access.claude(&mut command);
+    }
+    if state.brain.push_blocked() {
+        command.args([
+            "--disallowedTools",
+            "Bash(git push:*),Bash(git -C * push:*)",
+        ]);
+    }
     uploads::allow(&mut command, &state.config.state_dir);
     let text = uploads::prompt(text, &files);
-    state.tasks.spawn(run.execute(command, text, inbox, abort));
+    if let Some(file) = &roles {
+        command.arg("--agents").arg(&file.0);
+    }
+    state.tasks.spawn(async move {
+        run.execute(command, text, inbox, abort).await;
+        drop(roles);
+    });
     Ok(())
 }
 
@@ -670,7 +781,14 @@ pub async fn say(
             return Err("Send text to this subagent".into());
         }
     }
-    let inbox = session.inbox().ok_or(OVER)?;
+    let inbox = {
+        let current = lock(&session.state);
+        let active = current.active.as_ref().ok_or(OVER)?;
+        if active.planning.is_some() || active.delegated.is_some() {
+            return Err("Wait for the shared reply before sending a private message".into());
+        }
+        active.inbox.clone()
+    };
     let files = {
         let (state, images) = (Arc::clone(state), images.clone());
         tokio::task::spawn_blocking(move || uploads::resolve(&state.config.state_dir, &images))
@@ -738,7 +856,11 @@ pub async fn answer(session: &Session, question: String, answer: Answer) -> Resu
 }
 
 /// Resolves the folder and makes sure the session may run there. Blocking.
-fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<PathBuf>), String> {
+pub(crate) fn check(
+    state: &AppState,
+    folder: &str,
+    id: Uuid,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
     let (cwd, transcript) = locate(state, folder, id)?;
     if transcript.is_none() || state.chats.is_codex(id) {
         let chat = state.chats.get(id).ok_or(
@@ -903,6 +1025,8 @@ enum Ending {
 /// The task driving one CLI process. Dropping it ends the run, so not even a panic can
 /// leave a session marked as running.
 pub(crate) struct Run {
+    pub(crate) access: Option<mcp::Access>,
+    quiet: bool,
     pub(crate) state: Shared,
     pub(crate) session: Arc<Session>,
     pub(crate) folder: String,
@@ -1252,22 +1376,27 @@ impl Run {
         self.flush();
         let id = question.id.clone();
         let summary = questions::summary(&question);
-        let by_subagent = question.agent.is_some();
+        let by_subagent = self.quiet || question.agent.is_some();
         let title = {
             let mut state = lock(&self.session.state);
-            state.publish(ChatEvent::Question { question });
+            state.publish(ChatEvent::Question {
+                question: question.clone(),
+            });
             state.active.as_mut().and_then(|run| {
-                run.questions.push(id.clone());
+                run.questions.push(question);
+                self.session.questions_changed(&run.questions);
                 run.title.clone()
             })
         };
-        push::question(
-            &self.state,
-            &self.folder,
-            self.session.id,
-            &id,
-            title.clone(),
-        );
+        if !self.quiet {
+            push::question(
+                &self.state,
+                &self.folder,
+                self.session.id,
+                &id,
+                title.clone(),
+            );
+        }
         self.state.notify(DashboardEvent::QuestionAsked {
             folder: self.folder.clone(),
             session_id: self.session.id.to_string(),
@@ -1289,7 +1418,8 @@ impl Run {
                 outcome,
             });
             if let Some(run) = &mut state.active {
-                run.questions.retain(|open| *open != id);
+                run.questions.retain(|open| open.id != id);
+                self.session.questions_changed(&run.questions);
             }
         }
         self.state.notify(DashboardEvent::QuestionClosed {
@@ -1532,11 +1662,39 @@ impl Run {
                 self.publish(event);
             }
             Output::Inventory(info) => self.state.inventory.remember(&self.folder, *info),
+            Output::Accounting(counts) => {
+                self.state.brain.record_tokens(
+                    &self.state,
+                    self.session.id,
+                    protocol::UsageProvider::Claude,
+                    None,
+                    counts,
+                );
+            }
+            Output::ChildAccounting {
+                child_id,
+                total_tokens,
+            } => {
+                self.state.brain.record_tokens(
+                    &self.state,
+                    self.session.id,
+                    protocol::UsageProvider::Claude,
+                    Some(&child_id),
+                    protocol::TokenCounts {
+                        unclassified: total_tokens,
+                        ..Default::default()
+                    },
+                );
+            }
             Output::Commands(names, terminal) => {
                 self.state.commands.remember(&self.folder, names, terminal)
             }
             Output::Limits(info) => {
                 if let Some(usage) = self.state.update_usage(&info) {
+                    self.state
+                        .brain
+                        .usage
+                        .report_limits(protocol::UsageProvider::Claude, &usage);
                     self.flush();
                     self.publish(ChatEvent::UsageUpdate { usage });
                 }
@@ -1590,6 +1748,7 @@ impl Run {
     }
 
     fn publish(&self, event: ChatEvent) {
+        self.observe(&event);
         lock(&self.session.state).publish(event);
     }
 }
@@ -1608,13 +1767,15 @@ impl Drop for Run {
         if !withdrawn.is_empty() {
             self.publish_unread();
         }
+        // Retire the CLI capability before releasing the run or advertising idle.
+        self.access.take();
         for event in self.translator.finish_tasks(self.outcome.aborted) {
             self.publish(event);
         }
         // Before the session is free, as the next run sets it again.
         lock(&self.session.children).clear();
         self.session.open_tasks.send_replace(None);
-        let ended = {
+        let mut ended = {
             let mut state = lock(&self.session.state);
             state.publish(ChatEvent::Done {
                 is_error: self.outcome.is_error,
@@ -1624,10 +1785,18 @@ impl Drop for Run {
             state.publish(ChatEvent::Status {
                 state: RunState::Idle,
             });
+            self.session
+                .end_agents(self.outcome.aborted, self.outcome.is_error);
             let ended = state.active.take();
             state.live.take_if(|live| live.receiver_count() == 0);
             ended
         };
+        if let Some(slot) = ended.as_mut().and_then(|r| r.planning.take()) {
+            slot.finish(&self.state, self.outcome.aborted, self.outcome.is_error);
+        }
+        if let Some(reply) = ended.as_mut().and_then(|r| r.delegated.take()) {
+            reply.finish(self.outcome.aborted, self.outcome.is_error);
+        }
         // Nobody asked for the end that a stopping daemon brings about.
         let is_cut_off = self.outcome.aborted && self.state.shutdown.is_cancelled();
         if (!self.outcome.aborted || is_cut_off) && !self.continues {
@@ -1637,12 +1806,13 @@ impl Drop for Run {
         self.state.notify_session(&self.folder, self.session.id);
         if let Some(run) = ended.filter(|_| !self.continues) {
             // Not for a run the user stopped, nor while the daemon shuts down.
-            if !self.outcome.aborted && !self.state.shutdown.is_cancelled() {
+            if !self.quiet && !self.outcome.aborted && !self.state.shutdown.is_cancelled() {
                 let failed = self.outcome.is_error;
                 push::run_finished(&self.state, &run.folder, self.session.id, run.title, failed);
             }
             self.state.wake.ended(self.session.id);
             self.state.notify(DashboardEvent::RunFinished {
+                quiet: self.quiet,
                 folder: run.folder,
                 session_id: self.session.id.to_string(),
                 run_id: run.run_id,
@@ -1668,7 +1838,7 @@ fn go_on(
             &state,
             &session,
             folder,
-            Prompt::Text(text.clone()),
+            Prompt::Followup(text.clone()),
             options,
             images.clone(),
         );
@@ -1778,6 +1948,8 @@ mod tests {
         let mut state = SessionState {
             active: Some(ActiveRun {
                 run_id: 9,
+                planning: None,
+                delegated: None,
                 folder: String::new(),
                 title: None,
                 started_ms: 0,

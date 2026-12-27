@@ -73,7 +73,7 @@ impl Side {
     }
 
     pub fn is_open(self) -> bool {
-        self.cockpit.panel_open.get() && !self.btw.is_open()
+        !self.cockpit.planning() && self.cockpit.panel_open.get() && !self.btw.is_open()
     }
 
     /// Whether it or the side questions lie over the page, which then cannot be used.
@@ -331,8 +331,8 @@ pub fn SidePanel() -> impl IntoView {
 pub struct Setup {
     model: Signal<Option<String>>,
     effort: Signal<Option<String>>,
-    models: Memo<Vec<Offer>>,
-    efforts: Memo<Vec<Offer>>,
+    pub(crate) models: Memo<Vec<Offer>>,
+    pub(crate) efforts: Memo<Vec<Offer>>,
     default_model: Signal<Option<String>>,
     default_effort: Signal<Option<String>>,
     replied: Memo<Option<String>>,
@@ -352,8 +352,15 @@ impl Setup {
     }
 
     pub fn new(cockpit: Cockpit, codex: Signal<bool>) -> Self {
+        Self::for_choice(cockpit, codex, cockpit.choice)
+    }
+
+    pub(crate) fn for_choice(
+        cockpit: Cockpit,
+        codex: Signal<bool>,
+        choice: RwSignal<protocol::RunOptions>,
+    ) -> Self {
         let side = use_side();
-        let choice = cockpit.choice;
         let model = Signal::derive(move || choice.with(|choice| choice.model.clone()));
         let effort = Signal::derive(move || choice.with(|choice| choice.effort.clone()));
         let selected = Memo::new(move |_| {
@@ -473,7 +480,7 @@ fn RunSettings() -> impl IntoView {
         effort_now,
         has_fast,
     } = Setup::new(cockpit, codex);
-    let plan = move || choice.with(|choice| choice.plan);
+    let plan = move || cockpit.plan_only() || choice.with(|choice| choice.plan);
     view! {
         <Show when=move || cockpit.options.with(Option::is_some)>
             <Show when=move || !codex.get() || models.with(|m| !m.is_empty())>
@@ -518,12 +525,13 @@ fn RunSettings() -> impl IntoView {
                     type="button"
                     class="switch-row"
                     role="switch"
+                    disabled=move || cockpit.plan_only()
                     aria-checked=move || plan().to_string()
                     on:click=move |_| choice.update(|choice| choice.plan = !choice.plan)
                 >
                     <span class="switch-text">
                         <b>"Plan mode"</b>
-                        <span>"Plans only, changes nothing"</span>
+                        <span>{move || if cockpit.plan_only() {"Another member of this task has edit access."}else{"Plans only, changes nothing"}}</span>
                     </span>
                     <i class="switch" aria-hidden="true"></i>
                 </button>
@@ -915,6 +923,7 @@ fn Details() -> impl IntoView {
             <button type="button" class="button find-message" on:click=move |_| library.search(true)>
                 <Icon glyph=Glyph::Search />"Find in this chat"
             </button>
+            <crate::brain::AddToTask />
             <CopyCommand />
             <crate::rewind::Checkpoint />
             {move || side.chat.get().map(|chat| view! { <crate::export::Export chat=chat /> })}
