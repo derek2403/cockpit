@@ -516,6 +516,9 @@ pub fn Composer(
                                     <span class="run-effort">{setup.effort_now}</span>
                                 </Show>
                             </span>
+                            <Show when=move || setup.has_fast.get() && cockpit.choice.with(|o| o.fast)>
+                                <span class="run-plan">"Fast"</span>
+                            </Show>
                             {move || plans.get().then(|| view! { <span class="run-plan">"Plan mode"</span> })}
                             <span class="run-chevron"><Icon glyph=Glyph::Chevron /></span>
                         </button>

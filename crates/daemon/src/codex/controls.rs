@@ -41,6 +41,7 @@ pub(super) async fn list(client: &Client) -> Result<Vec<CodexModel>, String> {
                 label: model["displayName"].as_str().unwrap_or(value).into(),
                 efforts,
                 default_effort: model["defaultReasoningEffort"].as_str().map(str::to_owned),
+                fast: model["serviceTiers"].as_array().is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "fast")),
                 is_default: model["isDefault"] == true,
             });
         }

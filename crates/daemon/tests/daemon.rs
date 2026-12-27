@@ -5939,3 +5939,14 @@ async fn codex_markdown_follows_the_cursor_and_respects_the_folder() {
     let path = format!("/api/sessions/{id}/markdown?folder=my_app");
     assert!(cockpit.get(&path).await.status().is_client_error());
 }
+
+#[tokio::test]
+async fn codex_fast_is_checked_against_the_selected_model() {
+    let cockpit=Cockpit::with_codex();
+    let (_,mut ws)=cockpit.codex_chat().await;
+    for (model,fast,error) in [("small",true,true),("large",true,false),("large",false,false)] {
+        let text=if fast {"fast turn"} else {"standard turn"};
+        send(&mut ws,json!({"type":"prompt","folder":"app","text":text,"options":{"model":model,"fast":fast}})).await;
+        assert_eq!(done(&whole_run(&mut ws).await),(error,false));
+    }
+}

@@ -443,6 +443,9 @@ pub struct RunOptions {
     /// more permissions than the daemon's own setting.
     #[serde(default)]
     pub plan: bool,
+    /// Request Fast for this Codex prompt only, when the model supports it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
 }
 
 /// `GET /api/options`: what the prompt box can offer.
@@ -472,6 +475,8 @@ pub struct CodexModel {
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
     pub is_default: bool,
+    #[serde(default)]
+    pub fast: bool,
 }
 
 impl CodexModel {

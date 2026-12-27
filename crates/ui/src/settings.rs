@@ -33,6 +33,7 @@ pub mod choices {
 
     /// Without what the daemon does not offer, or no longer: the page could not show it.
     pub fn offered(mut choice: RunOptions, options: &PromptOptions) -> RunOptions {
+        choice.fast = false;
         choice
             .model
             .take_if(|model| options.models.iter().all(|m| m.value != *model));
@@ -48,6 +49,7 @@ pub mod choices {
             choice.model = None;
         }
         let selected = CodexModel::selected(models, choice.model.as_deref());
+        choice.fast &= selected.is_some_and(|m| m.fast);
         choice
             .effort
             .take_if(|e| !selected.is_some_and(|m| m.efforts.contains(e)));
@@ -241,6 +243,7 @@ mod tests {
             model: model.map(Into::into),
             effort: effort.map(Into::into),
             plan: true,
+            ..Default::default()
         };
         for (chosen, kept) in [
             (choice(None, None), choice(None, None)),
@@ -388,12 +391,14 @@ fn changing_codex_model_keeps_only_supported_efforts() {
         efforts: vec!["low".into()],
         default_effort: None,
         is_default: true,
+        fast: false,
     };
     let models = [model];
     let mut choice = RunOptions {
         model: Some("small".into()),
         effort: Some("high".into()),
         plan: true,
+            ..Default::default()
     };
     let changed = choices::codex(choice.clone(), &models);
     assert!(changed.effort.is_none() && changed.plan);

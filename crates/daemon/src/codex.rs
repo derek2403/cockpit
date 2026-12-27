@@ -121,11 +121,17 @@ pub async fn turn(
         return Ok(true);
     }
     let mut settings = json!({});
-    if run.options.model.is_some() || run.options.effort.is_some() {
+    if run.options.fast || run.options.model.is_some() || run.options.effort.is_some() {
         let models = controls::list(&client).await?;
         let model = protocol::CodexModel::selected(&models, run.options.model.as_deref())
             .ok_or("Choose an available Codex model")?;
         settings["model"] = json!(model.value);
+        if run.options.fast {
+            if !model.fast {
+                return Err("Fast is unavailable for this Codex model".into());
+            }
+            settings["serviceTierForTurn"] = json!("fast");
+        }
         if let Some(effort) = run
             .options
             .effort

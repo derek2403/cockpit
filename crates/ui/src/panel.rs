@@ -325,6 +325,7 @@ pub struct Setup {
     replied: Memo<Option<String>>,
     pub model_now: Signal<String>,
     pub effort_now: Signal<String>,
+    pub has_fast: Signal<bool>,
 }
 
 impl Setup {
@@ -425,6 +426,7 @@ impl Setup {
             replied,
             model_now,
             effort_now,
+            has_fast: Signal::derive(move || selected.with(|s| s.as_ref().is_some_and(|m| m.fast))),
         }
     }
 }
@@ -447,6 +449,7 @@ fn RunSettings() -> impl IntoView {
         replied,
         model_now,
         effort_now,
+        has_fast,
     } = Setup::new(cockpit, codex);
     let plan = move || choice.with(|choice| choice.plan);
     view! {
@@ -465,6 +468,16 @@ fn RunSettings() -> impl IntoView {
                             choose=move |value| choice.update(|choice| choice.effort = value) />
                     </Fold>
                 </Show>
+            </Show>
+            <Show when=move || has_fast.get()>
+                <section class="group">
+                    <button type="button" class="switch-row" role="switch"
+                        aria-checked=move || choice.with(|o| o.fast.to_string())
+                        on:click=move |_| choice.update(|o| o.fast = !o.fast)>
+                        <span class="switch-text"><b>"Fast"</b><span>"Uses your limit faster"</span></span>
+                        <i class="switch" aria-hidden="true"></i>
+                    </button>
+                </section>
             </Show>
             <section class="group" aria-label="Plan mode">
                 <button
