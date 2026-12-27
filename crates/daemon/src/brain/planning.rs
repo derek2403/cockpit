@@ -63,7 +63,7 @@ pub(crate) fn append_context(text: String, extra: &str) -> String {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct Ledger {
-    messages: HashMap<String, Vec<PlanMessage>>,
+    pub(super) messages: HashMap<String, Vec<PlanMessage>>,
     memory: HashMap<String, Vec<PlanNote>>,
     #[serde(default)]
     task_memory: HashMap<String, Vec<PlanNote>>,
@@ -195,7 +195,7 @@ impl Ledger {
 
 // Catch common credential formats before a note is shared. Free text cannot
 // be exhaustively screened, so leads are also instructed to omit secrets.
-fn sensitive(text: &str) -> bool {
+pub(super) fn sensitive(text: &str) -> bool {
     let lower = text
         .to_ascii_lowercase()
         .replace([' ', '\t', '"', '\''], "");
@@ -218,7 +218,7 @@ fn sensitive(text: &str) -> bool {
 
 #[derive(Deserialize)]
 pub(crate) struct TaskQuery {
-    id: String,
+    pub(super) id: String,
 }
 
 #[derive(serde::Serialize)]
@@ -315,7 +315,7 @@ fn safe_memory_dir(root: &Path, dir: &Path) -> bool {
     true
 }
 
-async fn task(state: &Shared, id: &str) -> Result<BrainTask, ApiFailure> {
+pub(super) async fn task(state: &Shared, id: &str) -> Result<BrainTask, ApiFailure> {
     let task = lock(&state.brain.current)
         .iter()
         .find(|t| t.id == id)
