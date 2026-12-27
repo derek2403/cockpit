@@ -78,7 +78,11 @@ impl Events {
                 return Some(Event::Thought { duration_ms });
             }
             "commandExecution" if start => {
-                return Some(tool(id, "Bash", json!({"command":item["command"]})));
+                return Some(tool(
+                    id,
+                    "Bash",
+                    json!({"command":command(item["command"].as_str()?)}),
+                ));
             }
             "fileChange" if start => {
                 return Some(tool(id, "FileChange", json!({"changes":item["changes"]})));
@@ -130,5 +134,61 @@ fn tool(id: String, name: &str, input: Value) -> Event {
         name: name.into(),
         input: trim_input(input),
         parent_tool_use_id: None,
+    }
+}
+
+/// Codex renders the shell argv as one quoted line. Unwrap only a single
+/// argument, never a suffix that might itself run another command.
+pub(super) fn command(line: &str) -> String {
+    let Some(arg) = line.strip_prefix("/bin/zsh -lc ") else {
+        return line.into();
+    };
+    let mut chars = arg.chars().peekable();
+    let mut out = String::new();
+    while let Some(quote) = chars.next() {
+        if quote == '\\' && chars.next_if_eq(&'\'').is_some() {
+            out.push('\'');
+            continue;
+        }
+        if !matches!(quote, '\'' | '"') {
+            return line.into();
+        }
+        loop {
+            let Some(c) = chars.next() else {
+                return line.into();
+            };
+            if c == quote {
+                break;
+            }
+            if c == '\\'
+                && quote == '"'
+                && let Some(escaped) = chars.next_if(|c| matches!(c, '"' | '\\' | '$' | '`'))
+            {
+                out.push(escaped);
+            } else {
+                out.push(c)
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unwrap_only_the_outer_shell() {
+        assert_eq!(command(r#"/bin/zsh -lc "echo \"ok\"""#), r#"echo "ok""#);
+        assert_eq!(
+            command(r#"/bin/zsh -lc 'printf '\''%s'\'' x'"#),
+            "printf '%s' x"
+        );
+        for line in [
+            "pwd",
+            "/bin/zsh -lc 'pwd' && ls",
+            "/bin/zsh -lc 'unfinished",
+        ] {
+            assert_eq!(command(line), line);
+        }
     }
 }
