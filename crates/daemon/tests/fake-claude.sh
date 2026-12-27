@@ -164,6 +164,9 @@ case "$prompt" in
         case "$prompt" in
             "Planning: hold planning"*) touch "$HOME/planning"; wait_for release ;;
             "Planning: failed planning"*) exit 1 ;;
+            "Planning: Propose cards"*|"Planning: Board proposal"*)
+                result '1. Backend | Define API | Document the guest checkout fields | -\n2. Frontend | Connect form | Use the agreed API | 1'
+                exit 0 ;;
         esac
         result 'Define the API contract before connecting the UI.\nPROJECT MEMORY: Test API compatibility before release.'
         exit 0 ;;
