@@ -50,10 +50,26 @@ def item(kind, **fields):
     notify("item/completed", item=dict(info, status="completed", exitCode=0))
 
 
+def activity(owner, child, kind):
+    row = saved[owner][0]
+    item = dict(type="subAgentActivity", id="activity-" + str(len(row["items"])),
+                agentThreadId=child, kind=kind,
+                agentPath="/root/scout" + ("/reader" if child == "nested" else ""),
+                model="small" if kind == "started" else None,
+                reasoningEffort="medium" if kind == "started" else None)
+    row["items"].append(item)
+    # These are lifecycle reports, not a tool running until the child finishes.
+    send(method="item/completed", params=dict(threadId=owner, turnId=row["id"], item=item))
+
+
 for line in sys.stdin:
     msg = json.loads(line)
     method = msg.get("method")
     if method == "initialized":
+        continue
+    if method is None and msg["id"] == "nested-question":
+        assert msg["result"] == dict(decision="accept")
+        send(method="serverRequest/resolved", params=dict(threadId="nested", requestId=msg["id"]))
         continue
     if method is None and msg["id"] == "child-question":
         assert msg["result"] == dict(decision="accept")
@@ -87,9 +103,14 @@ for line in sys.stdin:
                     dict(row, id="wrong", cwd="elsewhere")]
         send(id=key, result=dict(data=rows, nextCursor=None))
     elif method == "thread/read":
-        parent = child_owner if p["threadId"] == "child" else "unrelated"
+        parent = child_owner if p["threadId"] == "child" else (
+            "child" if p["threadId"] == "nested" else "unrelated")
         send(id=key, result=dict(thread=dict(id=p["threadId"], parentThreadId=parent)))
     elif method == "thread/turns/list":
+        if p["itemsView"] == "notLoaded":
+            assert p["limit"] == 1 and p["sortDirection"] == "desc"
+            send(id=key, result=dict(data=[dict(saved[p["threadId"]][0], items=[])]))
+            continue
         assert p["itemsView"] == "full" and p["sortDirection"] in ("desc", "asc")
         turns = saved.get(p["threadId"], [])
         start = 0 if not p.get("cursor") else int(p["cursor"].split(":")[1])
@@ -300,6 +321,19 @@ for line in sys.stdin:
             elif text != "silent":
                 pending[request] = thread, turn, expected
             continue
+        if text == "activities":
+            child_owner = thread
+            for owner, child, kind in [(thread, "child", "started"), ("child", "nested", "interacted")]:
+                saved[child] = [dict(id=child + "-turn", status="inProgress", items=[
+                    dict(id="intro", type="userMessage", content=[dict(type="text", text="Read files")])])]
+                # No thread/started. Only the activity tells cockpit where to route this thread.
+                activity(owner, child, kind)
+                # The nested turn started before its parent reported it.
+                if child != "nested":
+                    send(method="turn/started", params=dict(threadId=child, turn=dict(id=child + "-turn")))
+                send(method="item/agentMessage/delta", params=dict(threadId=child, delta="private"))
+            activity(thread, "child", "interacted")
+            continue
         if text == "agents":
             child_owner = thread
             saved["child"] = [dict(id="child-turn", status="inProgress", items=[
@@ -339,6 +373,12 @@ for line in sys.stdin:
         if text != "hold":
             notify("item/completed", item=dict(type="agentMessage", id="m", text="reply"))
             finish("completed")
+    elif method == "turn/steer" and p["threadId"] == "nested":
+        assert p["expectedTurnId"] == "nested-turn"
+        saved["nested"][0]["items"].append(dict(id="nested-msg", type="userMessage", content=p["input"]))
+        send(id=key, result=dict(turnId="nested-turn"))
+        send(id="nested-question", method="item/commandExecution/requestApproval",
+             params=dict(threadId="nested", turnId="nested-turn", itemId="cmd", command="pwd"))
     elif method == "turn/steer" and p["threadId"] == "child":
         assert p["expectedTurnId"] == "child-turn"
         saved["child"][0]["items"].extend([
@@ -356,6 +396,10 @@ for line in sys.stdin:
             assert p["input"][1]["type"] == "localImage"
         saved[thread][0]["items"].append(dict(type="userMessage", id="steered", content=p["input"]))
         send(id=key, result=dict(turnId=turn))
+        if p["input"][0]["text"] == "finish activity":
+            activity(thread, "child", "completed")
+            saved["child"][0]["status"] = "completed"
+            continue
         if p["input"][0]["text"] == "finish child":
             send(method="turn/completed", params=dict(threadId="child", turn=dict(id=turn, status="completed")))
             notify("item/completed", item=dict(type="collabAgentToolCall", id="wait",
@@ -363,6 +407,11 @@ for line in sys.stdin:
                    agentsStates={"second":dict(status="completed")}))
             continue
         finish("completed")
+    elif method == "turn/interrupt" and p["threadId"] == "nested":
+        assert p["turnId"] == "nested-turn"
+        send(id=key, result={})
+        saved["nested"][0]["status"] = "interrupted"
+        activity("child", "nested", "interrupted")
     elif method == "turn/interrupt" and p["threadId"] == "child":
         assert p["turnId"] == "child-turn"
         send(id=key, result={})

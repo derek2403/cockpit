@@ -37,27 +37,54 @@ impl Children {
             return Some(tx);
         }
         let id = p["threadId"].as_str()?;
-        if let Some(tx) = streams.get(id) {
+        let direct = streams.get(id);
+        let tx = direct.or_else(|| self.0.get(id))?.clone();
+        // An item on a child can announce a grandchild before its thread starts.
+        // Install the route here, before the next line from the server is read.
+        if matches!(method, "item/started" | "item/completed") {
             let item = &p["item"];
-            if item["type"] == "collabAgentToolCall" {
-                for child in receivers(item) {
+            for child in receivers(item) {
+                if child != id && !streams.contains_key(child) {
                     self.0.insert(child.into(), tx.clone());
                 }
             }
-            return Some(tx.clone());
+        }
+        if direct.is_some() || super::requests::supported(&msg["method"]) {
+            return Some(tx);
         }
         match method {
             "thread/closed" => self.0.remove(id),
             "serverRequest/resolved"
             | "item/started"
             | "item/completed"
-            | "item/commandExecution/requestApproval"
-            | "item/fileChange/requestApproval"
-            | "item/tool/requestUserInput" => self.0.get(id).cloned(),
-            "thread/status/changed" | "turn/started" | "turn/completed" => self.0.get(id).cloned(),
+            | "thread/status/changed"
+            | "turn/started"
+            | "turn/completed" => Some(tx),
             _ => None,
         }
     }
+}
+
+/// The item envelope can complete while the reported agent is still working.
+pub(super) fn activity(item: &Value) -> Option<(&str, bool)> {
+    if item["type"] != "subAgentActivity" {
+        return None;
+    }
+    let child = item["agentThreadId"].as_str().filter(|s| !s.is_empty())?;
+    let running = match item["kind"].as_str()? {
+        "started" | "interacted" => true,
+        "interrupted" | "completed" => false,
+        _ => return None,
+    };
+    Some((child, running))
+}
+
+pub(super) fn title(item: &Value) -> &str {
+    item["agentPath"]
+        .as_str()
+        .and_then(|path| path.rsplit('/').find(|part| !part.is_empty()))
+        .or_else(|| item["prompt"].as_str().and_then(|p| p.lines().next()))
+        .unwrap_or("Codex subagent")
 }
 
 fn receivers(item: &Value) -> impl Iterator<Item = &str> {
@@ -66,17 +93,16 @@ fn receivers(item: &Value) -> impl Iterator<Item = &str> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
+        .filter(|id| item["type"] == "collabAgentToolCall" && !id.is_empty())
+        .chain(activity(item).map(|(child, _)| child))
 }
 
 /// Keep a link in the parent after the live working list disappears.
 pub(super) fn spawned(item: &Value) -> impl Iterator<Item = TaskInfo> {
     receivers(item)
-        .filter(|_| item["tool"] == "spawnAgent")
+        .filter(|_| item["tool"] == "spawnAgent" || item["kind"] == "started")
         .map(|child| {
-            let title = item["prompt"]
-                .as_str()
-                .and_then(|s| s.lines().next())
-                .unwrap_or("Codex subagent");
+            let title = title(item);
             TaskInfo {
                 key: child.into(),
                 title: title.chars().take(120).collect(),
@@ -94,16 +120,39 @@ pub(super) fn spawned(item: &Value) -> impl Iterator<Item = TaskInfo> {
 }
 
 #[derive(Default)]
-pub(super) struct Agents(BTreeMap<String, TaskInfo>, HashMap<String, String>);
+pub(super) struct Agents {
+    working: BTreeMap<String, TaskInfo>,
+    // A lifecycle report can identify a running child before we see its turn id.
+    turns: HashMap<String, Option<String>>,
+}
 
 impl Agents {
-    pub fn turn(&self, child: &str) -> Option<&str> {
-        self.0.get(child)?;
-        self.1.get(child).map(String::as_str)
+    pub async fn turn(&self, client: &super::server::Client, child: &str) -> Option<String> {
+        if let Some(turn) = self.turns.get(child)? {
+            return Some(turn.clone());
+        }
+        // turn/started can precede the parent item that registers its route.
+        // Resolve the active turn only when needed. Never guess from the parent's id.
+        let params = serde_json::json!({"threadId":child,"itemsView":"notLoaded","sortDirection":"desc","limit":1});
+        let page = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            client.call("thread/turns/list", params),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let current = &page["data"][0];
+        if current["status"] != "inProgress" {
+            return None;
+        }
+        current["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
     }
 
     pub fn asker(&self, id: &str) -> Option<protocol::Asker> {
-        let info = self.0.get(id)?;
+        let info = self.working.get(id)?;
         Some(protocol::Asker {
             key: Some(id.to_owned()),
             title: info.title.clone(),
@@ -124,7 +173,7 @@ impl Agents {
             return Err("This subagent is no longer attached to the run".into());
         }
         let input = super::user_input(text, Vec::new());
-        if let Some(turn) = self.turn(key) {
+        if let Some(turn) = self.turn(client, key).await {
             let response = client
                 .call(
                     "turn/steer",
@@ -134,7 +183,7 @@ impl Agents {
             if response["turnId"] != turn {
                 return Err("Codex did not confirm the subagent turn".into());
             }
-        } else if !self.0.contains_key(key) {
+        } else if !self.working.contains_key(key) {
             let response = client
                 .call(
                     "turn/start",
@@ -151,7 +200,7 @@ impl Agents {
     }
 
     fn agent(&mut self, id: &str) -> &mut TaskInfo {
-        self.0.entry(id.into()).or_insert_with(|| TaskInfo {
+        self.working.entry(id.into()).or_insert_with(|| TaskInfo {
             key: id.into(),
             kind: TaskKind::Agent,
             title: "Codex subagent".into(),
@@ -174,11 +223,15 @@ impl Agents {
             };
             crate::state::lock(&session.children).insert(id.to_owned());
             let agent = self.agent(id);
-            if let Some(name) = info["agentNickname"].as_str() {
+            if agent.title == "Codex subagent"
+                && let Some(name) = info["agentNickname"].as_str()
+            {
                 agent.title = name.into()
             }
             agent.agent_type = info["agentRole"].as_str().map(str::to_owned);
-            agent.model = info["model"].as_str().map(str::to_owned);
+            if let Some(model) = info["model"].as_str() {
+                agent.model = Some(model.to_owned());
+            }
         } else if let Some(id) = p["threadId"].as_str() {
             if method == "thread/closed" {
                 crate::state::lock(&session.children).remove(id);
@@ -186,17 +239,39 @@ impl Agents {
             if method == "turn/started" || p["status"]["type"] == "active" {
                 self.agent(id);
                 if let Some(turn) = p["turn"]["id"].as_str() {
-                    self.1.insert(id.into(), turn.into());
+                    self.turns.insert(id.into(), Some(turn.into()));
                 }
             } else {
-                self.1.remove(id);
-                self.0.remove(id);
+                self.turns.remove(id);
+                self.working.remove(id);
             }
         }
         self.publish(session);
     }
 
-    pub fn collaboration(&mut self, session: &Session, item: &Value) {
+    pub fn collaboration(&mut self, session: &Session, owner: &str, root: &str, item: &Value) {
+        if let Some((id, running)) = activity(item) {
+            if id == root || id == owner {
+                return;
+            }
+            crate::state::lock(&session.children).insert(id.to_owned());
+            if running {
+                self.turns.entry(id.into()).or_default();
+                let agent = self.agent(id);
+                agent.title = title(item).chars().take(120).collect();
+                if let Some(model) = item["model"].as_str() {
+                    agent.model = Some(model.into());
+                }
+            } else {
+                self.working.remove(id);
+                self.turns.remove(id);
+            }
+            self.publish(session);
+            return;
+        }
+        if item["type"] != "collabAgentToolCall" {
+            return;
+        }
         let states = &item["agentsStates"];
         let reported = states
             .as_object()
@@ -206,6 +281,9 @@ impl Agents {
             .chain(reported)
             .collect::<std::collections::BTreeSet<_>>()
         {
+            if id == root || id == owner {
+                continue;
+            }
             let status = states[id]["status"].as_str();
             let running = match status {
                 Some("running" | "pendingInit") => true,
@@ -225,10 +303,11 @@ impl Agents {
                 None => continue,
             };
             if !running {
-                self.1.remove(id);
-                self.0.remove(id);
+                self.turns.remove(id);
+                self.working.remove(id);
                 continue;
             }
+            crate::state::lock(&session.children).insert(id.to_owned());
             let agent = self.agent(id);
             if let Some(model) = item["model"].as_str() {
                 agent.model = Some(model.into())
@@ -247,11 +326,11 @@ impl Agents {
 
     fn publish(&self, session: &Session) {
         let tasks = self
-            .0
+            .working
             .values()
             .cloned()
             .map(|info| OpenTask {
-                id: self.1.get(&info.key).cloned(),
+                id: self.turns.contains_key(&info.key).then(|| info.key.clone()),
                 info,
                 run_id: None,
             })

@@ -120,3 +120,74 @@ async fn claude_child_reads_its_sidechain_and_gets_the_exact_message() {
     assert!(!page.can_send);
     assert!(matches!(&page.items[1].body, HistoryBody::Assistant{text} if text=="Child answer"));
 }
+
+#[tokio::test]
+async fn activity_alone_routes_descendants_and_keeps_their_history_links() {
+    let c = Cockpit::with_codex();
+    let (id, mut ws) = c.codex_chat().await;
+    prompt(&mut ws, "app", "activities").await;
+    let tasks = loop {
+        let tasks = at_work(&mut ws, "child nested").await;
+        if tasks.iter().all(|task| task.can_stop) {
+            break tasks;
+        }
+    };
+    assert_eq!(tasks[0].task.title, "scout");
+    assert_eq!(tasks[0].task.model.as_deref(), Some("small"));
+    assert_eq!(tasks[1].task.title, "reader");
+    let mut late = c.chat(&id).await;
+    assert_eq!(at_work(&mut late, "child nested").await, tasks);
+
+    assert!(tell(&c, &id, "nested", "read this").await.is_success());
+    let q = question(&mut ws).await;
+    let agent = q.agent.unwrap();
+    assert_eq!(agent.key.as_deref(), Some("nested"));
+    assert_eq!(agent.title, "reader");
+    answer(&mut ws, &q.id, json!({"decision":"allow"})).await;
+    assert_eq!(closed(&mut ws).await.0, q.id);
+    let path = format!("/api/sessions/{id}/child?folder=app&key=");
+    let nested: protocol::ChildPage = c.json(&format!("{path}nested")).await;
+    assert!(nested.can_send);
+    assert!(
+        matches!(&nested.items.last().unwrap().body,HistoryBody::User{text,..} if text=="read this")
+    );
+
+    // Neither end sends a turn/completed notification. The parent keeps running.
+    assert!(stop(&c, &id, "nested").await.is_success());
+    at_work(&mut ws, "child").await;
+    say(&mut ws, "finish activity", None).await;
+    let message = next_list(&mut ws).await.0.remove(0);
+    change(&mut ws, "send_now", &message.id).await;
+    at_work(&mut ws, "").await;
+    assert!(stop(&c, &id, "child").await.is_client_error());
+
+    send(&mut ws, json!({"type":"abort"})).await;
+    let frames = whole_run(&mut late).await;
+    assert_eq!(done(&frames), (false, true));
+    assert!(text_of(&frames).is_empty());
+    let root = c.history(&id).await;
+    let links = |items: &[protocol::HistoryItem]| {
+        items
+            .iter()
+            .filter_map(|row| match &row.body {
+                HistoryBody::ToolUse { name, input, .. } if name == "subAgentActivity" => {
+                    Some(input["children"].clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(links(&root.items), [json!(["child"])]);
+    assert!(root.items.iter().any(|row|matches!(&row.body,HistoryBody::Task{task} if task.key=="child" && task.title=="scout")));
+    let page: protocol::ChildPage = c.json(&format!("{path}child")).await;
+    assert_eq!(links(&page.items), [json!(["nested"])]);
+    let saved: protocol::ChildPage = c.json(&format!("{path}nested")).await;
+    assert!(!saved.can_send);
+    assert_eq!(saved.items, nested.items);
+    assert!(
+        c.get(&format!("{path}unrelated"))
+            .await
+            .status()
+            .is_client_error()
+    );
+}

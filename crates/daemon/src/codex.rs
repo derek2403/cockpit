@@ -288,7 +288,7 @@ pub async fn turn(
                 if abort.is_cancelled() { continue }
                 match word {
                     Word::StopTask {key, result} => {
-                        let stopped = match agents.turn(&key) {
+                        let stopped = match agents.turn(&client,&key).await {
                             Some(child_turn) if key != thread => client.call("turn/interrupt",
                                 json!({"threadId":key,"turnId":child_turn})).await.map(|_| ()),
                             _ => Err("No running turn for this subagent".into()),
@@ -319,7 +319,10 @@ pub async fn turn(
         let p = &message["params"];
         if let Some(request) = message.get("id") {
             let other = p["threadId"].as_str().filter(|id| *id != thread);
-            let expected = other.map_or(Some(turn), |child| agents.turn(child));
+            let expected = match other {
+                Some(child) => agents.turn(&client, child).await,
+                None => Some(turn.to_owned()),
+            };
             if !stopping
                 && !abort.is_cancelled()
                 && expected.is_some_and(|expected| {
@@ -345,7 +348,12 @@ pub async fn turn(
                         run.close_question(id, outcome);
                     }
                 }
-                "item/started" | "item/completed" => run.requests.item(method, &p["item"]),
+                "item/started" | "item/completed" => {
+                    if let Some(owner) = p["threadId"].as_str() {
+                        agents.collaboration(&run.session, owner, &thread, &p["item"]);
+                    }
+                    run.requests.item(method, &p["item"]);
+                }
                 _ => agents.child(&run.session, method, p),
             }
             continue;
@@ -353,10 +361,8 @@ pub async fn turn(
         if p["turnId"].as_str().is_some_and(|id| id != turn) {
             continue;
         }
-        if matches!(method, "item/started" | "item/completed")
-            && p["item"]["type"] == "collabAgentToolCall"
-        {
-            agents.collaboration(&run.session, &p["item"]);
+        if matches!(method, "item/started" | "item/completed") {
+            agents.collaboration(&run.session, &thread, &thread, &p["item"]);
             if method == "item/completed" {
                 for task in agents::spawned(&p["item"]) {
                     run.event(ChatEvent::Task { task });

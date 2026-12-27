@@ -206,15 +206,28 @@ pub(crate) async fn child_page(
         .connect(state)
         .await
         .map_err(|e| bad_request(&e))?;
-    let metadata = client
-        .call(
-            "thread/read",
-            json!({"threadId":child,"includeTurns":false}),
-        )
-        .await
-        .map_err(|e| bad_request(&e))?;
-    let info = &metadata["thread"];
-    if child == parent || info["id"] != child || super::agents::parent(info) != Some(parent) {
+    // Walk the recorded ancestry, including after a reload. Never open a
+    // sibling or unrelated thread just because the caller knows its id.
+    let mut ancestor = child.to_owned();
+    let mut seen = std::collections::HashSet::new();
+    while ancestor != parent {
+        if seen.len() >= 32 || !seen.insert(ancestor.clone()) {
+            return Err(not_open());
+        }
+        let metadata = client
+            .call(
+                "thread/read",
+                json!({"threadId":ancestor,"includeTurns":false}),
+            )
+            .await
+            .map_err(|e| bad_request(&e))?;
+        let info = &metadata["thread"];
+        if info["id"] != ancestor {
+            return Err(not_open());
+        }
+        ancestor = super::agents::parent(info).ok_or_else(not_open)?.to_owned();
+    }
+    if seen.is_empty() {
         return Err(not_open());
     }
     let params = json!({"threadId":child,"itemsView":"full","sortDirection":"desc","cursor":before,"limit":10});
@@ -342,7 +355,10 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path, trim: bool) {
             };
             push(body, at, end);
         }
-        if item["type"] == "collabAgentToolCall" {
+        if matches!(
+            item["type"].as_str(),
+            Some("collabAgentToolCall" | "subAgentActivity")
+        ) {
             for task in super::agents::spawned(item) {
                 items.push(HistoryItem {
                     id: format!("{turn_id}/{index}/child/{}", task.key),

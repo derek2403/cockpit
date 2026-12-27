@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub struct Events {
     started: std::collections::HashMap<String, u64>,
+    // A conversation needs one link per child in a turn, even after many interactions.
+    links: std::collections::HashSet<String>,
     text_seen: bool,
     last_reply: String,
     plan: u64,
@@ -105,6 +107,20 @@ impl Events {
             }
             "fileChange" if start => {
                 return Some(tool(id, "FileChange", json!({"changes":item["changes"]})));
+            }
+            "subAgentActivity" => {
+                let (key, _) = super::agents::activity(item)?;
+                if !self.links.insert(key.into()) {
+                    return None;
+                }
+                return Some(tool(
+                    id,
+                    kind,
+                    json!({
+                        "children":[key], "prompt":super::agents::title(item),
+                        "model":item["model"], "reasoningEffort":item["reasoningEffort"]
+                    }),
+                ));
             }
             "collabAgentToolCall" if start => {
                 return Some(tool(
@@ -217,6 +233,33 @@ pub(super) fn command(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_notifications_leave_one_link_per_child_in_a_turn() {
+        let mut events = Events::default();
+        let mut params = json!({"item":{"type":"subAgentActivity","id":"first",
+            "agentThreadId":"nested","agentPath":"/root/team/reader",
+            "kind":"started","model":"small","reasoningEffort":"medium"}});
+        let Some(Event::ToolUse { input, .. }) = events.translate("item/started", &params) else {
+            panic!("missing activity link");
+        };
+        assert_eq!(input["prompt"], "reader");
+        assert_eq!(input["children"], json!(["nested"]));
+        assert_eq!(input["model"], "small");
+        assert_eq!(input["reasoningEffort"], "medium");
+        assert!(events.translate("item/completed", &params).is_none());
+        for kind in ["interacted", "interrupted", "completed"] {
+            params["item"]["kind"] = json!(kind);
+            params["item"]["id"] = json!(kind);
+            assert!(events.translate("item/completed", &params).is_none());
+        }
+        params["item"]["agentThreadId"] = json!("another");
+        params["item"]["kind"] = json!("unknown");
+        assert!(events.translate("item/completed", &params).is_none());
+        params["item"]["kind"] = json!("interacted");
+        assert!(matches!(events.translate("item/completed",&params),
+            Some(Event::ToolUse{input,..}) if input["children"]==json!(["another"])));
+    }
 
     #[test]
     fn inline_tool_pictures_do_not_follow_remote_urls() {
