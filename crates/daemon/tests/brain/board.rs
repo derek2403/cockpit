@@ -1,0 +1,649 @@
+use super::*;
+
+fn init_repo(cockpit: &Cockpit) {
+    cockpit.git_in_app(&["init", "-q", "-b", "main"]);
+    cockpit.git_in_app(&["config", "user.name", "Test"]);
+    cockpit.git_in_app(&["config", "user.email", "test@example.invalid"]);
+    fs::write(cockpit.path("Developer/app/README.md"), "fixture\n").unwrap();
+    cockpit.git_in_app(&["add", "-A"]);
+    cockpit.git_in_app(&["commit", "-qm", "fixture"]);
+}
+
+async fn board(cockpit: &Cockpit, task: &str) -> Value {
+    cockpit.json(&format!("/api/brain/board?id={task}")).await
+}
+
+async fn change(cockpit: &Cockpit, body: Value) -> reqwest::Response {
+    cockpit
+        .http
+        .post(cockpit.url("/api/brain/board"))
+        .bearer_auth(TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn submit(cockpit: &Cockpit, body: Value) -> Value {
+    change(cockpit, body)
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn planning_submit(cockpit: &Cockpit, body: Value) -> protocol::Planning {
+    cockpit
+        .http
+        .post(cockpit.url("/api/brain/plan"))
+        .bearer_auth(TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+fn draft(title: &str, session: &str, depends_on: Vec<&str>) -> Value {
+    json!({"title":title,"details":"Use the existing project conventions.",
+        "session_id":session,"depends_on":depends_on})
+}
+
+fn request(task: &str, revision: u64, action: Value) -> Value {
+    let mut body = action;
+    body["id"] = json!(task);
+    body["revision"] = json!(revision);
+    body
+}
+
+async fn wait_state(cockpit: &Cockpit, task: &str, card: &str, expected: &str) -> Value {
+    timeout(PATIENCE, async {
+        loop {
+            let value = board(cockpit, task).await;
+            if value["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == card && item["state"] == expected)
+            {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn cards_wait_for_manual_review_and_acceptance_unlocks_dependents() {
+    let cockpit = Cockpit::start();
+    init_repo(&cockpit);
+    let task = create(&cockpit).await;
+    action(&cockpit, attach(&task, ID)).await;
+
+    let saved = submit(
+        &cockpit,
+        request(
+            &task,
+            0,
+            json!({"type":"save","card":null,
+            "draft":draft("API contract", ID, vec![])}),
+        ),
+    )
+    .await;
+    let first = saved["cards"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(change(&cockpit, request(&task, saved["revision"].as_u64().unwrap(),
+        json!({"type":"save","card":null,"draft":draft("Broken link", ID, vec!["missing-card"])}))).await.status(), StatusCode::BAD_REQUEST);
+    let saved = submit(
+        &cockpit,
+        request(
+            &task,
+            saved["revision"].as_u64().unwrap(),
+            json!({"type":"save","card":null,
+            "draft":draft("Compatibility tests", ID, vec![&first])}),
+        ),
+    )
+    .await;
+    let second = saved["cards"][1]["id"].as_str().unwrap().to_owned();
+
+    let saved = submit(
+        &cockpit,
+        request(
+            &task,
+            saved["revision"].as_u64().unwrap(),
+            json!({"type":"settings","commands":["printf OK"],"max_parallel":2}),
+        ),
+    )
+    .await;
+    assert_eq!(saved["commands"][0], "printf OK");
+    assert_eq!(saved["max_parallel"], 2);
+
+    let mut chat = cockpit.chat(ID).await;
+    idle_hello(&mut chat).await;
+    let started = submit(
+        &cockpit,
+        request(
+            &task,
+            saved["revision"].as_u64().unwrap(),
+            json!({"type":"start","cards":[first,second]}),
+        ),
+    )
+    .await;
+    assert_eq!(started["cards"][1]["state"], "queued");
+    assert_eq!(done(&whole_run(&mut chat).await), (false, false));
+
+    let reviewed = wait_state(&cockpit, &task, &first, "review").await;
+    assert_eq!(reviewed["cards"][1]["state"], "queued");
+    assert!(!reviewed["cards"][0]["result"].as_str().unwrap().is_empty());
+    let accepted = submit(
+        &cockpit,
+        request(
+            &task,
+            reviewed["revision"].as_u64().unwrap(),
+            json!({"type":"accept","card":first}),
+        ),
+    )
+    .await;
+    assert_eq!(accepted["cards"][0]["state"], "done");
+    assert_eq!(accepted["cards"][1]["state"], "queued");
+    assert_eq!(done(&whole_run(&mut chat).await), (false, false));
+    let reviewed = wait_state(&cockpit, &task, &second, "review").await;
+    let revised = submit(
+        &cockpit,
+        request(
+            &task,
+            reviewed["revision"].as_u64().unwrap(),
+            json!({"type":"revise","card":second,"feedback":"Cover empty input."}),
+        ),
+    )
+    .await;
+    assert_eq!(revised["cards"][1]["state"], "draft");
+
+    let restarted = cockpit.restart();
+    assert_eq!(board(&restarted, &task).await, revised);
+}
+
+#[tokio::test]
+async fn failed_check_retries_once_then_stays_failed_for_review() {
+    let cockpit = Cockpit::start();
+    init_repo(&cockpit);
+    let task = create(&cockpit).await;
+    action(&cockpit, attach(&task, ID)).await;
+    let saved = submit(
+        &cockpit,
+        request(
+            &task,
+            0,
+            json!({"type":"save","card":null,
+            "draft":draft("Failing check", ID, vec![])}),
+        ),
+    )
+    .await;
+    let card = saved["cards"][0]["id"].as_str().unwrap();
+    let configured = submit(
+        &cockpit,
+        request(
+            &task,
+            saved["revision"].as_u64().unwrap(),
+            json!({"type":"settings","commands":["printf checkfailed; exit 3"],"max_parallel":1}),
+        ),
+    )
+    .await;
+    let started = submit(
+        &cockpit,
+        request(
+            &task,
+            configured["revision"].as_u64().unwrap(),
+            json!({"type":"start","cards":[card]}),
+        ),
+    )
+    .await;
+    assert_eq!(started["cards"][0]["state"], "queued");
+    let failed = wait_state(&cockpit, &task, card, "failed").await;
+    assert_eq!(failed["cards"][0]["attempts"], 2);
+    assert!(
+        failed["cards"][0]["check_result"]
+            .as_str()
+            .unwrap()
+            .contains("checkfailed")
+    );
+}
+
+#[tokio::test]
+async fn imports_a_completed_planning_reply_as_an_unstarted_draft() {
+    let cockpit = Cockpit::start();
+    let task = create(&cockpit).await;
+    action(&cockpit, attach(&task, ID)).await;
+    planning_submit(
+        &cockpit,
+        json!({"type":"send","id":task,"sessions":[ID],"text":"Plan the API"}),
+    )
+    .await;
+    let plan = timeout(PATIENCE, async {
+        loop {
+            let current: protocol::Planning =
+                cockpit.json(&format!("/api/brain/plan?id={task}")).await;
+            if current.messages.iter().any(|message| {
+                message.state == protocol::PlanState::Done
+                    && message.session_id.as_deref() == Some(ID)
+            }) {
+                return current;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let reply = plan
+        .messages
+        .iter()
+        .find(|message| {
+            message.state == protocol::PlanState::Done && message.session_id.as_deref() == Some(ID)
+        })
+        .unwrap();
+    let imported = submit(
+        &cockpit,
+        request(&task, 0, json!({"type":"import","message":reply.id})),
+    )
+    .await;
+    assert_eq!(imported["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(imported["cards"][0]["source"], reply.id);
+    assert_eq!(imported["cards"][0]["state"], "draft");
+}
+
+#[tokio::test]
+async fn board_rejects_stale_revisions_cycles_missing_prerequisites_and_bad_owners() {
+    let cockpit = Cockpit::start();
+    let task = create(&cockpit).await;
+    action(&cockpit, attach(&task, ID)).await;
+    let saved = submit(
+        &cockpit,
+        request(
+            &task,
+            0,
+            json!({"type":"save","card":null,
+            "draft":draft("First", ID, vec![])}),
+        ),
+    )
+    .await;
+    let first = saved["cards"][0]["id"].as_str().unwrap().to_owned();
+    let stale = change(
+        &cockpit,
+        request(&task, 0, json!({"type":"delete","card":first})),
+    )
+    .await;
+    assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
+
+    let blank = submit(
+        &cockpit,
+        request(
+            &task,
+            saved["revision"].as_u64().unwrap(),
+            json!({"type":"save","card":null,
+            "draft":draft("Unassigned", "", vec![])}),
+        ),
+    )
+    .await;
+    let blank_id = blank["cards"][1]["id"].as_str().unwrap();
+    assert_eq!(blank["cards"][1]["state"], "draft");
+    let mut invalid_owner = draft("Unknown owner", "", vec![]);
+    invalid_owner["session_id"] = json!("5b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10");
+    assert_eq!(
+        change(
+            &cockpit,
+            request(
+                &task,
+                blank["revision"].as_u64().unwrap(),
+                json!({"type":"save","card":blank_id,"draft":invalid_owner})
+            )
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    let linked = submit(
+        &cockpit,
+        request(
+            &task,
+            blank["revision"].as_u64().unwrap(),
+            json!({"type":"save","card":blank_id,
+            "draft":draft("Unassigned", "", vec![&first])}),
+        ),
+    )
+    .await;
+    let cyclic = change(
+        &cockpit,
+        request(
+            &task,
+            linked["revision"].as_u64().unwrap(),
+            json!({"type":"save","card":first,
+            "draft":draft("First", ID, vec![blank_id])}),
+        ),
+    )
+    .await;
+    assert_eq!(cyclic.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(board(&cockpit, &task).await, linked);
+    let configured = submit(
+        &cockpit,
+        request(
+            &task,
+            linked["revision"].as_u64().unwrap(),
+            json!({"type":"settings","commands":["printf OK"],"max_parallel":1}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        change(
+            &cockpit,
+            request(
+                &task,
+                configured["revision"].as_u64().unwrap(),
+                json!({"type":"start","cards":[blank_id]})
+            )
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+async fn apply_latest(c: &Cockpit, id: &str, action: Value) -> Value {
+    let revision = board(c, id).await["revision"].as_u64().unwrap();
+    submit(c, request(id, revision, action)).await
+}
+
+async fn usage(c: &Cockpit, body: Value) {
+    c.http
+        .post(c.url("/api/brain/usage"))
+        .bearer_auth(TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+async fn ready(c: &Cockpit, id: &str, session: &str, title: &str) -> String {
+    let board = apply_latest(
+        c,
+        id,
+        json!({"type":"save","card":null,"draft":draft(title,session,vec![])}),
+    )
+    .await;
+    board["cards"].as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn configure(c: &Cockpit, id: &str) {
+    apply_latest(
+        c,
+        id,
+        json!({"type":"settings","commands":["printf verified"],"max_parallel":2}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn paused_providers_and_exhausted_budgets_do_not_replay_cards() {
+    let c = Cockpit::with_codex();
+    let id = create(&c).await;
+    let room = action(
+        &c,
+        json!({"type":"cluster","id":id,"name":"UI","agent":"codex"}),
+    )
+    .await;
+    let session = &room.members[0].session_id;
+    assert_eq!(board(&c, &id).await["max_parallel"], 2);
+    configure(&c, &id).await;
+    let paused = ready(&c, &id, session, "Paused").await;
+    let budget = ready(&c, &id, session, "budget test").await;
+    let toggle =
+        |enabled| json!({"type":"set_provider_enabled","provider":"codex","enabled":enabled});
+    usage(&c, toggle(false)).await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[paused]})).await;
+    wait_state(&c, &id, &paused, "interrupted").await;
+    usage(&c, toggle(true)).await;
+    usage(
+        &c,
+        json!({"type":"set_budget","task_id":id,"budget":{"warn_at":50,"stop_at":100}}),
+    )
+    .await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[budget]})).await;
+    let interrupted = wait_state(&c, &id, &budget, "interrupted").await;
+    assert!(
+        interrupted["cards"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("budget")
+    );
+    usage(&c, json!({"type":"set_budget","task_id":id,"budget":null})).await;
+    apply_latest(&c, &id, json!({"type":"refresh"})).await;
+    let current = board(&c, &id).await;
+    assert_eq!(current["cards"][0]["attempts"], 0);
+    assert_eq!(current, interrupted);
+}
+
+#[tokio::test]
+async fn primary_checkout_serializes_cards_and_restart_interrupts_the_whole_queue() {
+    let c = Cockpit::start();
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let room = action(
+        &c,
+        json!({"type":"cluster","id":id,"name":"Second","agent":"claude"}),
+    )
+    .await;
+    configure(&c, &id).await;
+    let first = ready(&c, &id, ID, "brain hold").await;
+    let second = ready(&c, &id, &room.members[1].session_id, "Second").await;
+    assert!(!c.path("args").exists());
+    apply_latest(&c, &id, json!({"type":"start","cards":[first,second]})).await;
+    c.wait_for_file("brain-started").await;
+    let held = board(&c, &id).await;
+    assert_eq!(held["cards"][0]["state"], "running");
+    assert_eq!(held["cards"][1]["state"], "queued");
+    let c = c.restart();
+    fs::write(c.path("brain-release"), "").unwrap();
+    let now = board(&c, &id).await;
+    assert!(
+        now["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|card| card["state"] == "interrupted")
+    );
+    assert_eq!(now["cards"][1]["attempts"], 0);
+    assert_eq!(apply_latest(&c, &id, json!({"type":"refresh"})).await, now);
+}
+
+async fn project_post(c: &Cockpit, path: &str, body: Value) -> Value {
+    c.http
+        .post(c.url(&format!("/api/folders/{path}")))
+        .bearer_auth(TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn checkout(c: &Cockpit, task: &str, name: &str) -> protocol::NewSession {
+    let changes: Value = c.json("/api/folders/app/changes").await;
+    let chat:protocol::NewSession=serde_json::from_value(project_post(c,"app/changes/worktrees",
+        json!({"action":"create","branch":"main","head":changes["head"],"agent":"claude","name":name})).await).unwrap();
+    project_post(c, &format!("{}/trust", chat.folder), json!({})).await;
+    action(c,json!({"type":"attach","id":task,"name":name,"session_id":chat.session_id,"folder":chat.folder})).await;
+    chat
+}
+
+#[tokio::test]
+async fn independent_managed_checkouts_run_together_but_acceptance_alone_is_not_a_merge() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let a = checkout(&c, &id, "client").await;
+    let b = checkout(&c, &id, "server").await;
+    let dir = c.path("Cockpit Worktrees").join(&a.folder);
+    fs::write(dir.join("feature.txt"), "feature").unwrap();
+    for args in [vec!["add", "feature.txt"], vec!["commit", "-qm", "feature"]] {
+        assert!(
+            Command::new("git")
+                .env_clear()
+                .env("HOME", c.home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(&dir)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    configure(&c, &id).await;
+    let first = ready(&c, &id, &a.session_id, "brain hold first").await;
+    let second = ready(&c, &id, &b.session_id, "brain hold second").await;
+    let draft = draft("Integration", ID, vec![&first]);
+    let saved = apply_latest(&c, &id, json!({"type":"save","card":null,"draft":draft})).await;
+    let last = saved["cards"][2]["id"].as_str().unwrap();
+    apply_latest(&c, &id, json!({"type":"start","cards":[first,second,last]})).await;
+    let both = wait_state(&c, &id, &second, "running").await;
+    assert_eq!(both["cards"][0]["state"], "running");
+    fs::write(c.path("brain-release"), "").unwrap();
+    wait_state(&c, &id, &first, "review").await;
+    wait_state(&c, &id, &second, "review").await;
+    apply_latest(&c, &id, json!({"type":"accept","card":first})).await;
+    timeout(PATIENCE, async {
+        loop {
+            let data = board(&c, &id).await;
+            if data["cards"][2]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Merge")
+            {
+                assert_eq!(data["cards"][2]["attempts"], 0);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!c.path("Developer/app/feature.txt").exists());
+    let trees: Vec<protocol::Worktree> = c.json("/api/folders/app/changes/worktrees").await;
+    let tree = trees.iter().find(|t| t.folder == a.folder).unwrap();
+    let changes: Value = c.json("/api/folders/app/changes").await;
+    project_post(
+        &c,
+        "app/changes/worktrees",
+        json!({"action":"merge","branch":"main","head":changes["head"],"tree":tree}),
+    )
+    .await;
+    let completed = wait_state(&c, &id, last, "review").await;
+    assert_eq!(completed["cards"][2]["check_result"], "verified");
+}
+
+#[tokio::test]
+async fn importing_numbered_cards_resolves_owners_and_links_without_starting_work() {
+    let c = Cockpit::start();
+    let id = create(&c).await;
+    for name in ["Backend", "Frontend"] {
+        action(
+            &c,
+            json!({"type":"cluster","id":id,"name":name,"agent":"claude"}),
+        )
+        .await;
+    }
+    let room = &c.json::<Vec<BrainTask>>("/api/brain").await[0];
+    let lead = &room.members[0].session_id;
+    planning_submit(
+        &c,
+        json!({"type":"send","id":id,"sessions":[lead],"text":"Board proposal"}),
+    )
+    .await;
+    let plan = timeout(PATIENCE, async {
+        loop {
+            let plan: protocol::Planning = c.json(&format!("/api/brain/plan?id={id}")).await;
+            if plan
+                .messages
+                .last()
+                .is_some_and(|m| m.state == protocol::PlanState::Done)
+            {
+                break plan;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let message = &plan.messages.last().unwrap().id;
+    let imported = apply_latest(&c, &id, json!({"type":"import","message":message})).await;
+    let cards = imported["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 2);
+    for (card, member) in cards.iter().zip(&room.members) {
+        assert_eq!(card["session_id"], member.session_id);
+        assert_eq!(card["state"], "draft");
+        assert_eq!(card["attempts"], 0);
+    }
+    assert_eq!(cards[1]["depends_on"], json!([cards[0]["id"]]));
+    assert_eq!(imported["commands"], json!([]));
+    assert!(
+        change(
+            &c,
+            request(&id, 1, json!({"type":"start","cards":[cards[0]["id"]]}))
+        )
+        .await
+        .status()
+        .is_client_error()
+    );
+}
+
+#[tokio::test]
+async fn stopping_project_checks_interrupts_the_card_without_a_repair_turn() {
+    let c = Cockpit::start();
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let card = ready(&c, &id, ID, "Verify").await;
+    apply_latest(&c,&id,json!({"type":"settings","max_parallel":2,"commands":["touch \"$HOME/checking\" && sleep 30"]})).await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+    c.wait_for_file("checking").await;
+    apply_latest(&c, &id, json!({"type":"stop","card":card})).await;
+    let finished = wait_state(&c, &id, &card, "interrupted").await;
+    assert_eq!(finished["cards"][0]["attempts"], 1);
+}
+
+#[tokio::test]
+async fn one_repair_in_the_original_chat_can_pass_a_real_project_check() {
+    let c = Cockpit::start();
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let card = ready(&c, &id, ID, "Repair").await;
+    let command = "if [ ! -f \"$HOME/attempt\" ]; then touch \"$HOME/attempt\"; echo 'missing fixture'; exit 1; fi; printf 'fixed'";
+    apply_latest(
+        &c,
+        &id,
+        json!({"type":"settings","max_parallel":2,"commands":[command]}),
+    )
+    .await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+    let reviewed = wait_state(&c, &id, &card, "review").await;
+    assert_eq!(reviewed["cards"][0]["attempts"], 2);
+    assert_eq!(reviewed["cards"][0]["check_result"], "fixed");
+    assert!(read_trimmed(&c.path("args")).contains(&format!("--resume {ID}")));
+    assert!(read_trimmed(&c.path("prompt")).contains("missing fixture"));
+}

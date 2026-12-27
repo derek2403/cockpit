@@ -1,6 +1,7 @@
 use super::*;
 use protocol::{Agent, BrainTask};
 
+mod board;
 mod clusters;
 mod planning;
 mod tools;
