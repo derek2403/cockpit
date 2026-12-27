@@ -25,6 +25,13 @@ struct NoteAuthor {
     session: Option<String>,
 }
 
+fn planning_source(session: Option<&str>) -> String {
+    match session {
+        Some(id) => format!("Planning chat · session {id}"),
+        None => "Planning chat".into(),
+    }
+}
+
 /// The attached brief belongs to this one request, never to the user's
 /// original message when shown in history or copied into the composer.
 pub(crate) fn visible(text: &str) -> &str {
@@ -373,10 +380,7 @@ async fn apply(state: Shared, action: PlanAction) -> Reply<Planning> {
                     author_session.clone_from(&source.session_id);
                 }
             }
-            let source = author_session
-                .as_ref()
-                .map(|session| format!("Planning chat · session {session}"))
-                .unwrap_or_else(|| "Planning chat".into());
+            let source = planning_source(author_session.as_deref());
             next.remember(
                 &task,
                 NoteAuthor {
@@ -764,6 +768,7 @@ impl ReplySlot {
                     if let Some(note) = note {
                         let author = reply.author.clone();
                         let author_session = reply.session_id.clone();
+                        let source = planning_source(author_session.as_deref());
                         // A rejected note never invalidates the chat answer.
                         let _ = next.remember(
                             &task,
@@ -774,7 +779,7 @@ impl ReplySlot {
                             note,
                             PlanNoteKind::Decision,
                             "project",
-                            task.title.clone(),
+                            source,
                         );
                     }
                 }
