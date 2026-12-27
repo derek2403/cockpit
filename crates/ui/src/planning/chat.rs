@@ -237,8 +237,11 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
     });
     let open = move |_| {
         if let (Some(member), Some(task)) = (lead.get_untracked(), room.task.get_untracked()) {
-            room.cockpit
-                .navigate(task.folder, Some(member.session_id), false);
+            room.cockpit.navigate(
+                member.folder.unwrap_or(task.folder),
+                Some(member.session_id),
+                false,
+            );
         }
     };
     let waiting = move || {
@@ -304,6 +307,10 @@ mod tests {
             name: "Design".into(),
             agent: protocol::Agent::Codex,
             session_id: id.into(),
+            folder: None,
+            helper: None,
+            max_subagents: None,
+            max_depth: None,
             roles: vec![],
             options: Default::default(),
         };

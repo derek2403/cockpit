@@ -19,10 +19,12 @@ use crate::{
 };
 
 mod clusters;
+pub(crate) mod mcp;
 pub(crate) mod planning;
 pub(crate) use clusters::delegation;
 
 pub(crate) struct Rooms {
+    pub(crate) tools: mcp::Registry,
     path: PathBuf,
     current: Mutex<Vec<BrainTask>>,
     planning: Mutex<planning::Ledger>,
@@ -35,6 +37,7 @@ impl Rooms {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("brain.json");
         Self {
+            tools: Default::default(),
             current: Mutex::new(read_private(&path)),
             planning: Mutex::new(planning::Ledger::load(dir)),
             writer: Default::default(),
@@ -52,6 +55,37 @@ impl Rooms {
         .await??;
         *lock(&self.current) = saved;
         Ok(())
+    }
+
+    /// A checkout assignment is rechecked on every prompt in case the managed
+    /// registry was removed or replaced since the member was attached.
+    pub(crate) async fn check_checkout(&self, state: &Shared, session: Uuid) -> Result<(), String> {
+        let key = session.to_string();
+        let assignment = lock(&self.current).iter().find_map(|task| {
+            task.members
+                .iter()
+                .find(|m| m.session_id == key)
+                .and_then(|member| {
+                    member
+                        .folder
+                        .as_ref()
+                        .map(|folder| (task.folder.clone(), folder.clone()))
+                })
+        });
+        let Some((owner, folder)) = assignment else {
+            return Ok(());
+        };
+        let shared = state.clone();
+        let found = blocking(move || {
+            crate::changes::worktrees::is_brain_checkout(&shared, &owner, &folder, &key)
+        })
+        .await
+        .map_err(|_| "Could not verify the managed checkout".to_owned())?;
+        if found {
+            Ok(())
+        } else {
+            Err("This Brain member's managed checkout is no longer available".into())
+        }
     }
 }
 
@@ -121,6 +155,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
         | BrainAction::Cluster { id, .. }
         | BrainAction::Configure { id, .. }
         | BrainAction::Attach { id, .. }
+        | BrainAction::AssignCheckout { id, .. }
         | BrainAction::Remove { id, .. } => {
             let index = next
                 .iter()
@@ -137,6 +172,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
                 | BrainAction::Invite { .. }
                 | BrainAction::Cluster { .. }
                 | BrainAction::Configure { .. }
+                | BrainAction::AssignCheckout { .. }
         )
     {
         return Err(bad_request("Reopen the task before changing a cluster"));
@@ -145,6 +181,8 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     // Keep the session alive until the new roster is durable.
     let session;
     let _starting;
+    let previous;
+    let _previous_start;
     let mut first = None;
     match action {
         BrainAction::Create { .. } => {}
@@ -164,9 +202,14 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
                 &mut next[index],
                 path,
                 name,
-                agent,
-                options.clone(),
-                vec![],
+                clusters::ClusterSetup {
+                    agent,
+                    options: options.clone(),
+                    roles: vec![],
+                    helper: None,
+                    max_subagents: None,
+                    max_depth: None,
+                },
             )
             .await?;
             first = Some((id, options, message));
@@ -176,17 +219,62 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
             agent,
             options,
             roles,
+            helper,
+            max_subagents,
+            max_depth,
             ..
         } => {
-            clusters::add(&state, &mut next[index], path, name, agent, options, roles).await?;
+            clusters::add(
+                &state,
+                &mut next[index],
+                path,
+                name,
+                clusters::ClusterSetup {
+                    agent,
+                    options,
+                    roles,
+                    helper,
+                    max_subagents,
+                    max_depth,
+                },
+            )
+            .await?;
         }
         BrainAction::Attach {
             name,
             session_id: raw,
+            folder: selected_folder,
             ..
         } => {
             let name = label(&name)?;
             let id = session_id(&raw)?;
+            let member_folder = selected_folder.unwrap_or_else(|| folder.clone());
+            let member_path = resolve(&state, &member_folder).await?;
+            let shared = state.clone();
+            let owner = folder.clone();
+            let checkout = member_folder.clone();
+            let session_key = id.to_string();
+            if member_folder != folder
+                && !blocking(move || {
+                    crate::changes::worktrees::is_brain_checkout(
+                        &shared,
+                        &owner,
+                        &checkout,
+                        &session_key,
+                    )
+                })
+                .await?
+            {
+                return Err(bad_request(
+                    "Choose a chat created in this task's managed worktree",
+                ));
+            }
+            let shared = state.clone();
+            if !blocking(move || shared.trust.is_trusted(&member_path)).await? {
+                return Err(bad_request(
+                    "Trust this exact checkout before attaching its chat",
+                ));
+            }
             let key = id.to_string();
             if next
                 .iter()
@@ -200,7 +288,8 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
                 return Err(bad_request("Wait for this chat to finish before adding it"));
             }
             let shared = state.clone();
-            blocking(move || runner::check(&shared, &folder, id))
+            let check_folder = member_folder.clone();
+            blocking(move || runner::check(&shared, &check_folder, id))
                 .await?
                 .map_err(|e| bad_request(&e))?;
             next[index].members.push(BrainMember {
@@ -208,8 +297,81 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
                 name,
                 agent: state.chats.get(id).map(|c| c.agent).unwrap_or_default(),
                 options: Default::default(),
+                folder: (member_folder != folder).then_some(member_folder),
+                helper: None,
+                max_subagents: None,
+                max_depth: None,
                 roles: vec![],
             });
+        }
+        BrainAction::AssignCheckout {
+            session_id: old_raw,
+            checkout_session_id: new_raw,
+            folder: checkout_folder,
+            ..
+        } => {
+            let old_id = session_id(&old_raw)?;
+            let new_id = session_id(&new_raw)?;
+            if old_id == new_id {
+                return Err(bad_request("Choose a different checkout chat"));
+            }
+            let old_key = old_id.to_string();
+            let new_key = new_id.to_string();
+            let position = next[index]
+                .members
+                .iter()
+                .position(|m| m.session_id == old_key)
+                .ok_or_else(|| bad_request("This chat is not a member of the task"))?;
+            if next
+                .iter()
+                .flat_map(|t| &t.members)
+                .any(|m| m.session_id == new_key)
+            {
+                return Err(bad_request("This checkout chat already belongs to a task"));
+            }
+            let member_path = resolve(&state, &checkout_folder).await?;
+            let shared = state.clone();
+            let owner = folder.clone();
+            let checkout = checkout_folder.clone();
+            let key = new_key.clone();
+            if !blocking(move || {
+                crate::changes::worktrees::is_brain_checkout(&shared, &owner, &checkout, &key)
+            })
+            .await?
+            {
+                return Err(bad_request(
+                    "Choose a chat created in this task's managed worktree",
+                ));
+            }
+            let shared = state.clone();
+            if !blocking(move || shared.trust.is_trusted(&member_path)).await? {
+                return Err(bad_request("Trust this exact checkout before assigning it"));
+            }
+            if state
+                .chats
+                .get(new_id)
+                .is_none_or(|chat| chat.agent != next[index].members[position].agent)
+            {
+                return Err(bad_request("Use a checkout chat with the same agent"));
+            }
+            // The roster writer serializes assignments. Keep both chat start
+            // locks until the replacement has been published and saved.
+            previous = state.runner.session(old_id);
+            session = state.runner.session(new_id);
+            _previous_start = previous.starting.lock().await;
+            _starting = session.starting.lock().await;
+            if previous.is_active() || session.is_active() {
+                return Err(bad_request(
+                    "Wait for both chats to finish before assigning the checkout",
+                ));
+            }
+            let shared = state.clone();
+            let check_folder = checkout_folder.clone();
+            blocking(move || runner::check(&shared, &check_folder, new_id))
+                .await?
+                .map_err(|e| bad_request(&e))?;
+            next[index].members[position].session_id = new_key;
+            next[index].members[position].folder = Some(checkout_folder);
         }
         BrainAction::Remove {
             session_id: ref raw,
@@ -237,14 +399,21 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
                 name,
                 options,
                 mut roles,
+                helper,
+                max_subagents,
+                max_depth,
                 ..
             } = action
             {
+                clusters::validate_helper(helper.as_deref())?;
                 let member = &mut members[at];
-                clusters::validate(member.agent, &options, &mut roles)?;
+                clusters::validate(member.agent, &options, &mut roles, max_subagents, max_depth)?;
                 member.name = label(&name)?;
                 member.options = options;
                 member.roles = roles;
+                member.helper = helper;
+                member.max_subagents = max_subagents;
+                member.max_depth = max_depth;
             } else {
                 members.remove(at);
             }

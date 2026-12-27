@@ -194,6 +194,10 @@ pub fn router(state: Shared) -> Router {
     let mut router = Router::new()
         .merge(api)
         .merge(sockets)
+        .route(
+            "/brain/mcp",
+            post(crate::brain::mcp::serve).layer(DefaultBodyLimit::max(64 << 10)),
+        )
         // Without the token, for `<video>` and downloads: the ticket in it is the key.
         .route("/files/{ticket}", get(files::serve))
         .method_not_allowed_fallback(|| async {

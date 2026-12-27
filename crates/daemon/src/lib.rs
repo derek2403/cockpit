@@ -126,6 +126,9 @@ impl Daemon {
         state
             .tasks
             .spawn(chat::agent_updates(state.clone(), changed));
+        for listener in &listeners {
+            state.brain.tools.listen(listener.local_addr()?);
+        }
         let router = routes::router(state.clone());
         let mut addresses = Vec::new();
         for listener in listeners {

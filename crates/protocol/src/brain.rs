@@ -19,6 +19,16 @@ pub struct BrainMember {
     pub name: String,
     pub agent: Agent,
     pub options: RunOptions,
+    /// Open folder used by this member; absent means the task's project folder.
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// A small task helper, started by the lead when it delegates.
+    #[serde(default)]
+    pub helper: Option<String>,
+    #[serde(default)]
+    pub max_subagents: Option<u32>,
+    #[serde(default)]
+    pub max_depth: Option<u32>,
     #[serde(default)]
     pub roles: Vec<BrainRole>,
 }
@@ -28,6 +38,11 @@ pub struct BrainMember {
 pub struct BrainRole {
     pub name: String,
     pub instructions: String,
+    /// coding, research, review, or testing. Used as guidance for CLI agents.
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub may_edit: bool,
     #[serde(default)]
     pub options: RunOptions,
 }
@@ -62,6 +77,12 @@ pub enum BrainAction {
         options: RunOptions,
         #[serde(default)]
         roles: Vec<BrainRole>,
+        #[serde(default)]
+        helper: Option<String>,
+        #[serde(default)]
+        max_subagents: Option<u32>,
+        #[serde(default)]
+        max_depth: Option<u32>,
     },
     Configure {
         id: String,
@@ -69,11 +90,25 @@ pub enum BrainAction {
         name: String,
         options: RunOptions,
         roles: Vec<BrainRole>,
+        #[serde(default)]
+        helper: Option<String>,
+        #[serde(default)]
+        max_subagents: Option<u32>,
+        #[serde(default)]
+        max_depth: Option<u32>,
     },
     Attach {
         id: String,
         name: String,
         session_id: String,
+        #[serde(default)]
+        folder: Option<String>,
+    },
+    AssignCheckout {
+        id: String,
+        session_id: String,
+        checkout_session_id: String,
+        folder: String,
     },
     Remove {
         id: String,

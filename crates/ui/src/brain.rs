@@ -45,7 +45,13 @@ fn tasks(cockpit: Cockpit, folder: &str) -> Vec<BrainTask> {
             .value
             .iter()
             .flatten()
-            .filter(|task| task.folder == folder)
+            .filter(|task| {
+                task.folder == folder
+                    || task
+                        .members
+                        .iter()
+                        .any(|m| m.folder.as_deref() == Some(folder))
+            })
             .cloned()
             .collect()
     })
@@ -190,6 +196,7 @@ fn Room(folder: String) -> impl IntoView {
                     <Show when=move || !can_add()>
                         <p class="left-note">"Trust this project in Chats before adding clusters."</p>
                     </Show>
+                    <p class="left-note">"Use the branch icon on a lead to give it a separate checkout."</p>
                 })}
             }.into_any()
         }}
@@ -293,6 +300,17 @@ fn available(chat: &SessionSummary, tasks: &[BrainTask]) -> bool {
             .any(|member| member.session_id == chat.session_id)
 }
 
+#[derive(Clone, PartialEq)]
+struct AvailableChat {
+    folder: String,
+    chat: SessionSummary,
+    trusted: bool,
+}
+
+fn number(value: &str) -> Option<u32> {
+    value.trim().parse().ok()
+}
+
 #[component]
 fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     let cockpit = use_cockpit();
@@ -311,16 +329,61 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     let session = RwSignal::new(before.session.clone().unwrap_or_default());
     let folder = StoredValue::new(before.folder.clone().unwrap_or_default());
     let list = Memo::new(move |_| tasks(cockpit, &folder.get_value()));
+    let all_chats = RwSignal::new(Vec::<AvailableChat>::new());
+    if matches!(edit, Edit::Attach(_)) {
+        let settings = cockpit.settings.get_value();
+        let project = task
+            .map(|t| t.folder.clone())
+            .unwrap_or_else(|| folder.get_value());
+        spawn_local(async move {
+            let mut folders = vec![project.clone()];
+            let path = format!(
+                "/api/folders/{}/changes/worktrees/overview",
+                crate::route::encode(&project)
+            );
+            if let Ok(trees) = api::exchange::<protocol::WorktreeOverview>(
+                &settings,
+                "GET",
+                &path,
+                None,
+                api::REQUEST_TIMEOUT_MS,
+            )
+            .await
+            {
+                folders.extend(trees.managed.into_iter().map(|tree| tree.folder));
+            }
+            for folder in folders {
+                if let Ok(chats) = api::sessions(&settings, &folder).await {
+                    all_chats.update(|rows| {
+                        rows.extend(chats.into_iter().map(|chat| AvailableChat {
+                            folder: folder.clone(),
+                            chat,
+                            trusted: false,
+                        }))
+                    });
+                }
+            }
+        });
+    }
     let chats = Memo::new(move |_| {
-        cockpit.sessions.with(|r| {
+        all_chats.with(|rows| {
             list.with(|tasks| {
-                r.value
-                    .iter()
-                    .flatten()
-                    .filter(|chat| available(chat, tasks))
+                rows.iter()
+                    .filter(|row| available(&row.chat, tasks))
                     .cloned()
+                    .map(|mut row| {
+                        row.trusted = trusted(cockpit, &row.folder);
+                        row
+                    })
                     .collect::<Vec<_>>()
             })
+        })
+    });
+    let chosen_chat = Memo::new(move |_| {
+        chats.with(|rows| {
+            rows.iter()
+                .find(|row| row.chat.session_id == session.get())
+                .cloned()
         })
     });
     let member = match &edit {
@@ -331,6 +394,19 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let agent = RwSignal::new(member.map_or_else(|| cockpit.last_agent(), |m| m.agent));
     let options = RwSignal::new(member.map(|m| m.options.clone()).unwrap_or_default());
+    let helper = RwSignal::new(member.and_then(|m| m.helper.clone()).unwrap_or_default());
+    let max_subagents = RwSignal::new(
+        member
+            .and_then(|m| m.max_subagents)
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+    );
+    let max_depth = RwSignal::new(
+        member
+            .and_then(|m| m.max_depth)
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+    );
     let roles = RwSignal::new(
         member
             .iter()
@@ -383,7 +459,9 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 named()
                     && chats.with(|chats| {
                         let id = session.get();
-                        chats.iter().any(|chat| chat.session_id == id)
+                        chats
+                            .iter()
+                            .any(|row| row.chat.session_id == id && row.trusted)
                     })
                     && list.with(|tasks| tasks.iter().any(|t| !t.done && t.id == task_id.get()))
             }
@@ -412,6 +490,11 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 id,
                 name,
                 session_id: session.get(),
+                folder: chats.with(|rows| {
+                    rows.iter()
+                        .find(|row| row.chat.session_id == session.get())
+                        .map(|row| row.folder.clone())
+                }),
             },
             Edit::Cluster(_) => BrainAction::Cluster {
                 id,
@@ -419,6 +502,9 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 agent: agent.get(),
                 options: options.get(),
                 roles: read_roles(),
+                helper: Some(helper.get()).filter(|v| !v.is_empty()),
+                max_subagents: number(&max_subagents.get()),
+                max_depth: number(&max_depth.get()),
             },
             Edit::Configure(_, member) => BrainAction::Configure {
                 id,
@@ -426,6 +512,9 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 name,
                 options: options.get(),
                 roles: read_roles(),
+                helper: Some(helper.get()).filter(|v| !v.is_empty()),
+                max_subagents: number(&max_subagents.get()),
+                max_depth: number(&max_depth.get()),
             },
         }
     };
@@ -501,13 +590,19 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                     </select></label>
                     <label>"Existing chat"<select on:change=move |ev|session.set(event_target_value(&ev))>
                         <option value="">"Choose a chat"</option>
-                        {move||chats.get().into_iter().map(|chat|view!{
-                            <option value=chat.session_id.clone() selected=chat.session_id==session.get_untracked()>
-                                {agent_name(chat.agent)}" · "{chat.title}
+                        {move||chats.get().into_iter().map(|row|view!{
+                            <option value=row.chat.session_id.clone() selected=row.chat.session_id==session.get_untracked()>
+                                {row.folder.clone()}" · "{agent_name(row.chat.agent)}" · "{row.chat.title}
                             </option>
                         }).collect_view()}
                     </select></label>
-                    <p class="muted">"Choose an idle chat that is not already in a task."</p>
+                    {move || chosen_chat.get().filter(|row|!row.trusted).map(|row| {
+                        let folder=row.folder.clone();
+                        view!{<button type="button" class="button" on:click=move |_|cockpit.trust_folder(folder.clone())>
+                            "Trust "{row.folder}" for this checkout"
+                        </button>}
+                    })}
+                    <p class="muted">"Checkout folders are never trusted automatically. Trust the exact folder before attaching its chat."</p>
                 })}
                 {matches!(edit, Edit::Create(_)).then(||view!{
                     <label>"Title"<input required maxlength="120" bind:value=name /></label>
@@ -519,12 +614,13 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 {matches!(edit,Edit::Cluster(_) | Edit::Attach(_)).then(||view!{
                     <p class="muted">{move||list.with(|tasks| {
                         tasks.iter().find(|task|task.id == task_id.get()).map(|task| if task.members.is_empty(){
-                            "Only the first cluster can edit files, and only in its own chat.".to_string()
-                        }else{format!("This cluster will work in plan mode. Only {} can edit files.",task.members[0].name)})
+                            "The first lead can edit this checkout. Planning rounds and helpers stay in plan mode.".to_string()
+                        }else{format!("This cluster starts in plan mode. Give it a separate checkout to edit files alongside {}.",task.members[0].name)})
                     })}</p>
                 })}
                 {matches!(edit,Edit::Cluster(_) | Edit::Configure(..)).then(||view!{
-                    <ClusterOptions agent=agent options=options roles=roles creating=member.is_none() />
+                    <ClusterOptions agent=agent options=options roles=roles creating=member.is_none()
+                        helper=helper max_subagents=max_subagents max_depth=max_depth />
                 })}
                 {match edit {
                     Edit::SetDone(task) => Some(if task.done {"Agents can join again.".into()}else{"Active chats will keep running. You can reopen this task later.".into()}),
@@ -554,6 +650,8 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
 struct RoleDraft {
     name: RwSignal<String>,
     instructions: RwSignal<String>,
+    preset: RwSignal<String>,
+    may_edit: RwSignal<bool>,
     options: RwSignal<RunOptions>,
 }
 
@@ -562,14 +660,19 @@ impl RoleDraft {
         Self {
             name: RwSignal::new(role.name),
             instructions: RwSignal::new(role.instructions),
+            preset: RwSignal::new(role.preset.unwrap_or_default()),
+            may_edit: RwSignal::new(role.may_edit),
             options: RwSignal::new(role.options),
         }
     }
 
     fn read(self) -> BrainRole {
+        let preset = self.preset.get();
         BrainRole {
             name: self.name.get().trim().to_owned(),
             instructions: self.instructions.get().trim().to_owned(),
+            preset: (!preset.is_empty()).then_some(preset),
+            may_edit: self.may_edit.get(),
             options: self.options.get(),
         }
     }
@@ -581,6 +684,9 @@ fn ClusterOptions(
     options: RwSignal<RunOptions>,
     roles: RwSignal<Vec<RoleDraft>>,
     creating: bool,
+    helper: RwSignal<String>,
+    max_subagents: RwSignal<String>,
+    max_depth: RwSignal<String>,
 ) -> impl IntoView {
     let cockpit = use_cockpit();
     let change = move |target| {
@@ -621,6 +727,21 @@ fn ClusterOptions(
             <AgentOptions agent=agent options=options />
         </div>
         <div class="cluster-section">
+            <label>"Helper preset"<select bind:value=helper>
+                <option value="">"None"</option>
+                <option value="reviewer">"Reviewer"</option>
+                <option value="advisor">"Advisor"</option>
+                <option value="researcher">"Researcher"</option>
+            </select></label>
+            <Show when=move||agent.get()==Agent::Codex>
+                <div class="brain-options">
+                    <label>"Most subagents at once"<input type="number" min="1" max="32" placeholder="CLI default" bind:value=max_subagents /></label>
+                    <label>"Maximum nesting depth"<input type="number" min="1" max="5" placeholder="CLI default" bind:value=max_depth /></label>
+                </div>
+                <p class="muted">"Leave these blank to use the Codex defaults."</p>
+            </Show>
+        </div>
+        <div class="cluster-section">
             <div class="cluster-heading">
                 <h3>"Subagent roles"</h3>
                 <button type="button" class="button" disabled=move||roles.with(|r| r.len()>=8) on:click=add>
@@ -629,7 +750,7 @@ fn ClusterOptions(
             </div>
             <p class="muted">{move ||match agent.get(){
                 Agent::Claude=>"Claude decides when to delegate. Roles use the selected model and suggest an effort level.",
-                Agent::Codex=>"Codex decides when to delegate. Model and effort are suggestions for each role.",
+                Agent::Codex=>"Codex chooses when to delegate. Each role supplies a model, effort and access settings.",
             }}</p>
             <For each=move ||roles.get() key=|role| role.name let:role>
                 <RoleForm role=role agent=agent roles=roles />
@@ -647,6 +768,8 @@ fn RoleForm(
     let RoleDraft {
         name,
         instructions,
+        preset,
+        may_edit,
         options,
     } = role;
     let field = NodeRef::<html::Input>::new();
@@ -668,6 +791,13 @@ fn RoleForm(
             <div>
                 <label>"Role name"<input required maxlength="60" placeholder="e.g. Code reviewer" bind:value=name node_ref=field /></label>
                 <AgentOptions agent=agent options=options/>
+                <label>"Work type"<select bind:value=preset>
+                    <option value="">"Coding"</option>
+                    <option value="research">"Research"</option>
+                    <option value="review">"Review"</option>
+                    <option value="testing">"Testing"</option>
+                </select></label>
+                <label class="brain-role-edit"><input type="checkbox" bind:checked=may_edit />"May edit files where supported"</label>
                 <label>"Instructions"<textarea rows="2" maxlength="1000" placeholder="What should this subagent handle?" bind:value=instructions></textarea></label>
                 <button type="button" class="button is-quiet" on:click=move |_|roles.update(|r|r.retain(|row|row.name!=name))>
                     <Icon glyph=Glyph::Trash/>"Remove role"
@@ -747,6 +877,10 @@ mod tests {
             name: "Developer".into(),
             agent: Agent::Codex,
             options: RunOptions::default(),
+            folder: None,
+            helper: None,
+            max_subagents: None,
+            max_depth: None,
             roles: vec![],
         });
         let tasks = [task];

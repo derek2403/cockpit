@@ -163,3 +163,6 @@
   .brain-buttons .button { padding-inline: 7px; }
   .cluster-provider button { padding: 0 6px; }
 }
+
+.brain-dialog label.brain-role-edit { display: flex; align-items: center; gap: 9px; }
+.brain-dialog .brain-role-edit input { width: 17px; height: 17px; }

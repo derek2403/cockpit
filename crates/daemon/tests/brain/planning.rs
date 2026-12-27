@@ -89,6 +89,8 @@ async fn selected_leads_plan_in_parallel_and_receive_the_previous_round() {
     )
     .await;
     let later = settled(&cockpit, &id).await;
+    assert!(cockpit.path("fake/brain-tools").exists());
+    assert!(cockpit.path("fake/brain-unloaded").exists());
     assert_eq!(later.messages.len(), 5);
     assert_eq!(later.memory.len(), 2);
     let context = read_trimmed(&cockpit.path("fake/plan"));

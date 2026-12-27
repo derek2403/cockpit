@@ -427,12 +427,15 @@ impl Cockpit {
                     });
                 }
                 Ok(DashboardEvent::RunFinished {
+                    quiet,
                     folder,
                     is_error,
                     aborted,
                     ..
                 }) => {
-                    chime::run_finished(self, is_error, aborted);
+                    if !quiet {
+                        chime::run_finished(self, is_error, aborted);
+                    }
                     self.changes.run_finished(self, &folder);
                     // It may have committed something to cockpit itself.
                     self.update.refresh(self);

@@ -149,6 +149,13 @@ esac
 record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
 init
 case "$prompt" in
+    *"brain hold"*) touch "$HOME/brain-started"; wait_for brain-release; result 'done'; exit 0 ;;
+    *"Request from "*)
+        case "$prompt" in
+            *"helper hold"*) touch "$HOME/helper-started"; wait_for helper-release ;;
+        esac
+        result 'helper answer'
+        exit 0 ;;
     "Planning: ask plan"*"<cockpit-brain>"*) prompt="ask plan" ;;
     *"Brain planning chat."*)
         case "$prompt" in

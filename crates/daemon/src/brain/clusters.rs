@@ -33,8 +33,15 @@ pub(super) fn validate(
     agent: Agent,
     options: &RunOptions,
     roles: &mut [BrainRole],
+    max_subagents: Option<u32>,
+    max_depth: Option<u32>,
 ) -> Result<(), ApiFailure> {
     validate_options(agent, options)?;
+    if max_subagents.is_some_and(|n| !(1..=32).contains(&n))
+        || max_depth.is_some_and(|n| !(1..=5).contains(&n))
+    {
+        return Err(bad_request("Use 1 to 32 subagents and a depth of 1 to 5"));
+    }
     if roles.len() > 8 {
         return Err(bad_request("Use at most 8 subagent roles per cluster"));
     }
@@ -50,6 +57,13 @@ pub(super) fn validate(
             ));
         }
         role.instructions = role.instructions.trim().to_owned();
+        if role
+            .preset
+            .as_deref()
+            .is_some_and(|preset| !["coding", "research", "review", "testing"].contains(&preset))
+        {
+            return Err(bad_request("Choose a supported role preset"));
+        }
         if role.instructions.chars().count() > 1000 {
             return Err(bad_request(
                 "Use at most 1000 characters for each role’s instructions",
@@ -65,17 +79,40 @@ pub(super) fn validate(
     Ok(())
 }
 
+pub(super) fn validate_helper(helper: Option<&str>) -> Result<(), ApiFailure> {
+    if helper.is_some_and(|v| !["reviewer", "advisor", "researcher"].contains(&v)) {
+        return Err(bad_request("Choose reviewer, advisor, or researcher"));
+    }
+    Ok(())
+}
+
+pub(super) struct ClusterSetup {
+    pub agent: Agent,
+    pub options: RunOptions,
+    pub roles: Vec<BrainRole>,
+    pub helper: Option<String>,
+    pub max_subagents: Option<u32>,
+    pub max_depth: Option<u32>,
+}
+
 pub(super) async fn add(
     state: &Shared,
     task: &mut BrainTask,
     path: PathBuf,
     name: String,
-    agent: Agent,
-    options: RunOptions,
-    mut roles: Vec<BrainRole>,
+    setup: ClusterSetup,
 ) -> Result<Uuid, ApiFailure> {
+    let ClusterSetup {
+        agent,
+        options,
+        mut roles,
+        helper,
+        max_subagents,
+        max_depth,
+    } = setup;
     let name = label(&name)?;
-    validate(agent, &options, &mut roles)?;
+    validate(agent, &options, &mut roles, max_subagents, max_depth)?;
+    validate_helper(helper.as_deref())?;
     let shared = state.clone();
     if !blocking(move || shared.trust.is_trusted(&path)).await? {
         return Err(bad_request("Trust this folder before starting a chat"));
@@ -86,6 +123,10 @@ pub(super) async fn add(
         name,
         agent,
         options,
+        folder: None,
+        helper,
+        max_subagents,
+        max_depth,
         roles,
     });
     Ok(id)
@@ -112,7 +153,82 @@ impl Rooms {
             options.effort.clone_from(&saved.effort);
         }
         options.ask_first |= saved.ask_first;
-        index != 0 || saved.plan
+        (member.folder.is_none() && index != 0) || saved.plan
+    }
+
+    /// Agent-specific Codex configuration for one member. Empty settings are
+    /// omitted so the CLI keeps its own defaults.
+    pub(crate) fn codex_agents(&self, session: Uuid) -> serde_json::Value {
+        let key = session.to_string();
+        let tasks = lock(&self.current);
+        let Some(member) = tasks
+            .iter()
+            .flat_map(|task| &task.members)
+            .find(|member| member.session_id == key && member.agent == Agent::Codex)
+        else {
+            return json!({});
+        };
+        let mut config = serde_json::Map::new();
+        if let Some(max) = member.max_subagents {
+            config.insert("max_threads".into(), json!(max));
+        }
+        if let Some(depth) = member.max_depth {
+            config.insert("max_depth".into(), json!(depth));
+        }
+        for (i, role) in member.roles.iter().enumerate() {
+            let preset = role.preset.as_deref().unwrap_or("coding");
+            let brief = match preset {
+                "research" => "Research the question and cite evidence.",
+                "review" => {
+                    "Review correctness, regressions, and missing cases; report concrete findings first."
+                }
+                "testing" => {
+                    "Focus on reproducible tests and failures; never claim unrun tests passed."
+                }
+                _ => "Implement the requested coding task.",
+            };
+            let permission = if role.may_edit {
+                "You may edit where the inherited permissions allow it."
+            } else {
+                "Do not edit files; inspect and report only."
+            };
+            let mut developer_instructions = format!("{brief} {permission} {}", role.instructions);
+            if let Some(effort) = &role.options.effort {
+                let _ = write!(
+                    developer_instructions,
+                    " Use {effort} reasoning effort where supported."
+                );
+            }
+            let path = self
+                .path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(format!("codex-agent-{session}-{}.toml", i + 1));
+            let mut role_toml = format!(
+                "developer_instructions = {}\n",
+                json!(developer_instructions)
+            );
+            if let Some(model) = &role.options.model {
+                let _ = writeln!(role_toml, "model = {}", json!(model));
+            }
+            if let Some(effort) = &role.options.effort {
+                let _ = writeln!(role_toml, "model_reasoning_effort = {}", json!(effort));
+            }
+            if !role.may_edit {
+                role_toml.push_str("sandbox_mode = \"read-only\"\n");
+            }
+            if write_private(&path, role_toml.as_bytes()).is_err() {
+                continue;
+            }
+            let mut value = serde_json::Map::new();
+            value.insert(
+                "description".into(),
+                json!(format!("{}: {}", role.name, role.instructions)),
+            );
+            value.insert("config_file".into(), json!(path.to_string_lossy()));
+            config.insert(role_id(i), json!(value));
+        }
+        json!(config)
     }
 
     /// Blocking. Keep role instructions off argv, where they would appear in ps.
@@ -126,7 +242,26 @@ impl Rooms {
         let Some(roles) = roles else { return Ok(None) };
         let mut definitions = json!({});
         for (i, role) in roles.iter().enumerate() {
-            let mut prompt = format!("Your role is {}. {}", role.name, role.instructions);
+            let preset = role.preset.as_deref().unwrap_or("coding");
+            let brief = match preset {
+                "research" => "Research the question and cite the evidence you found.",
+                "review" => {
+                    "Review for correctness, regressions, and missing cases; report concrete findings first."
+                }
+                "testing" => {
+                    "Focus on relevant tests and reproducible failures; do not claim an unrun test passed."
+                }
+                _ => "Implement the requested coding task.",
+            };
+            let access = if role.may_edit {
+                "You may edit files only within the permissions of this chat."
+            } else {
+                "Do not edit files. Inspect and report findings only."
+            };
+            let mut prompt = format!(
+                "Your role is {}. {brief} {access} {}",
+                role.name, role.instructions
+            );
             if let Some(effort) = &role.options.effort {
                 let _ = write!(prompt, " Use {effort} reasoning effort where supported.");
             }
@@ -134,6 +269,11 @@ impl Rooms {
                 "description":format!("{}: {}",role.name,role.instructions),
                 "prompt":prompt,
                 "model":role.options.model.as_deref().unwrap_or("inherit"),
+                "tools":if role.may_edit {
+                    vec!["Read", "Edit", "Write", "NotebookEdit", "Bash", "Grep", "Glob", "WebSearch", "WebFetch"]
+                } else {
+                    vec!["Read", "Grep", "Glob", "WebSearch", "WebFetch"]
+                },
             });
         }
         let file = RoleFile(dir.join(format!("roles-{}.json", Uuid::new_v4())));
@@ -169,15 +309,75 @@ pub(crate) fn delegation(member: &BrainMember) -> String {
         if member.agent == Agent::Claude {
             let _ = writeln!(text, "- {} ({})", role_id(i), role.name);
         } else {
-            let _ = write!(text, "- {}", role.name);
+            let _ = write!(text, "- {} ({})", role_id(i), role.name);
             if let Some(model) = &role.options.model {
                 let _ = write!(text, ", model {model}");
             }
             if let Some(effort) = &role.options.effort {
                 let _ = write!(text, ", effort {effort}");
             }
-            let _ = writeln!(text, ": {}", role.instructions);
+            let _ = writeln!(
+                text,
+                " ({}; {}) : {}",
+                role.preset.as_deref().unwrap_or("coding"),
+                if role.may_edit {
+                    "may edit where permissions allow"
+                } else {
+                    "read only"
+                },
+                role.instructions
+            );
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_agent_config_uses_private_role_files_and_limits() {
+        let dir = std::env::temp_dir().join(format!("cockpit-brain-roles-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rooms = Rooms::load(&dir);
+        let session = Uuid::new_v4();
+        lock(&rooms.current).push(BrainTask {
+            id: "task".into(),
+            folder: "project".into(),
+            title: "Task".into(),
+            goal: "Goal".into(),
+            done: false,
+            members: vec![BrainMember {
+                session_id: session.to_string(),
+                name: "Lead".into(),
+                agent: Agent::Codex,
+                options: RunOptions::default(),
+                folder: None,
+                helper: None,
+                max_subagents: Some(4),
+                max_depth: Some(2),
+                roles: vec![BrainRole {
+                    name: "Reviewer".into(),
+                    instructions: "Inspect changes".into(),
+                    preset: Some("review".into()),
+                    may_edit: false,
+                    options: RunOptions {
+                        model: Some("test-model".into()),
+                        effort: Some("high".into()),
+                        ..Default::default()
+                    },
+                }],
+            }],
+        });
+        let config = rooms.codex_agents(session);
+        assert_eq!(config["max_threads"], 4);
+        assert_eq!(config["max_depth"], 2);
+        let path = config["cockpit-role-1"]["config_file"].as_str().unwrap();
+        let content = std::fs::read_to_string(path).unwrap();
+        assert!(content.contains("sandbox_mode = \"read-only\""));
+        assert!(content.contains("model = \"test-model\""));
+        assert!(content.contains("Review correctness"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

@@ -2,13 +2,18 @@
 //! normal chat socket and uses the existing child view for delivery and Stop.
 use crate::{
     agent::{AgentMark, agent_name},
+    api,
     format::{model_label, plural},
     icons::{Glyph, Icon},
     state::use_cockpit,
 };
-use leptos::prelude::*;
-use protocol::{AgentChild, AgentSnapshot, BrainMember, BrainTask, TaskInfo, TaskState};
+use leptos::{html, prelude::*};
+use protocol::{
+    AgentChild, AgentSnapshot, BrainAction, BrainMember, BrainTask, Changes, NewSession, TaskInfo,
+    TaskState, WorktreeAction, WorktreeRequest,
+};
 use std::collections::{HashMap, HashSet};
+use wasm_bindgen_futures::spawn_local;
 
 /// Put children below their parent even if the CLI reported them out of order.
 /// If a parent is missing (e.g. evicted), keep the remaining branch reachable.
@@ -78,12 +83,13 @@ fn detail(
 pub fn AgentTree(task: BrainTask, configure: Callback<BrainMember>) -> impl IntoView {
     let cockpit = use_cockpit();
     let count = task.members.len();
+    let task_for_members = task.clone();
     view! {
         <div class="brain-counts"><h3>"Clusters"</h3><span>{count}</span></div>
         {move||cockpit.brain.agents.with(|a|a.error.clone()).map(|error|view!{<p class="error-box" role="alert">{error}</p>})}
         <ul class="brain-tree">
             {task.members.into_iter().enumerate().map(|(index,member)|{
-                view!{<Member member=member folder=task.folder.clone() configure=configure editor={index==0}/>}
+                view!{<Member member=member task=task_for_members.clone() folder=task.folder.clone() configure=configure editor={index==0}/>}
             }).collect_view()}
         </ul>
     }
@@ -92,13 +98,19 @@ pub fn AgentTree(task: BrainTask, configure: Callback<BrainMember>) -> impl Into
 #[component]
 fn Member(
     member: BrainMember,
+    task: BrainTask,
     folder: String,
     editor: bool,
     configure: Callback<BrainMember>,
 ) -> impl IntoView {
     let cockpit = use_cockpit();
     let id = StoredValue::new(member.session_id.clone());
-    let folder = StoredValue::new(folder);
+    let folder = StoredValue::new(member.folder.clone().unwrap_or(folder));
+    let own_checkout = member.folder.is_some();
+    let can_edit = !member.options.plan && (editor || own_checkout);
+    let base_folder = task.folder.clone();
+    let show_checkout = member.folder.is_none();
+    let member_for_configure = member.clone();
     let snapshot = Memo::new(move |_| {
         cockpit.brain.agents.with(|a| {
             a.value
@@ -174,7 +186,8 @@ fn Member(
                     <Icon glyph=Glyph::Chevron/><b>{name.clone()}</b>
                 </button>
                 <button class="icon-button" type="button" title=label.clone() aria-label=label.clone()
-                    on:click=move |_|configure.run(member.clone())><Icon glyph=Glyph::Settings/></button>
+                    on:click=move |_|configure.run(member_for_configure.clone())><Icon glyph=Glyph::Settings/></button>
+                {show_checkout.then(||view!{<CheckoutForMember task=task.clone() member=member.clone()/>})}
             </div>
             <div hidden=move || !show.get()>
                 <button type="button" class="brain-node brain-lead" class:is-current=current
@@ -183,7 +196,12 @@ fn Member(
                     {info}
                 </button>
                 <div class="cluster-stats">
-                    <span>{if editor {"Can edit"}else{"Plan only"}}</span>
+                    <span>{if can_edit {"Can edit"}else{"Plan only"}}</span>
+                    {own_checkout.then(||view!{<span>{folder.get_value()}</span>})}
+                    {own_checkout.then(||view!{<button type="button" class="button is-quiet" on:click=move |_|{
+                        cockpit.navigate(base_folder.clone(),None,false);
+                        crate::left::show(cockpit,crate::left::Page::Git);
+                    }>{"Review merge preview"}</button>})}
                     {move ||match subagents(){
                         0 if role_count>0=>Some(plural(role_count as u32,"role")),
                         0=>None,
@@ -193,6 +211,184 @@ fn Member(
                 <ul>{child_rows}</ul>
             </div>
         </li>
+    }
+}
+
+#[component]
+fn CheckoutForMember(task: BrainTask, member: BrainMember) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let dialog = NodeRef::<html::Dialog>::new();
+    let open = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(String::new());
+    let branch = RwSignal::new(format!(
+        "brain/{}",
+        member.name.to_ascii_lowercase().replace(' ', "-")
+    ));
+    let checkout = RwSignal::new(None::<NewSession>);
+    let trusted = RwSignal::new(false);
+    Effect::new(move || {
+        if open.get()
+            && let Some(d) = dialog.get()
+        {
+            let _ = d.show_modal();
+        }
+    });
+    let close = move || {
+        open.set(false);
+        if let Some(d) = dialog.get_untracked() {
+            d.close();
+        }
+    };
+    let create = Callback::new(move |_: leptos::ev::MouseEvent| {
+        if busy.get_untracked() {
+            return;
+        }
+        let headline = branch.get_untracked().trim().to_string();
+        if headline.is_empty() {
+            return;
+        }
+        let settings = cockpit.settings.get_value();
+        let folder = task.folder.clone();
+        let agent = member.agent;
+        busy.set(true);
+        error.set(String::new());
+        spawn_local(async move {
+            let encoded = crate::route::encode(&folder);
+            let path = format!("/api/folders/{encoded}/changes");
+            let result = api::exchange::<Changes>(&settings, "GET", &path, None, 60_000).await;
+            let result = match result {
+                Ok(changes) => match (changes.branch, changes.head) {
+                    (Some(branch), Some(head)) => {
+                        let request = WorktreeRequest {
+                            branch,
+                            head,
+                            action: WorktreeAction::Create {
+                                name: headline,
+                                agent,
+                            },
+                        };
+                        api::exchange::<Option<NewSession>>(
+                            &settings,
+                            "POST",
+                            &format!("{path}/worktrees"),
+                            serde_json::to_string(&request).ok(),
+                            330_000,
+                        )
+                        .await
+                    }
+                    _ => Err(api::Failure::Refused(
+                        "Switch to a branch with a commit before creating a checkout.".into(),
+                    )),
+                },
+                Err(e) => Err(e),
+            };
+            busy.set(false);
+            match result {
+                Ok(Some(chat)) => {
+                    checkout.set(Some(chat));
+                    cockpit.refresh_folders();
+                }
+                Ok(None) => {
+                    error.set("The worktree backend did not return a checkout chat.".into())
+                }
+                Err(e) => error.set(e.message()),
+            }
+        });
+    });
+    let trust = Callback::new(move |_: leptos::ev::MouseEvent| {
+        let Some(chat) = checkout.get_untracked() else {
+            return;
+        };
+        let settings = cockpit.settings.get_value();
+        let folder = chat.folder.clone();
+        busy.set(true);
+        error.set(String::new());
+        spawn_local(async move {
+            match api::trust(&settings, &folder).await {
+                Ok(info) => {
+                    cockpit.folders.try_update(|folders| {
+                        if let Some(row) = folders
+                            .value
+                            .iter_mut()
+                            .flatten()
+                            .find(|row| row.name == info.name)
+                        {
+                            *row = info;
+                        }
+                    });
+                    cockpit.refresh_folders();
+                    trusted.set(true);
+                }
+                Err(e) => error.set(e.message()),
+            }
+            busy.set(false);
+        });
+    });
+    let assign = Callback::new(move |_: leptos::ev::MouseEvent| {
+        let Some(chat) = checkout.get_untracked() else {
+            return;
+        };
+        let wanted = BrainAction::AssignCheckout {
+            id: task.id.clone(),
+            session_id: member.session_id.clone(),
+            checkout_session_id: chat.session_id,
+            folder: chat.folder,
+        };
+        let settings = cockpit.settings.get_value();
+        busy.set(true);
+        error.set(String::new());
+        spawn_local(async move {
+            match api::exchange::<BrainTask>(
+                &settings,
+                "POST",
+                "/api/brain",
+                serde_json::to_string(&wanted).ok(),
+                60_000,
+            )
+            .await
+            {
+                Ok(saved) => {
+                    cockpit.brain.saved(saved);
+                    busy.set(false);
+                    close();
+                }
+                Err(e) => {
+                    busy.set(false);
+                    error.set(e.message());
+                }
+            }
+        });
+    });
+    view! {
+        <button type="button" class="icon-button" title=format!("Create a dedicated checkout for {}",member.name)
+            aria-label=format!("Create a dedicated checkout for {}",member.name) on:click=move |_|{open.set(true);checkout.set(None);trusted.set(false);error.set(String::new());}>
+            <Icon glyph=Glyph::Branch/>
+        </button>
+        <dialog class="dialog brain-dialog" node_ref=dialog aria-label="Dedicated checkout" on:close=move |_|open.set(false)>
+            <div class="dialog-head"><h2>"Dedicated checkout for "{member.name}</h2>
+                <button type="button" class="icon-button" aria-label="Close" on:click=move |_|close()><Icon glyph=Glyph::Close/></button>
+            </div>
+            <div class="brain-fields">
+                <Show when=move||checkout.with(Option::is_none)>
+                    <p class="muted">"Create a managed worktree and chat for this lead. It starts from the current commit; uncommitted files stay in the project checkout."</p>
+                    <label>"Branch name"<input bind:value=branch maxlength="80" /></label>
+                    <button type="button" class="button is-primary" disabled=move||busy.get() on:click=move |event|create.run(event)>{move||if busy.get(){"Creating…"}else{"Create checkout"}}</button>
+                </Show>
+                {move||checkout.get().map(|chat|view!{
+                    <p class="muted">"Checkout created: "{chat.folder}</p>
+                    <Show when=move||!trusted.get()>
+                        <p>"Trust this exact folder before assigning it. Cockpit never trusts a new checkout automatically."</p>
+                        <button type="button" class="button is-primary" disabled=busy on:click=move |event|trust.run(event)>"Trust this checkout"</button>
+                    </Show>
+                    <Show when=move||trusted.get()>
+                        <button type="button" class="button is-primary" disabled=busy on:click=move |event|assign.run(event)>"Assign checkout to this lead"</button>
+                    </Show>
+                })}
+                <Show when=move||!error.with(String::is_empty)><p class="error-box" role="alert">{error}</p></Show>
+                <button type="button" class="button" disabled=busy on:click=move |_|close()>"Close"</button>
+            </div>
+        </dialog>
     }
 }
 

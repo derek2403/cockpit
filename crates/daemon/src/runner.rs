@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use crate::brain::mcp;
 use axum::extract::ws::Utf8Bytes;
 use protocol::{
     Answer, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, LiveMessage, MAX_PROMPT_BYTES,
@@ -100,6 +101,7 @@ struct SessionState {
 struct ActiveRun {
     run_id: u64,
     planning: Option<crate::brain::planning::ReplySlot>,
+    delegated: Option<mcp::Reply>,
     folder: String,
     title: Option<String>,
     started_ms: u64,
@@ -478,6 +480,9 @@ impl SessionState {
         if let Some(slot) = &mut run.planning {
             slot.observe(&event);
         }
+        if let Some(reply) = &mut run.delegated {
+            reply.observe(&event);
+        }
         run.last_seq += 1;
         let name = supersedes(&event);
         let frame = encode(run.run_id, run.last_seq, event);
@@ -493,6 +498,7 @@ type ReviewStart = (oneshot::Sender<Result<(), String>>, serde_json::Value);
 
 pub enum Prompt {
     Text(String),
+    Delegated(String, mcp::Reply),
     Planning(String, crate::brain::planning::ReplySlot),
     /// The handover request waits until the new chat can be opened.
     Review(oneshot::Sender<Result<(), String>>, protocol::ReviewRequest),
@@ -508,8 +514,13 @@ pub async fn start(
     images: Vec<String>,
 ) -> Result<(), String> {
     let mut planning = None;
+    let mut delegated = None;
     let (text, review) = match prompt {
         Prompt::Text(text) => (text, None),
+        Prompt::Delegated(text, reply) => {
+            delegated = Some(reply);
+            (text, None)
+        }
         Prompt::Planning(text, reply) => {
             planning = Some(reply);
             (text, None)
@@ -546,8 +557,14 @@ pub async fn start(
     }
     // Membership edits also take session.starting. A stale client, scheduled
     // prompt or queued follow-up cannot opt another member out of plan mode.
+    state.brain.check_checkout(state, session.id).await?;
     let in_planning = planning.is_some();
-    let plan_only = state.brain.configure_turn(session.id, &mut options) || in_planning;
+    let preset = state.brain.helper(session.id);
+    let quiet = delegated.is_some() || preset.is_some();
+    let plan_only = state.brain.configure_turn(session.id, &mut options)
+        || in_planning
+        || preset.is_some()
+        || (delegated.is_some() && options.plan);
     options.plan |= plan_only;
     if !state.chats.is_codex(session.id) {
         options::check(&options)?;
@@ -565,7 +582,14 @@ pub async fn start(
         .map_err(|_| "Internal error".to_owned())??
     };
 
-    let abort = state.shutdown.child_token();
+    let abort = delegated
+        .as_ref()
+        .map(|reply| reply.stop.clone())
+        .unwrap_or_else(|| state.shutdown.child_token());
+    if abort.is_cancelled() {
+        return Err("Caller stopped".into());
+    }
+    let access = mcp::Access::open(state, session.id, &options, &abort, quiet)?;
     let started_ms = now_ms();
     let (turns, activity) = Turns::begin(started_ms);
     let (sender, inbox) = mpsc::channel(1);
@@ -578,6 +602,7 @@ pub async fn start(
         session_state.active = Some(ActiveRun {
             run_id,
             planning,
+            delegated,
             folder: folder.clone(),
             title,
             started_ms,
@@ -601,6 +626,8 @@ pub async fn start(
     }
     session.open_tasks.send_replace(Some(Vec::new()));
     let run = Run {
+        access,
+        quiet,
         state: Arc::clone(state),
         session: Arc::clone(session),
         folder,
@@ -629,11 +656,19 @@ pub async fn start(
         turns,
     };
     state.notify_session(&run.folder, session.id);
-    if run.review.is_none() && !in_planning {
+    if run.review.is_none() && !in_planning && !quiet {
         prompts::record(state, &text);
     }
     // Keep the user's own words in the live chat and prompt history.
-    let text = state.brain.brief(session.id, text, in_planning);
+    let mut text = state.brain.brief(session.id, text, in_planning);
+    if let Some(preset) = preset
+        && !text.trim_start().starts_with('/')
+    {
+        text = crate::brain::planning::append_context(
+            text,
+            &mcp::helper_context(state, session.id, &preset),
+        );
+    }
     if state.chats.is_codex(session.id) {
         state.tasks.spawn(async move {
             let mut run = run;
@@ -660,6 +695,9 @@ pub async fn start(
         return Ok(());
     }
     let mut command = command(state, session.id, &cwd, transcript.is_some(), &options);
+    if let Some(access) = &run.access {
+        access.claude(&mut command);
+    }
     if state.brain.push_blocked() {
         command.args([
             "--disallowedTools",
@@ -712,8 +750,8 @@ pub async fn say(
     let inbox = {
         let current = lock(&session.state);
         let active = current.active.as_ref().ok_or(OVER)?;
-        if active.planning.is_some() {
-            return Err("Wait for the planning reply before sending a private message".into());
+        if active.planning.is_some() || active.delegated.is_some() {
+            return Err("Wait for the shared reply before sending a private message".into());
         }
         active.inbox.clone()
     };
@@ -953,6 +991,8 @@ enum Ending {
 /// The task driving one CLI process. Dropping it ends the run, so not even a panic can
 /// leave a session marked as running.
 pub(crate) struct Run {
+    pub(crate) access: Option<mcp::Access>,
+    quiet: bool,
     pub(crate) state: Shared,
     pub(crate) session: Arc<Session>,
     pub(crate) folder: String,
@@ -1302,7 +1342,7 @@ impl Run {
         self.flush();
         let id = question.id.clone();
         let summary = questions::summary(&question);
-        let by_subagent = question.agent.is_some();
+        let by_subagent = self.quiet || question.agent.is_some();
         let title = {
             let mut state = lock(&self.session.state);
             state.publish(ChatEvent::Question {
@@ -1314,13 +1354,15 @@ impl Run {
                 run.title.clone()
             })
         };
-        push::question(
-            &self.state,
-            &self.folder,
-            self.session.id,
-            &id,
-            title.clone(),
-        );
+        if !self.quiet {
+            push::question(
+                &self.state,
+                &self.folder,
+                self.session.id,
+                &id,
+                title.clone(),
+            );
+        }
         self.state.notify(DashboardEvent::QuestionAsked {
             folder: self.folder.clone(),
             session_id: self.session.id.to_string(),
@@ -1663,6 +1705,8 @@ impl Drop for Run {
         if !withdrawn.is_empty() {
             self.publish_unread();
         }
+        // Retire the CLI capability before releasing the run or advertising idle.
+        self.access.take();
         for event in self.translator.finish_tasks(self.outcome.aborted) {
             self.publish(event);
         }
@@ -1688,6 +1732,9 @@ impl Drop for Run {
         if let Some(slot) = ended.as_mut().and_then(|r| r.planning.take()) {
             slot.finish(&self.state, self.outcome.aborted, self.outcome.is_error);
         }
+        if let Some(reply) = ended.as_mut().and_then(|r| r.delegated.take()) {
+            reply.finish(self.outcome.aborted, self.outcome.is_error);
+        }
         // Nobody asked for the end that a stopping daemon brings about.
         let is_cut_off = self.outcome.aborted && self.state.shutdown.is_cancelled();
         if (!self.outcome.aborted || is_cut_off) && !self.continues {
@@ -1697,12 +1744,13 @@ impl Drop for Run {
         self.state.notify_session(&self.folder, self.session.id);
         if let Some(run) = ended.filter(|_| !self.continues) {
             // Not for a run the user stopped, nor while the daemon shuts down.
-            if !self.outcome.aborted && !self.state.shutdown.is_cancelled() {
+            if !self.quiet && !self.outcome.aborted && !self.state.shutdown.is_cancelled() {
                 let failed = self.outcome.is_error;
                 push::run_finished(&self.state, &run.folder, self.session.id, run.title, failed);
             }
             self.state.wake.ended(self.session.id);
             self.state.notify(DashboardEvent::RunFinished {
+                quiet: self.quiet,
                 folder: run.folder,
                 session_id: self.session.id.to_string(),
                 run_id: run.run_id,
@@ -1839,6 +1887,7 @@ mod tests {
             active: Some(ActiveRun {
                 run_id: 9,
                 planning: None,
+                delegated: None,
                 folder: String::new(),
                 title: None,
                 started_ms: 0,

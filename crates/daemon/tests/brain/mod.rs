@@ -3,6 +3,7 @@ use protocol::{Agent, BrainTask};
 
 mod clusters;
 mod planning;
+mod tools;
 
 async fn post(cockpit: &Cockpit, body: Value) -> reqwest::Response {
     cockpit

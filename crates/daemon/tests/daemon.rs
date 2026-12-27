@@ -3351,6 +3351,7 @@ async fn finished_runs_are_announced_once() {
         let frames = whole_run(&mut ws).await;
         assert_eq!(done(&frames), (is_error, aborted), "{text}");
         expected.push(DashboardEvent::RunFinished {
+            quiet: false,
             folder: "app".into(),
             session_id: ID.into(),
             run_id: frames[0].run_id,

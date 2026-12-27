@@ -42,6 +42,18 @@ pub(crate) fn visible(text: &str) -> &str {
     }
 }
 
+/// Attach dynamic Brain context without changing the visible user message.
+pub(crate) fn append_context(text: String, extra: &str) -> String {
+    if extra.trim().is_empty() {
+        return text;
+    }
+    if let Some(prefix) = text.strip_suffix(CLOSE) {
+        format!("{prefix}\n{}{CLOSE}", extra.trim())
+    } else {
+        format!("{text}{OPEN}{}{CLOSE}", extra.trim())
+    }
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(super) struct Ledger {
     messages: HashMap<String, Vec<PlanMessage>>,
@@ -639,12 +651,12 @@ async fn apply(state: Shared, action: PlanAction) -> Reply<Planning> {
             // immediately after launching each independent run. Keep the roster
             // locked until all have started, never while waiting for answers.
             next.save(&state).await?;
-            for (session, options, slot) in starts {
+            for (lead, (session, options, slot)) in leads.into_iter().zip(starts) {
                 let prompt = runner::Prompt::Planning(text.to_owned(), slot.clone());
                 if let Err(error) = runner::start(
                     &state,
                     &session,
-                    task.folder.clone(),
+                    lead.folder.clone().unwrap_or_else(|| task.folder.clone()),
                     prompt,
                     options,
                     vec![],
@@ -670,6 +682,24 @@ fn checked_note(text: &str) -> Result<String, ApiFailure> {
         return Err(bad_request("Remove credentials before saving a note"));
     }
     Ok(text.to_owned())
+}
+
+fn bounded_notes(notes: Vec<PlanNote>) -> Vec<PlanNote> {
+    let mut budget = 6000usize;
+    let mut kept = Vec::new();
+    for mut note in notes.into_iter().rev().filter(|n| !n.deleted).take(20) {
+        if budget == 0 {
+            break;
+        }
+        if note.text.chars().count() > budget {
+            note.text = note.text.chars().take(budget).collect();
+        }
+        budget = budget.saturating_sub(note.text.chars().count());
+        note.history.clear();
+        kept.push(note);
+    }
+    kept.reverse();
+    kept
 }
 
 /// Owned by exactly one run. The live socket replay buffer can be truncated,
@@ -921,7 +951,11 @@ impl Rooms {
                 .skip(1)
                 .filter(|m| m.state == PlanState::Done && m.session_id.as_deref() != Some(&id))
                 .map(|m| (m.author.as_str(), m.text.as_str()));
-            let earlier = excerpts(history, 1400);
+            let earlier = if member.helper.is_some() {
+                String::new()
+            } else {
+                excerpts(history, 1400)
+            };
             let goal: String = task.goal.chars().take(1200).collect();
             context.push_str(&format!(
                 "Brain planning chat. You lead the {} cluster for {}. Goal: {}\n\
@@ -966,5 +1000,141 @@ impl Rooms {
             let prefix = if planning { PLANNING } else { "" };
             format!("{prefix}{text}{OPEN}{}{CLOSE}", context.trim_end())
         }
+    }
+}
+
+/// Called under the roster writer after validating a per-run capability.
+/// The session is derived from the grant, never from the agent's arguments.
+pub(super) async fn tool(
+    state: &Shared,
+    session: Uuid,
+    name: &str,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, ApiFailure> {
+    let (task, member) = lock(&state.brain.current)
+        .iter()
+        .find_map(|task| {
+            task.members
+                .iter()
+                .find(|m| m.session_id == session.to_string())
+                .map(|m| (task.clone(), m.name.clone()))
+        })
+        .ok_or_else(|| bad_request("This chat is no longer a Brain task member"))?;
+    let scope = args
+        .get("scope")
+        .and_then(|v| v.as_str())
+        .unwrap_or("project");
+    let ledger = lock(&state.brain.planning);
+    match name {
+        "memory_read" => {
+            let notes = match scope {
+                "project" => ledger.memory.get(&task.folder).cloned().unwrap_or_default(),
+                "task" => ledger
+                    .task_memory
+                    .get(&task.id)
+                    .cloned()
+                    .unwrap_or_default(),
+                "rules" => ledger.rules.clone(),
+                _ => return Err(bad_request("Unknown memory scope")),
+            };
+            let notes = if let Some(note_id) = args.get("id").and_then(|v| v.as_str()) {
+                notes
+                    .into_iter()
+                    .filter(|note| note.id == note_id)
+                    .collect()
+            } else {
+                notes
+            };
+            serde_json::to_value(bounded_notes(notes)).map_err(|_| routes::internal())
+        }
+        "memory_search" => {
+            let query = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if query.is_empty() || query.chars().count() > 200 {
+                return Err(bad_request("Use a search of 1 to 200 characters"));
+            }
+            let notes: Vec<_> = match scope {
+                "project" => ledger
+                    .memory
+                    .get(&task.folder)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect(),
+                "task" => ledger
+                    .task_memory
+                    .get(&task.id)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .collect(),
+                "rules" => ledger.rules.clone(),
+                _ => return Err(bad_request("Unknown memory scope")),
+            };
+            serde_json::to_value(bounded_notes(
+                notes
+                    .into_iter()
+                    .filter(|n| n.text.to_lowercase().contains(&query))
+                    .collect(),
+            ))
+            .map_err(|_| routes::internal())
+        }
+        "memory_add" => {
+            drop(ledger);
+            if task.done {
+                return Err(bad_request("Reopen the task to add memory"));
+            }
+            if !matches!(scope, "project" | "task") {
+                return Err(bad_request("Memory can be added to project or task scope"));
+            }
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| bad_request("Missing note text"))?;
+            let kind = match args
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("decision")
+            {
+                "decision" => PlanNoteKind::Decision,
+                "contract" => PlanNoteKind::Contract,
+                "problem" => PlanNoteKind::Problem,
+                "preference" => PlanNoteKind::Preference,
+                "unfinished" => PlanNoteKind::Unfinished,
+                _ => return Err(bad_request("Unknown note kind")),
+            };
+            let mut next = lock(&state.brain.planning).clone();
+            next.remember(
+                &task,
+                NoteAuthor {
+                    name: member,
+                    session: Some(session.to_string()),
+                },
+                text,
+                kind,
+                scope,
+                "Agent memory tool".into(),
+            )?;
+            let mut result = match scope {
+                "project" => next.memory.get(&task.folder),
+                _ => next.task_memory.get(&task.id),
+            }
+            .and_then(|notes| {
+                notes
+                    .iter()
+                    .rev()
+                    .find(|note| !note.deleted && note.text == text.trim())
+            })
+            .cloned()
+            .ok_or_else(routes::internal)?;
+            result.history.clear();
+            next.save(state).await?;
+            serde_json::to_value(result).map_err(|_| routes::internal())
+        }
+        _ => Err(bad_request("Unknown memory tool")),
     }
 }

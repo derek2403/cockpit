@@ -167,10 +167,20 @@ pub async fn turn(
     } else {
         ("on-request", "workspace-write", "workspaceWrite")
     };
-    let params = json!({
+    let mut params = json!({
         "cwd":cwd, "approvalPolicy":approval, "sandbox":sandbox,
         "approvalsReviewer":"user"
     });
+    if let Some(access) = &mut run.access {
+        access.codex(&mut params, state.brain.codex_agents(id));
+    }
+    if state.brain.tools.refreshing(id, run.access.is_some())
+        && let Some(thread) = &chat.thread
+    {
+        client
+            .call("thread/unsubscribe", json!({"threadId":thread}))
+            .await?;
+    }
     let result = if let Some(thread) = &chat.thread {
         let mut resume = params.clone();
         resume["threadId"] = json!(thread);
