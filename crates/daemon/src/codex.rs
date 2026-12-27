@@ -174,25 +174,39 @@ pub async fn turn(
     let mut stream = client.listen(thread.clone()).await?;
     let mut params = settings;
     params["threadId"] = json!(thread);
-    params["input"] = user_input(text, files);
-    params["approvalPolicy"] = json!(approval);
-    params["sandboxPolicy"] = json!({"type":policy});
+    let method = if run.review.is_some() {
+        params["target"] = json!({"type":"uncommittedChanges"});
+        params["delivery"] = json!("inline");
+        "review/start"
+    } else {
+        params["input"] = user_input(text, files);
+        params["approvalPolicy"] = json!(approval);
+        params["sandboxPolicy"] = json!({"type":policy});
+        "turn/start"
+    };
     let reservation = chat
         .thread
         .is_none()
         .then(|| state.chats.reserve(&chat.folder, &thread, id));
-    let result = client.call("turn/start", params).await?;
+    let result = client.call(method, params).await?;
+    if result["reviewThreadId"]
+        .as_str()
+        .is_some_and(|id| id != thread)
+    {
+        return Err("Codex started the review in a different thread".into());
+    }
     let turn = result["turn"]["id"]
         .as_str()
         .ok_or("Codex returned no turn")?;
     run.session.codex_started(turn);
-    // A refused turn/start has no rollout. Leave the original mapping alone.
+    // A refused start has no rollout. Leave the original mapping alone.
     if chat.thread.is_none() {
         chat.thread = Some(thread.clone());
         chat.unconfirmed = true;
         save(&state, id, &chat).await?;
     }
     drop(reservation);
+    run.review_ready(Ok(()));
     let mut events = events::Events::default();
     let mut agents = agents::Agents::default();
     let mut stopping = false;

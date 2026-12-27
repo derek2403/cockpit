@@ -248,7 +248,15 @@ async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<
         let text = job.text.clone();
         let result = if !is_active {
             let (folder, options) = (job.folder.clone(), job.options.clone());
-            runner::start(state, &session, folder, text, options, Vec::new()).await
+            runner::start(
+                state,
+                &session,
+                folder,
+                runner::Prompt::Text(text),
+                options,
+                Vec::new(),
+            )
+            .await
         } else if may_wait {
             let cwd = state
                 .opened

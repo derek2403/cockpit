@@ -466,15 +466,31 @@ impl SessionState {
     }
 }
 
+pub enum Prompt {
+    Text(String),
+    /// The handover request waits until the new chat can be opened.
+    Review(oneshot::Sender<Result<(), String>>),
+}
+
 /// Starts a run, or says why not.
 pub async fn start(
     state: &Shared,
     session: &Arc<Session>,
     folder: String,
-    text: String,
+    prompt: Prompt,
     options: RunOptions,
     images: Vec<String>,
 ) -> Result<(), String> {
+    let (text, review) = match prompt {
+        Prompt::Text(text) => (text, None),
+        Prompt::Review(ready) => (
+            "Review the uncommitted changes in this folder, including staged, unstaged and \
+             untracked files. Report actionable issues in order of severity with file names and \
+             line numbers. If you find none, say so. Do not edit files or commit anything."
+                .into(),
+            Some(ready),
+        ),
+    };
     check_text(&text, &images)?;
     if !state.chats.is_codex(session.id) {
         options::check(&options)?;
@@ -535,6 +551,7 @@ pub async fn start(
         session: Arc::clone(session),
         folder,
         options: options.clone(),
+        review,
         started: Instant::now(),
         outcome: Outcome {
             is_error: true,
@@ -558,7 +575,9 @@ pub async fn start(
         turns,
     };
     state.notify_session(&run.folder, session.id);
-    prompts::record(state, &text);
+    if run.review.is_none() {
+        prompts::record(state, &text);
+    }
     if state.chats.is_codex(session.id) {
         state.tasks.spawn(async move {
             let mut run = run;
@@ -575,7 +594,10 @@ pub async fn start(
                         aborted: true,
                     }
                 }
-                Err(message) => run.event(ChatEvent::Error { message }),
+                Err(message) => {
+                    run.review_ready(Err(message.clone()));
+                    run.event(ChatEvent::Error { message });
+                }
             }
             run.finish().await;
         });
@@ -823,6 +845,7 @@ pub(crate) struct Run {
     pub(crate) session: Arc<Session>,
     pub(crate) folder: String,
     pub(crate) options: RunOptions,
+    pub(crate) review: Option<oneshot::Sender<Result<(), String>>>,
     started: Instant,
     outcome: Outcome,
     /// Text not yet sent.
@@ -854,6 +877,12 @@ pub(crate) struct Run {
 }
 
 impl Run {
+    pub(crate) fn review_ready(&mut self, result: Result<(), String>) {
+        if let Some(ready) = self.review.take() {
+            let _ = ready.send(result);
+        }
+    }
+
     async fn execute(
         mut self,
         mut command: Command,
@@ -865,12 +894,13 @@ impl Run {
             Ok(child) => child,
             Err(e) => {
                 let program = command.as_std().get_program().to_string_lossy();
-                self.publish(ChatEvent::Error {
-                    message: format!("Cannot start {program}: {e}"),
-                });
+                let message = format!("Cannot start {program}: {e}");
+                self.review_ready(Err(message.clone()));
+                self.publish(ChatEvent::Error { message });
                 return;
             }
         };
+        self.review_ready(Ok(()));
         tracing::info!(session = %self.session.id, folder = %self.folder, "run started");
         let group = child.id().map(|pid| pid as i32);
         match self.drive(&mut child, group, prompt, inbox, &abort).await {
@@ -1537,7 +1567,7 @@ fn go_on(
             &state,
             &session,
             folder,
-            text.clone(),
+            Prompt::Text(text.clone()),
             options,
             images.clone(),
         );

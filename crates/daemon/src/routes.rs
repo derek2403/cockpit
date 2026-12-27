@@ -75,6 +75,7 @@ pub fn router(state: Shared) -> Router {
             "/api/folders/{name}/sessions",
             get(list_sessions).post(new_session),
         )
+        .route("/api/folders/{name}/sessions/{id}/review", post(review))
         .route("/api/folders/{name}/trust", post(trust_folder))
         .route("/api/folders/{name}/files", get(mentions::find))
         .merge(changes::router())
@@ -347,11 +348,87 @@ async fn new_session(
 ) -> Result<(StatusCode, Json<NewSession>), ApiFailure> {
     resolve(&state, &name).await?;
     let agent = wanted.map(|Json(w)| w.agent).unwrap_or_default();
+    let id = create_chat(&state, &name, agent).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(NewSession {
+            agent,
+            session_id: id.to_string(),
+            folder: name,
+        }),
+    ))
+}
+
+/// The source identifies the reviewer. No conversation or draft is copied.
+async fn review(
+    State(state): State<Shared>,
+    Path((name, source)): Path<(String, String)>,
+) -> Result<(StatusCode, Json<NewSession>), ApiFailure> {
+    use protocol::Agent;
+    let source = session_id(&source)?;
+    if state.config.codex_bin.is_none() {
+        return Err(bad_request("Codex is unavailable"));
+    }
+    let agent = match state.chats.get(source) {
+        Some(chat) if chat.folder != name => {
+            return Err(bad_request("This chat belongs to another folder"));
+        }
+        Some(chat) if chat.agent == Agent::Codex => Agent::Claude,
+        Some(_) => Agent::Codex,
+        None => {
+            // Claude chats from outside cockpit have only a transcript.
+            let shared = state.clone();
+            let folder = name.clone();
+            let (_, transcript) = blocking(move || crate::runner::locate(&shared, &folder, source))
+                .await?
+                .map_err(|e| bad_request(&e))?;
+            transcript.ok_or_else(|| bad_request("Unknown chat"))?;
+            Agent::Codex
+        }
+    };
+    changes::require_changes(&state, &name).await?;
+    let id = create_chat(&state, &name, agent).await?;
+    let session = state.runner.session(id);
+    let options = protocol::RunOptions {
+        plan: true,
+        ..Default::default()
+    };
+    let (ready, started) = tokio::sync::oneshot::channel();
+    crate::runner::start(
+        &state,
+        &session,
+        name.clone(),
+        crate::runner::Prompt::Review(ready),
+        options,
+        Vec::new(),
+    )
+    .await
+    .map_err(|e| bad_request(&e))?;
+    started
+        .await
+        .map_err(|_| bad_request("The review could not start"))?
+        .map_err(|e| bad_request(&e))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(NewSession {
+            agent,
+            session_id: id.to_string(),
+            folder: name,
+        }),
+    ))
+}
+
+async fn create_chat(
+    state: &Shared,
+    name: &str,
+    agent: protocol::Agent,
+) -> Result<Uuid, ApiFailure> {
     if agent == protocol::Agent::Codex && state.config.codex_bin.is_none() {
         return Err(bad_request("Codex is unavailable"));
     }
     let id = Uuid::new_v4();
-    let folder = name.clone();
+    let state = state.clone();
+    let folder = name.to_owned();
     blocking(move || {
         state.chats.save(
             id,
@@ -365,12 +442,7 @@ async fn new_session(
     })
     .await?
     .map_err(|e| not_saved("chats.json", &e))?;
-    let session = NewSession {
-        agent,
-        session_id: id.to_string(),
-        folder: name,
-    };
-    Ok((StatusCode::CREATED, Json(session)))
+    Ok(id)
 }
 
 /// The user has confirmed that Claude may run in this folder.

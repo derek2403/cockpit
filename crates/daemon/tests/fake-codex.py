@@ -118,6 +118,7 @@ for line in sys.stdin:
             ("never", "danger-full-access"))
         if (home / "full").exists():
             assert (p["approvalPolicy"], p["sandbox"]) == ("never", "danger-full-access")
+        read_only = p["sandbox"] == "read-only" and p["approvalPolicy"] == "never"
         thread = p.get("threadId", str(key))
         if method == "thread/resume":
             if (home / "missing").exists():
@@ -126,6 +127,21 @@ for line in sys.stdin:
             assert p["excludeTurns"]
             (home / "resumed").touch()
         send(id=key, result=dict(thread=dict(id=thread)))
+    elif method == "review/start":
+        assert read_only and p["threadId"] == thread and thread not in saved
+        assert p["target"] == {"type": "uncommittedChanges"} and p["delivery"] == "inline"
+        if (home / "refuse-review").exists():
+            send(id=key, error=dict(code=-32600, message="Review unavailable"))
+            continue
+        turn = str(key)
+        enter = dict(type="enteredReviewMode", id="enter", review="Review uncommitted changes")
+        leave = dict(type="exitedReviewMode", id="leave", review="Review finding")
+        saved[thread] = [dict(id=turn, status="inProgress", items=[enter, leave])]
+        send(id=key, result=dict(turn=dict(id=turn), reviewThreadId=thread))
+        notify("turn/started", turn=dict(id=turn))
+        notify("item/completed", item=enter)
+        notify("item/completed", item=leave)
+        finish("completed")
     elif method == "thread/fork":
         assert p["threadId"] in saved and p["ephemeral"] and p["excludeTurns"]
         assert p["approvalPolicy"] == "never" and p["sandbox"] == "read-only"

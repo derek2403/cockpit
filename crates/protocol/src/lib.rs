@@ -278,7 +278,9 @@ pub struct RenameSession {
     pub title: String,
 }
 
-/// `POST /api/folders/{name}/sessions`. The daemon remembers the chosen agent.
+/// Returned by `POST /api/folders/{name}/sessions` and
+/// `POST /api/folders/{name}/sessions/{id}/review`. A review starts immediately
+/// in a fresh chat with the other agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewSession {
     #[serde(default)]

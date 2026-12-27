@@ -5622,3 +5622,136 @@ async fn saved_jobs_default_to_claude_and_unavailable_codex_is_refused() {
         StatusCode::BAD_REQUEST
     );
 }
+
+impl Cockpit {
+    fn git_in_app(&self, args: &[&str]) {
+        let status = Command::new("git")
+            .env_clear()
+            .env("HOME", self.home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(self.path("Developer/app"))
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    async fn review(&self, id: &str) -> reqwest::Response {
+        self.http
+            .post(self.url(&format!("/api/folders/app/sessions/{id}/review")))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn codex_review_and_return_open_new_chats_in_the_same_folder() {
+    let cockpit = Cockpit::with_codex();
+    cockpit.git_in_app(&["init", "-q"]);
+    fs::write(cockpit.path("Developer/app/new"), "new").unwrap();
+    let original = session_ids().next().unwrap();
+    let path = cockpit.write_chat("app", &original);
+    let before = fs::read(&path).unwrap();
+    let mut events = cockpit.ws("/ws/events").await;
+    next(&mut events).await;
+    let finished = async |events: &mut Ws, id: &str| {
+        loop {
+            if let DashboardEvent::RunFinished {
+                session_id,
+                is_error,
+                aborted,
+                ..
+            } = next_event(events).await
+            {
+                assert_eq!(session_id, id);
+                assert!(!is_error && !aborted);
+                break;
+            }
+        }
+    };
+    let review: NewSession = cockpit
+        .review(&original)
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(review.agent, protocol::Agent::Codex);
+    assert_eq!(review.folder, "app");
+    assert_ne!(review.session_id, original);
+    finished(&mut events, &review.session_id).await;
+    let findings = cockpit.history(&review.session_id).await;
+    assert_eq!(findings.items.len(), 2);
+    assert!(
+        matches!(&findings.items[1].body,HistoryBody::Assistant{text} if text=="Review finding")
+    );
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert!(!cockpit.path("args").exists());
+    cockpit.git_in_app(&["add", "new"]);
+    let other: NewSession = cockpit
+        .review(&review.session_id)
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(other.agent, protocol::Agent::Claude);
+    assert_eq!(other.folder, "app");
+    assert_ne!(other.session_id, review.session_id);
+    assert_ne!(other.session_id, original);
+    finished(&mut events, &other.session_id).await;
+    assert_eq!(cockpit.history(&review.session_id).await, findings);
+    let request = read_trimmed(&cockpit.path("prompt"));
+    assert!(
+        request.contains("uncommitted changes")
+            && request.contains("untracked")
+            && request.contains("Do not edit")
+    );
+    assert!(!request.contains("Review finding"));
+    assert!(read_trimmed(&cockpit.path("args")).contains("--permission-mode plan"));
+    assert_eq!(read_trimmed(&cockpit.path("Developer/app/new")), "new");
+    let mut ws = cockpit.chat(&review.session_id).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "follow up").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    assert!(cockpit.path("fake/resumed").exists());
+}
+
+#[tokio::test]
+async fn codex_review_checks_the_source_and_changes_before_starting() {
+    let cockpit = Cockpit::with_codex();
+    let map = || fs::read(cockpit.path("state/chats.json")).unwrap();
+    let before = map();
+    assert_eq!(cockpit.review(ID).await.status(), StatusCode::BAD_REQUEST);
+    cockpit.git_in_app(&["init", "-q"]);
+    assert_eq!(cockpit.review(ID).await.status(), StatusCode::BAD_REQUEST);
+    fs::write(cockpit.path("Developer/app/new"), "new").unwrap();
+    let other = session_ids().next().unwrap();
+    assert_eq!(
+        cockpit.review(&other).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    cockpit.write_chat("my_app", &other);
+    assert_eq!(
+        cockpit.review(&other).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(before, map());
+    assert!(!cockpit.path("fake/starts").exists());
+    fs::create_dir_all(cockpit.path("fake")).unwrap();
+    fs::write(cockpit.path("fake/refuse-review"), "").unwrap();
+    let rejected = cockpit.review(ID).await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        rejected
+            .text()
+            .await
+            .unwrap()
+            .contains("Review unavailable")
+    );
+}

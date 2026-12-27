@@ -113,6 +113,18 @@ async fn list(State(state): State<Shared>, Path(name): Path<String>) -> Reply<Ch
     changes(&repo).await.map(Json)
 }
 
+/// The view may be out of date by the time the user requests a review.
+pub(crate) async fn require_changes(state: &Shared, name: &str) -> Result<(), ApiFailure> {
+    let git = git_in(state, name.to_owned()).await?;
+    let _slot = READERS.acquire().await.map_err(|_| no_repository())?;
+    let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
+    let place = repo.place().await?;
+    if Snapshot::take(&repo, &place, None).await?.total == 0 {
+        return Err(bad_request("There are no uncommitted changes to review"));
+    }
+    Ok(())
+}
+
 async fn changes(repo: &Repo) -> Result<Changes, ApiFailure> {
     let place = repo.place().await?;
     let (snapshot, push, refs) = tokio::join!(
