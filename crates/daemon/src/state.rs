@@ -97,7 +97,7 @@ impl AppState {
             tickets: Tickets::default(),
             flags: FlagStore::load(&config.state_dir),
             mentions: Mentions::default(),
-            commands: Default::default(),
+            commands: crate::commands::Catalog::load(&config.state_dir),
             inventory: crate::inventory::Claude::load(&config.state_dir),
             prompts: PromptStore::load(&config.state_dir),
             jobs: JobStore::load(&config.state_dir),

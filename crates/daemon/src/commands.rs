@@ -1,18 +1,31 @@
 //! Agent commands available in the current project. Only the server sees skill paths.
 use crate::{
     routes::{Reply, bad_request, resolve},
-    state::{Shared, lock},
+    state::{Shared, lock, read_private, write_private},
 };
 use axum::{
     Json,
     extract::{Path, State},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    path::{Path as FsPath, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 type Commands = BTreeMap<String, String>;
-#[derive(Default)]
-pub struct Catalog(Mutex<BTreeMap<String, Commands>>);
+type Known = BTreeMap<String, Commands>;
+
+/// What Claude offered at the start of its last run in each folder. It is kept on disk,
+/// so that a restart of the daemon does not empty the menu.
+pub struct Catalog(Arc<Store>);
+
+struct Store {
+    path: PathBuf,
+    known: Mutex<Known>,
+    writer: Mutex<()>,
+}
 
 fn valid(name: &str) -> bool {
     !name.is_empty()
@@ -23,8 +36,41 @@ fn valid(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || "-_:.".contains(c))
 }
 
+impl Store {
+    fn save(&self) {
+        let _writer = lock(&self.writer);
+        let known = serde_json::to_vec(&*lock(&self.known));
+        if let Ok(bytes) = known
+            && let Err(e) = write_private(&self.path, &bytes)
+        {
+            tracing::warn!("could not save claude-commands.json: {e}");
+        }
+    }
+}
+
 impl Catalog {
+    pub fn load(dir: &FsPath) -> Self {
+        let path = dir.join("claude-commands.json");
+        Self(Arc::new(Store {
+            known: Mutex::new(read_private(&path)),
+            path,
+            writer: Mutex::new(()),
+        }))
+    }
+
+    fn of(&self, folder: &str) -> Commands {
+        lock(&self.0.known).get(folder).cloned().unwrap_or_default()
+    }
+
     pub fn remember(&self, folder: &str, names: Vec<String>, terminal: Vec<String>) {
+        if self.learn(folder, names, terminal) {
+            let store = self.0.clone();
+            tokio::task::spawn_blocking(move || store.save());
+        }
+    }
+
+    /// Whether anything is new.
+    fn learn(&self, folder: &str, names: Vec<String>, terminal: Vec<String>) -> bool {
         let mut commands = Commands::new();
         for name in names {
             if !valid(&name) || terminal.contains(&name) {
@@ -48,7 +94,8 @@ impl Catalog {
             };
             commands.insert(name, description.into());
         }
-        lock(&self.0).insert(folder.to_owned(), commands);
+        let old = lock(&self.0.known).insert(folder.to_owned(), commands.clone());
+        old.as_ref() != Some(&commands)
     }
 }
 
@@ -61,10 +108,7 @@ pub async fn list(
         return Err(bad_request("Trust this folder first"));
     }
     let mut entries = match agent.as_str() {
-        "claude" => lock(&state.commands.0)
-            .get(&folder)
-            .cloned()
-            .unwrap_or_default(),
+        "claude" => state.commands.of(&folder),
         "codex" => {
             let client = state
                 .codex
@@ -115,18 +159,23 @@ pub fn all_skills(data: &Value) -> impl Iterator<Item = &Value> {
 mod tests {
     use super::*;
     #[test]
-    fn only_useful_commands_in_their_folder() {
-        let cache = Catalog::default();
-        cache.remember(
-            "one",
-            ["__secret", "a", "terminal", "exit", "pr:review"]
-                .map(String::from)
-                .to_vec(),
-            vec!["terminal".into()],
-        );
-        assert_eq!(
-            lock(&cache.0)["one"].keys().cloned().collect::<Vec<_>>(),
-            ["a", "pr:review"]
-        );
+    fn only_useful_commands_in_their_folder_also_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let learn = |catalog: &Catalog| {
+            let names = ["__secret", "a", "terminal", "exit", "pr:review"];
+            catalog.learn(
+                "one",
+                names.map(String::from).to_vec(),
+                vec!["terminal".into()],
+            )
+        };
+        let catalog = Catalog::load(dir.path());
+        assert!(learn(&catalog));
+        assert!(!learn(&catalog), "nothing new to save");
+        catalog.0.save();
+        let catalog = Catalog::load(dir.path());
+        let names: Vec<_> = catalog.of("one").into_keys().collect();
+        assert_eq!(names, ["a", "pr:review"]);
+        assert!(catalog.of("two").is_empty());
     }
 }
