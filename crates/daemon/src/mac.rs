@@ -1,6 +1,8 @@
 //! The Mac itself: keeping it awake, how it is doing, what runs on it, and its clipboard.
 //! What is on the clipboard is private: never log or store it.
 
+mod heat;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsString,
@@ -42,6 +44,8 @@ const HOUR_MS: u64 = 3_600_000;
 /// stand still while it sleeps, so none runs for the whole time.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 const TOOL_LIMIT: Duration = Duration::from_secs(5);
+/// The sensors take a third of a second.
+const HEAT_LIMIT: Duration = Duration::from_secs(2);
 const MAX_TOOL_OUTPUT: usize = 4 << 20;
 /// How long a stopped process gets before the user hears that it is still there.
 const STOP_LIMIT: Duration = Duration::from_secs(3);
@@ -360,7 +364,9 @@ fn booted_ms() -> Option<u64> {
 }
 
 pub async fn status(State(state): State<Shared>) -> Reply<MacStatus> {
-    let (battery, table) = tokio::join!(battery(), Table::read());
+    let heat = timeout(HEAT_LIMIT, tokio::task::spawn_blocking(heat::read));
+    let (battery, table, heat) = tokio::join!(battery(), Table::read(), heat);
+    let temperature = heat.ok().and_then(Result::ok).flatten();
     blocking(move || {
         let home = &state.config.home;
         let (servers, busiest) = table.map_or_else(Default::default, |table| table.lists(home));
@@ -376,6 +382,7 @@ pub async fn status(State(state): State<Shared>) -> Reply<MacStatus> {
             memory_total: kernel(c"hw.memsize").map(u64::from_ne_bytes),
             load: load(),
             cores: std::thread::available_parallelism().map_or(1, usize::from),
+            temperature,
             booted_ms: booted_ms(),
             servers,
             busiest,

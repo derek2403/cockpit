@@ -1394,11 +1394,23 @@ pub struct MacStatus {
     /// Over the last minute. As many as there are cores means that all are busy.
     pub load: Option<f64>,
     pub cores: usize,
+    /// `None` where the sensors cannot be read.
+    #[serde(default)]
+    pub temperature: Option<Temperature>,
     pub booted_ms: Option<u64>,
     /// The user's own that listen on a TCP port, by port.
     pub servers: Vec<MacProcess>,
     /// Others that need the most CPU or memory.
     pub busiest: Vec<MacProcess>,
+}
+
+/// In degrees Celsius.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Temperature {
+    /// The hottest place of the processor.
+    pub chip: f32,
+    pub disk: Option<f32>,
+    pub battery: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
