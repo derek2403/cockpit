@@ -7,6 +7,7 @@ pub mod browse;
 pub mod btw;
 pub mod changes;
 pub mod chat;
+mod child;
 mod codex;
 mod commands;
 pub mod config;

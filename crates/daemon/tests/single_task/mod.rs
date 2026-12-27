@@ -39,3 +39,84 @@ async fn codex_interrupts_only_the_child_turn() {
     send(&mut ws, json!({"type":"abort"})).await;
     assert_eq!(done(&whole_run(&mut ws).await), (false, true));
 }
+
+async fn tell(c: &Cockpit, id: &str, key: &str, text: &str) -> StatusCode {
+    c.http
+        .post(c.url(&format!("/api/sessions/{id}/child")))
+        .bearer_auth(TOKEN)
+        .json(&json!({"key":key,"text":text}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn codex_child_has_its_own_turn_and_parent_approvals() {
+    let c = Cockpit::with_codex();
+    let (id, mut ws) = c.codex_chat().await;
+    prompt(&mut ws, "app", "agents").await;
+    while !at_work(&mut ws, "child second").await[0].can_stop {}
+    let url = format!("/api/sessions/{id}/child?folder=app&key=");
+    assert!(
+        c.get(&format!("{url}unrelated"))
+            .await
+            .status()
+            .is_client_error()
+    );
+    assert!(
+        tell(&c, &id, "unrelated", "ignored")
+            .await
+            .is_client_error()
+    );
+    assert!(tell(&c, &id, "child", "one\ntwo").await.is_success());
+    let q = question(&mut ws).await;
+    assert_eq!(q.agent.unwrap().key.as_deref(), Some("child"));
+    answer(&mut ws, &q.id, json!({"decision":"allow"})).await;
+    assert_eq!(closed(&mut ws).await.0, q.id);
+    let child: protocol::ChildPage = c.json(&format!("{url}child")).await;
+    assert!(child.can_send);
+    assert!(
+        matches!(&child.items[2].body, HistoryBody::ToolResult{content,..} if content=="folder")
+    );
+    assert!(matches!(&child.items[3].body, HistoryBody::User{text,..} if text=="one\ntwo"));
+    assert!(matches!(&child.items[4].body, HistoryBody::Assistant{text} if text=="Child answer"));
+    assert!(stop(&c, &id, "child").await.is_success());
+    at_work(&mut ws, "second").await;
+    assert!(tell(&c, &id, "child", "wake up").await.is_success());
+    at_work(&mut ws, "child second").await;
+    send(&mut ws, json!({"type":"abort"})).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+    let old: protocol::ChildPage = c.json(&format!("{url}child")).await;
+    assert!(!old.can_send);
+    assert_eq!(old.items, child.items);
+    assert!(
+        c.history(&id).await.items.iter().all(
+            |item| !matches!(&item.body, HistoryBody::Assistant{text} if text=="Child answer")
+        )
+    );
+}
+
+#[tokio::test]
+async fn claude_child_reads_its_sidechain_and_gets_the_exact_message() {
+    let c = Cockpit::start();
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "child").await;
+    at_work(&mut ws, "t1").await;
+    let url = format!("/api/sessions/{ID}/child?folder=app&key=t1");
+    let page: protocol::ChildPage = c.json(&url).await;
+    assert!(page.can_send);
+    assert!(matches!(&page.items[0].body,HistoryBody::User{text,..} if text=="Check it"));
+    let text = "Keep this \n and that.";
+    assert!(tell(&c, ID, "t1", text).await.is_success());
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    let escaped = fs::read_to_string(c.path("relay")).unwrap();
+    let sent: String = serde_json::from_str(&format!("\"{escaped}\"")).unwrap();
+    let message = cockpit::messages::unwrap(&sent).unwrap();
+    assert_eq!(message.text, text);
+    assert_eq!(message.to.as_deref(), Some("t1"));
+    let page: protocol::ChildPage = c.json(&url).await;
+    assert!(!page.can_send);
+    assert!(matches!(&page.items[1].body, HistoryBody::Assistant{text} if text=="Child answer"));
+}

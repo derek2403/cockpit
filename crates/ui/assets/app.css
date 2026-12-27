@@ -3313,3 +3313,46 @@ kbd {
     font-size: 1rem;
   }
 }
+
+/* A child transcript takes the screen. Back leaves the parent exactly where it was. */
+.child-chat[open] {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: var(--top) var(--right) 0 var(--left);
+  border: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.child-chat .side-head {
+  gap: 12px;
+  min-height: 48px;
+}
+
+.child-chat .side-head b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.child-chat .side-head button,
+.open-child {
+  flex-shrink: 0;
+  min-height: 40px;
+  min-width: 40px;
+}
+
+.child-chat .composer-foot {
+  justify-content: space-between;
+}
+
+.child-chat .composer-foot .muted {
+  margin-left: 8px;
+  font-size: var(--size-meta);
+}

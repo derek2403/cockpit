@@ -63,6 +63,27 @@ pub fn Working() -> impl IntoView {
         })
     };
     let (agents, commands) = (split(false), split(true));
+    let earlier = move || {
+        let mut known = side.read(|chat| chat.tasks.try_get()).unwrap_or_default();
+        tasks.with(|open| {
+            known.retain(|task| {
+                task.kind == TaskKind::Agent && !open.iter().any(|t| t.task.key == task.key)
+            })
+        });
+        (!known.is_empty()).then(|| {
+            view! {
+                <h3>"Earlier subagents"</h3>
+                <ul class="tasks">
+                {known.into_iter().map(|task|{
+                    let title=task.title.clone();
+                    view!{<li class="task"><span></span><span class="task-title">{title}</span>
+                        <crate::child::OpenChild task=Signal::stored(task)/>
+                    </li>}
+                }).collect_view()}
+                </ul>
+            }
+        })
+    };
     view! {
         <Show when=move || agents.with(|agents| !agents.is_empty())>
             <Rows tasks=agents />
@@ -71,6 +92,7 @@ pub fn Working() -> impl IntoView {
             <h3>"Commands"</h3>
             <Rows tasks=commands />
         </Show>
+        {earlier}
     }
 }
 

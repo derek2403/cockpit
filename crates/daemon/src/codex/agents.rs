@@ -1,4 +1,4 @@
-//! Only subagent lifetimes reach the parent. Child text, questions and turn
+//! Only subagent lifetimes and approvals reach the parent. Child text and turn
 //! outcomes must never be mistaken for events of the main conversation.
 use crate::{runner::Session, state::now_ms, transcript::OpenTask};
 use protocol::{TaskInfo, TaskKind, TaskState};
@@ -11,6 +11,12 @@ type Streams = HashMap<String, UnboundedSender<Value>>;
 #[derive(Default)]
 pub(super) struct Children(Streams);
 
+pub(super) fn parent(info: &Value) -> Option<&str> {
+    info["parentThreadId"]
+        .as_str()
+        .or_else(|| info["source"]["subAgent"]["thread_spawn"]["parent_thread_id"].as_str())
+}
+
 impl Children {
     pub fn prune(&mut self) {
         self.0.retain(|_, tx| !tx.is_closed());
@@ -21,9 +27,7 @@ impl Children {
         let p = &msg["params"];
         if method == "thread/started" {
             let info = &p["thread"];
-            let parent = info["parentThreadId"].as_str().or_else(|| {
-                info["source"]["subAgent"]["thread_spawn"]["parent_thread_id"].as_str()
-            })?;
+            let parent = parent(info)?;
             let tx = streams.get(parent).or_else(|| self.0.get(parent))?.clone();
             let id = info["id"].as_str()?;
             if id == parent {
@@ -44,6 +48,12 @@ impl Children {
         }
         match method {
             "thread/closed" => self.0.remove(id),
+            "serverRequest/resolved"
+            | "item/started"
+            | "item/completed"
+            | "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/tool/requestUserInput" => self.0.get(id).cloned(),
             "thread/status/changed" | "turn/started" | "turn/completed" => self.0.get(id).cloned(),
             _ => None,
         }
@@ -58,6 +68,31 @@ fn receivers(item: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
+/// Keep a link in the parent after the live working list disappears.
+pub(super) fn spawned(item: &Value) -> impl Iterator<Item = TaskInfo> {
+    receivers(item)
+        .filter(|_| item["tool"] == "spawnAgent")
+        .map(|child| {
+            let title = item["prompt"]
+                .as_str()
+                .and_then(|s| s.lines().next())
+                .unwrap_or("Codex subagent");
+            TaskInfo {
+                key: child.into(),
+                title: title.chars().take(120).collect(),
+                kind: TaskKind::Agent,
+                background: true,
+                model: item["model"].as_str().map(str::to_owned),
+                agent_type: None,
+                state: TaskState::Unknown,
+                started_at_ms: item["startedAtMs"].as_u64(),
+                ended_at_ms: None,
+                tool_count: 0,
+                activity: None,
+            }
+        })
+}
+
 #[derive(Default)]
 pub(super) struct Agents(BTreeMap<String, TaskInfo>, HashMap<String, String>);
 
@@ -65,6 +100,54 @@ impl Agents {
     pub fn turn(&self, child: &str) -> Option<&str> {
         self.0.get(child)?;
         self.1.get(child).map(String::as_str)
+    }
+
+    pub fn asker(&self, id: &str) -> Option<protocol::Asker> {
+        let info = self.0.get(id)?;
+        Some(protocol::Asker {
+            key: Some(id.to_owned()),
+            title: info.title.clone(),
+            agent_type: info.agent_type.clone(),
+        })
+    }
+
+    /// Steer the active turn, or start a new one on a child still attached to this run.
+    /// Keep the child's existing policy and model.
+    pub async fn send(
+        &self,
+        session: &Session,
+        client: &super::server::Client,
+        key: &str,
+        text: String,
+    ) -> Result<(), String> {
+        if !crate::state::lock(&session.children).contains(key) {
+            return Err("This subagent is no longer attached to the run".into());
+        }
+        let input = super::user_input(text, Vec::new());
+        if let Some(turn) = self.turn(key) {
+            let response = client
+                .call(
+                    "turn/steer",
+                    serde_json::json!({"threadId":key,"expectedTurnId":turn,"input":input}),
+                )
+                .await?;
+            if response["turnId"] != turn {
+                return Err("Codex did not confirm the subagent turn".into());
+            }
+        } else if !self.0.contains_key(key) {
+            let response = client
+                .call(
+                    "turn/start",
+                    serde_json::json!({"threadId":key,"input":input}),
+                )
+                .await?;
+            if !response["turn"]["id"].is_string() {
+                return Err("Codex could not restart this subagent".into());
+            }
+        } else {
+            return Err("This subagent has not started its turn yet".into());
+        }
+        Ok(())
     }
 
     fn agent(&mut self, id: &str) -> &mut TaskInfo {
@@ -89,6 +172,7 @@ impl Agents {
             let Some(id) = info["id"].as_str() else {
                 return;
             };
+            crate::state::lock(&session.children).insert(id.to_owned());
             let agent = self.agent(id);
             if let Some(name) = info["agentNickname"].as_str() {
                 agent.title = name.into()
@@ -96,6 +180,9 @@ impl Agents {
             agent.agent_type = info["agentRole"].as_str().map(str::to_owned);
             agent.model = info["model"].as_str().map(str::to_owned);
         } else if let Some(id) = p["threadId"].as_str() {
+            if method == "thread/closed" {
+                crate::state::lock(&session.children).remove(id);
+            }
             if method == "turn/started" || p["status"]["type"] == "active" {
                 self.agent(id);
                 if let Some(turn) = p["turn"]["id"].as_str() {

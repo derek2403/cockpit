@@ -230,7 +230,7 @@ fn modified_ms(path: &Path) -> Option<u64> {
     Some(millis(path.metadata().ok()?.modified().ok()?))
 }
 
-fn is_file_name(id: &str) -> bool {
+pub(crate) fn is_file_name(id: &str) -> bool {
     let is_plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
     !id.is_empty() && id.bytes().all(is_plain)
 }

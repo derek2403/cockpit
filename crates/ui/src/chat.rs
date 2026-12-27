@@ -147,6 +147,7 @@ pub struct Chat {
     /// The last answer that did not count: the id of the question and why.
     pub refused: RwSignal<Option<(String, String)>>,
     pub aim: RwSignal<Option<Aim>>,
+    pub child: RwSignal<Option<TaskInfo>>,
     /// Something that happened to the text in the prompt box.
     pub note: RwSignal<Option<String>>,
     /// Another Claude process has the session open.
@@ -226,6 +227,7 @@ impl Chat {
             questions: RwSignal::default(),
             refused: RwSignal::new(None),
             aim: RwSignal::new(None),
+            child: RwSignal::new(None),
             note: RwSignal::new(None),
             elsewhere,
             field: NodeRef::new(),
@@ -1234,6 +1236,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
 
     view! {
         <section class="chat" aria-label="Chat">
+            {move||chat.child.get().map(|task| view!{<crate::child::ChildView chat=chat task=task />})}
             <div class="view">
                 <div class="scroller" node_ref=chat.scroller role="region" aria-label="Conversation" tabindex="0" on:scroll=move |_| chat.on_scroll()>
                     <div class="column">

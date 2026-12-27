@@ -4,7 +4,7 @@ mod controls;
 pub use controls::{models, usage};
 mod events;
 mod history;
-pub(crate) use history::export;
+pub(crate) use history::{child_page, export};
 pub use history::{Cursors, page};
 pub(crate) mod list;
 pub use list::Index;
@@ -278,7 +278,12 @@ pub async fn turn(
                         };
                         let _ = result.send(stopped);
                     }
-                    Word::Said(said) => run.queue(said),
+                    Word::Said(said) => {
+                        if let Some(key) = &said.message.to {
+                            let answer = agents.send(&run.session, &client,key,said.message.text).await;
+                            let _ = said.answer.send(answer);
+                        } else {run.queue(said)}
+                    },
                     Word::Changed {message, change, result} => {
                         let _ = result.send(steer(run,&client,&thread,turn,&message,change).await);
                     }
@@ -296,11 +301,14 @@ pub async fn turn(
         };
         let p = &message["params"];
         if let Some(request) = message.get("id") {
+            let other = p["threadId"].as_str().filter(|id| *id!=thread);
+            let expected=other.map_or(Some(turn),|child|agents.turn(child));
             if !stopping
                 && !abort.is_cancelled()
-                && p["turnId"] == turn
-                && let Some(question) = run.requests.ask(&message, id, &run.folder)
+                && expected.is_some_and(|expected| p["turnId"]==expected)
+                && let Some(mut question) = run.requests.ask(&message, id, &run.folder)
             {
+                question.agent = other.and_then(|child|agents.asker(child));
                 run.show_question(question);
             } else {
                 client.reply(json!({"id":request,"error":{"code":-32602,"message":"Cannot answer this request"}})).await?;
@@ -311,7 +319,15 @@ pub async fn turn(
             continue;
         };
         if method == "thread/started" || p["threadId"] != thread {
-            agents.child(&run.session, method, p);
+            match method {
+                "serverRequest/resolved" => {
+                    if let Some((id,outcome))=run.requests.resolve(&p["requestId"]) {
+                        run.close_question(id,outcome);
+                    }
+                }
+                "item/started" | "item/completed" => run.requests.item(method,&p["item"]),
+                _ => agents.child(&run.session, method, p),
+            }
             continue;
         }
         if p["turnId"].as_str().is_some_and(|id| id != turn) {
@@ -321,6 +337,11 @@ pub async fn turn(
             && p["item"]["type"] == "collabAgentToolCall"
         {
             agents.collaboration(&run.session, &p["item"]);
+            if method=="item/completed" {
+                for task in agents::spawned(&p["item"]) {
+                    run.event(ChatEvent::Task {task});
+                }
+            }
         }
         match method {
             "serverRequest/resolved" => {

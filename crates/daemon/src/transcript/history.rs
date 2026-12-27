@@ -44,6 +44,18 @@ pub fn page(
     limit: usize,
     alive_since: Option<u64>,
 ) -> Result<Page, HistoryError> {
+    read_page(path, end, before, limit, alive_since, false)
+}
+
+/// In the subagent's own file, sidechain messages belong on screen.
+pub(super) fn read_page(
+    path: &Path,
+    end: u64,
+    before: Option<u64>,
+    limit: usize,
+    alive_since: Option<u64>,
+    child: bool,
+) -> Result<Page, HistoryError> {
     let file = File::open(path)?;
     let end = before.map_or(end, |b| b.min(end));
     let mut lines = Backward::new(&file, end)?;
@@ -58,7 +70,7 @@ pub fn page(
         let Some((start, end)) = lines.next_range()? else {
             break;
         };
-        let items = parse_line(&lines, start, end, &mut page)?;
+        let items = parse_line(&lines, start, end, &mut page, child)?;
         count += items
             .iter()
             .filter(|item| !matches!(item.body, HistoryBody::Task { .. }))
@@ -78,6 +90,7 @@ fn parse_line(
     start: u64,
     end: u64,
     page: &mut Page,
+    child: bool,
 ) -> io::Result<Vec<HistoryItem>> {
     let prefix = lines.read(start, end.min(start + PREFIX as u64))?;
     if classify(&prefix) == LineClass::Bookkeeping {
@@ -93,9 +106,12 @@ fn parse_line(
         }]);
     }
     let line = lines.read(start, end)?;
-    let Ok(record) = super::parse::<Record>(&line) else {
+    let Ok(mut record) = super::parse::<Record>(&line) else {
         return Ok(Vec::new());
     };
+    if child {
+        record.is_sidechain = None;
+    }
     page.note(&record);
     Ok(record.into_items(start))
 }

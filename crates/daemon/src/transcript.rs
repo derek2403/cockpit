@@ -20,6 +20,7 @@ pub use record::{
     Block, Content, IMAGE_TITLE, MIN_THOUGHT_MS, Usage, is_real_model, tag_body, trim_input,
     trim_input_to, trim_output,
 };
+pub(crate) use subagent::child_page;
 pub use subagent::{Meta, Started, Step, last_step};
 pub use summary::{Summary, TranscriptCache, title_from_prompt};
 pub use task::{ToolUseResult, end_state, short};

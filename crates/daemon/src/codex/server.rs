@@ -173,7 +173,7 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
                     Some(id) if msg.get("method").is_some() => {
                         let id = id.clone();
                         if super::requests::supported(&msg["method"])
-                            && let Some(tx) = msg["params"]["threadId"].as_str().and_then(|id| streams.get(id))
+                            && let Some(tx) = children.route(&streams, &msg)
                             && tx.send(msg).is_ok()
                         {
                             last = Instant::now();

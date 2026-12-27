@@ -164,6 +164,7 @@ pub fn TaskRow(#[prop(into)] task: Signal<TaskInfo>, can_stop: Signal<bool>) -> 
             <span class="task-facts">{move || task.with(facts)}</span>
             {move || activity().map(|text| view! { <span class="task-now" title=text.clone()>{text.clone()}</span> })}
             <div class="task-actions">
+                <crate::child::OpenChild task=task />
                 <MessageButton task=task />
                 <Show when=move || can_stop.get()>
                     <StopTask task=task />

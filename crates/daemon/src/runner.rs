@@ -82,6 +82,8 @@ pub struct Session {
     /// Marked as changed whenever the CLI has written files of this session.
     pub files: watch::Sender<()>,
     state: Mutex<SessionState>,
+    /// Child threads directly attached to our current Codex turn.
+    pub(crate) children: Mutex<HashSet<String>>,
     codex_turn: Mutex<(u64, Option<String>)>,
 }
 
@@ -129,10 +131,10 @@ pub(crate) enum Word {
 }
 
 pub(crate) struct Said {
-    message: LiveMessage,
+    pub(crate) message: LiveMessage,
     /// As Claude is to read it, with the paths of the images.
     text: String,
-    answer: oneshot::Sender<Result<(), String>>,
+    pub(crate) answer: oneshot::Sender<Result<(), String>>,
 }
 
 /// What the user wants of a message that Claude has not read yet.
@@ -294,6 +296,7 @@ impl Runner {
                 open_tasks: Default::default(),
                 files: Default::default(),
                 state: Default::default(),
+                children: Default::default(),
                 codex_turn: Default::default(),
             })
         }))
@@ -642,8 +645,13 @@ pub async fn say(
 ) -> Result<(), String> {
     const OVER: &str = "The run has finished. Send this as a new prompt";
     check_text(&text, &images)?;
-    if state.chats.is_codex(session.id) && to.is_some() {
-        return Err("Send messages to the main Codex chat".into());
+    if state.chats.is_codex(session.id) && let Some(key) = &to {
+        if !lock(&session.children).contains(key) {
+            return Err("This subagent is no longer attached to the run".into());
+        }
+        if !images.is_empty() {
+            return Err("Send text to this subagent".into());
+        }
     }
     let inbox = session.inbox().ok_or(OVER)?;
     let files = {
@@ -1574,6 +1582,7 @@ impl Drop for Run {
             self.publish(event);
         }
         // Before the session is free, as the next run sets it again.
+        lock(&self.session.children).clear();
         self.session.open_tasks.send_replace(None);
         let ended = {
             let mut state = lock(&self.session.state);

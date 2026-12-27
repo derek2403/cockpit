@@ -145,6 +145,50 @@ fn activity(block: &Block) -> Option<String> {
         .or_else(|| Some(name.to_owned()))
 }
 
+/// Link a completed tool call back to the CLI id in its result.
+fn agent_id(parent: &Path, key: &str) -> Option<String> {
+    let file = File::open(parent).ok()?;
+    let mut lines = super::lines::Backward::new(&file, file.metadata().ok()?.len()).ok()?;
+    while let Some((start, end)) = lines.next_range().ok()? {
+        if end - start > super::lines::MAX_LINE as u64 {
+            continue;
+        }
+        let line = lines.read(start, end).ok()?;
+        if memchr::memmem::find(&line, key.as_bytes()).is_none() {
+            continue;
+        }
+        let Ok(record) = super::parse::<Record>(&line) else {
+            continue;
+        };
+        if let Some(result) = record.tool_use_result
+            && let Some(Content::Blocks(blocks)) = record.message.and_then(|m| m.content)
+            && blocks.iter().any(|b| b.tool_use_id.as_deref() == Some(key))
+        {
+            return result.id().map(str::to_owned).or(result.resumed_agent_id);
+        }
+    }
+    None
+}
+
+pub(crate) fn child_page(
+    parent: &Path,
+    key: &str,
+    active: Option<String>,
+    before: Option<u64>,
+) -> Option<super::Page> {
+    let id = active.or_else(|| agent_id(parent, key))?;
+    if !crate::working::is_file_name(&id) {
+        return None;
+    }
+    let dir = parent.with_extension("");
+    let path = dir.join("subagents").join(format!("agent-{id}.jsonl"));
+    if dir.is_symlink() || path.parent()?.is_symlink() || path.is_symlink() {
+        return None;
+    }
+    let end = path.metadata().ok()?.len();
+    super::history::read_page(&path, end, before, 100, None, true).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

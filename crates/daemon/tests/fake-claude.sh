@@ -135,6 +135,22 @@ case "$prompt" in
         result "Files 200 tokens"
         exit 0 ;;
 esac
+if [ "$prompt" = child ]; then
+    record '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Check"}}]}}'
+    record '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Started"}]},"toolUseResult":{"status":"async_launched","agentId":"a1"}}'
+    mkdir -p "$dir/$id/subagents"
+    file="$dir/$id/subagents/agent-a1.jsonl"
+    echo '{"type":"user","isSidechain":true,"message":{"content":"Check it"}}' > "$file"
+    task started a1 '"tool_use_id":"t1","description":"Check","is_backgrounded":true,"task_type":"local_agent"'
+    next_message || exit 1
+    printf '%s' "$quoted" > "$HOME/relay"
+    lifecycle started
+    replay
+    echo '{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"Child answer"}]}}' >> "$file"
+    task updated a1 '"patch":{"status":"completed"}'
+    result "Done"
+    exit 0
+fi
 if [ "$prompt" = separate ]; then
     task started a1 '"tool_use_id":"t1","description":"Inspect","is_backgrounded":true,"task_type":"local_agent"'
     task started b1 '"tool_use_id":"t2","description":"Serve","is_backgrounded":true,"task_type":"local_bash"'

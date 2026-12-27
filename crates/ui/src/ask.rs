@@ -24,12 +24,18 @@ const ARM_MS: u32 = 700;
 
 /// The oldest open question. The others follow once it is answered.
 #[component]
-pub fn Questions(chat: Chat) -> impl IntoView {
+pub fn Questions(chat: Chat, #[prop(optional)] child: Option<String>) -> impl IntoView {
     let front = Memo::new(move |_| {
         // A history refresh can set the same agent again. Keep any answers in progress.
-        let id = chat
-            .questions
-            .with(|open| open.first().map(|q| q.id.clone()))?;
+        let id = chat.questions.with(|open| {
+            open.iter()
+                .find(|q| {
+                    child.as_ref().is_none_or(|key| {
+                        q.agent.as_ref().and_then(|agent| agent.key.as_ref()) == Some(key)
+                    })
+                })
+                .map(|q| q.id.clone())
+        })?;
         Some((id, chat.codex.get()))
     });
     let card = move || {

@@ -55,6 +55,10 @@ for line in sys.stdin:
     method = msg.get("method")
     if method == "initialized":
         continue
+    if method is None and msg["id"] == "child-question":
+        assert msg["result"] == dict(decision="accept")
+        send(method="serverRequest/resolved", params=dict(threadId="child",requestId="child-question"))
+        continue
     if method is None and msg["id"] in pending:
         thread, turn, expected = pending.pop(msg["id"])
         assert msg["result"] == expected
@@ -82,6 +86,9 @@ for line in sys.stdin:
             rows = [row, dict(row, id="child", parentThreadId="outside"),
                     dict(row, id="wrong", cwd="elsewhere")]
         send(id=key, result=dict(data=rows, nextCursor=None))
+    elif method == "thread/read":
+        parent = child_owner if p["threadId"] == "child" else "unrelated"
+        send(id=key, result=dict(thread=dict(id=p["threadId"], parentThreadId=parent)))
     elif method == "thread/turns/list":
         assert p["itemsView"] == "full" and p["sortDirection"] in ("desc", "asc")
         turns = saved.get(p["threadId"], [])
@@ -192,6 +199,10 @@ for line in sys.stdin:
         forks.remove(p["threadId"])
         (home / "released").touch()
         send(id=key, result={})
+    elif method == "turn/start" and p["threadId"] == "child":
+        assert p["input"][0]["text"] == "wake up"
+        send(id=key, result=dict(turn=dict(id="child-turn")))
+        send(method="turn/started", params=dict(threadId="child", turn=dict(id="child-turn")))
     elif method == "turn/start" and p["threadId"] in forks:
         assert p["sandboxPolicy"]["type"] == "readOnly" and p["approvalPolicy"] == "never"
         assert "side question" in p["input"][0]["text"]
@@ -272,12 +283,20 @@ for line in sys.stdin:
                 pending[request] = thread, turn, expected
             continue
         if text == "agents":
+            child_owner = thread
+            saved["child"] = [dict(id="child-turn", status="inProgress", items=[
+                dict(id="work", type="userMessage", content=[dict(type="text", text="Look around")]),
+                dict(id="command", type="commandExecution", command="pwd", aggregatedOutput="folder",
+                     status="completed", exitCode=0)])]
             send(method="thread/started", params=dict(thread=dict(id="child", parentThreadId=thread,
                  agentNickname="Scout", agentRole="explorer")))
-            notify("item/completed", item=dict(type="collabAgentToolCall", id="spawn",
-                   tool="spawnAgent", receiverThreadIds=["child", "second"], status="completed",
-                   agentsStates={"child": dict(status="running"),"second": dict(status="pendingInit")},
-                   prompt="Look around", model="small"))
+            spawn = dict(type="collabAgentToolCall", id="spawn", tool="spawnAgent",
+                         receiverThreadIds=["child", "second"], status="completed",
+                         agentsStates={"child": dict(status="running"),"second": dict(status="pendingInit")},
+                         prompt="Look around", model="small")
+            saved[thread][0]["items"].append(spawn)
+            notify("item/started", item=spawn)
+            notify("item/completed", item=spawn)
             send(method="turn/started", params=dict(threadId="child", turn=dict(id="child-turn")))
             send(method="item/agentMessage/delta", params=dict(threadId="child", delta="private"))
             continue
@@ -302,6 +321,14 @@ for line in sys.stdin:
         if text != "hold":
             notify("item/completed", item=dict(type="agentMessage", id="m", text="reply"))
             finish("completed")
+    elif method == "turn/steer" and p["threadId"] == "child":
+        assert p["expectedTurnId"] == "child-turn"
+        saved["child"][0]["items"].extend([
+            dict(id="child-message", type="userMessage", content=p["input"]),
+            dict(id="reply", type="agentMessage", text="Child answer")])
+        send(id=key, result=dict(turnId="child-turn"))
+        send(id="child-question", method="item/commandExecution/requestApproval",
+             params=dict(threadId="child",turnId="child-turn",itemId="command",command="pwd"))
     elif method == "turn/steer":
         assert p["threadId"] == thread and p["expectedTurnId"] == turn
         if p["input"][0]["text"] == "later":

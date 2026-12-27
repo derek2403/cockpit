@@ -9,6 +9,7 @@ mod blocks;
 mod btw;
 mod changes;
 mod chat;
+mod child;
 mod chime;
 mod chunks;
 mod commands;

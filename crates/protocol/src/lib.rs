@@ -372,6 +372,14 @@ pub enum HistoryBody {
     },
 }
 
+/// One page of a child transcript. Only the parent owns the chat socket.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChildPage {
+    pub items: Vec<HistoryItem>,
+    pub before: Option<String>,
+    pub can_send: bool,
+}
+
 /// A subagent, workflow or background command started by Claude.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskInfo {
