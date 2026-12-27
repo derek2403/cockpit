@@ -395,6 +395,11 @@ told why it asks, nor the id of the call.
   is never logged. The row is absent with a daemon that lacks the route.
   - *A click sends it at once*, or queues it during a run, and leaves what is in the box alone.
     If nothing can be sent now, or only its start is known, it goes into the box instead.
+- **Two agents** (`agent.rs`, `agents.css`): each has a mark in its own colour, shown wherever a chat is.
+  The folder on screen lists its chats below it, with a button per agent for a new one; phones keep the
+  list in the top bar. The prompt box names the agent, model and effort of the next prompt, from the same
+  `Setup` as the panel. The panel shows the limits of the agent of the chat first, and leaves out what is
+  empty or not known.
 - **Scheduled prompts** (`schedule.rs`, `cron.rs`, `jobs.json`, 0600) are sent by the daemon, so
   no page has to be open. The clock above the globe lists them. A job goes to one chat, or to a new one each time.
   - *Agent.* A job saves the agent to use for a new chat. Old jobs default to Claude.

@@ -972,14 +972,6 @@ button:disabled {
   grid-auto-flow: column;
 }
 
-.choices.is-pairs {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.is-pairs .choice:first-child:nth-last-child(odd) {
-  grid-column: 1 / -1;
-}
-
 .choice {
   min-width: 0;
   height: var(--control);
@@ -3179,7 +3171,6 @@ kbd {
 
 /* Icons alone, so that all of it fits beside Send and Stop. */
 @media (max-width: 440px) {
-  .composer-foot > .tag,
   .run-label {
     display: none;
   }

@@ -5,8 +5,9 @@
 
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{CodexModel, ContextUsage, SessionSummary, UsageWindow};
+use protocol::{Agent, CodexModel, ContextUsage, SessionSummary, UsageWindow};
 
+use crate::agent::{AgentMark, agent_name};
 use crate::btw::{self, Btw};
 use crate::chat::{Aim, Chat};
 use crate::copy::{Copier, CopyIcon};
@@ -226,32 +227,34 @@ pub fn SidePanel() -> impl IntoView {
         } else {
             (five_hour, weekly)
         };
-        let agent = if codex() {
-            "Codex "
-        } else if cockpit.has_codex() {
-            "Claude "
-        } else {
-            ""
-        };
         let figure = |window: Option<UsageWindow>| {
             format::meter("", window.as_ref(), cockpit.now.get()).value
         };
         let week = figure(weekly.get());
         match five_hour.get() {
-            None if codex() => format!("{agent}Week {week}"),
-            session => format!("{agent}5h {} \u{b7} Week {week}", figure(session)),
+            None if codex() => format!("Week {week}"),
+            session => format!("5h {} \u{b7} Week {week}", figure(session)),
         }
     });
     let working = Signal::derive(move || {
         let tasks = side.read(|chat| chat.working.try_get());
         at_work(&tasks.unwrap_or_default())
     });
+    let is_at_work = Memo::new(move |_| {
+        let tasks = side.read(|chat| chat.working.try_get());
+        tasks.is_some_and(|tasks| !tasks.is_empty())
+    });
     let has_chat = move || side.chat.with(Option::is_some);
+    let agent = Memo::new(move |_| if codex() { Agent::Codex } else { Agent::Claude });
 
     view! {
         <aside class="side" id="side" aria-label="Session settings" node_ref=root inert=move || !side.is_open()>
             <div class="side-head">
-                <h2>"Session settings"</h2>
+                <h2>
+                    <Show when=has_chat fallback=|| "Session settings">
+                        {move || view! { <AgentMark agent=agent.get() />{agent_name(agent.get())}" settings" }}
+                    </Show>
+                </h2>
                 <button type="button" class="icon-button" aria-label="Close panel" title="Close panel" node_ref=close on:click=move |_| side.close()>
                     <Icon glyph=Glyph::Close />
                 </button>
@@ -262,26 +265,158 @@ pub fn SidePanel() -> impl IntoView {
                     <Context />
                 </Show>
                 <Fold id="limits" title="Usage limits" value=limits>
-                    <Show when=move || cockpit.has_codex()><b>"Claude"</b></Show>
-                    <Limit name="5-hour limit" short="5 hours" window=five_hour />
-                    <Limit name="Weekly limit" short="Week" window=weekly />
-                    <Show when=move || cockpit.has_codex()>
-                        <b>"Codex"</b>
-                        // Not every plan has one.
-                        <Show when=move || codex_five.with(Option::is_some)>
-                            <Limit name="5-hour limit" short="5 hours" window=codex_five />
-                        </Show>
-                        <Limit name="Weekly limit" short="Week" window=codex_week />
-                    </Show>
+                    {move || {
+                        // The one that answers here comes first.
+                        let agents = match (cockpit.has_codex(), agent.get()) {
+                            (false, _) => vec![Agent::Claude],
+                            (true, Agent::Claude) => vec![Agent::Claude, Agent::Codex],
+                            (true, Agent::Codex) => vec![Agent::Codex, Agent::Claude],
+                        };
+                        let is_one = agents.len() == 1;
+                        agents.into_iter().map(|agent| {
+                            let (session, week) = match agent {
+                                Agent::Claude => (five_hour, weekly),
+                                Agent::Codex => (codex_five, codex_week),
+                            };
+                            view! {
+                                <div class="limits-of">
+                                    {(!is_one).then(|| view! { <p class="limits-agent"><AgentMark agent=agent />{agent_name(agent)}</p> })}
+                                    // Not every Codex plan has one.
+                                    <Show when=move || agent == Agent::Claude || session.with(Option::is_some)>
+                                        <Limit name="5-hour limit" short="5 hours" window=session />
+                                    </Show>
+                                    <Limit name="Weekly limit" short="Week" window=week />
+                                </div>
+                            }
+                        }).collect_view()
+                    }}
                 </Fold>
                 <Show when=has_chat>
-                    <Fold id="tasks" title="Subagents" value=working note=working node_ref=tasks>
-                        <Working />
-                    </Fold>
+                    <Show when=move || is_at_work.get()>
+                        <Fold id="tasks" title="Subagents" value=working note=working node_ref=tasks>
+                            <Working />
+                        </Fold>
+                    </Show>
                     <Details />
                 </Show>
             </div>
         </aside>
+    }
+}
+
+/// What the next prompt of a chat runs with. The prompt box says it, the panel changes it.
+#[derive(Clone, Copy)]
+pub struct Setup {
+    model: Signal<Option<String>>,
+    effort: Signal<Option<String>>,
+    models: Memo<Vec<Offer>>,
+    efforts: Memo<Vec<Offer>>,
+    default_model: Signal<Option<String>>,
+    default_effort: Signal<Option<String>>,
+    replied: Memo<Option<String>>,
+    pub model_now: Signal<String>,
+    pub effort_now: Signal<String>,
+}
+
+impl Setup {
+    pub fn new(cockpit: Cockpit, codex: Signal<bool>) -> Self {
+        let side = use_side();
+        let choice = cockpit.choice;
+        let model = Signal::derive(move || choice.with(|choice| choice.model.clone()));
+        let effort = Signal::derive(move || choice.with(|choice| choice.effort.clone()));
+        let selected = Memo::new(move |_| {
+            if !codex.get() {
+                return None;
+            }
+            cockpit.codex_models.with(|models| {
+                CodexModel::selected(models.as_ref()?, model.get().as_deref()).cloned()
+            })
+        });
+        let models = Memo::new(move |_| {
+            if codex.get() {
+                return cockpit.codex_models.with(|models| {
+                    with_default(
+                        models
+                            .iter()
+                            .flatten()
+                            .map(|m| (Some(m.value.clone()), m.label.clone())),
+                    )
+                });
+            }
+            cockpit.options.with(|options| {
+                let models = options.iter().flat_map(|options| &options.models);
+                let models = models.map(|model| (Some(model.value.clone()), model.label.clone()));
+                with_default(models)
+            })
+        });
+        let efforts = Memo::new(move |_| {
+            if codex.get() {
+                return selected.with(|m| {
+                    with_default(
+                        m.iter()
+                            .flat_map(|m| &m.efforts)
+                            .map(|e| (Some(e.clone()), effort_label(e))),
+                    )
+                });
+            }
+            cockpit.options.with(|options| {
+                let efforts = options.iter().flat_map(|options| &options.efforts);
+                with_default(efforts.map(|effort| (Some(effort.clone()), effort_label(effort))))
+            })
+        });
+        let default_model = Signal::derive(move || {
+            if codex.get() {
+                return cockpit.codex_models.with(|models| {
+                    Some(CodexModel::selected(models.as_ref()?, None)?.label.clone())
+                });
+            }
+            cockpit.options.with(|options| {
+                let options = options.as_ref()?;
+                let value = options.default_model.as_deref()?;
+                let known = options.models.iter().find(|model| model.value == value);
+                Some(known.map_or_else(|| model_label(value), |model| model.label.clone()))
+            })
+        });
+        let default_effort = Signal::derive(move || {
+            if codex.get() {
+                return selected.with(|m| m.as_ref()?.default_effort.as_deref().map(effort_label));
+            }
+            cockpit.options.with(|options| {
+                options
+                    .as_ref()?
+                    .default_effort
+                    .as_deref()
+                    .map(effort_label)
+            })
+        });
+        let replied = Memo::new(move |_| side.read(|chat| chat.replied.try_get().flatten()));
+        let model_now = Signal::derive(move || {
+            let chosen = model.get().map(|value| {
+                models.with(|models| {
+                    let known = models.iter().find(|offer| offer.0.as_ref() == Some(&value));
+                    known.map_or_else(|| model_label(&value), |offer| offer.1.clone())
+                })
+            });
+            let replied = replied.get().map(|model| reply_label(&model));
+            model_in_words(chosen, default_model.get(), replied)
+        });
+        let effort_now = Signal::derive(move || {
+            let chosen = effort.get().as_deref().map(effort_label);
+            chosen
+                .or_else(|| default_effort.get())
+                .unwrap_or("Default".into())
+        });
+        Self {
+            model,
+            effort,
+            models,
+            efforts,
+            default_model,
+            default_effort,
+            replied,
+            model_now,
+            effort_now,
+        }
     }
 }
 
@@ -291,95 +426,24 @@ fn RunSettings() -> impl IntoView {
     let cockpit = use_cockpit();
     let side = use_side();
     let choice = cockpit.choice;
-    let model = Signal::derive(move || choice.with(|choice| choice.model.clone()));
-    let effort = Signal::derive(move || choice.with(|choice| choice.effort.clone()));
     let running = move || side.read(|chat| chat.running.try_get()) == Some(true);
-    let codex = move || side.read(|c| c.codex.try_get()) == Some(true);
-    let selected = Memo::new(move |_| {
-        if !codex() {
-            return None;
-        }
-        cockpit
-            .codex_models
-            .with(|models| CodexModel::selected(models.as_ref()?, model.get().as_deref()).cloned())
-    });
-    let models = Memo::new(move |_| {
-        if codex() {
-            return cockpit.codex_models.with(|models| {
-                with_default(
-                    models
-                        .iter()
-                        .flatten()
-                        .map(|m| (Some(m.value.clone()), m.label.clone())),
-                )
-            });
-        }
-        cockpit.options.with(|options| {
-            let models = options.iter().flat_map(|options| &options.models);
-            let models = models.map(|model| (Some(model.value.clone()), model.label.clone()));
-            with_default(models)
-        })
-    });
-    let efforts = Memo::new(move |_| {
-        if codex() {
-            return selected.with(|m| {
-                with_default(
-                    m.iter()
-                        .flat_map(|m| &m.efforts)
-                        .map(|e| (Some(e.clone()), effort_label(e))),
-                )
-            });
-        }
-        cockpit.options.with(|options| {
-            let efforts = options.iter().flat_map(|options| &options.efforts);
-            with_default(efforts.map(|effort| (Some(effort.clone()), effort_label(effort))))
-        })
-    });
-    let default_model = move || {
-        if codex() {
-            return cockpit
-                .codex_models
-                .with(|models| Some(CodexModel::selected(models.as_ref()?, None)?.label.clone()));
-        }
-        cockpit.options.with(|options| {
-            let options = options.as_ref()?;
-            let value = options.default_model.as_deref()?;
-            let known = options.models.iter().find(|model| model.value == value);
-            Some(known.map_or_else(|| model_label(value), |model| model.label.clone()))
-        })
-    };
-    let default_effort = move || {
-        if codex() {
-            return selected.with(|m| m.as_ref()?.default_effort.as_deref().map(effort_label));
-        }
-        cockpit.options.with(|options| {
-            options
-                .as_ref()?
-                .default_effort
-                .as_deref()
-                .map(effort_label)
-        })
-    };
+    let codex = Signal::derive(move || side.read(|c| c.codex.try_get()) == Some(true));
+    let Setup {
+        model,
+        effort,
+        models,
+        efforts,
+        default_model,
+        default_effort,
+        replied,
+        model_now,
+        effort_now,
+    } = Setup::new(cockpit, codex);
     let plan = move || choice.with(|choice| choice.plan);
-    let replied = Memo::new(move |_| side.read(|chat| chat.replied.try_get().flatten()));
-    let model_now = Signal::derive(move || {
-        let chosen = model.get().map(|value| {
-            models.with(|models| {
-                let known = models.iter().find(|offer| offer.0.as_ref() == Some(&value));
-                known.map_or_else(|| model_label(&value), |offer| offer.1.clone())
-            })
-        });
-        let replied = replied.get().map(|model| reply_label(&model));
-        model_in_words(chosen, default_model(), replied)
-    });
-    let effort_now = Signal::derive(move || {
-        let chosen = effort.get().as_deref().map(effort_label);
-        chosen.or_else(default_effort).unwrap_or("Default".into())
-    });
     view! {
         <Show when=move || cockpit.options.with(Option::is_some)>
-            <Show when=move || !codex() || models.with(|m| !m.is_empty())>
-                <Fold id="model" title="Model" value=model_now note=Signal::derive(move || default_note(default_model()))>
+            <Show when=move || !codex.get() || models.with(|m| !m.is_empty())>
+                <Fold id="model" title="Model" value=model_now note=Signal::derive(move || default_note(default_model.get()))>
                     <Choices name="Model" offers=models current=model
                         choose=move |value| choice.update(|choice| choice.model = value) />
                     {move || replied.get().map(|model| view! {
@@ -387,7 +451,7 @@ fn RunSettings() -> impl IntoView {
                     })}
                 </Fold>
                 <Show when=move || efforts.with(|efforts| !efforts.is_empty())>
-                    <Fold id="effort" title="Effort" value=effort_now note=Signal::derive(move || default_note(default_effort().or_else(|| codex().then(|| "as in Codex".into()))))>
+                    <Fold id="effort" title="Effort" value=effort_now note=Signal::derive(move || default_note(default_effort.get().or_else(|| codex.get().then(|| "as in Codex".into()))))>
                         <Choices name="Effort" offers=efforts current=effort
                             choose=move |value| choice.update(|choice| choice.effort = value) />
                     </Fold>
@@ -455,6 +519,16 @@ fn model_in_words(
     }
 }
 
+/// Side by side as long as the labels are short, else one below the other.
+fn layout_of(offers: &[Offer]) -> &'static str {
+    let longest = offers.iter().map(|offer| offer.1.chars().count()).max();
+    match (offers.len(), longest) {
+        (..=5, Some(..=7)) => "choices is-row",
+        (_, Some(..=12)) => "choices",
+        _ => "choices is-list",
+    }
+}
+
 /// All choices at once. Arrow keys move between them, as with radio buttons.
 #[component]
 pub fn Choices(
@@ -499,6 +573,7 @@ pub fn Choices(
             let offers = offers.clone();
             move |_| current.with(|current| offers.iter().any(|offer| offer.0 == *current))
         });
+        let is_list = layout_of(&offers) == "choices is-list";
         let items = offers.into_iter().enumerate().map(|(at, (value, label))| {
             let checked = {
                 let value = value.clone();
@@ -515,21 +590,13 @@ pub fn Choices(
                     on:click=move |_| choose.run(value.clone())
                 >
                     <span>{label}</span>
+                    {is_list.then(|| view! { <Icon glyph=Glyph::Check /> })}
                 </button>
             }
         });
         items.collect_view()
     };
-    let layout = move || {
-        offers.with(|offers| {
-            let longest = offers.iter().map(|offer| offer.1.chars().count()).max();
-            match (offers.len(), longest) {
-                (..=5, Some(..=7)) => "choices is-row",
-                (_, Some(..=12)) => "choices",
-                _ => "choices is-pairs",
-            }
-        })
-    };
+    let layout = move || offers.with(|offers| layout_of(offers));
     view! {
         <div class=layout role="radiogroup" aria-label=name node_ref=root on:keydown=on_keydown>{items}</div>
     }
@@ -561,14 +628,16 @@ fn Context() -> impl IntoView {
         _ => "gauge",
     };
     let value = Signal::derive(move || match usage.get() {
-        None => "Not known yet".to_owned(),
+        None => String::new(),
         Some((text, None)) => text,
         Some((text, Some(percent))) => format!("{text} \u{b7} {percent}%"),
     });
     view! {
+        // Known after the first reply.
+        <Show when=move || usage.with(Option::is_some)>
         <Fold id="context" title="Context window" value=value>
             {move || match usage.get() {
-                None => view! { <p class="group-note">"Known after the first reply"</p> }.into_any(),
+                None => ().into_any(),
                 Some((text, None)) => view! { <p class="gauge-line"><span>{text}</span></p> }.into_any(),
                 Some((text, Some(percent))) => view! {
                     <div class=level role="meter" aria-label="Context window" aria-valuemin="0" aria-valuemax="100" aria-valuenow=percent aria-valuetext=format!("{text} tokens")>
@@ -578,6 +647,7 @@ fn Context() -> impl IntoView {
                 }.into_any(),
             }}
         </Fold>
+        </Show>
     }
 }
 

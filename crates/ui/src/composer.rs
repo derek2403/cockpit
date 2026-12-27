@@ -2,8 +2,9 @@
 
 use leptos::ev;
 use leptos::prelude::*;
-use protocol::LiveMessage;
+use protocol::{Agent, LiveMessage};
 
+use crate::agent::{AgentMark, agent_name};
 use crate::ask::Questions;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::btw::{self, BtwButton};
@@ -13,7 +14,7 @@ use crate::dom::now_ms;
 use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
 use crate::mention::{MentionButton, MentionList, Mentions};
-use crate::panel::{LimitRings, use_side};
+use crate::panel::{LimitRings, Setup, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
 use crate::state::use_cockpit;
 use crate::working::headline;
@@ -378,6 +379,14 @@ pub fn Composer(
     let has_draft = move || draft.with(|text| !text.trim().is_empty()) || !images.is_empty();
     let no_images = Signal::derive(move || blocked() || untrusted.get());
 
+    let setup = Setup::new(cockpit, chat.codex.into());
+    let agent = Memo::new(move |_| {
+        if chat.codex.get() {
+            Agent::Codex
+        } else {
+            Agent::Claude
+        }
+    });
     view! {
         <form class="composer" aria-label="Message" on:submit=move |event| { event.prevent_default(); submit() }>
             <Show when=move || chat.rejected.with(Option::is_some)>
@@ -488,20 +497,27 @@ pub fn Composer(
                             mentions=mentions
                             disabled=Signal::derive(move || blocked() || chat.sending.get())
                         />
-                        <Show when=move || chat.codex.get()><span class="tag">"Codex"</span></Show>
                         <BtwButton on_click=open_btw />
                         <button
                             type="button"
                             class="run-options"
-                            title="Session settings"
-                            aria-label="Session settings"
+                            title="Model, effort, plan mode and limits"
+                            aria-label=move || format!("Session settings: {}, {}, {}", agent_name(agent.get()), setup.model_now.get(), setup.effort_now.get())
                             aria-controls="side"
                             aria-expanded=move || side.is_open().to_string()
                             on:click=move |_| side.toggle()
                         >
-                            <Icon glyph=Glyph::Settings />
-                            <span class="run-label">"Session settings"</span>
+                            <span class="run-icon"><Icon glyph=Glyph::Settings /></span>
+                            {move || view! { <AgentMark agent=agent.get() /> }}
+                            <span class="run-label">
+                                <b>{move || agent_name(agent.get())}</b>
+                                <span class="run-model">{setup.model_now}</span>
+                                <Show when=move || setup.effort_now.with(|effort| effort != "Default")>
+                                    <span class="run-effort">{setup.effort_now}</span>
+                                </Show>
+                            </span>
                             {move || plans.get().then(|| view! { <span class="run-plan">"Plan mode"</span> })}
+                            <span class="run-chevron"><Icon glyph=Glyph::Chevron /></span>
                         </button>
                         <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
                         <LimitRings />
