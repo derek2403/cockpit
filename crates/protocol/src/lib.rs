@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod brain;
+pub use brain::*;
 mod changes;
 pub use changes::*;
 mod worktrees;
