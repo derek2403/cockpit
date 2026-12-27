@@ -467,6 +467,25 @@ pub struct RunOptions {
     pub fast: bool,
 }
 
+/// A review always runs in a fresh chat, even when the same agent is selected.
+#[derive(Debug,Clone,Serialize,Deserialize,Default)]
+pub struct ReviewRequest {
+    pub agent: Agent,
+    #[serde(default)]
+    pub target: ReviewTarget,
+    #[serde(default)]
+    pub focus:String,
+}
+
+#[derive(Debug,Clone,Serialize,Deserialize,Default)]
+#[serde(tag="type",rename_all="camelCase")]
+pub enum ReviewTarget{
+    #[default]
+    UncommittedChanges,
+    BaseBranch{branch:String},
+    Commit{sha:String}
+}
+
 /// `GET /api/options`: what the prompt box can offer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PromptOptions {

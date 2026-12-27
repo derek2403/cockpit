@@ -120,7 +120,7 @@ impl Review {
         });
         // Changes made in another app while cockpit was in the background.
         listen(&window(), "focus", move |_| {
-            if untrack(|| cockpit.has_codex() && self.is_ready(cockpit) && !self.is_loading.get()) {
+            if untrack(|| self.is_ready(cockpit) && !self.is_loading.get()) {
                 self.refresh(cockpit);
             }
         });
@@ -454,8 +454,7 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
     let review = cockpit.changes;
     let starting = RwSignal::new(false);
     let available = move || {
-        cockpit.has_codex()
-            && chat.phase.get() == Phase::Ready
+        chat.phase.get() == Phase::Ready
             && !chat.entries.with(Vec::is_empty)
             && is_trusted(cockpit)
             && review.shown.with(|shown| {
@@ -463,14 +462,49 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
                     && shown
                         .value
                         .as_ref()
-                        .is_some_and(|changes| changes.total > 0)
+                        .is_some_and(|changes| changes.total > 0 || changes.head.is_some())
             })
     };
     let disabled = move || {
         starting.get() || !review.is_ready(cockpit) || review.is_loading.get() || chat.sending.get()
     };
+    let dialog=NodeRef::<leptos::html::Dialog>::new();
+    let codex=RwSignal::new(false);
+    let target=RwSignal::new(String::new());
+    let reference=RwSignal::new(String::new());
+    let focus=RwSignal::new(String::new());
+    let choices=RwSignal::new(Vec::<(String,String)>::new());
+    let open=move |_|{
+        codex.set(untrack(||cockpit.has_codex() && !chat.codex.get()));
+        reference.set(String::new());
+        focus.set(String::new());
+        target.set(if untrack(||review.count())>0 {"local"}else{"commit"}.into());
+        if let Some(d)=dialog.get_untracked(){let _=d.show_modal();}
+    };
+    Effect::new(move ||{
+        let kind=target.get();
+        choices.set(vec![]);
+        if kind!="branch" && kind!="commit" {return}
+        let Some(folder)=untrack(||folder_on_screen(cockpit)) else{return};
+        let settings=cockpit.settings.get_value();
+        spawn_local(async move{
+            let list=if kind=="branch"{
+                api::exchange::<protocol::Branches>(&settings,"GET",&url(&folder,"branches"),None,REQUEST_TIMEOUT_MS).await.ok().map(|bs|bs.list.into_iter().map(|b|{
+                    let name=match b.remote {Some(r)=>format!("{r}/{}",b.name),None=>b.name};
+                    (name,b.subject)
+                }).collect())
+            }else{
+                api::exchange::<protocol::History>(&settings,"GET",&url(&folder,"history?skip=0"),None,REQUEST_TIMEOUT_MS).await.ok().map(|h|h.commits.into_iter().map(|c|(c.short,c.subject)).collect())
+            };
+            if target.try_get_untracked()==Some(kind){choices.set(list.unwrap_or_default());}
+        });
+    });
+    let invalid=move || disabled() || match target.get().as_str() {
+        "local"=>review.count()==0,
+        _=>reference.with(|v|v.trim().is_empty())
+    };
     let start = move |_| {
-        if untrack(disabled) {
+        if untrack(invalid) {
             return;
         }
         let before = cockpit.route.get_untracked();
@@ -480,12 +514,23 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
         if !chat.is_session(&source) {
             return;
         }
+        let value=reference.get_untracked().trim().to_owned();
+        let wanted=protocol::ReviewRequest{
+            agent:if codex.get_untracked(){protocol::Agent::Codex}else{protocol::Agent::Claude},
+            target:match target.get_untracked().as_str(){
+                "branch"=>protocol::ReviewTarget::BaseBranch{branch:value},
+                "commit"=>protocol::ReviewTarget::Commit{sha:value},
+                _=>protocol::ReviewTarget::UncommittedChanges
+            },
+            focus:focus.get_untracked()
+        };
+        if let Some(d)=dialog.get_untracked(){d.close();}
         starting.set(true);
         spawn_local(async move {
             let Some(settings) = cockpit.settings.try_get_value() else {
                 return;
             };
-            let result = api::review(&settings, &folder, &source).await;
+            let result = api::review(&settings, &folder, &source,&wanted).await;
             if starting.try_set(false).is_some()
                 || cockpit.route.try_get_untracked() != Some(before)
             {
@@ -503,18 +548,43 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
     };
     view! {
         <Show when=available>
-            <button type="button" class="more review-button" disabled=disabled on:click=start
-                title="Review the uncommitted changes in a new chat in this folder">
+            <button type="button" class="more review-button" disabled=disabled on:click=open
+                title="Choose a reviewer and changes to review">
                 {move || {
                     if starting.get() {
                         return "Starting review\u{2026}".to_owned();
                     }
-                    let other = if chat.codex.get() { "Claude" } else { "Codex" };
-                    let total = review.shown.with(|shown| shown.value.as_ref().map_or(0, |c| c.total));
-                    format!("Let {other} review {}", plural(total, "changed file"))
+                    let total=review.count();
+                    if total==0{"Review…".into()}else{format!("Review {}",plural(total,"changed file"))}
                 }}
                 <Icon glyph=Glyph::Chevron />
             </button>
+            <dialog class="dialog review-menu" node_ref=dialog aria-label="Review changes"
+                on:keydown=move |e| {if e.key()=="Enter"{e.prevent_default();} e.stop_propagation();}>
+                <div class="dialog-head"><h2>"Review changes"</h2></div>
+                <Show when=move ||cockpit.has_codex()>
+                    <label>"Reviewer"<select prop:value=move ||if codex.get(){"codex"}else{"claude"}
+                        on:change=move |e|codex.set(event_target_value(&e)=="codex")>
+                        <option value="claude">"Claude"</option><option value="codex">"Codex"</option>
+                    </select></label>
+                </Show>
+                <label>"Review"<select prop:value=target on:change=move |e|{reference.set(String::new());target.set(event_target_value(&e))}>
+                    <option value="local" disabled=move ||review.count()==0>"Uncommitted changes"</option>
+                    <option value="branch" disabled=move ||review.read(|c|c.head.is_none())>"Against a branch"</option>
+                    <option value="commit" disabled=move ||review.read(|c|c.head.is_none())>"One commit"</option>
+                </select></label>
+                <Show when=move ||target.get()!="local">
+                    <label>{move ||if target.get()=="branch"{"Base branch"}else{"Commit ID"}}
+                        <input list="review-refs" autocomplete="off" autocapitalize="none" prop:value=reference on:input=move |e|reference.set(event_target_value(&e))/>
+                    </label>
+                    <datalist id="review-refs">{move ||choices.get().into_iter().map(|(id,title)|view!{<option value=id label=title/>}).collect_view()}</datalist>
+                </Show>
+                <label>"Focus (optional)"<input maxlength="256" prop:value=focus on:input=move |e|focus.set(event_target_value(&e))/></label>
+                <div class="dialog-actions">
+                    <button type="button" on:click=move |_|if let Some(d)=dialog.get_untracked(){d.close()}>"Cancel"</button>
+                    <button type="button" class="primary" disabled=invalid on:click=start>"Start review"</button>
+                </div>
+            </dialog>
         </Show>
     }
 }

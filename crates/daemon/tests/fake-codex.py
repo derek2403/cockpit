@@ -161,7 +161,8 @@ for line in sys.stdin:
         send(id=key, result=dict(thread=dict(id=thread)))
     elif method == "review/start":
         assert read_only and p["threadId"] == thread and thread not in saved
-        assert p["target"] == {"type": "uncommittedChanges"} and p["delivery"] == "inline"
+        assert p["delivery"] == "inline"
+        (home / "review-target").write_text(json.dumps(p["target"]))
         if (home / "refuse-review").exists():
             send(id=key, error=dict(code=-32600, message="Review unavailable"))
             continue

@@ -196,8 +196,8 @@ pub async fn turn(
     let method = if compact {
         params=json!({"threadId":thread});
         "thread/compact/start"
-    } else if run.review.is_some() {
-        params["target"] = json!({"type":"uncommittedChanges"});
+    } else if let Some((_,target)) = &run.review {
+        params["target"] = target.clone();
         params["delivery"] = json!("inline");
         "review/start"
     } else {

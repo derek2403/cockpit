@@ -396,13 +396,14 @@ pub async fn review(
     settings: &Settings,
     folder: &str,
     source: &str,
+    wanted: &protocol::ReviewRequest,
 ) -> Result<NewSession, Failure> {
     let path = format!(
         "/api/folders/{}/sessions/{}/review",
         encode(folder),
         encode(source)
     );
-    exchange(settings, "POST", &path, None, 135_000).await
+    exchange(settings, "POST", &path, Some(serde_json::to_string(wanted).unwrap()), 135_000).await
 }
 
 /// Lets prompts run in a folder from now on.

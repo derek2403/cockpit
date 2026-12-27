@@ -116,13 +116,35 @@ async fn list(State(state): State<Shared>, Path(name): Path<String>) -> Reply<Ch
 }
 
 /// The view may be out of date by the time the user requests a review.
-pub(crate) async fn require_changes(state: &Shared, name: &str) -> Result<(), ApiFailure> {
+pub(crate) async fn check_review(state: &Shared, name: &str, review:&mut protocol::ReviewRequest) -> Result<(), ApiFailure> {
+    if review.focus.len()>1024 || review.focus.contains(char::is_control){
+        return Err(bad_request("Keep the review focus to one short line"));
+    }
     let git = git_in(state, name.to_owned()).await?;
     let _slot = READERS.acquire().await.map_err(|_| no_repository())?;
     let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
     let place = repo.place().await?;
-    if Snapshot::take(&repo, &place, None).await?.total == 0 {
-        return Err(bad_request("There are no uncommitted changes to review"));
+    use protocol::ReviewTarget;
+    match &mut review.target {
+        ReviewTarget::UncommittedChanges=>{
+            if Snapshot::take(&repo, &place, None).await?.total == 0 {
+                return Err(bad_request("There are no uncommitted changes to review"));
+            }
+        }
+        ReviewTarget::BaseBranch{branch}=>{
+            if branch.is_empty() || branch.len()>512 || branch.starts_with('-') || branch.contains(char::is_control)
+                || git.line(&["show-ref","--verify","--hash",&format!("refs/heads/{branch}")]).await?.is_none()
+                && git.line(&["show-ref","--verify","--hash",&format!("refs/remotes/{branch}")]).await?.is_none(){
+                return Err(bad_request("Choose an existing branch"));
+            }
+        }
+        ReviewTarget::Commit{sha}=>{
+            if !(4..=64).contains(&sha.len()) || !sha.bytes().all(|b|b.is_ascii_hexdigit()){
+                return Err(bad_request("Enter a commit id"));
+            }
+            *sha=git.line(&["rev-parse","--verify","--end-of-options",&format!("{sha}^{{commit}}")]).await?
+                .ok_or_else(||bad_request("Unknown commit"))?;
+        }
     }
     Ok(())
 }

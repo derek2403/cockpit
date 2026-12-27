@@ -374,10 +374,11 @@ async fn new_session(
 async fn review(
     State(state): State<Shared>,
     Path((name, source)): Path<(String, String)>,
+    wanted: Option<Json<protocol::ReviewRequest>>,
 ) -> Result<(StatusCode, Json<NewSession>), ApiFailure> {
     use protocol::Agent;
     let source = session_id(&source)?;
-    if state.config.codex_bin.is_none() {
+    if state.config.codex_bin.is_none() && wanted.is_none() {
         return Err(bad_request("Codex is unavailable"));
     }
     let agent = match state.chats.get(source) {
@@ -397,7 +398,9 @@ async fn review(
             Agent::Codex
         }
     };
-    changes::require_changes(&state, &name).await?;
+    let mut review=wanted.map(|Json(w)|w).unwrap_or(protocol::ReviewRequest{agent,..Default::default()});
+    let agent=review.agent;
+    changes::check_review(&state,&name,&mut review).await?;
     let id = create_chat(&state, &name, agent).await?;
     let session = state.runner.session(id);
     let options = protocol::RunOptions {
@@ -409,7 +412,7 @@ async fn review(
         &state,
         &session,
         name.clone(),
-        crate::runner::Prompt::Review(ready),
+        crate::runner::Prompt::Review(ready,review),
         options,
         Vec::new(),
     )

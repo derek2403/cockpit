@@ -474,10 +474,12 @@ impl SessionState {
     }
 }
 
+type ReviewStart=(oneshot::Sender<Result<(),String>>,serde_json::Value);
+
 pub enum Prompt {
     Text(String),
     /// The handover request waits until the new chat can be opened.
-    Review(oneshot::Sender<Result<(), String>>),
+    Review(oneshot::Sender<Result<(), String>>,protocol::ReviewRequest),
 }
 
 /// Starts a run, or says why not.
@@ -491,13 +493,23 @@ pub async fn start(
 ) -> Result<(), String> {
     let (text, review) = match prompt {
         Prompt::Text(text) => (text, None),
-        Prompt::Review(ready) => (
-            "Review the uncommitted changes in this folder, including staged, unstaged and \
-             untracked files. Report actionable issues in order of severity with file names and \
-             line numbers. If you find none, say so. Do not edit files or commit anything."
-                .into(),
-            Some(ready),
-        ),
+        Prompt::Review(ready,review) => {
+            let scope=match &review.target{
+                protocol::ReviewTarget::UncommittedChanges=>"the uncommitted changes in this folder, including staged, unstaged and untracked files".into(),
+                protocol::ReviewTarget::BaseBranch{branch}=>format!("the changes on the current branch since its merge base with {branch}"),
+                protocol::ReviewTarget::Commit{sha}=>format!("only the changes introduced by commit {sha}"),
+            };
+            let mut text=format!("Review {scope}. Report actionable issues in order of severity with file names and line numbers. If you find none, say so. Do not edit files or commit anything.");
+            let target=if review.focus.trim().is_empty(){
+                serde_json::to_value(&review.target).map_err(|_|"Invalid review target")?
+            }else{
+                text.push_str(" Focus on: ");
+                text.push_str(review.focus.trim());
+                serde_json::json!({"type":"custom","instructions":text})
+            };
+            if review.agent==protocol::Agent::Claude {text.insert_str(0,"/code-review ")}
+            (text,Some((ready,target)))
+        }
     };
     check_text(&text, &images)?;
     if !state.chats.is_codex(session.id) {
@@ -880,7 +892,7 @@ pub(crate) struct Run {
     pub(crate) session: Arc<Session>,
     pub(crate) folder: String,
     pub(crate) options: RunOptions,
-    pub(crate) review: Option<oneshot::Sender<Result<(), String>>>,
+    pub(crate) review: Option<ReviewStart>,
     started: Instant,
     outcome: Outcome,
     /// Text not yet sent.
@@ -913,7 +925,7 @@ pub(crate) struct Run {
 
 impl Run {
     pub(crate) fn review_ready(&mut self, result: Result<(), String>) {
-        if let Some(ready) = self.review.take() {
+        if let Some((ready,_)) = self.review.take() {
             let _ = ready.send(result);
         }
     }

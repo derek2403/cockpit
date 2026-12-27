@@ -55,3 +55,44 @@ async fn codex_commands_attach_enabled_skills_and_compact_the_same_chat(){
         if text=="/compact" {assert_eq!(contexts(&frames),[(345,Some(2000))]);}
     }
 }
+
+#[tokio::test]
+async fn review_choices_are_checked_and_sent_to_both_agents(){
+    let cockpit=Cockpit::with_codex();
+    cockpit.write_chat("app",ID);
+    cockpit.git_in_app(&["init","-q","-b","main"]);
+    cockpit.git_in_app(&["-c","user.name=Fixture","-c","user.email=test@example.org","commit","-q","--allow-empty","-m","base"]);
+    let sha=read_trimmed(&cockpit.path("Developer/app/.git/refs/heads/main"));
+    let post=|value:Value|cockpit.http.post(cockpit.url(&format!("/api/folders/app/sessions/{ID}/review"))).bearer_auth(TOKEN).json(&value).send();
+    for target in [json!({"type":"baseBranch","branch":"unknown"}),json!({"type":"commit","sha":"--help"})]{
+        assert_eq!(post(json!({"agent":"codex","target":target})).await.unwrap().status(),StatusCode::BAD_REQUEST);
+    }
+    let mut events=cockpit.ws("/ws/events").await;
+    next(&mut events).await;
+    for (agent,target,focus) in [
+        ("codex",json!({"type":"baseBranch","branch":"main"}),""),
+        ("codex",json!({"type":"commit","sha":sha}),""),
+        ("codex",json!({"type":"baseBranch","branch":"main"}),"logging"),
+        ("claude",json!({"type":"commit","sha":&sha[..8]}),"logging")
+    ]{
+        let review:NewSession=post(json!({"agent":agent,"target":target,"focus":focus})).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        loop{
+            if let DashboardEvent::RunFinished{session_id,is_error,aborted,..}=next_event(&mut events).await{
+                assert_eq!(session_id,review.session_id);
+                assert!(!is_error && !aborted);
+                break;
+            }
+        }
+        if agent=="codex"{
+            let sent:Value=serde_json::from_str(&read_trimmed(&cockpit.path("fake/review-target"))).unwrap();
+            if focus.is_empty(){assert_eq!(target,sent)}else{
+                assert_eq!(sent["type"],"custom");
+                let line=sent["instructions"].as_str().unwrap();
+                assert!(line.contains("logging") && line.contains("main"));
+            }
+        }else{
+            let sent=read_trimmed(&cockpit.path("prompt"));
+            assert!(sent.starts_with("/code-review ") && sent.contains(&sha) && sent.contains("logging"));
+        }
+    }
+}
