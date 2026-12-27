@@ -9,7 +9,7 @@ use protocol::{Agent, CodexModel, ContextUsage, SessionSummary, UsageWindow};
 
 use crate::agent::{AgentMark, agent_name};
 use crate::btw::{self, Btw};
-use crate::chat::{Aim, Chat};
+use crate::chat::{Aim, Chat, Phase};
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::{listen, media};
 use crate::fold::{Fold, Folds};
@@ -143,6 +143,15 @@ impl Side {
         } else {
             let _ = field.focus();
         }
+    }
+
+    /// Who answers in the chat on screen, also before its first prompt.
+    pub fn agent(self) -> Option<Agent> {
+        self.read(|chat| {
+            let codex = chat.codex.try_get()?;
+            let is_known = chat.phase.try_get()? == Phase::Ready;
+            is_known.then_some(if codex { Agent::Codex } else { Agent::Claude })
+        })
     }
 
     /// Reads from the chat on screen. It may be gone while its last effects still run.
@@ -720,6 +729,7 @@ pub fn LimitRings() -> impl IntoView {
             ]
         })
     });
+    let is_known = move |at: usize| meters.with(|meters| meters[at].level != Level::Unknown);
     let title = move || {
         meters.with(|[session, week]| {
             if has_session.get() {
@@ -750,10 +760,13 @@ pub fn LimitRings() -> impl IntoView {
         }
     };
     view! {
+        // An empty ring says nothing.
+        <Show when=move || is_known(0) || is_known(1)>
         <button type="button" class="rings" aria-label=title title=title on:click=move |_| side.show_limits()>
-            <Show when=move || has_session.get()>{ring(0)}</Show>
-            {ring(1)}
+            <Show when=move || has_session.get() && is_known(0)>{ring(0)}</Show>
+            <Show when=move || is_known(1)>{ring(1)}</Show>
         </button>
+        </Show>
     }
 }
 

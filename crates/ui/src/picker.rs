@@ -14,12 +14,13 @@ use crate::format::{age, plural};
 use crate::icons::{Glyph, Icon};
 use crate::mascot::{Flag, Mascot};
 use crate::opener::label;
+use crate::panel::use_side;
 use crate::state::{unsent, use_cockpit};
 use protocol::{Agent, RunFlag};
 
 /// What is asked over the row of a chat.
 #[derive(Clone, PartialEq)]
-enum Ask {
+pub enum Ask {
     /// Whether to delete it.
     Delete(String),
     /// For its new name.
@@ -66,6 +67,7 @@ pub fn ChatBar() -> impl IntoView {
             current.map_or(UNTITLED.to_owned(), |s| s.title.clone())
         })
     });
+    let side = use_side();
     let agent = Memo::new(move |_| {
         let session = cockpit.route.with(|route| route.session.clone())?;
         cockpit.sessions.with(|sessions| {
@@ -73,6 +75,13 @@ pub fn ChatBar() -> impl IntoView {
             list.find(|s| s.session_id == session).map(|s| s.agent)
         })
     });
+    let agent = Memo::new(move |_| agent.get().or_else(|| side.agent()));
+    // The question which agent to start opens below the button that asks it.
+    let starter = NodeRef::<html::Button>::new();
+    let below = move || {
+        let left = starter.get().map_or(0, |button| button.offset_left());
+        format!("--below: {left}px")
+    };
     Effect::new(move || {
         let folder = folder();
         cockpit.title.set(if folder.is_empty() {
@@ -344,12 +353,12 @@ pub fn ChatBar() -> impl IntoView {
                 </Show>
                 <Icon glyph=Glyph::Chevron />
             </button>
-            <button type="button" class="button new-chat" title="New chat" on:click=new_chat>
+            <button type="button" class="button new-chat" title="New chat" node_ref=starter on:click=new_chat>
                 <Icon glyph=Glyph::Plus /><span>"New chat"</span>
             </button>
             <span class="spacer"></span>
             <Show when=move || open.get()>
-                <div class="picker" node_ref=panel role="group" aria-label=move || if choosing.get() { "New chat" } else { "Chats in this folder" }>{list}</div>
+                <div class="picker" class:is-choosing=choosing style=below node_ref=panel role="group" aria-label=move || if choosing.get() { "New chat" } else { "Chats in this folder" }>{list}</div>
             </Show>
         </div>
     }
@@ -357,7 +366,7 @@ pub fn ChatBar() -> impl IntoView {
 
 /// Over the row of the chat in the list.
 #[component]
-fn DeleteChat(
+pub fn DeleteChat(
     codex: bool,
     folder: String,
     session: String,
@@ -408,7 +417,7 @@ fn DeleteChat(
 
 /// Over the row of the chat in the list. `text` is what was typed so far.
 #[component]
-fn RenameChat(
+pub fn RenameChat(
     session: String,
     title: String,
     text: RwSignal<String>,

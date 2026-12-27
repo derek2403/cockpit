@@ -94,6 +94,92 @@
   color: var(--muted);
 }
 
+.chat-item {
+  position: relative;
+}
+
+/* They take the place of the age. */
+.chat-tools {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  display: none;
+  height: var(--control);
+}
+
+.chat-tools .icon-button {
+  width: 26px;
+  height: 100%;
+}
+
+.chat-tools .icon {
+  width: 14px;
+  height: 14px;
+}
+
+@media (pointer: fine) {
+  .chat-item:is(:hover, :focus-within) .chat-tools {
+    display: flex;
+  }
+
+  .chat-item:is(:hover, :focus-within) .chat-row {
+    padding-right: 58px;
+  }
+
+  .chat-item:is(:hover, :focus-within) .chat-row-end {
+    display: none;
+  }
+}
+
+/* Without a mouse, only the chat on screen has them: the others need the room. */
+@media (pointer: coarse) {
+  .chat-item.is-current .chat-tools {
+    display: flex;
+  }
+
+  .chat-item.is-current .chat-tools .icon-button {
+    width: 36px;
+  }
+
+  .chat-item.is-current .chat-row {
+    padding-right: 76px;
+  }
+
+  .chat-item.is-current .chat-row-end {
+    display: none;
+  }
+}
+
+.chat-item .session-ask {
+  position: static;
+  flex-wrap: wrap;
+  padding: 8px;
+  background: none;
+}
+
+.chat-item .session-ask > :is(span, input) {
+  flex: 1 1 100%;
+}
+
+.chat-item .session-ask small {
+  white-space: normal;
+}
+
+.chat-item .session-ask .button {
+  flex: 1;
+}
+
+@media (min-width: 601px) {
+  .picker.is-choosing {
+    left: var(--below);
+    width: 240px;
+  }
+
+  .picker.is-choosing .session {
+    padding-right: 10px;
+  }
+}
+
 /* The folder on screen is the one with its chats; one of those is marked instead. */
 @media (min-width: 601px) {
   .folder-row:has(.chats) .folder[aria-current] {
@@ -161,6 +247,7 @@
 }
 
 @media (max-width: 440px) {
+  .run-label,
   .run-options .agent-mark,
   .run-options .run-chevron .icon {
     display: none;

@@ -1,13 +1,15 @@
 //! The page of the left panel with the open folders and their chats.
 
 use leptos::prelude::*;
-use protocol::{FolderInfo, SessionSummary};
+use protocol::{Agent, FolderInfo, SessionSummary};
 
 use crate::agent::{AgentMark, agent_name};
 use crate::format::{age, age_words, plural};
 use crate::icons::{Glyph, Icon};
 use crate::mascot::RunMark;
 use crate::opener::{self, Standing, label, standing};
+use crate::panel::use_side;
+use crate::picker::{Ask, DeleteChat, RenameChat};
 use crate::state::{Remote, use_cockpit};
 
 #[component]
@@ -205,7 +207,7 @@ fn listed(chats: &[SessionSummary], current: Option<&str>, all: bool) -> Vec<Str
     ids.map(|(_, id)| id.to_owned()).collect()
 }
 
-/// The chats of the folder on screen, below it. Renaming and deleting is in the top bar.
+/// The chats of the folder on screen, below it.
 #[component]
 fn Chats() -> impl IntoView {
     let cockpit = use_cockpit();
@@ -222,6 +224,9 @@ fn Chats() -> impl IntoView {
             .sessions
             .with(|sessions| sessions.value.as_ref().map_or(0, Vec::len))
     });
+    let side = use_side();
+    let asking = RwSignal::new(None::<Ask>);
+    let new_name = RwSignal::new(String::new());
     // It is in the list from its first prompt on.
     let is_new = Memo::new(move |_| {
         let is_loaded = cockpit.sessions.with(|sessions| sessions.value.is_some());
@@ -238,12 +243,13 @@ fn Chats() -> impl IntoView {
                 <Show when=move || is_new.get()>
                     <li>
                         <button type="button" class="chat-row" aria-current="true" on:click=move |_| cockpit.sidebar_open.set(false)>
+                            {move || side.agent().map(|agent| view! { <AgentMark agent=agent /> })}
                             <span class="chat-row-title">"New chat"</span>
                         </button>
                     </li>
                 </Show>
                 <For each=move || ids.get() key=String::clone let:id>
-                    <ChatRow id=id current=current />
+                    <ChatRow id=id current=current asking=asking new_name=new_name />
                 </For>
             </ul>
             <Show when=move || { count.get() > FEW_CHATS }>
@@ -256,7 +262,13 @@ fn Chats() -> impl IntoView {
 }
 
 #[component]
-fn ChatRow(id: String, current: Memo<Option<String>>) -> impl IntoView {
+fn ChatRow(
+    id: String,
+    current: Memo<Option<String>>,
+    /// Shared, so that only one row asks at a time.
+    asking: RwSignal<Option<Ask>>,
+    new_name: RwSignal<String>,
+) -> impl IntoView {
     let cockpit = use_cockpit();
     let id = StoredValue::new(id);
     let chat = Memo::new(move |_| {
@@ -276,8 +288,39 @@ fn ChatRow(id: String, current: Memo<Option<String>>) -> impl IntoView {
             cockpit.navigate(folder, Some(id.get_value()), false);
         }
     };
+    let asked = Memo::new(move |_| {
+        let is_here = |ask: &Ask| {
+            let (Ask::Delete(other) | Ask::Rename(other)) = ask;
+            id.with_value(|id| id == other)
+        };
+        asking.with(|ask| ask.clone().filter(is_here))
+    });
+    let is_busy = move || get(|chat| chat.running || chat.open_elsewhere);
+    let name = move || untrack(title).unwrap_or_default();
+    let question = move || {
+        asked.get().map(|ask| match ask {
+            Ask::Delete(session) => {
+                let folder = cockpit.route.with_untracked(|route| route.folder.clone());
+                let codex = agent.get_untracked() == Some(Agent::Codex);
+                view! {
+                    <DeleteChat codex=codex folder=folder.unwrap_or_default() session=session title=name() asking=asking />
+                }
+                .into_any()
+            }
+            Ask::Rename(session) => view! {
+                <RenameChat session=session title=name() text=new_name asking=asking />
+            }
+            .into_any(),
+        })
+    };
+    let on_keydown = move |event: leptos::ev::KeyboardEvent| {
+        if event.key() == "Escape" && asked.with_untracked(Option::is_some) {
+            event.stop_propagation();
+            asking.set(None);
+        }
+    };
     view! {
-        <li>
+        <li class="chat-item" class:is-current=is_current on:keydown=on_keydown>
             <button type="button" class="chat-row" title=title aria-current=move || is_current().then_some("true") on:click=open>
                 {move || agent.get().map(|agent| view! {
                     <AgentMark agent=agent />
@@ -302,6 +345,31 @@ fn ChatRow(id: String, current: Memo<Option<String>>) -> impl IntoView {
                     }))}
                 </span>
             </button>
+            <span class="chat-tools">
+                <button
+                    type="button"
+                    class="icon-button"
+                    aria-label=move || format!("Rename {}", title().unwrap_or_default())
+                    title="Rename this chat"
+                    on:click=move |_| {
+                        new_name.set(name());
+                        asking.set(Some(Ask::Rename(id.get_value())));
+                    }
+                >
+                    <Icon glyph=Glyph::Pencil />
+                </button>
+                <button
+                    type="button"
+                    class="icon-button"
+                    aria-label=move || format!("Delete {}", title().unwrap_or_default())
+                    title=move || if is_busy() { "In use. Stop it or close it there first." } else { "Delete this chat" }
+                    disabled=is_busy
+                    on:click=move |_| asking.set(Some(Ask::Delete(id.get_value())))
+                >
+                    <Icon glyph=Glyph::Trash />
+                </button>
+            </span>
+            {question}
         </li>
     }
 }
@@ -309,7 +377,6 @@ fn ChatRow(id: String, current: Memo<Option<String>>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::Agent;
 
     #[test]
     fn the_chat_on_screen_is_always_listed() {
