@@ -11,6 +11,7 @@ mod requests;
 pub(crate) use requests::Requests;
 mod server;
 pub(crate) mod side;
+pub(crate) mod writers;
 use crate::{
     runner::{Change, Run, Word},
     transcript::trim_output,
@@ -25,6 +26,9 @@ const LOGIN: &str = "Run `codex login` on the Mac";
 fn missing(reason: &str) -> bool {
     reason.to_ascii_lowercase().contains("no rollout found")
 }
+
+pub(crate) const ELSEWHERE: &str =
+    "This chat is open in Codex elsewhere on the Mac. Close it there first.";
 
 fn failure(error: &Value) -> String {
     let message = error["message"]
@@ -46,7 +50,7 @@ fn failure(error: &Value) -> String {
         return LOGIN.into();
     }
     if lower.contains("already has") || lower.contains("another writer") {
-        return "This Codex chat is open elsewhere. Close it there first.".into();
+        return ELSEWHERE.into();
     }
     if error["codexErrorInfo"] == "usageLimitExceeded" {
         return "The Codex usage limit has been reached.".into();

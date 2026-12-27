@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::{
+    codex::writers,
     config::Config,
     folders, live,
     runner::Runner,
@@ -40,12 +41,7 @@ struct Places {
 impl Places {
     fn of(config: &Config) -> Self {
         Self {
-            codex: config.codex_bin.as_ref().map(|_| {
-                let home = std::env::var_os("CODEX_HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| config.home.join(".codex"));
-                crate::config::canonical_prefix(&home)
-            }),
+            codex: config.codex_bin.as_ref().map(|_| config.codex_home()),
             projects: config.projects_dir(),
             live: config.live_sessions_dir(),
         }
@@ -63,6 +59,7 @@ impl Places {
                     (home.clone(), RecursiveMode::NonRecursive),
                     (home.join("sessions"), RecursiveMode::Recursive),
                     (home.join("archived_sessions"), RecursiveMode::Recursive),
+                    (writers::dir(home), RecursiveMode::NonRecursive),
                 ]
             }))
             .collect()
@@ -102,7 +99,11 @@ impl Places {
                 && (home.starts_with(path)
                     || path == &home.join("session_index.jsonl")
                     || path.starts_with(home.join("sessions"))
-                    || path.starts_with(home.join("archived_sessions")))
+                    || path.starts_with(home.join("archived_sessions"))
+                    || path.parent() == Some(&writers::dir(home))
+                        && path
+                            .file_stem()
+                            .is_some_and(|name| !name.as_encoded_bytes().starts_with(b".")))
             {
                 changes.any = true;
                 changes.codex = true;
@@ -353,6 +354,8 @@ mod tests {
             ("/c/codex/sessions/new.jsonl", true),
             ("/c/codex/session_index.jsonl", true),
             ("/c/codex/logs", false),
+            ("/c/codex/thread-writer-locks/1-a.lock", true),
+            ("/c/codex/thread-writer-locks/.coordination.lock", false),
             ("/w/app", true),
             ("/w/in", true),
             ("/c", true),

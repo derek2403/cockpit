@@ -154,16 +154,18 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
     }
     let mut sessions: Vec<SessionSummary> = scans.join_all().await.into_iter().flatten().collect();
 
-    for mut row in state.codex_index.rows(&name) {
-        row.flag = folders::parse_session_id(&row.session_id).and_then(|id| state.flags.get(id));
-        sessions.push(row);
-    }
+    let rows = state.codex_index.rows(&name);
+    let shared = Arc::clone(state);
+    let rows = tokio::task::spawn_blocking(move || with_state(&shared, rows)).await;
+    sessions.extend(rows.unwrap_or_default());
     for run in state.runner.active_in(&name) {
         let session_id = run.id.to_string();
         match sessions.iter_mut().find(|s| s.session_id == session_id) {
             Some(session) => {
                 if session.agent == Agent::Codex {
                     session.updated_at_ms = session.updated_at_ms.max(run.started_ms);
+                    // Our own server may have it open before we know.
+                    session.open_elsewhere = false;
                 }
                 session.running = true;
                 session.waiting = run.waiting;
@@ -196,6 +198,22 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
     sessions
+}
+
+/// What Codex itself does not say of its chats. Blocking.
+fn with_state(state: &Shared, mut rows: Vec<SessionSummary>) -> Vec<SessionSummary> {
+    for row in &mut rows {
+        let Some(id) = folders::parse_session_id(&row.session_id) else {
+            continue;
+        };
+        row.flag = state.flags.get(id);
+        row.open_elsewhere = state
+            .chats
+            .get(id)
+            .and_then(|chat| chat.thread)
+            .is_some_and(|thread| state.codex.is_elsewhere(state, &thread));
+    }
+    rows
 }
 
 /// Moves a chat to the Trash. Blocking.

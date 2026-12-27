@@ -225,6 +225,11 @@ impl Config {
         self.claude_dir.join("projects")
     }
 
+    pub fn codex_home(&self) -> PathBuf {
+        let home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+        canonical_prefix(&home.unwrap_or_else(|| self.home.join(".codex")))
+    }
+
     pub fn live_sessions_dir(&self) -> PathBuf {
         self.claude_dir.join("sessions")
     }

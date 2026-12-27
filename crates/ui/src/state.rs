@@ -385,6 +385,14 @@ impl Cockpit {
                 Ok(DashboardEvent::FoldersChanged) => {
                     self.refresh_folders();
                     self.refresh_sessions();
+                    // Codex does not say which chat it has written to.
+                    self.chat.with_value(|chat| {
+                        if let Some(chat) =
+                            chat.filter(|chat| untrack(|| chat.codex.get() && chat.elsewhere.get()))
+                        {
+                            chat.disk_changed();
+                        }
+                    });
                 }
                 Ok(DashboardEvent::SessionChanged { folder, session_id }) => {
                     if self

@@ -703,6 +703,10 @@ fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<Pa
             return Err("This session belongs to a different folder".into());
         }
         if chat.agent == protocol::Agent::Codex {
+            let is_elsewhere = |thread: &String| state.codex.is_elsewhere(state, thread);
+            if chat.thread.as_ref().is_some_and(is_elsewhere) {
+                return Err(crate::codex::ELSEWHERE.into());
+            }
             return Ok((cwd, None));
         }
     }

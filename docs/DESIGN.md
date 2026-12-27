@@ -165,6 +165,10 @@ told why it asks, nor the id of the call.
     with the `uncommittedChanges` target in a read-only sandbox. Claude gets a fixed
     review prompt in plan mode. The request waits for startup so the original page
     can report a refusal. Neither the draft nor earlier messages go to the reviewer.
+  - *Open elsewhere.* Codex locks `~/.codex/thread-writer-locks/<thread>.lock` while a chat
+    is open. `F_GETLK` tells that without taking the lock. Our own server locks its chats too,
+    so the ones it has loaded are left out. The page then blocks the prompt box and follows
+    the chat, as with Claude.
   - *Deleting* uses `thread/archive` after confirmation. Codex can undo it.
 
 - **Auth**: a bearer token is required everywhere except `/api/health`, the static UI and

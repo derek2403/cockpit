@@ -1,8 +1,16 @@
 //! One stdio connection. A turn holds a sender even while it is only reading.
 //! Dropping the router disconnects all pending calls and all live streams together.
-use crate::{runner, state::Shared};
+use crate::{
+    runner,
+    state::{Shared, lock},
+};
 use serde_json::{Value, json};
-use std::{collections::HashMap, process::Stdio, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    process::Stdio,
+    sync::{Arc, Mutex as Lock},
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin},
@@ -19,13 +27,26 @@ enum Message {
     Listen(String, mpsc::UnboundedSender<Value>),
 }
 #[derive(Default)]
-pub struct Server(Mutex<Option<Client>>);
+pub struct Server {
+    slot: Mutex<Option<Client>>,
+    /// The chats that each running server has open. One may still be closing as the next starts.
+    open: Lock<Vec<Threads>>,
+}
+type Threads = Arc<Lock<HashSet<String>>>;
 #[derive(Clone)]
 pub struct Client(mpsc::Sender<Message>);
 
 impl Server {
+    /// Whether a Codex that is not ours has the chat open. Blocking.
+    pub fn is_elsewhere(&self, state: &crate::state::AppState, thread: &str) -> bool {
+        super::writers::is_held(&state.config, thread)
+            && !lock(&self.open)
+                .iter()
+                .any(|threads| lock(threads).contains(thread))
+    }
+
     pub async fn connect(&self, state: &Shared) -> Result<Client, String> {
-        let mut slot = self.0.lock().await;
+        let mut slot = self.slot.lock().await;
         if let Some(client) = slot.as_ref().filter(|c| !c.0.is_closed()) {
             return Ok(client.clone());
         }
@@ -109,6 +130,8 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
     let mut calls = HashMap::<u64, Reply>::new();
     let mut streams = HashMap::<String, mpsc::UnboundedSender<Value>>::new();
     let mut children = super::agents::Children::default();
+    let threads = Threads::default();
+    lock(&state.codex.open).push(threads.clone());
     let mut next = 0u64;
     let mut idle = false;
     let mut last = Instant::now();
@@ -118,7 +141,7 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
             _ = child.wait() => break,
             _ = sleep_until(last + Duration::from_secs(60)) => {
                 // Take the same lock as connect so a new turn cannot lose its server.
-                let mut slot = state.codex.0.lock().await;
+                let mut slot = state.codex.slot.lock().await;
                 if rx.sender_strong_count() == 1 && slot.is_some() {
                     slot.take();
                     idle = true;
@@ -160,6 +183,9 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
                     Some(id) => {
                         let Some(id) = id.as_u64() else { continue };
                         let Some(reply) = calls.remove(&id) else { continue };
+                        if let Some(thread) = msg["result"]["thread"]["id"].as_str() {
+                            lock(&threads).insert(thread.to_owned());
+                        }
                         let _ = reply.send(msg);
                         if id != 1 { continue }
                         json!({"method":"initialized"})
@@ -199,4 +225,5 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
         runner::signal(group, libc::SIGKILL);
         let _ = child.wait().await;
     }
+    lock(&state.codex.open).retain(|other| !Arc::ptr_eq(other, &threads));
 }

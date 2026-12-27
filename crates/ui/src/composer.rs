@@ -402,7 +402,8 @@ pub fn Composer(
             </div>
             <Show when=blocked>
                 <p class="elsewhere" id="elsewhere">
-                    "This session is open in another Claude Code window. Close it there to continue here, or start a new chat."
+                    {move || if chat.codex.get() { "This chat is open in Codex elsewhere on the Mac." } else { "This chat is open in another Claude Code window." }}
+                    " Close it there to continue here, or start a new chat."
                 </p>
             </Show>
             <AttachmentTray images=images disabled=no_images />
@@ -456,7 +457,8 @@ pub fn Composer(
                             format!("Message {title}\u{2026}")
                         } else {
                             match (blocked(), chat.running.get(), plans.get()) {
-                                (true, ..) => "Open elsewhere",
+                                (true, ..) if chat.codex.get() => "Open in Codex elsewhere",
+                                (true, ..) => "Open in Claude Code elsewhere",
                                 (_, true, _) if chat.codex.get() => "Message Codex while it works…",
                                 (_, true, _) => "Message Claude while it works\u{2026}",
                                 (.., true) => "Describe what to plan\u{2026}",

@@ -5227,6 +5227,40 @@ async fn codex_chats_arrive_after_claude_and_can_be_renamed_and_archived() {
 }
 
 #[tokio::test]
+async fn codex_chats_open_elsewhere_take_no_prompts_until_closed_there() {
+    let cockpit = Cockpit::with_codex();
+    let locks = cockpit.path("fake/thread-writer-locks");
+    fs::create_dir_all(&locks).unwrap();
+    let id = cockpit.external_chat().await.session_id;
+    let theirs = fs::File::create(locks.join("outside.lock")).unwrap();
+    theirs.lock().unwrap();
+    assert!(cockpit.external_chat().await.open_elsewhere);
+
+    let mut ws = cockpit.chat(&id).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hi").await;
+    let ChatEvent::Error { message } = frame(&mut ws).await.event else {
+        panic!()
+    };
+    assert!(message.contains("open in Codex elsewhere"), "{message}");
+    assert!(!cockpit.path("fake/resumed").exists());
+
+    let mut events = cockpit.ws("/ws/events").await;
+    next(&mut events).await;
+    drop(theirs);
+    fs::remove_file(locks.join("outside.lock")).unwrap();
+    while next_event(&mut events).await != DashboardEvent::FoldersChanged {}
+    assert!(!cockpit.external_chat().await.open_elsewhere);
+    prompt(&mut ws, "app", "hi").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+
+    // Our own server keeps it open for a while, which is no reason to refuse.
+    let ours = fs::File::create(locks.join("outside.lock")).unwrap();
+    ours.lock().unwrap();
+    assert!(!cockpit.external_chat().await.open_elsewhere);
+}
+
+#[tokio::test]
 async fn codex_rollouts_refresh_the_list_without_a_reload() {
     let cockpit = Cockpit::with_codex();
     let mut events = cockpit.ws("/ws/events").await;
