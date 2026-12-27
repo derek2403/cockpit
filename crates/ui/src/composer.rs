@@ -164,7 +164,8 @@ pub fn Composer(
     let draft = RwSignal::new(drafts::get(&session));
     let name = StoredValue::new(folder.clone());
     let images = Attachments::new(&folder, &session);
-    let asks = Memo::new(move |_| draft.with(|draft| btw::question(draft).is_some()));
+    let asks =
+        Memo::new(move |_| !chat.codex.get() && draft.with(|draft| btw::question(draft).is_some()));
     let place = StoredValue::new((folder, session));
     let field = chat.field;
 
@@ -252,6 +253,7 @@ pub fn Composer(
         connected()
             && !blocked()
             && !chat.sending.get()
+            && !(chat.codex.get() && chat.running.get())
             && !chat.stopping.get()
             && !chat.is_fetching()
             && aimed_well()
@@ -284,7 +286,9 @@ pub fn Composer(
         }
     };
     let send_quick = move |text: String| {
-        if let Some(question) = btw::question(&text) {
+        if !chat.codex.get_untracked()
+            && let Some(question) = btw::question(&text)
+        {
             side.btw.open_with(question);
             return true;
         }
@@ -407,7 +411,7 @@ pub fn Composer(
             <Show when=move || !untrusted.get() fallback=move || view! {
                 // A session elsewhere can ask all the same.
                 <Questions chat=chat />
-                <TrustPanel folder=name />
+                <TrustPanel folder=name codex=chat.codex />
             }>
                 <Waiting chat=chat />
                 <QuickPrompts
@@ -448,15 +452,17 @@ pub fn Composer(
                     <textarea
                         node_ref=field
                         rows="1"
-                        aria-label=move || format!("Message to {}", title().unwrap_or("Claude".into()))
+                        aria-label=move || format!("Message to {}", title().unwrap_or_else(|| if chat.codex.get() { "Codex".into() } else { "Claude".into() }))
                         aria-describedby=move || blocked().then_some("elsewhere")
                         placeholder=move || if let Some(title) = title() {
                             format!("Message {title}\u{2026}")
                         } else {
                             match (blocked(), chat.running.get(), plans.get()) {
                                 (true, ..) => "Open elsewhere",
+                                (_, true, _) if chat.codex.get() => "Codex is working…",
                                 (_, true, _) => "Message Claude while it works\u{2026}",
                                 (.., true) => "Describe what to plan\u{2026}",
+                                _ if chat.codex.get() => "Ask Codex…",
                                 _ => "Ask Claude Code\u{2026}",
                             }.into()
                         }
@@ -482,11 +488,13 @@ pub fn Composer(
                             mentions=mentions
                             disabled=Signal::derive(move || blocked() || chat.sending.get())
                         />
-                        <BtwButton on_click=open_btw />
+                        <Show when=move || !chat.codex.get() fallback=|| view! { <span class="tag">"Codex"</span> }>
+                            <BtwButton on_click=open_btw />
+                        </Show>
                         <button
                             type="button"
                             class="run-options"
-                            title="Model, effort, plan mode and more"
+                            title="Session settings"
                             aria-label="Session settings"
                             aria-controls="side"
                             aria-expanded=move || side.is_open().to_string()
@@ -497,10 +505,10 @@ pub fn Composer(
                             {move || plans.get().then(|| view! { <span class="run-plan">"Plan mode"</span> })}
                         </button>
                         <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
-                        <LimitRings />
+                        <Show when=move || !chat.codex.get()><LimitRings /></Show>
                         <ShowQuickPrompts />
                         // Before the other one, so that Stop stays where it is.
-                        <Show when=move || chat.running.get() && has_draft()>
+                        <Show when=move || !chat.codex.get() && chat.running.get() && has_draft()>
                             <button type="button" class="send is-message" aria-label="Send" title="Send" disabled=move || !can_submit() on:click=move |_| submit()>
                                 <Icon glyph=Glyph::Send />
                             </button>
@@ -532,12 +540,12 @@ pub fn Composer(
 
 /// In place of the prompt box while the daemon refuses to run Claude in this folder.
 #[component]
-fn TrustPanel(folder: StoredValue<String>) -> impl IntoView {
+fn TrustPanel(folder: StoredValue<String>, codex: RwSignal<bool>) -> impl IntoView {
     let cockpit = use_cockpit();
     view! {
         <div class="trust" role="group" aria-label="Trust this folder">
             <p>
-                "Claude can run commands and this project's hooks here. "
+                {move || if codex.get() { "Codex" } else { "Claude" }} " can run commands and this project's hooks here. "
                 <b>"Trust this folder?"</b>
             </p>
             <button type="button" class="button is-primary" on:click=move |_| cockpit.trust_folder(folder.get_value())>

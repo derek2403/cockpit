@@ -244,6 +244,9 @@ pub fn StatusLine(chat: Chat) -> impl IntoView {
         })
     };
     let announced = Memo::new(move |_| {
+        if chat.codex.get() && is_shown.get() {
+            return "Codex is working";
+        }
         shown.with(|line| line.as_ref().map(Line::announced).unwrap_or_default())
     });
     view! {

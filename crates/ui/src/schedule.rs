@@ -505,6 +505,9 @@ fn JobForm(job: Job) -> impl IntoView {
                 let chosen = chat.try_get_untracked().flatten();
                 let mut left = MAX_CHATS;
                 found.retain(|s| {
+                    if s.agent != protocol::Agent::Claude {
+                        return false;
+                    }
                     let is_kept = left > 0 || chosen.as_ref() == Some(&s.session_id);
                     left = left.saturating_sub(1);
                     is_kept

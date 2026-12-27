@@ -54,6 +54,13 @@ pub fn summarize(name: &str, input: &Value, root: &str) -> Summary {
             _ => path("file_path"),
         },
         "Write" | "Edit" | "MultiEdit" => path("file_path"),
+        "FileChange" => input["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| short_path(text(c, "path"), root))
+            .collect::<Vec<_>>()
+            .join(", "),
         "NotebookEdit" => path("notebook_path"),
         "Grep" | "Glob" => match path("path") {
             p if p.is_empty() => text(input, "pattern").to_owned(),
@@ -164,6 +171,25 @@ pub fn detail(name: &str, input: &Value) -> Detail {
         "Task" | "Agent" if !text(input, "prompt").is_empty() => {
             Detail::Code(text(input, "prompt").to_owned())
         }
+        "FileChange" => Detail::Diff(
+            input["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|change| {
+                    let mut lines = vec![(Mark::Same, text(change, "path").to_owned())];
+                    let kind = text(&change["kind"], "type");
+                    lines.extend(text(change, "diff").lines().map(|line| match kind {
+                        "add" => (Mark::Added, line.into()),
+                        "delete" => (Mark::Removed, line.into()),
+                        _ if line.starts_with('+') => (Mark::Added, line[1..].into()),
+                        _ if line.starts_with('-') => (Mark::Removed, line[1..].into()),
+                        _ => (Mark::Same, line.into()),
+                    }));
+                    lines
+                })
+                .collect(),
+        ),
         "Edit" => Detail::Diff(vec![hunk(input)]),
         "MultiEdit" => match input.get("edits").and_then(Value::as_array) {
             Some(edits) => Detail::Diff(edits.iter().map(hunk).collect()),
@@ -401,6 +427,22 @@ mod tests {
                 format!("{sign}{l};")
             })
             .collect()
+    }
+
+    #[test]
+    fn codex_diff_keeps_the_kind_of_each_change() {
+        let input = json!({"changes":[
+           {"path":"a","kind":{"type":"add"},"diff":"+value"},
+           {"path":"b","kind":{"type":"update"},"diff":"@@\n-old\n+new"},
+           {"path":"c","kind":{"type":"delete"},"diff":"gone"}
+        ]});
+        let Detail::Diff(hunks) = detail("FileChange", &input) else {
+            panic!()
+        };
+        assert_eq!(hunks[0][1], (Mark::Added, "+value".into()));
+        assert_eq!(hunks[1][2], (Mark::Removed, "old".into()));
+        assert_eq!(hunks[1][3], (Mark::Added, "new".into()));
+        assert_eq!(hunks[2][1], (Mark::Removed, "gone".into()));
     }
 
     #[test]

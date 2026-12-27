@@ -507,15 +507,27 @@ impl Cockpit {
         if route.session.is_none() {
             match target {
                 Some(Some(session)) => self.navigate(folder, Some(session), true),
-                Some(None) => self.create_session(folder, true).await,
+                Some(None) => self.create_session(folder, true, self.last_agent()).await,
                 None => {}
             }
         }
     }
 
-    pub fn new_chat(self) {
+    pub fn has_codex(self) -> bool {
+        self.options.with(|o| o.as_ref().is_some_and(|o| o.codex))
+    }
+    pub fn last_agent(self) -> protocol::Agent {
+        if untrack(|| self.has_codex())
+            && crate::dom::storage::get("cockpit.agent").as_deref() == Some("codex")
+        {
+            protocol::Agent::Codex
+        } else {
+            protocol::Agent::Claude
+        }
+    }
+    pub fn new_chat(self, agent: protocol::Agent) {
         if let Some(folder) = self.route.with_untracked(|route| route.folder.clone()) {
-            spawn_local(self.create_session(folder, false));
+            spawn_local(self.create_session(folder, false, agent));
         }
     }
 
@@ -566,18 +578,30 @@ impl Cockpit {
         Ok(())
     }
 
-    async fn create_session(self, folder: String, replace: bool) {
+    async fn create_session(self, folder: String, replace: bool, agent: protocol::Agent) {
         let Some(settings) = self.settings.try_get_value() else {
             return;
         };
         let before = self.route.try_get_untracked();
-        let result = api::new_session(&settings, &folder).await;
+        let result = api::new_session(&settings, &folder, agent).await;
         // Someone who has moved on should not be pulled back.
         if before.is_none() || self.route.try_get_untracked() != before {
             return;
         }
         match result {
-            Ok(session) => self.navigate(folder, Some(session.session_id), replace),
+            Ok(session) => {
+                if !replace && untrack(|| self.has_codex()) {
+                    crate::dom::storage::set(
+                        "cockpit.agent",
+                        if session.agent == protocol::Agent::Codex {
+                            "codex"
+                        } else {
+                            "claude"
+                        },
+                    );
+                }
+                self.navigate(folder, Some(session.session_id), replace)
+            }
             Err(failure) => {
                 self.check(&failure);
                 self.sessions

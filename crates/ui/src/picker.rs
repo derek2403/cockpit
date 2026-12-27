@@ -14,7 +14,7 @@ use crate::icons::{Glyph, Icon};
 use crate::mascot::{Flag, Mascot};
 use crate::opener::label;
 use crate::state::{unsent, use_cockpit};
-use protocol::RunFlag;
+use protocol::{Agent, RunFlag};
 
 /// What is asked over the row of a chat.
 #[derive(Clone, PartialEq)]
@@ -31,6 +31,7 @@ const UNTITLED: &str = "New chat";
 pub fn ChatBar() -> impl IntoView {
     let cockpit = use_cockpit();
     let open = RwSignal::new(false);
+    let choosing = RwSignal::new(false);
     let root = NodeRef::<html::Div>::new();
     let trigger = NodeRef::<html::Button>::new();
     let panel = NodeRef::<html::Div>::new();
@@ -214,6 +215,23 @@ pub fn ChatBar() -> impl IntoView {
         }
     };
     let list = move || {
+        if choosing.get() {
+            let last = cockpit.last_agent();
+            let agents = [(Agent::Claude, "Claude"), (Agent::Codex, "Codex")];
+            let buttons = agents.into_iter().map(|(agent, name)| view! {
+                <li class="session-row">
+                    <button type="button" class="session" aria-current=(last == agent).then_some("true")
+                        on:click=move |_| {
+                            close(false);
+                            cockpit.new_chat(agent);
+                        }>
+                        <span class="session-title">{name}</span>
+                        {(last == agent).then(|| view! { <span class="session-meta">"Last choice"</span> })}
+                    </button>
+                </li>
+            });
+            return view! { <ul>{buttons.collect_view()}</ul> }.into_any();
+        }
         let sessions = cockpit.sessions.get();
         if let (None, error) = (&sessions.value, &sessions.error) {
             let text = error
@@ -235,13 +253,17 @@ pub fn ChatBar() -> impl IntoView {
         });
         let unsent = unsent.collect_view();
         let rows = list.into_iter().map(|session| {
-            let busy = if session.running {
+            let codex = session.agent == Agent::Codex;
+            let busy = if codex {
+                Some("Codex is working in this chat.")
+            } else if session.running {
                 Some("Claude is working in this chat. Stop it first.")
             } else {
                 let elsewhere = "This chat is open elsewhere on the Mac. Close it there first.";
                 session.open_elsewhere.then_some(elsewhere)
             };
             let meta = view! {
+                            {codex.then(|| view! { <span class="tag">"Codex"</span> })}
                             {session.waiting.then(|| view! {
                                 <span class="needs-answer">"Waits for your answer"</span>
                             })}
@@ -260,10 +282,21 @@ pub fn ChatBar() -> impl IntoView {
                 session.title,
                 meta.into_any(),
                 busy,
-                true,
+                !codex,
             )
         });
         view! { <ul>{unsent}{rows.collect_view()}</ul> }.into_any()
+    };
+
+    let new_chat = move |_| {
+        if !untrack(|| cockpit.has_codex()) {
+            cockpit.new_chat(Agent::Claude);
+            return;
+        }
+        let show = !open.get_untracked() || !choosing.get_untracked();
+        asking.set(None);
+        choosing.set(true);
+        open.set(show);
     };
 
     view! {
@@ -278,6 +311,10 @@ pub fn ChatBar() -> impl IntoView {
                 aria-haspopup="true"
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| {
+                    if choosing.get_untracked() {
+                        choosing.set(false);
+                        open.set(false);
+                    }
                     if !open.get_untracked() {
                         cockpit.refresh_sessions();
                         asking.set(None);
@@ -292,12 +329,12 @@ pub fn ChatBar() -> impl IntoView {
                 </Show>
                 <Icon glyph=Glyph::Chevron />
             </button>
-            <button type="button" class="button new-chat" title="New chat" on:click=move |_| cockpit.new_chat()>
+            <button type="button" class="button new-chat" title="New chat" on:click=new_chat>
                 <Icon glyph=Glyph::Plus /><span>"New chat"</span>
             </button>
             <span class="spacer"></span>
             <Show when=move || open.get()>
-                <div class="picker" node_ref=panel role="group" aria-label="Chats in this folder">{list}</div>
+                <div class="picker" node_ref=panel role="group" aria-label=move || if choosing.get() { "New chat" } else { "Chats in this folder" }>{list}</div>
             </Show>
         </div>
     }

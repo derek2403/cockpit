@@ -37,7 +37,7 @@ pub fn ToolView(call: ToolCall) -> impl IntoView {
         "Bash" => view! { <CommandView call=call /> }.into_any(),
         "Agent" | "Task" => view! { <AgentView call=call /> }.into_any(),
         "Workflow" => view! { <WorkflowView call=call /> }.into_any(),
-        "Edit" | "MultiEdit" => view! { <EditView call=call /> }.into_any(),
+        "Edit" | "MultiEdit" | "FileChange" => view! { <EditView call=call /> }.into_any(),
         "Write" => view! { <WriteView call=call /> }.into_any(),
         "TodoWrite" => view! { <TodoView call=call /> }.into_any(),
         "ExitPlanMode" => view! { <PlanView call=call /> }.into_any(),

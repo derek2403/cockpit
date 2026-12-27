@@ -244,14 +244,18 @@ pub fn SidePanel() -> impl IntoView {
                     <RunSettings />
                     <Context />
                 </Show>
-                <Fold id="limits" title="Usage limits" value=limits>
-                    <Limit name="5-hour limit" short="5 hours" window=five_hour />
-                    <Limit name="Weekly limit" short="Week" window=weekly />
-                </Fold>
-                <Show when=has_chat>
-                    <Fold id="tasks" title="Subagents" value=working note=working node_ref=tasks>
-                        <Working />
+                <Show when=move || side.read(|c| c.codex.try_get()) != Some(true)>
+                    <Fold id="limits" title="Usage limits" value=limits>
+                        <Limit name="5-hour limit" short="5 hours" window=five_hour />
+                        <Limit name="Weekly limit" short="Week" window=weekly />
                     </Fold>
+                    <Show when=has_chat>
+                        <Fold id="tasks" title="Subagents" value=working note=working node_ref=tasks>
+                            <Working />
+                        </Fold>
+                    </Show>
+                </Show>
+                <Show when=has_chat>
                     <Details />
                 </Show>
             </div>
@@ -316,18 +320,20 @@ fn RunSettings() -> impl IntoView {
     });
     view! {
         <Show when=move || cockpit.options.with(Option::is_some)>
-            <Fold id="model" title="Model" value=model_now note=Signal::derive(move || default_note(default_model()))>
-                <Choices name="Model" offers=models current=model
-                    choose=move |value| choice.update(|choice| choice.model = value) />
-                {move || replied.get().map(|model| view! {
-                    <p class="group-note last-reply" title=model.clone()>"Last reply: " {reply_label(&model)}</p>
-                })}
-            </Fold>
-            <Show when=move || efforts.with(|efforts| !efforts.is_empty())>
-                <Fold id="effort" title="Effort" value=effort_now note=Signal::derive(move || default_note(default_effort()))>
-                    <Choices name="Effort" offers=efforts current=effort
-                        choose=move |value| choice.update(|choice| choice.effort = value) />
+            <Show when=move || side.read(|c| c.codex.try_get()) != Some(true)>
+                <Fold id="model" title="Model" value=model_now note=Signal::derive(move || default_note(default_model()))>
+                    <Choices name="Model" offers=models current=model
+                        choose=move |value| choice.update(|choice| choice.model = value) />
+                    {move || replied.get().map(|model| view! {
+                        <p class="group-note last-reply" title=model.clone()>"Last reply: " {reply_label(&model)}</p>
+                    })}
                 </Fold>
+                <Show when=move || efforts.with(|efforts| !efforts.is_empty())>
+                    <Fold id="effort" title="Effort" value=effort_now note=Signal::derive(move || default_note(default_effort()))>
+                        <Choices name="Effort" offers=efforts current=effort
+                            choose=move |value| choice.update(|choice| choice.effort = value) />
+                    </Fold>
+                </Show>
             </Show>
             <section class="group" aria-label="Plan mode">
                 <button
@@ -656,7 +662,9 @@ fn CopyCommand() -> impl IntoView {
     let cockpit = use_cockpit();
     let copier = Copier::new();
     let command = Memo::new(move |_| {
-        let session = summary(cockpit)?.session_id;
+        let session = summary(cockpit)
+            .filter(|s| s.agent == protocol::Agent::Claude)?
+            .session_id;
         let folder = cockpit.route.with(|route| route.folder.clone())?;
         Some(cli_command(&cockpit.folder_path(&folder)?, &session))
     });

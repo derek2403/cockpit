@@ -99,6 +99,7 @@ pub enum Wanted {
 
 #[derive(Clone, Copy)]
 pub struct Chat {
+    pub codex: RwSignal<bool>,
     cockpit: Cockpit,
     session: StoredValue<String>,
     folder: StoredValue<String>,
@@ -194,6 +195,7 @@ impl Chat {
         });
         Self {
             cockpit,
+            codex: RwSignal::new(false),
             session: StoredValue::new(session),
             folder: StoredValue::new(folder),
             known_choice: StoredValue::default(),
@@ -418,7 +420,13 @@ impl Chat {
             }
         };
         self.keep_position();
-        self.feed(|timeline| timeline.merge_tail(page));
+        self.codex.set(page.agent == protocol::Agent::Codex);
+        if page.agent == protocol::Agent::Codex {
+            // No transcript pages yet. Keep every live turn on this page.
+            self.feed(Timeline::release);
+        } else {
+            self.feed(|timeline| timeline.merge_tail(page));
+        }
         if self.phase.get_untracked() != Phase::Ready && self.entries.with_untracked(Vec::is_empty)
         {
             self.start_from_last_choice();
@@ -454,8 +462,7 @@ impl Chat {
         if lost == Some(true) {
             self.sending.set(false);
             self.rejected.set(Some(
-                "The connection dropped before Claude received this. Your text is still here."
-                    .into(),
+                "The connection dropped before delivery. Your text is still here.".into(),
             ));
         }
     }
@@ -486,7 +493,8 @@ impl Chat {
         let chosen = self
             .known_choice
             .with_value(|known| *known != self.cockpit.choice.get_untracked());
-        if !chosen
+        if !self.codex.get_untracked()
+            && !chosen
             && self
                 .session
                 .with_value(|session| choices::of(session))
@@ -912,8 +920,10 @@ impl Chat {
             images,
         };
         if self.deliver(&command, pending) {
-            self.session
-                .with_value(|session| choices::used(session, &options));
+            if !self.codex.get_untracked() {
+                self.session
+                    .with_value(|session| choices::used(session, &options));
+            }
             self.jump_to_latest();
         }
     }
@@ -1190,7 +1200,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                         <Show when=is_empty>
                             <div class="empty">
                                 <h2>"New chat in " {chat.folder.get_value()}</h2>
-                                <p>"Claude Code starts in this folder when you send the first message."</p>
+                                <p>{move || if chat.codex.get() { "Codex" } else { "Claude Code" }} " starts in this folder when you send the first message."</p>
                             </div>
                         </Show>
                         <div class="entries" node_ref=chat.list on:click=on_copy_click>

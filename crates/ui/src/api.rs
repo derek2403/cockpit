@@ -336,11 +336,17 @@ pub async fn sessions(settings: &Settings, folder: &str) -> Result<Vec<SessionSu
     .await
 }
 
-pub async fn new_session(settings: &Settings, folder: &str) -> Result<NewSession, Failure> {
-    request(
+pub async fn new_session(
+    settings: &Settings,
+    folder: &str,
+    agent: protocol::Agent,
+) -> Result<NewSession, Failure> {
+    exchange(
         settings,
         "POST",
         &format!("/api/folders/{}/sessions", encode(folder)),
+        serde_json::to_string(&protocol::CreateSession { agent }).ok(),
+        REQUEST_TIMEOUT_MS,
     )
     .await
 }
