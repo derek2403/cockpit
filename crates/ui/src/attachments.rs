@@ -23,9 +23,10 @@ use web_sys::{
     XmlHttpRequest,
 };
 
-use crate::api::Failure;
+use crate::api::{self, Failure};
 use crate::composer::drafts;
 use crate::dom::{listen, media, page_origin, storage};
+use crate::route;
 use crate::settings::Settings;
 use crate::state::{Cockpit, use_cockpit};
 
@@ -1154,6 +1155,44 @@ pub fn ToolPicture(url: String) -> impl IntoView {
     }
 }
 
+/// Whether a file that an agent names is shown over the chat instead of with the files.
+pub fn is_picture(path: &str) -> bool {
+    let ending = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    matches!(
+        ending.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "svg")
+    )
+}
+
+/// A picture that an agent names in this chat. The Mac looks for where it is.
+#[component]
+pub fn NamedPicture(
+    folder: String,
+    session: String,
+    wanted: RwSignal<Option<String>>,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    Effect::new(move || {
+        if wanted.with(Option::is_some) {
+            open.set(true);
+        }
+    });
+    Effect::new(move || {
+        if !open.get() {
+            wanted.set(None);
+        }
+    });
+    let query = StoredValue::new((folder, session));
+    view! {
+        {move || wanted.get().map(|name| {
+            let path = query.with_value(|(folder, session)| {
+                format!("/api/sessions/{}/picture?folder={}&name={}", route::encode(session), route::encode(folder), route::encode(&name))
+            });
+            view! { <Viewer id=path label=name open=open /> }
+        })}
+    }
+}
+
 /// One picture over the whole page.
 #[component]
 fn Viewer(id: String, label: String, open: RwSignal<bool>) -> impl IntoView {
@@ -1164,6 +1203,14 @@ fn Viewer(id: String, label: String, open: RwSignal<bool>) -> impl IntoView {
     spawn_local(async move {
         if id.starts_with("data:image/") {
             shown.try_set(Shown::Picture(id));
+        } else if id.starts_with("/api/") {
+            // One picture can have many MB, and may have to be looked for.
+            let wait = 3 * api::REQUEST_TIMEOUT_MS;
+            let found = api::exchange::<String>(&settings, "GET", &id, None, wait).await;
+            shown.try_set(match found {
+                Ok(url) => Shown::Picture(url),
+                Err(e) => Shown::Failed(e.message()),
+            });
         } else {
             shown.try_set(load(&settings, &id).await.into());
         }

@@ -2366,6 +2366,44 @@ async fn mcp_forms_and_agent_settings_for_both_agents() {
 }
 
 #[tokio::test]
+async fn pictures_of_a_chat_are_found_and_nothing_else() {
+    let cockpit = Cockpit::start();
+    let outside = tempfile::Builder::new()
+        .prefix("picture")
+        .tempdir_in("/private/tmp")
+        .unwrap();
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    let shot = outside.path().join("shot-one.png");
+    fs::write(&shot, png).unwrap();
+    fs::write(outside.path().join("notes.png"), "KEY=1").unwrap();
+    let root = cockpit.path("Developer/app");
+    fs::create_dir_all(root.join("deep/out")).unwrap();
+    fs::write(root.join("deep/out/page.png"), png).unwrap();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", &format!("see {}", shot.display())).await;
+    whole_run(&mut ws).await;
+    let ask = async |name: &str| {
+        let path = format!("/api/sessions/{ID}/picture?folder=app&name={name}");
+        cockpit.job_request(Method::GET, &path, json!(null)).await
+    };
+    for name in [shot.to_str().unwrap(), "deep/out/page.png", "page.png"] {
+        let reply = ask(name).await;
+        assert_eq!(reply.0, StatusCode::OK, "{name} {reply:?}");
+        assert!(format!("{reply:?}").contains("data:image/png;base64,"));
+    }
+    let secret = outside.path().join("notes.png");
+    for name in [
+        secret.to_str().unwrap(),
+        "/etc/hosts",
+        "gone.png",
+        "../x.png",
+    ] {
+        assert_eq!(ask(name).await.0, StatusCode::BAD_REQUEST, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn manual_approvals_only_tighten_the_daemon_policy() {
     let home = prepare();
     let dir = home.path().join("fake");

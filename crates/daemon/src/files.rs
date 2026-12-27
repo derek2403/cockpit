@@ -3,6 +3,7 @@
 //!
 //! Every path from a client goes through [`Area`]. Names of files are not logged.
 
+pub mod picture;
 mod serve;
 pub mod trash;
 mod upload;

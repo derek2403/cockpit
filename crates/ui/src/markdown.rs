@@ -209,6 +209,10 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
                 ..
             }) => {
                 self.image_text.push(false);
+                if self.chat && self.anchors.is_empty() && file_reference(&dest_url).is_some() {
+                    self.anchors.push("</button>");
+                    return Some(Event::InlineHtml(file_button(&dest_url).into()));
+                }
                 self.open(
                     safe_url(&dest_url, link_type),
                     &title,
@@ -370,6 +374,17 @@ mod tests {
                 "unsafe href in {html}"
             );
         }
+    }
+
+    #[test]
+    fn a_picture_on_the_mac_opens_with_a_tap() {
+        let html = reply_html("![New page](/private/tmp/a/new.png) and ![](b.png)");
+        assert_eq!(html.matches("data-file=").count(), 2);
+        assert_eq!(html.matches("</button>").count(), 2);
+        assert!(html.contains("New page</button>") && html.contains("image</button>"));
+        assert_inert(&html);
+        let html = reply_html("![x](https://example.com/a.png)");
+        assert!(!html.contains("data-file") && html.contains("</a>"));
     }
 
     #[test]

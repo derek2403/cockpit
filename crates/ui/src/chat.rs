@@ -1202,13 +1202,18 @@ pub fn on_copy_click(event: ev::MouseEvent) {
 #[component]
 pub fn ChatView(folder: String, session: String) -> impl IntoView {
     let files = expect_context::<crate::files::Files>();
+    let picture = RwSignal::new(None);
     let click = move |event: ev::MouseEvent| {
         if let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok())
             && let Ok(Some(button)) = target.closest("button[data-file]")
             && let Some(path) = button.get_attribute("data-file")
         {
             event.prevent_default();
-            files.open_reference(&path);
+            if crate::attachments::is_picture(&path) {
+                picture.set(Some(path));
+            } else {
+                files.open_reference(&path);
+            }
         } else {
             on_copy_click(event);
         }
@@ -1296,6 +1301,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                     </button>
                 </Show>
             </div>
+            <crate::attachments::NamedPicture folder=folder.clone() session=session.clone() wanted=picture />
             <Composer
                 chat=chat
                 folder=folder

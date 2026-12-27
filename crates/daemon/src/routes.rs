@@ -92,6 +92,10 @@ pub fn router(state: Shared) -> Router {
         .route("/api/sessions/{id}/history", get(history))
         .route("/api/sessions/{id}/mark", put(crate::library::mark))
         .route("/api/folders/{name}/library", get(crate::library::list))
+        .route(
+            "/api/sessions/{id}/picture",
+            get(crate::files::picture::picture),
+        )
         .route("/api/sessions/{id}/find", post(crate::library::find))
         .route("/api/sessions/{id}/fork", post(crate::fork::fork))
         .route("/api/sessions/{id}/markdown", get(crate::markdown::export))
