@@ -86,7 +86,7 @@ async fn ask<B: Serialize, T: DeserializeOwned>(
 
 fn message(failure: &Failure) -> String {
     match failure {
-        Failure::NotFound => "The daemon on the Mac is too old for this. Update it there.".into(),
+        Failure::NotFound => "cockpit on the Mac is too old for this. Update it there.".into(),
         Failure::Conflict => "The Mac's clipboard has just changed. Try again.".into(),
         other => other.message(),
     }

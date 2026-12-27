@@ -71,7 +71,11 @@ fn words(about: &About, codex: bool) -> Words {
                 title,
                 allow: "Allow",
                 deny: "Deny",
-                deny_with: "Deny and tell Claude",
+                deny_with: if codex {
+                    "Deny"
+                } else {
+                    "Deny and tell Claude"
+                },
                 field: (!codex).then_some("Tell Claude what to do instead"),
             }
         }
@@ -79,8 +83,8 @@ fn words(about: &About, codex: bool) -> Words {
             title: "Go ahead with this plan?".to_owned(),
             allow: "Approve plan",
             deny: "Keep planning",
-            deny_with: "Tell Claude",
-            field: Some("Tell Claude what to change"),
+            deny_with: "Send changes",
+            field: Some("What should change?"),
         },
         About::Choices { .. } => Words {
             title: if codex {
@@ -238,7 +242,7 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
         if chat.answer(id.get_value(), answer) {
             sent.set(true);
         } else {
-            failed.set(Some("Not connected to the Mac daemon.".into()));
+            failed.set(Some("Not connected to the Mac.".into()));
         }
     };
     let is_answered = move || choices.with_value(|c| picks.with(|p| answers(c, p).is_some()));
@@ -391,7 +395,7 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
                         disabled=move || !ready() || has_text() || !is_answered()
                         title=move || {
                             if has_text() {
-                                "Clear the text first: it only goes to Claude with a no"
+                                "Clear the text first: it is only sent with a no"
                             } else if is_choice && !is_answered() {
                                 "Answer every question first"
                             } else {

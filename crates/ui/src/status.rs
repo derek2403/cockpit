@@ -146,11 +146,12 @@ impl Line {
     }
 
     /// Once for screen readers, without what keeps changing.
-    fn announced(&self) -> &'static str {
+    fn announced(&self, codex: bool) -> &'static str {
         match self {
+            Self::Working { .. } if codex => "Codex is working",
             Self::Working { .. } => "Claude is working",
             Self::Waiting { elsewhere } => waiting_text(*elsewhere),
-            Self::Background(_) => "Claude waits for work in the background",
+            Self::Background(_) => "Waiting for work in the background",
         }
     }
 }
@@ -247,7 +248,11 @@ pub fn StatusLine(chat: Chat) -> impl IntoView {
         if chat.codex.get() && is_shown.get() {
             return "Codex is working";
         }
-        shown.with(|line| line.as_ref().map(Line::announced).unwrap_or_default())
+        shown.with(|line| {
+            line.as_ref()
+                .map(|line| line.announced(chat.codex.get()))
+                .unwrap_or_default()
+        })
     });
     view! {
         <div class="status-line">
@@ -362,7 +367,9 @@ mod tests {
             Some(Line::Working { since_ms: Some(5) })
         );
         assert_eq!(
-            line(doing(Waiting), true, &[], None).unwrap().announced(),
+            line(doing(Waiting), true, &[], None)
+                .unwrap()
+                .announced(false),
             "Waiting for your answer in the other window"
         );
         let waits = line(doing(Background), false, &busy, None);

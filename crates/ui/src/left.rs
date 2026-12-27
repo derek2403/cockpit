@@ -100,8 +100,8 @@ pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 <button
                     type="button"
                     class="rail-button"
-                    aria-label="Sound when Claude finishes or asks"
-                    title=move || format!("Sound when Claude finishes or asks: {}", if cockpit.chime.get() { "on" } else { "off" })
+                    aria-label="Sound when a chat finishes or asks"
+                    title=move || format!("Sound when a chat finishes or asks: {}", if cockpit.chime.get() { "on" } else { "off" })
                     aria-pressed=move || cockpit.chime.get().to_string()
                     class:is-switch=true
                     on:click=move |_| chime::toggle(cockpit)

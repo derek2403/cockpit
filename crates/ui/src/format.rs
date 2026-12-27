@@ -183,7 +183,7 @@ pub fn meter(name: &str, window: Option<&UsageWindow>, now_ms: u64) -> Meter {
             fill: 0,
             value: "\u{2013}".into(),
             reset: String::new(),
-            title: format!("{name}: unknown until Claude next replies and reports it"),
+            title: format!("{name}: known after the next reply"),
         };
     };
     let left = window.resets_at_ms.map(|at| at.saturating_sub(now_ms));

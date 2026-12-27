@@ -410,7 +410,7 @@ fn Browser() -> impl IntoView {
                     });
                 }
                 Err(Failure::NotFound) => opener.error.set(Some(
-                    "The daemon on the Mac is too old for this. Update it there.".into(),
+                    "cockpit on the Mac is too old for this. Update it there.".into(),
                 )),
                 Err(failure) => opener.failed(cockpit, &failure),
             }

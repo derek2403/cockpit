@@ -939,7 +939,7 @@ enum Task {
 
 fn explain(failure: &Failure) -> String {
     match failure {
-        Failure::NotFound => "The daemon on the Mac is too old for this. Update it there.".into(),
+        Failure::NotFound => "cockpit on the Mac is too old for this. Update it there.".into(),
         other => other.message(),
     }
 }

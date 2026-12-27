@@ -31,12 +31,12 @@ pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) ->
                     view! {
                         <div class="error-box" role="alert">
                             <Icon glyph=Glyph::Alert />
-                            <span>"The daemon rejected the saved token. It may have been changed on the Mac."</span>
+                            <span>"The Mac did not accept the saved access token. It may have been changed there."</span>
                         </div>
                     }.into_any()
                 } else {
                     view! {
-                        <p>"Connect to the daemon on your Mac. The token is the " <code>"AGENT_AUTH_TOKEN"</code> " in its configuration."</p>
+                        <p>"Connect to cockpit on your Mac. The access token is the " <code>"AGENT_AUTH_TOKEN"</code> " in its configuration."</p>
                     }.into_any()
                 }}
                 <ConnectForm on_change=on_change />
@@ -112,9 +112,9 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
                     settings.save();
                     on_change.run(settings);
                 }
-                Err(Failure::Unauthorized) => error.set(Some("The daemon rejected this token.".into())),
+                Err(Failure::Unauthorized) => error.set(Some("The Mac did not accept this access token.".into())),
                 Err(Failure::Unreachable) => error.set(Some(format!(
-                    "No answer from {}. Check that the daemon is running, that Tailscale is connected, and that the daemon allows this page as ALLOWED_ORIGIN.",
+                    "No answer from {}. Check that the Mac is awake with cockpit running, that Tailscale is connected, and that cockpit allows this page as ALLOWED_ORIGIN.",
                     settings.origin(&page_origin()),
                 ))),
                 Err(failure) => error.set(Some(failure.message())),
@@ -132,7 +132,7 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
                             <span class="muted">"Your Mac"</span>
                             <strong>{known.strip_prefix("https://").unwrap_or(&known).to_owned()}</strong>
                         </p>
-                        <button type="button" class="button is-small" aria-label="Change the daemon address"
+                        <button type="button" class="button is-small" aria-label="Change the address of the Mac"
                             on:click=move |_| editing.set(true)
                         >
                             "Change"
@@ -141,7 +141,7 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
                 }
             >
                 <label>
-                    <span>"Daemon address"</span>
+                    <span>"Address of the Mac"</span>
                     <input
                         type="text"
                         inputmode="url"
@@ -236,7 +236,7 @@ fn SoundChoice() -> impl IntoView {
     view! {
         <div class="connect-form sound-choice">
             <label>
-                <span>"Sound when Claude finishes or asks, on this device"</span>
+                <span>"Sound when a chat finishes or asks, on this device"</span>
                 <select on:change=move |event| chime::choose(&event_target_value(&event))>
                     {Sound::ALL.map(|sound| view! {
                         <option value=sound.name() selected=sound == chosen>{sound.name()}</option>

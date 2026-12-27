@@ -97,7 +97,7 @@ impl Trouble {
             Self::Insecure => {
                 "The browser protects the password only on an https address. Open cockpit under its https address."
             }
-            Self::TooOld => "The daemon on the Mac is too old for this. Update it there.",
+            Self::TooOld => "cockpit on the Mac is too old for this. Update it there.",
         }
     }
 }

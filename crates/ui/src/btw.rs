@@ -242,7 +242,7 @@ impl Btw {
             let stage = match answer {
                 Ok(answer) => Stage::Answered(answer.text),
                 Err(Failure::NotFound) => {
-                    Stage::Failed("The daemon on this Mac is too old for side questions.".into())
+                    Stage::Failed("cockpit on this Mac is too old for side questions.".into())
                 }
                 Err(failure) => Stage::Failed(failure.message()),
             };

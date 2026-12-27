@@ -455,6 +455,7 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
     let available = move || {
         cockpit.has_codex()
             && chat.phase.get() == Phase::Ready
+            && !chat.entries.with(Vec::is_empty)
             && is_trusted(cockpit)
             && review.shown.with(|shown| {
                 shown.error.is_none()
@@ -503,7 +504,14 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
         <Show when=available>
             <button type="button" class="more review-button" disabled=disabled on:click=start
                 title="Review the uncommitted changes in a new chat in this folder">
-                {move || if starting.get() { "Starting review…" } else if chat.codex.get() { "Let Claude review this" } else { "Let Codex review this" }}
+                {move || {
+                    if starting.get() {
+                        return "Starting review\u{2026}".to_owned();
+                    }
+                    let other = if chat.codex.get() { "Claude" } else { "Codex" };
+                    let total = review.shown.with(|shown| shown.value.as_ref().map_or(0, |c| c.total));
+                    format!("Let {other} review {}", plural(total, "changed file"))
+                }}
                 <Icon glyph=Glyph::Chevron />
             </button>
         </Show>

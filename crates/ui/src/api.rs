@@ -46,11 +46,11 @@ pub enum Failure {
 impl Failure {
     pub fn message(&self) -> String {
         match self {
-            Failure::Unauthorized => "The daemon did not accept the token.".into(),
-            Failure::NotFound => "The daemon could not find it.".into(),
+            Failure::Unauthorized => "The Mac did not accept the access token.".into(),
+            Failure::NotFound => "The Mac could not find it.".into(),
             Failure::Conflict => "It was changed on another device meanwhile.".into(),
             Failure::Refused(message) => message.clone(),
-            Failure::Unreachable => "The Mac daemon did not answer.".into(),
+            Failure::Unreachable => "The Mac did not answer.".into(),
         }
     }
 }
@@ -112,7 +112,7 @@ async fn exchange_until<T: DeserializeOwned>(
     match status {
         204 => serde_json::from_str("null").map_err(|_| Failure::NotFound),
         200..=299 => serde_json::from_str(&body).map_err(|_| {
-            Failure::Refused("The daemon sent an answer this page does not understand.".into())
+            Failure::Refused("The Mac sent an answer this page does not understand.".into())
         }),
         401 => Err(Failure::Unauthorized),
         404 => Err(Failure::NotFound),
@@ -120,7 +120,7 @@ async fn exchange_until<T: DeserializeOwned>(
         _ => Err(Failure::Refused(
             match serde_json::from_str::<ApiError>(&body) {
                 Ok(ApiError { error }) => error,
-                Err(_) => format!("The daemon answered with status {status}."),
+                Err(_) => format!("The Mac answered with status {status}."),
             },
         )),
     }

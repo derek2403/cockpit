@@ -401,13 +401,13 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                                 {move || if unreachable() {
                                     view! {
                                         <h2>"The Mac is not answering"</h2>
-                                        <p>"Check that it is awake, that the daemon is running and that Tailscale is connected. This page keeps trying."</p>
+                                        <p>"Check that it is awake, that cockpit is running and that Tailscale is connected. This page keeps trying."</p>
                                         <button type="button" class="button" on:click=move |_| settings_open.set(true)>"Connection settings"</button>
                                     }.into_any()
                                 } else if no_folders() {
                                     view! {
                                         <h2>"Open a folder to start"</h2>
-                                        <p>"Choose a project folder on your Mac. Its chats with Claude Code appear here, also those from the terminal and your editor."</p>
+                                        <p>"Choose a project folder on your Mac. Its chats with Claude and Codex appear here, also those from the terminal and your editor."</p>
                                         <button type="button" class="button is-primary" on:click=move |_| cockpit.opener.show()>"Open folder\u{2026}"</button>
                                     }.into_any()
                                 } else {

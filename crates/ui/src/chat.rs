@@ -818,7 +818,7 @@ impl Chat {
             Wanted::SendNow => ChatCommand::SendNow { id: id.clone() },
         };
         if !self.send_command(&command) {
-            self.tell("Not connected to the Mac daemon.".into());
+            self.tell("Not connected to the Mac.".into());
             return;
         }
         self.wanted.update(|all| {
@@ -936,8 +936,7 @@ impl Chat {
     fn deliver(self, command: &ChatCommand, pending: Pending) -> bool {
         self.rejected.set(None);
         if !self.send_command(command) {
-            self.rejected
-                .set(Some("Not connected to the Mac daemon.".into()));
+            self.rejected.set(Some("Not connected to the Mac.".into()));
             return false;
         }
         self.sending.set(true);

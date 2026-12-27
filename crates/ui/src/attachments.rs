@@ -257,7 +257,7 @@ fn failure(status: u16, body: &str) -> Failure {
         404 => Failure::NotFound,
         _ => Failure::Refused(match serde_json::from_str::<ApiError>(body) {
             Ok(ApiError { error }) => error,
-            Err(_) => format!("The daemon answered with status {status}."),
+            Err(_) => format!("The Mac answered with status {status}."),
         }),
     }
 }
@@ -294,7 +294,7 @@ async fn upload(settings: &Settings, blob: &Blob, item: &Item) -> Result<String,
     if status != 201 {
         return Err(match failure(status, &body) {
             Failure::NotFound => {
-                Failure::Refused("The daemon on the Mac is too old to take images".into())
+                Failure::Refused("cockpit on the Mac is too old to take images".into())
             }
             other => other,
         });
@@ -1229,7 +1229,7 @@ mod tests {
         assert_eq!(failure(415, r#"{"error":"no"}"#), refused("no"));
         assert_eq!(
             failure(502, "<html>"),
-            refused("The daemon answered with status 502.")
+            refused("The Mac answered with status 502.")
         );
     }
 }

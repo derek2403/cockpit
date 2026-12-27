@@ -142,7 +142,7 @@ fn Sites() -> impl IntoView {
                     }
                 }
                 Err(Failure::NotFound) => error.set(Some(
-                    "The daemon on the Mac is too old for this. Update it there.".into(),
+                    "cockpit on the Mac is too old for this. Update it there.".into(),
                 )),
                 Err(failure) => {
                     error.set(Some(failure.message()));
