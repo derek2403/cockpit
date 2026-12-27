@@ -1,7 +1,7 @@
 /* The Mac itself. Loaded after app.css. */
 
 .mac {
-  width: min(520px, calc(100vw - 24px));
+  width: min(600px, calc(100vw - 24px));
   max-height: calc(var(--page-height, 100%) - 24px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -16,49 +16,63 @@
   z-index: 1;
   top: -10px;
   margin: -10px -20px 0;
-  padding: 10px 10px 4px 20px;
+  padding: 10px 10px 8px 20px;
   background: var(--bg);
 }
 
-.mac .group {
-  padding: 14px 0;
-}
-
-.mac > .dialog-head + .group {
-  padding-top: 4px;
-}
-
-.mac .choices {
-  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(max-content, 1.4fr);
-}
-
-.mac .choice {
-  padding: 0 8px;
-}
-
-.mac-awake {
-  color: var(--strong);
-  font-variant-numeric: tabular-nums;
-}
-
-.mac-warning {
-  display: flex;
-  gap: 6px;
-  color: var(--high);
+.mac-uptime {
+  margin-left: 10px;
+  color: var(--muted);
   font-size: var(--size-meta);
+  font-weight: 400;
+}
+
+.mac .group {
+  padding: 0 0 20px;
+  border: 0;
+}
+
+.mac .group:last-of-type {
+  padding-bottom: 4px;
+}
+
+/* Everything is in boxes of one kind: four for the numbers, and one for each list. */
+.mac-card,
+.mac-facts > div {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+}
+
+.mac-card {
+  overflow: hidden;
+}
+
+.mac-card.is-empty {
+  display: none;
+}
+
+.mac-card > * + * {
+  border-top: 1px solid var(--line);
 }
 
 .mac-facts {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(124px, 1fr));
+  gap: 8px;
   margin: 0;
   font-size: var(--size-meta);
 }
 
+.mac-facts > div {
+  padding: 10px 12px;
+}
+
 .mac-facts dt,
 .mac-facts span {
+  overflow: hidden;
   color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mac-facts dd {
@@ -68,25 +82,82 @@
 
 .mac-facts b {
   color: var(--strong);
-  font-size: var(--size-text);
+  font-size: 1.25rem;
   font-weight: 600;
+  line-height: 28px;
   font-variant-numeric: tabular-nums;
+}
+
+.mac-bar {
+  height: 4px;
+  margin: 4px 0 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.mac-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--strong);
 }
 
 .mac-facts .is-high b {
   color: var(--high);
 }
 
-.mac-list {
-  display: grid;
-  gap: 4px;
+.mac-facts .is-high .mac-bar i {
+  background: var(--high);
 }
 
 .mac-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
+  min-height: 52px;
+  padding: 6px 12px;
+}
+
+.mac-link {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  text-align: left;
+}
+
+.mac-link:hover {
+  background: var(--hover);
+}
+
+.mac-link:focus-visible {
+  outline-offset: -3px;
+}
+
+.mac-part {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+
+.mac-part p {
+  margin: 0;
+}
+
+.mac .choices {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.mac .choice {
+  padding: 0 8px;
+}
+
+.mac-warning {
+  display: flex;
+  gap: 6px;
+  color: var(--high);
+  font-size: var(--size-meta);
 }
 
 .mac-what {
@@ -108,7 +179,13 @@
 .mac-what span {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+}
+
+/* One line each, except for a question, which has to be read in full. */
+.mac-row .mac-what > span:not([role]) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mac-row .button {
@@ -126,13 +203,16 @@
   font-size: var(--size-meta);
 }
 
+.mac-error {
+  padding: 0 12px 8px;
+}
+
 .mac-error,
 .mac-said.is-error {
   color: var(--error-text);
   font-size: var(--size-meta);
 }
 
-.mac-clipboard,
 .mac-by-hand {
   display: grid;
   gap: 8px;
@@ -144,10 +224,12 @@
   gap: 8px;
 }
 
-/* Always there, so that nothing moves when it has something to say. */
 .mac-said {
-  min-height: 1.5em;
   font-size: var(--size-meta);
+}
+
+.mac-said:empty {
+  display: none;
 }
 
 .mac-by-hand textarea {
@@ -161,10 +243,6 @@
 }
 
 @media (max-width: 800px), (pointer: coarse) {
-  .mac-row {
-    min-height: 48px;
-  }
-
   .mac-by-hand textarea {
     font-size: 1rem;
   }

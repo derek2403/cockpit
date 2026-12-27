@@ -27,7 +27,7 @@ const CHOICES: [(AwakeFor, &str, &str); 4] = [
     (AwakeFor::Off, "off", "Off"),
     (AwakeFor::OneHour, "1", "1 hour"),
     (AwakeFor::FourHours, "4", "4 hours"),
-    (AwakeFor::UntilOff, "on", "Until turned off"),
+    (AwakeFor::UntilOff, "on", "Always"),
 ];
 
 #[derive(Clone, Copy)]
@@ -151,6 +151,7 @@ pub fn MacButton() -> impl IntoView {
 pub fn MacDialog() -> impl IntoView {
     let open = use_cockpit().mac.open;
     let dialog = NodeRef::<html::Dialog>::new();
+    let uptime = RwSignal::new(None::<String>);
     Effect::new(move || {
         let Some(dialog) = dialog.get() else { return };
         if open.get() && !dialog.open() {
@@ -168,20 +169,20 @@ pub fn MacDialog() -> impl IntoView {
     view! {
         <dialog class="dialog mac" node_ref=dialog aria-labelledby="mac-title" on:keydown=on_keydown on:close=move |_| open.set(false)>
             <div class="dialog-head">
-                <h2 id="mac-title">"Mac"</h2>
+                <h2 id="mac-title">"Mac"<span class="mac-uptime">{move || uptime.get().map(|since| format!("Running for {since}"))}</span></h2>
                 <button type="button" class="icon-button" aria-label="Close" on:click=move |_| open.set(false)>
                     <Icon glyph=Glyph::Close />
                 </button>
             </div>
             <Show when=move || open.get()>
-                <Section />
+                <Section uptime=uptime />
             </Show>
         </dialog>
     }
 }
 
 #[component]
-fn Section() -> impl IntoView {
+fn Section(uptime: RwSignal<Option<String>>) -> impl IntoView {
     let cockpit = use_cockpit();
     let status = RwSignal::new(None::<MacStatus>);
     let error = RwSignal::new(None::<String>);
@@ -203,6 +204,8 @@ fn Section() -> impl IntoView {
                 Ok(new) => {
                     error.set(None);
                     cockpit.mac.awake.set(Some(new.awake));
+                    let now = cockpit.now.get_untracked();
+                    uptime.set(new.booted_ms.map(|at| countdown(now.saturating_sub(at))));
                     status.set(Some(new));
                 }
                 Err(failure) => error.set(Some(message(&failure))),
@@ -224,37 +227,43 @@ fn Section() -> impl IntoView {
         cockpit.mac.screen_open.set(true);
     };
     view! {
-        <section class="group" aria-label="Screen">
-            <button type="button" class="button" on:click=show_screen>
-                <Icon glyph=Glyph::Laptop />
-                "Screen"
-            </button>
-            <p class="group-note">"See and use the Mac from here, for example to press Allow."</p>
-        </section>
-        <Awake battery=battery />
         <section class="group" aria-label="Status">
-            <h3>"Status"</h3>
             {move || error.get().map(|error| view! {
                 <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}</span></div>
             })}
             <dl class="mac-facts">
-                {move || status.with(|s| s.as_ref().map(|s| facts(s, cockpit.now.get_untracked())))
-                    .unwrap_or_else(|| ["Battery", "Storage", "Memory", "Load", "Running for"]
-                        .map(|name| Fact { name, value: "\u{2013}".into(), note: String::new(), is_high: false })
-                        .into())
+                {move || status.with(|s| s.as_ref().map(facts))
+                    .unwrap_or_else(|| ["Battery", "Storage used", "Memory used", "Processor"].map(Fact::unknown).into())
                     .into_iter()
                     .map(|fact| view! {
                         <div class:is-high=fact.is_high>
                             <dt>{fact.name}</dt>
-                            <dd><b>{fact.value}</b><span>{fact.note}</span></dd>
+                            <dd>
+                                <b>{fact.percent.map_or("\u{2013}".into(), |percent| format!("{percent}%"))}</b>
+                                <i class="mac-bar" aria-hidden="true"><i style:width=format!("{}%", fact.percent.unwrap_or(0).min(100))></i></i>
+                                <span>{fact.note}</span>
+                            </dd>
                         </div>
                     })
                     .collect_view()}
             </dl>
         </section>
-        <Processes title="Listening on a port" none="None of your programs listens on a port." list=servers step=step refresh=refresh />
+        <section class="group" aria-label="Control">
+            <h3>"Control"</h3>
+            <div class="mac-card">
+                <button type="button" class="mac-row mac-link" on:click=show_screen>
+                    <span class="mac-what">
+                        <b>"Screen"</b>
+                        <span>"See and use the Mac from here"</span>
+                    </span>
+                    <Icon glyph=Glyph::Chevron />
+                </button>
+                <Awake battery=battery />
+                <Clipboard />
+            </div>
+        </section>
+        <Processes title="Servers" none="None of your programs listens on a port." list=servers step=step refresh=refresh />
         <Processes title="Busiest" none="Nothing is busy." list=busiest step=step refresh=refresh />
-        <Clipboard />
     }
 }
 
@@ -316,10 +325,12 @@ fn Awake(battery: Memo<Option<Battery>>) -> impl IntoView {
         })
     };
     view! {
-        <section class="group" aria-label="Keep awake">
-            <h3>"Keep awake"</h3>
+        <div class="mac-part">
+            <div class="mac-what">
+                <b>"Keep awake"</b>
+                <span role="status">{words}</span>
+            </div>
             <Choices name="Keep awake" offers=offers current=current choose=choose />
-            <p class="mac-awake">{words}</p>
             {move || error.get().map(|error| view! {
                 <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}</span></div>
             })}
@@ -332,10 +343,8 @@ fn Awake(battery: Memo<Option<Battery>>) -> impl IntoView {
                     )}</span>
                 </p>
             })}
-            <p class="group-note">
-                "The screen may still turn off. Closing the lid puts the Mac to sleep all the same, unless it has power and an external display."
-            </p>
-        </section>
+            <p class="group-note">"Closing the lid still puts it to sleep, unless it has power and an external display."</p>
+        </div>
     }
 }
 
@@ -348,11 +357,23 @@ fn is_pending(awake: Option<KeepAwake>) -> bool {
 
 // ---------------------------------------------------------------- Status
 
+/// All are a share, so that they can be read and compared alike.
 struct Fact {
     name: &'static str,
-    value: String,
+    percent: Option<u32>,
     note: String,
     is_high: bool,
+}
+
+impl Fact {
+    fn unknown(name: &'static str) -> Self {
+        Self {
+            name,
+            percent: None,
+            note: "\u{a0}".into(),
+            is_high: false,
+        }
+    }
 }
 
 /// Storage is sold in thousands, memory in units of 1024.
@@ -366,63 +387,48 @@ fn size(bytes: u64, unit: u64) -> String {
     }
 }
 
-fn facts(status: &MacStatus, now_ms: u64) -> Vec<Fact> {
+fn facts(status: &MacStatus) -> Vec<Fact> {
     let mut facts = Vec::new();
-    let mut add = |name, value: String, note: String, is_high| {
+    let mut add = |name, percent: u32, note: String, is_high| {
         facts.push(Fact {
             name,
-            value,
+            percent: Some(percent),
             note,
             is_high,
         });
     };
     if let Some(battery) = status.battery {
         let note = match (battery.charging, battery.on_power) {
-            (true, _) => "charging",
-            (_, true) => "on power",
-            _ => "not on power",
+            (true, _) => "Charging",
+            (_, true) => "On power",
+            _ => "Not on power",
         };
         let is_low = !battery.on_power && battery.percent < 20;
-        add(
-            "Battery",
-            format!("{}%", battery.percent),
-            note.into(),
-            is_low,
-        );
+        add("Battery", battery.percent.into(), note.into(), is_low);
     }
     if let (Some(free), Some(total)) = (status.disk_free, status.disk_total) {
-        let note = format!("free of {}", size(total, 1000));
-        add("Storage", size(free, 1000), note, free < total / 20);
+        let used = 100 - (free.min(total) * 100).checked_div(total).unwrap_or(0);
+        let note = format!("{} free", size(free, 1000));
+        add("Storage used", used as u32, note, free < total / 20);
     }
-    if let Some(pressure) = status.memory_pressure {
-        let value = match pressure {
-            MemoryPressure::Normal => "Normal",
-            MemoryPressure::High => "High pressure",
-            MemoryPressure::Critical => "Critical",
-        };
-        let note = match (status.memory_free_percent, status.memory_total) {
-            (Some(free), Some(total)) => format!("{free}% free of {}", size(total, 1024)),
+    if let Some(free) = status.memory_free_percent {
+        let note = match (status.memory_pressure, status.memory_total) {
+            (Some(MemoryPressure::High), _) => "High pressure".into(),
+            (Some(MemoryPressure::Critical), _) => "Critical".into(),
+            (_, Some(total)) => format!("{} free", size(total * u64::from(free) / 100, 1024)),
             _ => String::new(),
         };
-        add(
-            "Memory",
-            value.into(),
-            note,
-            pressure != MemoryPressure::Normal,
-        );
+        let is_high = status
+            .memory_pressure
+            .is_some_and(|pressure| pressure != MemoryPressure::Normal);
+        let used = 100_u32.saturating_sub(free.into());
+        add("Memory used", used, note, is_high);
     }
     if let Some(load) = status.load {
-        let note = format!("on {} cores", status.cores);
-        add(
-            "Load",
-            format!("{load:.1}"),
-            note,
-            load > 1.5 * status.cores as f64,
-        );
-    }
-    if let Some(booted) = status.booted_ms {
-        let since = countdown(now_ms.saturating_sub(booted));
-        add("Running for", since, "since the last restart".into(), false);
+        let cores = status.cores.max(1) as f64;
+        let note = format!("{load:.1} of {} cores", status.cores);
+        let percent = (load / cores * 100.0).round() as u32;
+        add("Processor", percent, note, load > 1.5 * cores);
     }
     facts
 }
@@ -480,7 +486,7 @@ fn Processes(
                 Some(0) => Some(view! { <p class="group-note">{none}</p> }),
                 Some(_) => None,
             }}
-            <ul class="mac-list">
+            <ul class="mac-card" class:is-empty=move || list.with(|list| list.as_ref().is_none_or(Vec::is_empty))>
                 <For each=move || list.get().unwrap_or_default() key=key let:process>
                     {
                         let key = key(&process);
@@ -745,9 +751,11 @@ fn Clipboard() -> impl IntoView {
     };
 
     view! {
-        <section class="group" aria-label="Clipboard">
-            <h3>"Clipboard"</h3>
-            <div class="mac-clipboard" node_ref=root>
+            <div class="mac-part" node_ref=root>
+                <div class="mac-what">
+                    <b>"Clipboard"</b>
+                    <span>"Text only. Passwords marked as secret stay on the Mac."</span>
+                </div>
                 <div class="mac-buttons">
                     <button type="button" class="button" disabled=busy on:click=move |_| copy()>"Copy from Mac"</button>
                     <button type="button" class="button" disabled=busy on:click=move |_| paste()>"Send to Mac"</button>
@@ -795,11 +803,7 @@ fn Clipboard() -> impl IntoView {
                         </div>
                     }.into_any(),
                 }}
-                <p class="group-note">
-                    "Text only, and only when you press. What password managers mark as secret stays on the Mac."
-                </p>
             </div>
-        </section>
     }
 }
 
@@ -813,6 +817,40 @@ mod tests {
         assert_eq!(size(38_654_705_664, 1024), "36 GB");
         assert_eq!(size(1_610_612_736, 1024), "1.5 GB");
         assert_eq!(size(300 << 20, 1024), "300 MB");
+    }
+
+    #[test]
+    fn all_facts_are_shares() {
+        let status = MacStatus {
+            awake: KeepAwake {
+                choice: AwakeFor::Off,
+                until_ms: None,
+                ended: None,
+            },
+            battery: None,
+            disk_free: Some(25_000_000_000),
+            disk_total: Some(100_000_000_000),
+            memory_pressure: Some(MemoryPressure::Normal),
+            memory_free_percent: Some(50),
+            memory_total: Some(24 << 30),
+            load: Some(18.0),
+            cores: 12,
+            booted_ms: None,
+            servers: vec![],
+            busiest: vec![],
+        };
+        let shown: Vec<_> = facts(&status)
+            .into_iter()
+            .map(|fact| (fact.percent.unwrap(), fact.note, fact.is_high))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (75, "25 GB free".to_owned(), false),
+                (50, "12 GB free".to_owned(), false),
+                (150, "18.0 of 12 cores".to_owned(), false),
+            ]
+        );
     }
 
     #[test]
