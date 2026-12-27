@@ -289,6 +289,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     cockpit.start();
     provide_context(Folds::load());
     provide_context(crate::library::Library::new());
+    provide_context(crate::rewind::History::default());
     let side = Side::new(cockpit);
     provide_context(side);
     let files = Files::new(cockpit);
@@ -458,6 +459,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <CloneDialog />
             <MacDialog />
             <crate::library::Dialog />
+            <crate::rewind::Dialog />
             <PreviewsDialog />
             <ScheduleDialog />
         </div>

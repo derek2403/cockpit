@@ -1691,3 +1691,13 @@ pub struct EditInstructions {
     pub original: String,
     pub text: String,
 }
+
+/// POST /api/sessions/{id}/rewind. The preview token binds a confirmation
+/// to the history and file contents shown. A successful write returns an undo ID.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Rewind {
+    pub count: usize,
+    pub files: Vec<String>,
+    pub token: String,
+    pub session: Option<String>,
+}

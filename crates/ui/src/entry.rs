@@ -30,6 +30,7 @@ pub fn EntryView(entry: Entry, #[prop(optional)] primary: bool) -> impl IntoView
                     {(!text.is_empty()).then(|| view! { <div class="prompt">{with_mentions(text)}</div> })}
                     {(!uploads.is_empty()).then(|| view! { <SentImages ids=uploads.clone() /> })}
                     {images}
+                    {(primary && to.is_none()).then(||view!{<crate::rewind::GoBack key=entry.key excerpt={text.chars().take(100).collect::<String>()} />})}
                 </article>
             }
             .into_any()

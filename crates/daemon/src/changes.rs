@@ -5,6 +5,7 @@
 //! staged. A commit is made from such an index as well, which leaves the user's alone.
 
 mod branches;
+mod rewind;
 mod clone;
 mod diff;
 mod git;
@@ -48,6 +49,7 @@ static WRITER: Semaphore = Semaphore::const_new(1);
 
 pub fn router() -> Router<Shared> {
     Router::new()
+        .route("/api/sessions/{id}/rewind", post(rewind::run))
         .route("/api/clone", post(clone::clone))
         .route("/api/folders/{name}/changes", get(list))
         .route("/api/folders/{name}/changes/diff", post(file_diff))

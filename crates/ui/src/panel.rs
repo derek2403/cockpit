@@ -896,6 +896,7 @@ fn Details() -> impl IntoView {
                 <Icon glyph=Glyph::Search />"Find in this chat"
             </button>
             <CopyCommand />
+            <crate::rewind::Checkpoint />
             {move || side.chat.get().map(|chat| view! { <crate::export::Export chat=chat /> })}
 
         </Fold>

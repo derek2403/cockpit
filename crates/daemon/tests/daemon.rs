@@ -6288,3 +6288,175 @@ async fn library_claude_forks_through_a_reply_without_touching_the_original() {
             .any(|chat| chat.session_id == fork.session_id && chat.title == "Fork of Sample")
     );
 }
+
+#[tokio::test]
+async fn rewind_requires_preview_and_undo_never_clobbers_follow_up_edits() {
+    let cockpit = Cockpit::start();
+    cockpit.git_in_app(&["init", "-q"]);
+    let path = cockpit.path("Developer/app/file.txt");
+    for name in [
+        "file.txt",
+        ".env",
+        "credentials.json",
+        "ignored.txt",
+        "later-link",
+    ] {
+        fs::write(cockpit.path(&format!("Developer/app/{name}")), "old").unwrap();
+    }
+    fs::write(cockpit.path("Developer/app/.gitignore"), "ignored.txt\n").unwrap();
+    fs::hard_link(
+        cockpit.path("Developer/app/.env"),
+        cockpit.path("Developer/app/hardlink"),
+    )
+    .unwrap();
+    cockpit.git_in_app(&["add", "--force", "."]);
+    let reply = json!({"type":"assistant","uuid":session_ids().next().unwrap(),"message":{"model":"claude-test-1","content":[{"type":"text","text":"ok"}]}});
+    let mut records = vec![cockpit.user("app", "First"), reply];
+    cockpit.write_transcript("app", ID, &records);
+    let res = cockpit
+        .library_request(ID, "rewind", json!({"folder":"app","action":"save"}))
+        .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "{}",
+        res.text().await.unwrap()
+    );
+    let saved: protocol::Rewind = res.json().await.unwrap();
+    assert_eq!(saved.files, vec!["file.txt", "later-link"]);
+    let mut saves = fs::read_dir(cockpit.path("state/checkpoints")).unwrap();
+    let file = saves.next().unwrap().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(saves.next().is_none());
+    for name in [
+        "file.txt",
+        ".env",
+        "credentials.json",
+        "ignored.txt",
+        "untracked",
+    ] {
+        fs::write(cockpit.path(&format!("Developer/app/{name}")), "new").unwrap();
+    }
+    let link = cockpit.path("Developer/app/later-link");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(cockpit.path("Developer/app/.env"), link).unwrap();
+    records.push(cockpit.user("app", "Second"));
+    cockpit.write_transcript("app", ID, &records);
+    let history = cockpit.history(ID).await;
+    let item = &history.items[2].id;
+    let preview: protocol::Rewind = cockpit
+        .library_request(
+            ID,
+            "rewind",
+            json!({"folder":"app","action":"preview","item":item}),
+        )
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(preview.files, vec!["file.txt"]);
+    assert_eq!(preview.count, 1);
+    let apply = json!({"folder":"app","action":"both","item":item,"token":preview.token});
+    assert_eq!(
+        cockpit
+            .library_request(
+                ID,
+                "rewind",
+                json!({"folder":"app","action":"files","item":item})
+            )
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(cockpit.path("Developer/app/.env"), &path).unwrap();
+    assert_eq!(
+        cockpit
+            .library_request(ID, "rewind", apply.clone())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(read_trimmed(&path), "new");
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "another edit").unwrap();
+    assert_eq!(
+        cockpit
+            .library_request(ID, "rewind", apply.clone())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(read_trimmed(&path), "another edit");
+    fs::write(&path, "new").unwrap();
+    let res = cockpit.library_request(ID, "rewind", apply).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "{}",
+        res.text().await.unwrap()
+    );
+    let changed: protocol::Rewind = res.json().await.unwrap();
+    assert_ne!(changed.session.unwrap(), ID);
+    assert_eq!(cockpit.history(ID).await, history);
+    assert_eq!(read_trimmed(&path), "old");
+    for name in [".env", "credentials.json", "ignored.txt", "untracked"] {
+        assert_eq!(
+            read_trimmed(&cockpit.path(&format!("Developer/app/{name}"))),
+            "new"
+        );
+    }
+    let undo = json!({"folder":"app","action":"undo","token":changed.token});
+    fs::write(&path, "another edit").unwrap();
+    assert_eq!(
+        cockpit
+            .library_request(ID, "rewind", undo.clone())
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    fs::write(&path, "old").unwrap();
+    assert_eq!(
+        cockpit.library_request(ID, "rewind", undo).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(read_trimmed(&path), "new");
+}
+
+#[tokio::test]
+async fn rewind_codex_first_prompt_keeps_original_and_opens_empty_chat() {
+    let cockpit = Cockpit::with_codex();
+    let id = cockpit.external_chat().await.session_id;
+    let history = cockpit.history(&id).await;
+    let item = &history.items[0].id;
+    let preview: protocol::Rewind = cockpit
+        .library_request(
+            &id,
+            "rewind",
+            json!({"folder":"app","action":"preview","item":item}),
+        )
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(preview.files.is_empty());
+    let changed: protocol::Rewind = cockpit
+        .library_request(
+            &id,
+            "rewind",
+            json!({"folder":"app","action":"chat","item":item,"token":preview.token}),
+        )
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(changed.session.as_ref().unwrap(), &id);
+    assert_eq!(cockpit.history(&id).await, history);
+}

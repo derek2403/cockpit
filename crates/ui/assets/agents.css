@@ -436,3 +436,49 @@
 .entry[id] {
   scroll-margin-top: 18px;
 }
+
+.go-back {
+  display: block;
+  margin-left: auto;
+  font-size: 0.8rem;
+  text-decoration: underline;
+  color: inherit;
+  padding: 0 4px;
+}
+
+.go-back-dialog {
+  overflow-wrap: anywhere;
+  max-height: 85dvh;
+  overflow-y: auto;
+}
+
+.go-back-dialog fieldset,
+.rewind-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 4px 0;
+  border: none;
+}
+
+.go-back-dialog label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.go-back,
+.go-back-dialog button,
+.go-back-dialog label {
+  min-height: 40px;
+}
+
+.go-back-dialog ul {
+  max-height: 26dvh;
+  overflow-y: auto;
+}
+
+.rewind-actions {
+  justify-content: flex-end;
+}

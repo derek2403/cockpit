@@ -437,7 +437,7 @@ fn note(old: &str, new: &str) -> Option<&'static str> {
 }
 
 /// Judged by the name alone, so it errs in both directions.
-fn is_secret(path: &str) -> bool {
+pub(crate) fn is_secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     let (stem, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
     let is_template = ["example", "sample", "template", "dist"].contains(&extension);

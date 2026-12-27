@@ -31,6 +31,7 @@ mod icons;
 mod keyrow;
 mod left;
 mod library;
+mod rewind;
 mod mac;
 mod markdown;
 mod mascot;
