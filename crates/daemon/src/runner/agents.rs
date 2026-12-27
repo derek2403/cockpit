@@ -186,9 +186,19 @@ impl Run {
                 name,
                 parent_tool_use_id: None,
                 ..
-            } => self
-                .session
-                .update_tree(|tree| tree.snapshot.activity = Some(short(name))),
+            } => self.session.update_tree(|tree| {
+                tree.snapshot.activity = Some(match name.as_str() {
+                    "subAgentActivity" | "collabAgentToolCall" | "Agent" => {
+                        "Working with subagents".into()
+                    }
+                    "Bash" => "Running a command".into(),
+                    "FileChange" | "Edit" | "Write" => "Editing files".into(),
+                    "Read" => "Reading files".into(),
+                    "webSearch" | "WebSearch" => "Searching the web".into(),
+                    "mcpToolCall" | "dynamicToolCall" => "Using a tool".into(),
+                    _ => short(name),
+                });
+            }),
             ChatEvent::ToolResult {
                 parent_tool_use_id: None,
                 ..

@@ -242,6 +242,7 @@ async fn brain_tracks_a_codex_grandchild_waiting_then_stopped() {
     let q = question(&mut ws).await;
     let tree = snapshot(&c, &id).await;
     assert!(tree.waiting);
+    assert_eq!(tree.activity.as_deref(), Some("Working with subagents"));
     let nested = tree
         .children
         .iter()
