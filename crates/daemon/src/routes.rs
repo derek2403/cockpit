@@ -72,6 +72,7 @@ pub fn router(state: Shared) -> Router {
                 .put(crate::inventory::save)
                 .post(crate::inventory::switch),
         )
+        .route("/api/agents", get(agents))
         .route(
             "/api/brain",
             get(crate::brain::list)
@@ -368,6 +369,10 @@ async fn browse(
         .await?
         .map(Json)
         .map_err(|reason| bad_request(&reason))
+}
+
+async fn agents(State(state): State<Shared>) -> Reply<Vec<protocol::AgentSnapshot>> {
+    blocking(move || Json(state.runner.agents(&state.opened.usable()))).await
 }
 
 async fn list_sessions(

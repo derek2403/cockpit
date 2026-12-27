@@ -122,6 +122,10 @@ impl Daemon {
         state.tasks.spawn(mac::keep_awake(state.clone()));
         state.tasks.spawn(schedule::keep(state.clone()));
         state.tasks.spawn(wake::keep(state.clone()));
+        let changed = state.runner.agent_changes();
+        state
+            .tasks
+            .spawn(chat::agent_updates(state.clone(), changed));
         let router = routes::router(state.clone());
         let mut addresses = Vec::new();
         for listener in listeners {

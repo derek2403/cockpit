@@ -150,6 +150,18 @@ case "$prompt" in
         result "Files 200 tokens"
         exit 0 ;;
 esac
+if [ "$prompt" = tree ]; then
+    mkdir -p "$dir/$id/subagents"
+    echo '{"type":"user","isSidechain":true,"message":{"content":"Outer job"}}' > "$dir/$id/subagents/agent-outer.jsonl"
+    echo '{"type":"user","isSidechain":true,"message":{"content":"Inside job"}}' > "$dir/$id/subagents/agent-inner.jsonl"
+    task started outer '"tool_use_id":"t1","description":"Outer","task_type":"local_agent"'
+    task started inner '"tool_use_id":"t2","description":"Inner","parent_task_id":"outer","task_type":"local_agent"'
+    wait_for done
+    task notification inner '"status":"completed"'
+    task notification outer '"status":"completed"'
+    result "Done"
+    exit 0
+fi
 if [ "$prompt" = child ]; then
     record '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Agent","input":{"description":"Check"}}]}}'
     record '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Started"}]},"toolUseResult":{"status":"async_launched","agentId":"a1"}}'

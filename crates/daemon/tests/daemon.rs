@@ -841,6 +841,7 @@ async fn a_run_streams_and_lands_in_history() {
             | DashboardEvent::CodexUsageUpdate { .. }
             | DashboardEvent::PromptsChanged
             | DashboardEvent::BrainChanged
+            | DashboardEvent::AgentsChanged
             | DashboardEvent::TerminalsChanged
             | DashboardEvent::QuestionAsked { .. }
             | DashboardEvent::QuestionClosed { .. }

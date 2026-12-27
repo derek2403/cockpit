@@ -56,6 +56,7 @@ struct Task {
     is_local_agent: bool,
     /// Started by another subagent.
     nested: bool,
+    parent_id: Option<String>,
     /// Of a workflow, once known.
     run_id: Option<String>,
     /// A command that Claude waits for is just a tool call, until it moves to the
@@ -226,6 +227,7 @@ impl Tasks {
             id: report.task_id,
             is_local_agent: report.task_type.as_deref() == Some("local_agent"),
             nested: report.parent_task_id.is_some() || report.owned_by_subagent == Some(true),
+            parent_id: report.parent_task_id,
             run_id: None,
             hidden: kind == TaskKind::Command && !background,
             tools_seen: 0,
@@ -262,6 +264,18 @@ impl Tasks {
         let task = self.tasks.iter().rfind(|t| t.info.key == key)?;
         (task.is_running() && task.is_local_agent)
             .then_some((task.id.as_str(), task.info.title.as_str()))
+    }
+
+    /// Claude identifies a parent by task id. The UI addresses it by tool call key.
+    pub fn ancestry(&self, key: &str) -> Option<(&str, Option<&str>)> {
+        let child = self.tasks.iter().rfind(|t| t.info.key == key)?;
+        let parent = child.parent_id.as_deref().and_then(|id| {
+            self.tasks
+                .iter()
+                .rfind(|t| t.id == id)
+                .map(|t| t.info.key.as_str())
+        });
+        Some((&child.id, parent))
     }
 
     /// The subagent with this id, as far as known.

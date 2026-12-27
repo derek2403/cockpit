@@ -191,3 +191,89 @@ async fn activity_alone_routes_descendants_and_keeps_their_history_links() {
             .is_client_error()
     );
 }
+
+async fn snapshot(c: &Cockpit, id: &str) -> protocol::AgentSnapshot {
+    let rows: Vec<protocol::AgentSnapshot> = c.json("/api/agents").await;
+    rows.into_iter().find(|a| a.session_id == id).unwrap()
+}
+
+#[tokio::test]
+async fn brain_keeps_nested_claude_transcripts_after_the_run() {
+    let c = Cockpit::start();
+    let mut events = c.ws("/ws/events").await;
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "tree").await;
+    at_work(&mut ws, "t1 t2").await;
+    while !matches!(next_event(&mut events).await, DashboardEvent::AgentsChanged) {}
+    let tree = snapshot(&c, ID).await;
+    assert_eq!(tree.state, TaskState::Running);
+    assert_eq!(tree.model.as_deref(), Some("claude-test-1"));
+    assert_eq!(tree.children[1].parent.as_deref(), Some("t1"));
+    fs::write(c.path("done"), "").unwrap();
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    while !matches!(next_event(&mut events).await, DashboardEvent::AgentsChanged) {}
+    let tree = snapshot(&c, ID).await;
+    assert_eq!(tree.state, TaskState::Completed);
+    assert!(
+        tree.children
+            .iter()
+            .all(|c| c.task.state == TaskState::Completed && c.task.ended_at_ms.is_some())
+    );
+    let url = format!("/api/sessions/{ID}/child?folder=app&key=");
+    let child: protocol::ChildPage = c.json(&format!("{url}t2")).await;
+    assert!(!child.can_send);
+    assert!(matches!(&child.items[0].body,HistoryBody::User{text,..} if text=="Inside job"));
+    assert!(
+        c.get(&format!("{url}inner"))
+            .await
+            .status()
+            .is_client_error()
+    );
+}
+
+#[tokio::test]
+async fn brain_tracks_a_codex_grandchild_waiting_then_stopped() {
+    let c = Cockpit::with_codex();
+    let (id, mut ws) = c.codex_chat().await;
+    prompt(&mut ws, "app", "activities").await;
+    while !at_work(&mut ws, "child nested").await[1].can_stop {}
+    assert!(tell(&c, &id, "nested", "check").await.is_success());
+    let q = question(&mut ws).await;
+    let tree = snapshot(&c, &id).await;
+    assert!(tree.waiting);
+    let nested = tree
+        .children
+        .iter()
+        .find(|c| c.task.key == "nested")
+        .unwrap();
+    assert!(nested.waiting);
+    assert_eq!(nested.parent.as_deref(), Some("child"));
+    assert_eq!(
+        tree.children
+            .iter()
+            .find(|c| c.task.key == "child")
+            .unwrap()
+            .task
+            .model
+            .as_deref(),
+        Some("small")
+    );
+    answer(&mut ws, &q.id, json!({"decision":"allow"})).await;
+    closed(&mut ws).await;
+    assert!(stop(&c, &id, "nested").await.is_success());
+    at_work(&mut ws, "child").await;
+    let tree = snapshot(&c, &id).await;
+    assert!(!tree.waiting);
+    assert_eq!(
+        tree.children
+            .iter()
+            .find(|c| c.task.key == "nested")
+            .unwrap()
+            .task
+            .state,
+        TaskState::Stopped
+    );
+    send(&mut ws, json!({"type":"abort"})).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+}

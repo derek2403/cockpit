@@ -194,6 +194,14 @@ pub async fn turn(
     if abort.is_cancelled() {
         return Ok(true);
     }
+    if let Some(model) = settings["model"]
+        .as_str()
+        .or_else(|| result["model"].as_str())
+    {
+        run.event(ChatEvent::Model {
+            model: model.to_owned(),
+        });
+    }
     let mut stream = client.listen(thread.clone()).await?;
     let mut params = settings;
     params["threadId"] = json!(thread);
@@ -351,11 +359,12 @@ pub async fn turn(
                 }
                 "item/started" | "item/completed" => {
                     if let Some(owner) = p["threadId"].as_str() {
+                        agents.activity(&run.session, owner, method, &p["item"]);
                         agents.collaboration(&run.session, owner, &thread, &p["item"]);
                     }
                     run.requests.item(method, &p["item"]);
                 }
-                _ => agents.child(&run.session, method, p),
+                _ => agents.child(&run.session, &thread, method, p),
             }
             continue;
         }

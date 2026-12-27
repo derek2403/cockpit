@@ -215,7 +215,41 @@ impl Agents {
         })
     }
 
-    pub fn child(&mut self, session: &Session, method: &str, p: &Value) {
+    /// A child can finish via a turn, thread status or either form of collaboration
+    /// report. Later cleanup notifications must not overwrite a failed/stopped turn.
+    fn ended(&mut self, session: &Session, id: &str, status: Option<&str>) {
+        self.turns.remove(id);
+        if let Some(mut agent) = self.working.remove(id) {
+            agent.state = match status {
+                Some("failed" | "errored" | "notFound" | "systemError") => TaskState::Failed,
+                Some("interrupted" | "shutdown" | "stopped" | "interruptAgent") => {
+                    TaskState::Stopped
+                }
+                Some("completed" | "idle" | "closeAgent") => TaskState::Completed,
+                _ => TaskState::Unknown,
+            };
+            agent.activity = None;
+            agent.ended_at_ms = Some(now_ms());
+            session.record_child(&agent, None, None);
+        }
+    }
+
+    pub fn activity(&mut self, session: &Session, id: &str, method: &str, item: &Value) {
+        let Some(agent) = self.working.get_mut(id) else {
+            return;
+        };
+        let activity = match item["type"].as_str() {
+            Some("commandExecution") => "Running a command",
+            Some("fileChange") => "Editing files",
+            Some("webSearch") => "Searching",
+            Some("mcpToolCall" | "dynamicToolCall") => "Using a tool",
+            _ => return,
+        };
+        agent.activity = (method == "item/started").then(|| activity.to_owned());
+        session.record_child(agent, None, None);
+    }
+
+    pub fn child(&mut self, session: &Session, root: &str, method: &str, p: &Value) {
         if method == "thread/started" {
             let info = &p["thread"];
             let Some(id) = info["id"].as_str() else {
@@ -232,24 +266,28 @@ impl Agents {
             if let Some(model) = info["model"].as_str() {
                 agent.model = Some(model.to_owned());
             }
+            session.record_child(agent, parent(info).filter(|&parent| parent != root), None);
         } else if let Some(id) = p["threadId"].as_str() {
             if method == "thread/closed" {
                 crate::state::lock(&session.children).remove(id);
             }
             if method == "turn/started" || p["status"]["type"] == "active" {
-                self.agent(id);
+                session.record_child(self.agent(id), None, None);
                 if let Some(turn) = p["turn"]["id"].as_str() {
                     self.turns.insert(id.into(), Some(turn.into()));
                 }
             } else {
-                self.turns.remove(id);
-                self.working.remove(id);
+                let status = p["turn"]["status"]
+                    .as_str()
+                    .or_else(|| p["status"]["type"].as_str());
+                self.ended(session, id, status);
             }
         }
         self.publish(session);
     }
 
     pub fn collaboration(&mut self, session: &Session, owner: &str, root: &str, item: &Value) {
+        let parent = (owner != root).then_some(owner);
         if let Some((id, running)) = activity(item) {
             if id == root || id == owner {
                 return;
@@ -262,9 +300,9 @@ impl Agents {
                 if let Some(model) = item["model"].as_str() {
                     agent.model = Some(model.into());
                 }
+                session.record_child(agent, parent, None);
             } else {
-                self.working.remove(id);
-                self.turns.remove(id);
+                self.ended(session, id, item["kind"].as_str());
             }
             self.publish(session);
             return;
@@ -303,8 +341,14 @@ impl Agents {
                 None => continue,
             };
             if !running {
-                self.turns.remove(id);
-                self.working.remove(id);
+                let status = status.or_else(|| {
+                    if item["status"] == "completed" {
+                        item["tool"].as_str()
+                    } else {
+                        item["status"].as_str()
+                    }
+                });
+                self.ended(session, id, status);
                 continue;
             }
             crate::state::lock(&session.children).insert(id.to_owned());
@@ -320,6 +364,7 @@ impl Agents {
                     agent.activity = Some(text)
                 }
             }
+            session.record_child(agent, parent.filter(|_| item["tool"] == "spawnAgent"), None);
         }
         self.publish(session);
     }
@@ -336,5 +381,55 @@ impl Agents {
             })
             .collect();
         session.open_tasks.send_replace(Some(tasks));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn failed_nested_turn_survives_idle_and_a_completed_parent_item() {
+        let runner = crate::runner::Runner::new();
+        let session = runner.session(uuid::Uuid::new_v4());
+        session.begin_agents(1, "app", None, None);
+        let mut agents = Agents::default();
+        agents.child(
+            &session,
+            "root",
+            "thread/started",
+            &json!({"thread":{
+                "parentThreadId":"root","id":"outer","agentNickname":"Lead"
+            }}),
+        );
+        let mut item = json!({"type":"subAgentActivity","agentThreadId":"inner",
+            "kind":"started","model":"test","agentPath":"/root/outer/worker"});
+        agents.collaboration(&session, "outer", "root", &item);
+        agents.child(
+            &session,
+            "root",
+            "turn/completed",
+            &json!({"threadId":"inner","turn":{"status":"failed"}}),
+        );
+        agents.child(
+            &session,
+            "root",
+            "thread/status/changed",
+            &json!({"threadId":"inner","status":{"type":"idle"}}),
+        );
+        item["kind"] = json!("completed");
+        agents.collaboration(&session, "outer", "root", &item);
+        let folder =
+            serde_json::from_value(json!({"name":"app","path":"app","open":true})).unwrap();
+        let rows = runner.agents(&[folder]);
+        assert_eq!(rows[0].children.len(), 2);
+        let child = &rows[0].children[1];
+        assert_eq!(child.parent.as_deref(), Some("outer"));
+        assert_eq!(child.task.title, "worker");
+        assert_eq!(child.task.model.as_deref(), Some("test"));
+        assert_eq!(child.task.state, TaskState::Failed);
+        assert!(child.task.ended_at_ms.is_some());
+        assert_eq!(session.open_tasks.borrow().as_ref().unwrap().len(), 1);
     }
 }

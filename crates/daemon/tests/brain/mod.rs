@@ -88,6 +88,12 @@ async fn membership_survives_restart_and_removing_keeps_the_chat() {
             .await
             .is_empty()
     );
+    assert!(
+        cockpit
+            .json::<Vec<protocol::AgentSnapshot>>("/api/agents")
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]

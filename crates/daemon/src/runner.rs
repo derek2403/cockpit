@@ -67,13 +67,17 @@ pub fn encode(run_id: u64, seq: u64, event: ChatEvent) -> Frame {
         .into()
 }
 
+mod agents;
+
 pub struct Runner {
+    registry: Arc<agents::Registry>,
     sessions: Mutex<HashMap<Uuid, Arc<Session>>>,
     /// Starts at the clock, so ids also increase across restarts.
     last_run_id: AtomicU64,
 }
 
 pub struct Session {
+    registry: Arc<agents::Registry>,
     pub id: Uuid,
     /// Held while a prompt is being checked, so two cannot start together.
     pub(crate) starting: tokio::sync::Mutex<()>,
@@ -105,7 +109,7 @@ struct ActiveRun {
     abort: CancellationToken,
     inbox: mpsc::Sender<Word>,
     /// Questions still waiting for an answer.
-    questions: Vec<String>,
+    questions: Vec<protocol::Question>,
     last_seq: u64,
     replay: Replay,
 }
@@ -280,6 +284,7 @@ impl Runner {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::default(),
+            registry: Default::default(),
             last_run_id: AtomicU64::new(now_ms()),
         }
     }
@@ -292,6 +297,7 @@ impl Runner {
         Arc::clone(sessions.entry(id).or_insert_with(|| {
             Arc::new(Session {
                 id,
+                registry: Arc::clone(&self.registry),
                 starting: Default::default(),
                 open_tasks: Default::default(),
                 files: Default::default(),
@@ -457,7 +463,7 @@ impl Session {
         lock(&self.state)
             .active
             .as_ref()
-            .is_some_and(|run| run.questions.iter().any(|q| q == question))
+            .is_some_and(|run| run.questions.iter().any(|q| q.id == question))
     }
 
     pub fn is_active(&self) -> bool {
@@ -555,10 +561,12 @@ pub async fn start(
         let mut session_state = lock(&session.state);
         let run_id = state.runner.next_run_id();
         *lock(&session.codex_turn) = (run_id, None);
+        let title = title_from_prompt(&text).or((!images.is_empty()).then(|| IMAGE_TITLE.into()));
+        session.begin_agents(run_id, &folder, options.model.clone(), title.clone());
         session_state.active = Some(ActiveRun {
             run_id,
             folder: folder.clone(),
-            title: title_from_prompt(&text).or((!images.is_empty()).then(|| IMAGE_TITLE.into())),
+            title,
             started_ms,
             transcript_len: transcript.as_deref().map_or(0, file_len),
             transcript: transcript.clone(),
@@ -1263,9 +1271,12 @@ impl Run {
         let by_subagent = question.agent.is_some();
         let title = {
             let mut state = lock(&self.session.state);
-            state.publish(ChatEvent::Question { question });
+            state.publish(ChatEvent::Question {
+                question: question.clone(),
+            });
             state.active.as_mut().and_then(|run| {
-                run.questions.push(id.clone());
+                run.questions.push(question);
+                self.session.questions_changed(&run.questions);
                 run.title.clone()
             })
         };
@@ -1297,7 +1308,8 @@ impl Run {
                 outcome,
             });
             if let Some(run) = &mut state.active {
-                run.questions.retain(|open| *open != id);
+                run.questions.retain(|open| open.id != id);
+                self.session.questions_changed(&run.questions);
             }
         }
         self.state.notify(DashboardEvent::QuestionClosed {
@@ -1598,6 +1610,7 @@ impl Run {
     }
 
     fn publish(&self, event: ChatEvent) {
+        self.observe(&event);
         lock(&self.session.state).publish(event);
     }
 }
@@ -1632,6 +1645,8 @@ impl Drop for Run {
             state.publish(ChatEvent::Status {
                 state: RunState::Idle,
             });
+            self.session
+                .end_agents(self.outcome.aborted, self.outcome.is_error);
             let ended = state.active.take();
             state.live.take_if(|live| live.receiver_count() == 0);
             ended
