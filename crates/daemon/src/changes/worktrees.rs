@@ -1,0 +1,325 @@
+//! Only checkouts made here are managed. Keep their chat and branch when removing one.
+use protocol::{DashboardEvent, NewSession, OpenFolder, Worktree, WorktreeAction, WorktreeRequest};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf};
+use uuid::Uuid;
+
+use super::{
+    ApiFailure, Git, Json, JsonRejection, Path, READERS, Reply, Repo, Shared, State, bad_request,
+    blocking, body, branches, failure, finish, git_in, no_repository, stale,
+};
+use crate::{
+    routes::create_chat,
+    state::{read_private, write_private},
+};
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Tree {
+    owner: String,
+    path: PathBuf,
+    chat: NewSession,
+}
+
+fn registry(state: &Shared) -> PathBuf {
+    state.config.state_dir.join("worktrees.json")
+}
+
+async fn save(state: &Shared, trees: Vec<Tree>) -> Result<(), ApiFailure> {
+    let path = registry(state);
+    blocking(move || {
+        write_private(
+            &path,
+            &serde_json::to_vec(&trees).expect("worktree paths are UTF-8"),
+        )
+    })
+    .await?
+    .map_err(|_| failure("Could not save worktrees.json"))
+}
+
+fn directory(state: &Shared) -> PathBuf {
+    state.config.home.join("Cockpit Worktrees")
+}
+
+async fn folder(state: &Shared, path: PathBuf) -> Result<String, ApiFailure> {
+    let state = state.clone();
+    let wanted = OpenFolder::Path(path.to_string_lossy().into_owned());
+    let opened = blocking(move || state.opened.open(&wanted))
+        .await?
+        .map_err(|_| failure("Could not open the new worktree folder"))?;
+    Ok(opened.name)
+}
+
+async fn clean(git: &Git, ignored: bool) -> Result<bool, ApiFailure> {
+    let mut args = vec![
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
+    ];
+    if ignored {
+        args.push("--ignored");
+    }
+    let ran = git.read_some(None, args, 1024).await?;
+    if !ran.is_ok() && !ran.cut {
+        return Err(failure("Could not check for uncommitted files"));
+    }
+    Ok(!ran.cut && ran.out.is_empty())
+}
+
+/// Require both Git's registration and the folder's original, canonical location. A stale
+/// entry or a replacement symlink must never let a caller act on a different checkout.
+async fn inspect(
+    state: &Shared,
+    repo: &Repo,
+    tree: &Tree,
+    head: &str,
+) -> Result<Worktree, ApiFailure> {
+    if tree.path.parent() != Some(&directory(state))
+        || state.opened.permit(&tree.path).as_ref() != Some(&tree.path)
+    {
+        return Err(stale());
+    }
+    let git = repo.git.at(tree.path.clone());
+    let child = Repo::open(&git).await?.ok_or_else(stale)?;
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let parent_dir = repo.git.line(&common).await?.ok_or_else(stale)?;
+    if child.git.line(&common).await? != Some(parent_dir) {
+        return Err(stale());
+    }
+    let place = child.place().await?;
+    let branch = place.branch.ok_or_else(stale)?;
+    let child_head = place.head.ok_or_else(stale)?;
+    let registered = repo
+        .git
+        .line(&[
+            "for-each-ref",
+            "--format=%(worktreepath)",
+            "--count=1",
+            &format!("refs/heads/{branch}"),
+        ])
+        .await?;
+    if registered.as_deref() != tree.path.to_str() || !child.within().is_empty() {
+        return Err(stale());
+    }
+    let ahead = repo
+        .git
+        .line(&["rev-list", "--count", &format!("{head}..{child_head}")])
+        .await?
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(stale)?;
+    Ok(Worktree {
+        folder: tree.chat.folder.clone(),
+        branch,
+        head: child_head,
+        clean: child.unfinished().is_none() && clean(&git, false).await?,
+        ahead,
+    })
+}
+
+pub(super) async fn list(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+) -> Reply<Vec<Worktree>> {
+    let git = git_in(&state, name.clone()).await?;
+    let _slot = READERS.acquire().await.map_err(|_| no_repository())?;
+    let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
+    let Some(head) = repo.place().await?.head else {
+        return Ok(Json(vec![]));
+    };
+    let path = registry(&state);
+    let trees: Vec<Tree> = blocking(move || read_private(&path)).await?;
+    let mut shown = vec![];
+    for tree in trees.iter().filter(|t| t.owner == name) {
+        if let Ok(item) = inspect(&state, &repo, tree, &head).await {
+            shown.push(item);
+        }
+    }
+    Ok(Json(shown))
+}
+
+pub(super) async fn act(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    wanted: Result<Json<WorktreeRequest>, JsonRejection>,
+) -> Reply<Option<NewSession>> {
+    let wanted = body(wanted)?;
+    let git = git_in(&state, name.clone()).await?;
+    let shared = state.clone();
+    finish(&state, async move {
+        let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
+        let place = repo.place().await?;
+        if place.head.as_ref() != Some(&wanted.head)
+            || place.branch.as_ref() != Some(&wanted.branch)
+        {
+            return Err(stale());
+        }
+        let result = apply(&shared, &repo, name, wanted).await;
+        shared.notify(DashboardEvent::FoldersChanged);
+        result
+    })
+    .await
+    .map(Json)
+}
+
+async fn apply(
+    state: &Shared,
+    repo: &Repo,
+    owner: String,
+    request: WorktreeRequest,
+) -> Result<Option<NewSession>, ApiFailure> {
+    let path = registry(state);
+    let mut trees: Vec<Tree> = blocking(move || read_private(&path)).await?;
+    let lookup = |folder: &str| {
+        trees
+            .iter()
+            .find(|t| t.owner == owner && t.chat.folder == folder)
+            .cloned()
+            .ok_or_else(stale)
+    };
+    match request.action {
+        WorktreeAction::Create { name, agent } => {
+            if agent == protocol::Agent::Codex && state.config.codex_bin.is_none() {
+                return Err(bad_request("Codex is unavailable"));
+            }
+            branches::check(repo, &name).await?;
+            let dir = directory(state);
+            fs::create_dir_all(&dir)
+                .map_err(|_| failure("Could not create the worktrees folder"))?;
+            if state.opened.permit(&dir).as_ref() != Some(&dir) {
+                return Err(failure("Could not use the worktrees folder"));
+            }
+            let slug: String = name
+                .chars()
+                .take(40)
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let path = dir.join(format!(
+                "{}-{}",
+                slug,
+                &Uuid::new_v4().simple().to_string()[..10]
+            ));
+            if path.symlink_metadata().is_ok() {
+                return Err(stale());
+            }
+            let mut command = repo.git.plain();
+            command
+                .args(["worktree", "add", "-b", &name, "--"])
+                .arg(&path)
+                .arg(&request.head);
+            branches::must(command).await?;
+            let folder = folder(state, path.clone()).await?;
+            let id = create_chat(state, &folder, agent).await?;
+            let chat = NewSession {
+                folder,
+                agent,
+                session_id: id.to_string(),
+            };
+            trees.push(Tree {
+                owner,
+                path,
+                chat: chat.clone(),
+            });
+            save(state, trees).await?;
+            Ok(Some(chat))
+        }
+        WorktreeAction::Open { folder: name } => {
+            let tree = lookup(&name)?;
+            inspect(state, repo, &tree, &request.head).await?;
+            if folder(state, tree.path).await? != name {
+                return Err(stale());
+            }
+            Ok(Some(tree.chat))
+        }
+        action => {
+            let (shown, merge) = match action {
+                WorktreeAction::Merge { tree } => (tree, true),
+                WorktreeAction::Remove { tree } => (tree, false),
+                _ => unreachable!(),
+            };
+            let tree = lookup(&shown.folder)?;
+            let current = inspect(state, repo, &tree, &request.head).await?;
+            if current.branch != shown.branch || current.head != shown.head {
+                return Err(stale());
+            }
+            if !current.clean {
+                return Err(failure("Commit or move the changes in this worktree first"));
+            }
+            if !state.runner.active_in(&current.folder).is_empty()
+                || state
+                    .terminals
+                    .list()
+                    .iter()
+                    .any(|t| t.folder.as_ref() == Some(&current.folder))
+            {
+                return Err(failure(
+                    "Finish the running chat or terminal in this worktree first",
+                ));
+            }
+            let mut command = repo.git.plain();
+            if merge {
+                if !state.runner.active_in(&owner).is_empty()
+                    || repo.unfinished().is_some()
+                    || !clean(&repo.git, false).await?
+                {
+                    return Err(failure(
+                        "Finish running chats and commit changes in the current checkout first",
+                    ));
+                }
+                // A second parallel branch may now diverge. Compute the merge first without
+                // touching the index or files. Conflicts and older Git versions fail closed.
+                let forward = repo
+                    .git
+                    .read_some(
+                        None,
+                        ["merge-base", "--is-ancestor", &request.head, &current.head],
+                        128,
+                    )
+                    .await?
+                    .is_ok();
+                if !forward {
+                    let preview = repo
+                        .git
+                        .read_some(
+                            None,
+                            ["merge-tree", "--write-tree", &request.head, &current.head],
+                            1024,
+                        )
+                        .await?;
+                    if !preview.is_ok() {
+                        return Err(failure(
+                            "Git could not merge these branches cleanly. Resolve the differences in the worktree first.",
+                        ));
+                    }
+                }
+                if repo.place().await?.head.as_ref() != Some(&request.head) {
+                    return Err(stale());
+                }
+                command.args([
+                    "merge",
+                    if forward { "--ff-only" } else { "--ff" },
+                    "--no-edit",
+                    "--no-autostash",
+                    "--no-overwrite-ignore",
+                    &current.head,
+                ]);
+                branches::must(command).await?;
+            } else {
+                // Git removes ignored files too. Refuse even those, and never pass --force.
+                if !clean(&repo.git.at(tree.path.clone()), true).await? {
+                    return Err(failure(
+                        "Move ignored files out of this worktree before removing it",
+                    ));
+                }
+                command.args(["worktree", "remove", "--"]).arg(&tree.path);
+                branches::must(command).await?;
+                let shared = state.clone();
+                blocking(move || shared.opened.close(&current.folder))
+                    .await?
+                    .map_err(|_| failure("Could not close the worktree folder"))?;
+                trees.retain(|t| t.path != tree.path);
+                save(state, trees).await?;
+            }
+            Ok(None)
+        }
+    }
+}

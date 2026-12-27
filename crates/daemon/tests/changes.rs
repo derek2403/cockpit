@@ -19,6 +19,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 mod pulls;
+mod worktrees;
 
 const TOKEN: &str = "0123456789abcdef-test-token-0123456789";
 const ODD_NAMES: [&str; 8] = [
@@ -97,7 +98,9 @@ impl Cockpit {
             .env("GIT_DIR", "/nowhere")
             .env("WATCH_ROOT", root.join("Developer"))
             .env("CLAUDE_DIR", root.join("cc"))
-            .env("CLAUDE_BIN", "/bin/sh")
+            .env("CLAUDE_BIN", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh"))
+            .env("CODEX_BIN", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py"))
+            .env("CODEX_HOME", root.join("fake"))
             .env("COCKPIT_STATE_DIR", root.join("state"))
             .env("UI_DIR", root.join("ui"))
             .env("BIND_ADDR", "127.0.0.1:0")

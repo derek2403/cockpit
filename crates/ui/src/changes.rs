@@ -4,6 +4,7 @@
 mod branches;
 mod graph;
 mod pulls;
+mod worktrees;
 mod history;
 
 use std::collections::HashMap;
@@ -674,6 +675,7 @@ pub fn GitPage() -> impl IntoView {
             <div class="changes-body">
                 {move || error().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
                 <Show when=move || is_there.get()>
+                    <worktrees::Worktrees review=review />
                     <pulls::PullRequests review=review />
                 </Show>
                 <Push review=review />

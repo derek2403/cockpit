@@ -663,3 +663,13 @@
   font-size: 16px;
 }
 .review-menu button { min-height: 40px; }
+
+.git-tools .tree-branch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}

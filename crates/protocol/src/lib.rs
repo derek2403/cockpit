@@ -10,6 +10,8 @@ use serde_json::Value;
 
 mod changes;
 pub use changes::*;
+mod worktrees;
+pub use worktrees::*;
 
 /// Browsers cannot set headers on a WebSocket, so the UI offers two subprotocols:
 /// [`WS_PROTOCOL`] and `bearer.<token>`. The daemon checks the second and echoes

@@ -10,6 +10,7 @@ mod diff;
 mod git;
 mod history;
 mod pulls;
+mod worktrees;
 mod snapshot;
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, time::Duration};
@@ -65,6 +66,7 @@ pub fn router() -> Router<Shared> {
         .route("/api/folders/{name}/changes/switch", post(branches::switch))
         .route("/api/folders/{name}/changes/create", post(branches::create))
         .route("/api/folders/{name}/changes/fetch", post(branches::fetch))
+        .route("/api/folders/{name}/changes/worktrees", get(worktrees::list).post(worktrees::act))
         .route("/api/folders/{name}/changes/pull", post(branches::pull))
         .route("/api/folders/{name}/changes/pull-request", get(pulls::list).post(pulls::create))
 }
