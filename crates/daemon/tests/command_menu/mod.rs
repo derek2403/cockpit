@@ -60,6 +60,22 @@ async fn claude_advertises_commands_and_compacts_with_instructions() {
 }
 
 #[tokio::test]
+async fn codex_skill_errors_can_be_retried_without_restarting_the_chat() {
+    let cockpit = Cockpit::with_codex();
+    let path = "/api/folders/app/commands/codex";
+    let unavailable = cockpit.path("fake/skills-unavailable");
+    fs::create_dir_all(unavailable.parent().unwrap()).unwrap();
+    fs::write(&unavailable, "").unwrap();
+    assert!(cockpit.get(path).await.status().is_client_error());
+    fs::remove_file(unavailable).unwrap();
+    let list: Value = cockpit.json(path).await;
+    for &(name, label) in protocol::CHAT_COMMANDS {
+        assert_eq!(list[name], label);
+    }
+    assert_eq!(list["audit"], "Check the tree");
+}
+
+#[tokio::test]
 async fn codex_commands_attach_enabled_skills_and_compact_the_same_chat() {
     let cockpit = Cockpit::with_codex();
     let list: Value = cockpit.json("/api/folders/app/commands/codex").await;

@@ -74,7 +74,7 @@ pub async fn list(
             let data = client
                 .call("skills/list", json!({"cwds":[cwd]}))
                 .await
-                .unwrap_or_default();
+                .map_err(|e| bad_request(&e))?;
             skills(&data)
                 .map(|s| {
                     let description = s["interface"]["shortDescription"]
@@ -91,11 +91,7 @@ pub async fn list(
         }
         _ => return Err(bad_request("Unknown agent")),
     };
-    for (name, label) in [
-        ("btw", "Ask a side question"),
-        ("clear", "Start a new chat with this agent"),
-        ("compact", "Summarize this conversation"),
-    ] {
+    for &(name, label) in protocol::CHAT_COMMANDS {
         entries.insert(name.into(), label.into());
     }
     Ok(Json(entries))

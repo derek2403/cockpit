@@ -1,6 +1,5 @@
 //! Sections of the side panel that fold up to one line, which then says what is in them.
 
-use leptos::html;
 use leptos::prelude::*;
 
 use crate::dom::storage;
@@ -55,7 +54,6 @@ pub fn Fold(
     /// Shown in the same place while it is open.
     #[prop(into, optional)]
     note: Signal<String>,
-    #[prop(optional)] node_ref: NodeRef<html::Section>,
     children: Children,
 ) -> impl IntoView {
     let folds = expect_context::<Folds>();
@@ -63,7 +61,7 @@ pub fn Fold(
     let aside = move || if open.get() { note.get() } else { value.get() };
     let body = format!("fold-{id}");
     view! {
-        <section class="group fold" class:is-closed=move || !open.get() aria-label=title node_ref=node_ref>
+        <section class="group fold" id=format!("setting-{id}") class:is-closed=move || !open.get() aria-label=title>
             <h3>
                 <button
                     type="button"

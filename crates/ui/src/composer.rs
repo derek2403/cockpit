@@ -174,7 +174,9 @@ pub fn Composer(
         place.with_value(|(folder, session)| drafts::set(folder, session, &text));
         draft.set(text);
     };
-    let menu = crate::commands::Menu::new(chat, name.get_value(), draft, Callback::new(write));
+    let setup = Setup::new(cockpit, chat.codex.into());
+    let menu =
+        crate::commands::Menu::new(chat, setup, name.get_value(), draft, Callback::new(write));
     let mentions =
         place.with_value(|(folder, _)| Mentions::new(field, Callback::new(write), folder));
     // What is on its way is a quick prompt, so what is in the box stays there.
@@ -301,6 +303,28 @@ pub fn Composer(
                 .open_with(btw::question(&question).unwrap_or_default());
             return;
         }
+        if draft.with_untracked(|text| text.trim() == "/") {
+            menu.reset();
+            if let Some(field) = field.get_untracked() {
+                let _ = field.focus();
+            }
+            return;
+        }
+        if chat.codex.get_untracked()
+            && let Some(section) = draft.with_untracked(|text| crate::commands::setting(text))
+        {
+            if !untrack(|| setup.offers(section)) {
+                chat.note.set(Some(
+                    "This setting is unavailable for the current Codex model.".into(),
+                ));
+                return;
+            }
+            images.hold();
+            write(String::new());
+            chat.note.set(None);
+            side.show_section(section);
+            return;
+        }
         if untrack(can_send)
             && let Some(images) = images.take()
         {
@@ -401,7 +425,6 @@ pub fn Composer(
     let has_draft = move || draft.with(|text| !text.trim().is_empty()) || !images.is_empty();
     let no_images = Signal::derive(move || blocked() || untrusted.get());
 
-    let setup = Setup::new(cockpit, chat.codex.into());
     let agent = Memo::new(move |_| {
         if chat.codex.get() {
             Agent::Codex
@@ -513,6 +536,7 @@ pub fn Composer(
                         }
                         on:keydown=on_keydown
                         on:keyup=move |_| mentions.moved()
+                        on:focus=move |_| menu.reset()
                         on:click=move |_| mentions.moved()
                         on:blur=move |_| { mentions.close(); menu.close(); }
                     ></textarea>

@@ -135,9 +135,13 @@ told why it asks, nor the id of the call.
   cockpit state. Codex owns its archive. A fork uses the agent's own copy mechanism,
   with a turn id for Codex or a reply UUID for Claude. Claude uses a local `/context`
   command to save the copy. Earlier-reply support depends on the installed CLI.
-- **Prompt controls.** The slash menu reads the last Claude init for the folder during
-  the daemon's lifetime, excluding terminal commands. Codex offers enabled skills and
-  supported commands only. Unknown names pass through. `/clear` opens a fresh chat.
+- **Prompt controls.** Typing `/` immediately lists `/btw`, `/clear` and `/compact`.
+  Built-ins come first so a large skill list cannot hide them. Claude uses the last
+  init for the folder during the daemon's lifetime, excluding terminal commands.
+  Codex loads enabled skills in the background. If that fails, type `/` again to
+  retry. In Codex, submitting `/model`, `/effort`, `/fast`, `/plan` or `/status` on
+  its own opens the corresponding setting or usage limits locally. The menu shows
+  only supported settings. Unknown names pass through. `/clear` opens a fresh chat.
   Claude can report a breakdown with `/context` and take compaction instructions.
   Codex exposes token counts and accepts only the thread id for explicit compaction.
   Fast mode appears below Effort for supported Codex models. Recheck the model at

@@ -151,6 +151,9 @@ for line in sys.stdin:
         send(id=key, result=dict(data=[dict(hooks=[hook])]))
     elif method == "skills/list":
         assert len(p["cwds"]) == 1
+        if (home / "skills-unavailable").exists():
+            send(id=key, error=dict(code=-32603, message="Cannot load skills"))
+            continue
         skills = [dict(name=name, path="/fake/skill", enabled=active, description="Check the tree")
                   for name, active in [("audit", "audit" not in off), ("off", False)]]
         send(id=key, result=dict(data=[dict(skills=skills)]))

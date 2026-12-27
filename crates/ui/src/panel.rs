@@ -31,8 +31,8 @@ pub struct Side {
     pub btw: Btw,
     covers: RwSignal<bool>,
     folds: Folds,
-    /// Counts requests to show the tasks.
-    tasks_wanted: RwSignal<u32>,
+    /// Section requested by the activity row or a slash command.
+    section_wanted: RwSignal<Option<&'static str>>,
     /// What gets the focus when a panel over the page closes.
     before: StoredValue<Option<web_sys::HtmlElement>, LocalStorage>,
 }
@@ -45,7 +45,7 @@ impl Side {
             btw: Btw::new(cockpit),
             covers: RwSignal::new(media(COVERS)),
             folds: expect_context(),
-            tasks_wanted: RwSignal::new(0),
+            section_wanted: RwSignal::new(None),
             before: StoredValue::new_local(None),
         };
         // It must not suddenly cover the chat when the window gets smaller.
@@ -113,10 +113,17 @@ impl Side {
     }
 
     pub fn show_tasks(self) {
+        self.show_section("tasks");
+    }
+
+    pub fn show_section(self, id: &'static str) {
         self.btw.close(None);
+        self.cockpit.sidebar_open.set(false);
         self.cockpit.panel_open.set(true);
-        self.folds.set_open("tasks", true);
-        self.tasks_wanted.update(|n| *n += 1);
+        if !matches!(id, "fast" | "plan") {
+            self.folds.set_open(id, true);
+        }
+        self.section_wanted.set(Some(id));
     }
 
     /// Or closes the panel, if they are on screen already.
@@ -188,7 +195,6 @@ pub fn SidePanel() -> impl IntoView {
     let root = NodeRef::<html::Aside>::new();
     let scroller = NodeRef::<html::Div>::new();
     let close = NodeRef::<html::Button>::new();
-    let tasks = NodeRef::<html::Section>::new();
 
     // A panel over the page takes the focus, and gives it back.
     let before = side.before;
@@ -209,18 +215,20 @@ pub fn SidePanel() -> impl IntoView {
         }
         covering
     });
-    Effect::new(move |seen: Option<u32>| {
-        let wanted = side.tasks_wanted.get();
-        if seen.is_some_and(|seen| seen != wanted) {
-            request_animation_frame(move || {
-                if let (Some(scroller), Some(tasks)) =
-                    (scroller.get_untracked(), tasks.get_untracked())
-                {
-                    scroller.set_scroll_top(tasks.offset_top() - 12);
-                }
-            });
-        }
-        wanted
+    Effect::new(move || {
+        let Some(id) = side.section_wanted.get() else {
+            return;
+        };
+        request_animation_frame(move || {
+            let Some(scroller) = scroller.get_untracked() else {
+                return;
+            };
+            if let Ok(Some(section)) = scroller.query_selector(&format!("#setting-{id}")) {
+                let top = section.get_bounding_client_rect().top()
+                    - scroller.get_bounding_client_rect().top();
+                scroller.set_scroll_top(scroller.scroll_top() + top as i32 - 12);
+            }
+        });
     });
 
     let five_hour = Signal::derive(move || cockpit.usage.with(|usage| usage.five_hour.clone()));
@@ -307,7 +315,7 @@ pub fn SidePanel() -> impl IntoView {
                 </Fold>
                 <Show when=has_chat>
                     <Show when=move || is_at_work.get()>
-                        <Fold id="tasks" title="Subagents" value=working note=working node_ref=tasks>
+                        <Fold id="tasks" title="Subagents" value=working note=working>
                             <Working />
                         </Fold>
                     </Show>
@@ -334,6 +342,15 @@ pub struct Setup {
 }
 
 impl Setup {
+    pub fn offers(self, section: &str) -> bool {
+        match section {
+            "model" => self.models.with(|m| !m.is_empty()),
+            "effort" => self.efforts.with(|e| !e.is_empty()),
+            "fast" => self.has_fast.get(),
+            _ => true,
+        }
+    }
+
     pub fn new(cockpit: Cockpit, codex: Signal<bool>) -> Self {
         let side = use_side();
         let choice = cockpit.choice;
@@ -475,7 +492,7 @@ fn RunSettings() -> impl IntoView {
                 </Show>
             </Show>
             <Show when=move || has_fast.get()>
-                <section class="group">
+                <section class="group" id="setting-fast">
                     <button type="button" class="switch-row" role="switch"
                         aria-checked=move || choice.with(|o| o.fast.to_string())
                         on:click=move |_| choice.update(|o| o.fast = !o.fast)>
@@ -496,7 +513,7 @@ fn RunSettings() -> impl IntoView {
                     </button>
                 </section>
             </Show>
-            <section class="group" aria-label="Plan mode">
+            <section class="group" id="setting-plan" aria-label="Plan mode">
                 <button
                     type="button"
                     class="switch-row"

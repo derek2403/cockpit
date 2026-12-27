@@ -246,6 +246,13 @@ pub enum Agent {
     Codex,
 }
 
+/// Available immediately, even while the agent is still listing project skills.
+pub const CHAT_COMMANDS: &[(&str, &str)] = &[
+    ("btw", "Ask a side question"),
+    ("clear", "Start a new chat with this agent"),
+    ("compact", "Summarize this conversation"),
+];
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct CreateSession {
     #[serde(default)]
