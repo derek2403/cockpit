@@ -84,6 +84,7 @@ impl Settings {
             });
         }
         PromptOptions {
+            codex: false,
             models,
             efforts: EFFORTS.map(str::to_owned).to_vec(),
             default_model: defaults.model,

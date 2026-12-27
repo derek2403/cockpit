@@ -627,6 +627,22 @@ pub async fn answer(session: &Session, question: String, answer: Answer) -> Resu
 /// Resolves the folder and makes sure the session may run there. Blocking.
 fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<PathBuf>), String> {
     let (cwd, transcript) = locate(state, folder, id)?;
+    if state
+        .chats
+        .get(id)
+        .is_some_and(|c| c.agent == protocol::Agent::Codex)
+    {
+        return Err("Codex is unavailable".into());
+    }
+    if transcript.is_none() {
+        let chat = state
+            .chats
+            .get(id)
+            .ok_or("Unknown chat. Start a new chat")?;
+        if chat.folder != folder {
+            return Err("This session belongs to a different folder".into());
+        }
+    }
     if let Some(path) = &transcript
         && !transcript::has_messages(path).map_err(|e| format!("Cannot read this chat: {e}"))?
     {

@@ -400,6 +400,7 @@ impl Chat {
             Ok(page) => page,
             // A new chat has no transcript until its first prompt.
             Err(Failure::NotFound) => HistoryPage {
+                agent: Default::default(),
                 session_id,
                 items: vec![],
                 prev_cursor: None,

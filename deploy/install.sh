@@ -208,6 +208,7 @@ else
     claude=$(resolve_claude) || die "claude is not on your PATH; install Claude Code first"
     watch_root=$(env_quote "$HOME/Developer")
     claude_dir=$(env_quote "$HOME/.claude")
+    codex_bin=$(env_quote "$(command -v codex || echo codex)")
     claude_bin=$(env_quote "$claude")
     state_dir=$(env_quote "$PREFIX/state")
     ui_dir=$(env_quote "$PREFIX/ui")
@@ -221,6 +222,7 @@ else
                 WATCH_ROOT=*) line=WATCH_ROOT=$watch_root ;;
                 CLAUDE_DIR=*) line=CLAUDE_DIR=$claude_dir ;;
                 AGENT_AUTH_TOKEN=*) line=AGENT_AUTH_TOKEN=$token ;;
+                CODEX_BIN=*) line=CODEX_BIN=$codex_bin ;;
                 CLAUDE_BIN=*) line=CLAUDE_BIN=$claude_bin ;;
                 COCKPIT_STATE_DIR=*) line=COCKPIT_STATE_DIR=$state_dir ;;
                 UI_DIR=*) line=UI_DIR=$ui_dir ;;

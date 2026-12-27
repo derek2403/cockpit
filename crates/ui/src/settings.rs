@@ -208,6 +208,7 @@ mod tests {
     fn choices_that_are_not_offered_are_dropped() {
         use protocol::{ModelOption, PromptOptions, RunOptions};
         let options = PromptOptions {
+            codex: false,
             models: vec![ModelOption {
                 value: "opus".into(),
                 label: "Opus".into(),

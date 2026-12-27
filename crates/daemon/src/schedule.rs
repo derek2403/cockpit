@@ -204,6 +204,29 @@ async fn send(state: Shared, job: Job, by_hand: bool) {
 
 /// As a prompt, or as a message if the chat is at work and this one may wait.
 async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<(), String> {
+    if job.session_id.is_none() {
+        let shared = state.clone();
+        let folder = job.folder.clone();
+        blocking(move || {
+            shared.chats.save(
+                id,
+                crate::sessions::Chat {
+                    folder,
+                    agent: protocol::Agent::Claude,
+                    thread: None,
+                },
+            )
+        })
+        .await
+        .map_err(|_| "Cannot create chat")?
+        .map_err(|_| "Cannot save chat")?;
+    } else if state
+        .chats
+        .get(id)
+        .is_some_and(|c| c.agent == protocol::Agent::Codex)
+    {
+        return Err("Scheduling needs a Claude chat".into());
+    }
     let session = state.runner.session(id);
     let mut tries = 0;
     loop {

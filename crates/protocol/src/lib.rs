@@ -233,9 +233,25 @@ pub enum RunFlag {
     Failed,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Agent {
+    #[default]
+    Claude,
+    Codex,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct CreateSession {
+    #[serde(default)]
+    pub agent: Agent,
+}
+
 /// One entry of `GET /api/folders/{name}/sessions`, newest first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSummary {
+    #[serde(default)]
+    pub agent: Agent,
     pub session_id: String,
     pub title: String,
     pub updated_at_ms: u64,
@@ -262,10 +278,11 @@ pub struct RenameSession {
     pub title: String,
 }
 
-/// `POST /api/folders/{name}/sessions`. Nothing is written to disk: the transcript
-/// appears when the first prompt runs with `claude --session-id <session_id>`.
+/// `POST /api/folders/{name}/sessions`. The daemon remembers the chosen agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewSession {
+    #[serde(default)]
+    pub agent: Agent,
     pub session_id: String,
     pub folder: String,
 }
@@ -274,6 +291,8 @@ pub struct NewSession {
 /// oldest first, ending at `before` (or at the end of the transcript).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryPage {
+    #[serde(default)]
+    pub agent: Agent,
     pub session_id: String,
     pub items: Vec<HistoryItem>,
     /// Pass as `before` to load the preceding page. `None` at the start.
@@ -424,6 +443,8 @@ pub struct RunOptions {
 /// `GET /api/options`: what the prompt box can offer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PromptOptions {
+    #[serde(default)]
+    pub codex: bool,
     pub models: Vec<ModelOption>,
     pub efforts: Vec<String>,
     /// From the user's Claude settings, if set there.

@@ -104,6 +104,11 @@ fn lists(state: &AppState, folder: &Path, transcript: &Path) -> bool {
 
 /// Whether a chat can be shown: it is in an open folder, or nowhere yet. Blocking.
 pub fn is_session_open(state: &AppState, id: Uuid) -> bool {
+    if let Some(chat) = state.chats.get(id)
+        && chat.agent == protocol::Agent::Codex
+    {
+        return state.opened.resolve(&chat.folder).is_some();
+    }
     let projects = state.config.projects_dir();
     let file = format!("{id}.jsonl");
     let is_new = !state.runner.session(id).is_active() && find_transcript(&projects, id).is_none();

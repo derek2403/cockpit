@@ -67,6 +67,16 @@ fn prepare() -> TempDir {
     ] {
         fs::create_dir_all(home.path().join(dir)).unwrap();
     }
+    // These fixed ids stand for empty chats returned by POST before the first prompt.
+    let mut chats = json!({});
+    for (id, folder) in [
+        (ID, "app"),
+        ("3c2a8d4f-1d6f-4e94-8a1b-7b6c2e2daf21", "app"),
+        ("5b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10", "my_app"),
+    ] {
+        chats[id] = json!({"folder":folder,"agent":"claude"});
+    }
+    fs::write(home.path().join("state/chats.json"), chats.to_string()).unwrap();
     trust_in_cli(home.path(), &["app", "my_app"]);
     let root = home.path().canonicalize().unwrap().join("Developer");
     let open = ["app", "my_app"].map(|f| json!({"name": f, "path": root.join(f), "open": true}));
@@ -3153,6 +3163,11 @@ async fn slow_clients_do_not_block_a_run() {
 #[tokio::test]
 async fn untrusted_folders_run_nothing() {
     let home = prepare();
+    fs::write(
+        home.path().join("state/chats.json"),
+        json!({(ID):{"folder":"cloned","agent":"claude"}}).to_string(),
+    )
+    .unwrap();
     fs::create_dir_all(home.path().join("Developer/cloned/.claude")).unwrap();
     let cockpit = Cockpit::start_in(home);
     assert_eq!(cockpit.open("Developer/cloned").await.name, "cloned");

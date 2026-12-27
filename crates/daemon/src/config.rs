@@ -21,8 +21,9 @@ const MIN_TOKEN_LEN: usize = 32;
 const DEFAULT_BIND: &str = "127.0.0.1:4123";
 
 /// Settings of this daemon; none of them belong in the environment of its children.
-const OWN_KEYS: [&str; 8] = [
+const OWN_KEYS: &[&str] = &[
     "AGENT_AUTH_TOKEN",
+    "CODEX_BIN",
     "WATCH_ROOT",
     "BIND_ADDR",
     "ALLOWED_ORIGIN",
@@ -111,6 +112,7 @@ pub struct Config {
     pub bind: Vec<SocketAddr>,
     pub token: Token,
     pub allowed_origins: Vec<String>,
+    pub codex_bin: Option<PathBuf>,
     pub claude_bin: PathBuf,
     pub permission_mode: Option<String>,
     /// The only `tailscale` to use. Without it the usual places are searched.
@@ -200,7 +202,14 @@ impl Config {
             bind: parse_bind(get("BIND_ADDR").as_deref().unwrap_or(DEFAULT_BIND))?,
             token: Token::parse(&token)?,
             allowed_origins: parse_origins(get("ALLOWED_ORIGIN").as_deref().unwrap_or(""))?,
-            claude_bin: find_claude(get("CLAUDE_BIN"), get("PATH"), &home, cwd)?,
+            codex_bin: find_executable(
+                Some(get("CODEX_BIN").unwrap_or_else(|| "codex".into())),
+                get("PATH"),
+                &home,
+                cwd,
+            )
+            .ok(),
+            claude_bin: find_executable(get("CLAUDE_BIN"), get("PATH"), &home, cwd)?,
             permission_mode,
             tailscale_bin: get("TAILSCALE_BIN").map(|bin| cwd.join(bin)),
             state_dir: path("COCKPIT_STATE_DIR", home.join(".cockpit")),
@@ -361,7 +370,7 @@ fn parse_keep(raw: Option<&str>) -> Result<Duration, String> {
         })
 }
 
-fn find_claude(
+fn find_executable(
     configured: Option<String>,
     path: Option<String>,
     home: &Path,
@@ -492,7 +501,7 @@ mod tests {
 
     #[test]
     fn missing_claude_is_explained() {
-        let err = find_claude(
+        let err = find_executable(
             None,
             Some("/nonexistent".into()),
             Path::new("/"),

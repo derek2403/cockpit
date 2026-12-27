@@ -46,6 +46,7 @@ pub type Shared = Arc<AppState>;
 
 pub struct AppState {
     pub config: Config,
+    pub chats: crate::sessions::Chats,
     pub runner: Runner,
     pub side_questions: SideQuestions,
     pub outside: OutsideQuestions,
@@ -98,6 +99,7 @@ impl AppState {
             wake: Wake::load(&config.state_dir),
             screens: Screens::default(),
             guests: Guests::default(),
+            chats: crate::sessions::Chats::load(&config.state_dir),
             runner: Runner::new(),
             side_questions: SideQuestions::default(),
             outside: OutsideQuestions::default(),

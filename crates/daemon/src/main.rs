@@ -34,6 +34,7 @@ Settings (environment variables win over the file):
   CLAUDE_DIR              Claude Code's data directory [~/.claude]
   BIND_ADDR               Comma-separated loopback or private ip:port [127.0.0.1:4123]
   ALLOWED_ORIGIN          Comma-separated origins of UIs hosted elsewhere
+  CODEX_BIN               Optional codex executable [looked up on PATH]
   CLAUDE_BIN              The claude executable [looked up on PATH]
   CLAUDE_PERMISSION_MODE  Passed on as --permission-mode
   TAILSCALE_BIN           The tailscale executable, for previews [looked up]

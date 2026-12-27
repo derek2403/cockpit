@@ -210,9 +210,13 @@ async fn usage(State(state): State<Shared>) -> Json<UsageSnapshot> {
 }
 
 async fn prompt_options(State(state): State<Shared>) -> Reply<PromptOptions> {
-    blocking(move || state.settings.prompt_options())
-        .await
-        .map(Json)
+    blocking(move || {
+        let mut options = state.settings.prompt_options();
+        options.codex = state.config.codex_bin.is_some();
+        options
+    })
+    .await
+    .map(Json)
 }
 
 async fn list_folders(State(state): State<Shared>) -> Reply<Vec<FolderInfo>> {
@@ -329,10 +333,30 @@ async fn list_sessions(
 async fn new_session(
     State(state): State<Shared>,
     Path(name): Path<String>,
+    wanted: Option<Json<protocol::CreateSession>>,
 ) -> Result<(StatusCode, Json<NewSession>), ApiFailure> {
     resolve(&state, &name).await?;
+    let agent = wanted.map(|Json(w)| w.agent).unwrap_or_default();
+    if agent == protocol::Agent::Codex && state.config.codex_bin.is_none() {
+        return Err(bad_request("Codex is unavailable"));
+    }
+    let id = Uuid::new_v4();
+    let folder = name.clone();
+    blocking(move || {
+        state.chats.save(
+            id,
+            sessions::Chat {
+                folder,
+                agent,
+                thread: None,
+            },
+        )
+    })
+    .await?
+    .map_err(|e| not_saved("chats.json", &e))?;
     let session = NewSession {
-        session_id: Uuid::new_v4().to_string(),
+        agent,
+        session_id: id.to_string(),
         folder: name,
     };
     Ok((StatusCode::CREATED, Json(session)))
@@ -454,6 +478,7 @@ async fn history(
             window_tokens: page.model.as_deref().and_then(|m| state.windows.get(m)),
         });
         Ok(Json(HistoryPage {
+            agent: state.chats.get(id).map(|c| c.agent).unwrap_or_default(),
             session_id: id.to_string(),
             items: page.items,
             prev_cursor: page.prev_cursor,

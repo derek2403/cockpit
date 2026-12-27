@@ -1240,6 +1240,7 @@ mod tests {
         completed_run_id: Option<u64>,
     ) -> HistoryPage {
         HistoryPage {
+            agent: Default::default(),
             session_id: "s".into(),
             items,
             prev_cursor,

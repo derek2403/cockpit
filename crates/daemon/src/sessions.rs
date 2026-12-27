@@ -7,8 +7,44 @@ use std::{
     sync::Arc,
 };
 
+use crate::state::{lock, read_private, write_private};
 use axum::http::StatusCode;
-use protocol::SessionSummary;
+use protocol::{Agent, SessionSummary};
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, sync::Mutex};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Chat {
+    pub folder: String,
+    pub agent: Agent,
+    pub thread: Option<String>,
+}
+
+/// A Claude transcript also identifies its agent. An empty chat has only this record.
+pub struct Chats {
+    path: PathBuf,
+    entries: Mutex<HashMap<String, Chat>>,
+}
+impl Chats {
+    pub fn load(dir: &Path) -> Self {
+        let path = dir.join("chats.json");
+        Self {
+            entries: Mutex::new(read_private(&path)),
+            path,
+        }
+    }
+    pub fn get(&self, id: Uuid) -> Option<Chat> {
+        lock(&self.entries).get(&id.to_string()).cloned()
+    }
+    pub fn save(&self, id: Uuid, chat: Chat) -> io::Result<()> {
+        let mut entries = lock(&self.entries);
+        let mut next = entries.clone();
+        next.insert(id.to_string(), chat);
+        write_private(&self.path, &serde_json::to_vec(&next)?)?;
+        *entries = next;
+        Ok(())
+    }
+}
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -57,6 +93,7 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
             }
             // The CLI has not written anything yet.
             None => sessions.push(SessionSummary {
+                agent: state.chats.get(run.id).map(|c| c.agent).unwrap_or_default(),
                 session_id,
                 title: run.title.unwrap_or_else(|| UNTITLED.to_owned()),
                 updated_at_ms: run.started_ms,
@@ -165,6 +202,7 @@ fn summarize(state: &Shared, file: SessionFile) -> Option<SessionSummary> {
         .inspect_err(|e| tracing::warn!("cannot read {}: {e}", file.path.display()))
         .ok()?;
     Some(SessionSummary {
+        agent: Default::default(),
         session_id: file.id.to_string(),
         title: summary.title.unwrap_or_else(|| UNTITLED.to_owned()),
         updated_at_ms: millis(file.modified),
