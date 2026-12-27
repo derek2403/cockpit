@@ -964,7 +964,7 @@ fn explain(failure: &Failure) -> String {
     }
 }
 
-fn use_files() -> Files {
+pub fn use_files() -> Files {
     expect_context()
 }
 

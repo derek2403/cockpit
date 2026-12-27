@@ -9,6 +9,8 @@
 }
 
 .changes {
+  --row: 24px;
+
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -237,80 +239,207 @@
   overflow-wrap: anywhere;
 }
 
-.changes-all {
+/* A part of the page, under a line that folds it up. */
+
+.git-line {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: var(--control);
-  padding-left: 12px;
-  color: var(--muted);
-}
-
-.changes-file {
-  display: flex;
-  align-items: center;
-}
-
-.changes-file:hover {
-  background: var(--hover);
-}
-
-.changes-file.is-shown {
-  background: var(--selected);
-}
-
-.changes-file > label {
-  display: grid;
   flex: none;
-  align-self: stretch;
-  place-items: center;
-  width: 40px;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding-right: 10px;
 }
 
-.changes-file > button {
-  display: flex;
+.git-line h3 {
   flex: 1;
-  align-items: center;
-  gap: 8px;
+  align-self: stretch;
   min-width: 0;
-  min-height: 28px;
-  padding: 0 12px 0 0;
+}
+
+.git-line h3 button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  padding: 0 0 0 6px;
   border: 0;
   background: none;
+  color: var(--strong);
   font-size: var(--size-meta);
+  font-weight: 600;
   text-align: left;
 }
 
-.changes-file > button:focus-visible {
+.git-line h3 button:focus-visible {
   outline-offset: -2px;
 }
 
-.changes-path {
+.git-line h3 .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.git-section.is-open > .git-line h3 .icon {
+  transform: rotate(90deg);
+}
+
+.git-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--selected);
+  font-size: var(--size-label);
+  font-variant-numeric: tabular-nums;
+  line-height: 17px;
+  text-align: center;
+}
+
+/* One changed file. */
+
+.git-file {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--row);
+  padding: 0 12px 0 var(--graph, 22px);
+}
+
+.git-file:hover {
+  background: var(--hover);
+}
+
+.git-file.is-shown {
+  background: var(--selected);
+}
+
+.git-open {
+  display: flex;
   flex: 1;
+  align-items: baseline;
+  gap: 7px;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  text-align: left;
+}
+
+/* The whole row opens the diff, except for the buttons on it. */
+.git-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.git-open:focus-visible::after {
+  outline: 2px solid var(--edge);
+  outline-offset: -2px;
+}
+
+.git-open :is(b, span) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.changes-path b {
-  margin-right: 6px;
-  color: var(--strong);
-  font-weight: 500;
+.git-open b {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 400;
 }
 
-.changes-file .diff-size,
-.changes-file .tag {
-  flex: none;
-}
-
-.changes-file .tag {
+/* The folder gives way first. */
+.git-open span {
+  flex: 0 1000 auto;
+  min-width: 0;
   color: var(--muted);
-  font-size: var(--size-meta);
+  font-size: var(--size-label);
 }
 
-.changes-file .tag.is-secret {
+.git-file.is-deleted b {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.git-file.is-blocked b {
+  color: var(--muted);
+}
+
+.git-file .icon-button {
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+}
+
+.git-file .icon-button:hover {
+  background: var(--line-strong);
+}
+
+.git-file .icon,
+.git-line .icon-button .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.git-line .icon-button {
+  width: 22px;
+  height: 22px;
+}
+
+.git-secret {
+  display: grid;
+  flex: none;
   color: var(--high);
+}
+
+.git-mark {
+  flex: none;
+  width: 18px;
+  margin-right: -3px;
+  color: var(--high-fill);
+  font-size: var(--size-meta);
+  font-weight: 600;
+  text-align: center;
+}
+
+.git-mark:is(.is-U, .is-A, .is-R) {
+  color: var(--ok);
+}
+
+.git-mark.is-D {
+  color: var(--error);
+}
+
+/* With a mouse the buttons wait for the pointer. */
+@media (min-width: 801px) and (pointer: fine) {
+  :is(.git-file, .git-line):not(:hover, :focus-within) .icon-button {
+    display: none;
+  }
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .changes {
+    --row: 40px;
+  }
+
+  .git-line {
+    min-height: 40px;
+  }
+
+  .git-line .icon-button,
+  .git-file .icon-button {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* The diff leads to the file as well as its row does. */
+  .git-file .is-extra {
+    display: none;
+  }
 }
 
 .diff-tags {
@@ -479,10 +608,6 @@
   padding: 2px 0 8px;
 }
 
-.past-files .changes-file > button {
-  padding-left: var(--graph);
-}
-
 .past-files > :is(.past-message, .changes-note, .error-box) {
   margin: 0 12px 6px var(--graph);
 }
@@ -588,24 +713,14 @@
 }
 
 @media (max-width: 800px), (pointer: coarse) {
-  .changes-all,
   .changes-warning:has(input),
   .past-commit,
   .past-more,
   .branch-button,
   .changes-branch > .button,
   .branch-list li > button,
-  .branch-new,
-  .changes-file > button {
+  .branch-new {
     min-height: 44px;
-  }
-
-  .changes-file > label {
-    width: 44px;
-  }
-
-  .changes-all {
-    padding-left: 14px;
   }
 
   .changes input[type="checkbox"] {

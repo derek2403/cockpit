@@ -3,12 +3,14 @@
 
 mod branches;
 mod comments;
+mod files;
 mod graph;
 mod history;
 mod pulls;
+mod section;
 mod worktrees;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use leptos::ev;
 use leptos::prelude::*;
@@ -31,6 +33,7 @@ use crate::route::{Route, encode};
 use crate::state::{Cockpit, Connection, Drawer, Remote, use_cockpit};
 use crate::tools::spelled_out;
 use branches::BranchBar;
+use files::ChangedFiles;
 use history::{Commits, Past};
 
 /// The daemon gives up earlier and says so.
@@ -65,8 +68,9 @@ pub struct Review {
     is_loading: RwSignal<bool>,
     /// Counts requests, so that a late answer cannot replace a newer one.
     asked: StoredValue<u32>,
-    /// What the user has ticked or unticked, by path.
-    picks: RwSignal<HashMap<String, bool>>,
+    /// The paths that the next commit is to take, by folder. Without any it takes them all.
+    staged: RwSignal<HashMap<String, HashSet<String>>>,
+    folded: RwSignal<Vec<String>>,
     /// Messages not used yet, by folder.
     messages: RwSignal<HashMap<String, String>>,
     allow_secrets: RwSignal<bool>,
@@ -84,7 +88,8 @@ impl Review {
             past: Past::new(),
             is_loading: RwSignal::new(false),
             asked: StoredValue::new(0),
-            picks: RwSignal::default(),
+            staged: RwSignal::default(),
+            folded: RwSignal::new(section::remembered()),
             messages: RwSignal::default(),
             allow_secrets: RwSignal::new(false),
             doing: RwSignal::new(None),
@@ -113,7 +118,6 @@ impl Review {
                 self.is_loading.set(false);
                 self.shown.set(Remote::default());
                 self.past.reset();
-                self.picks.update(HashMap::clear);
                 self.allow_secrets.set(false);
                 self.outcome.set(None);
             }
@@ -196,7 +200,7 @@ impl Review {
             }
             self.is_loading.set(false);
             match result {
-                Ok(changes) => self.show(changes, true),
+                Ok(changes) => self.show(&folder, changes, true),
                 // A daemon that predates this.
                 Err(Failure::NotFound) => self.shown.set(Remote::default()),
                 Err(failure) => {
@@ -208,7 +212,7 @@ impl Review {
         });
     }
 
-    fn show(self, changes: Changes, may_rest: bool) {
+    fn show(self, folder: &str, changes: Changes, may_rest: bool) {
         let is_news = self.shown.with_untracked(|shown| {
             let before = shown.value.as_ref();
             before.is_some_and(|before| before.files != changes.files)
@@ -230,6 +234,11 @@ impl Review {
         if is_gone {
             self.open.set(None);
         }
+        self.staged.update(|staged| {
+            if let Some(staged) = staged.get_mut(folder) {
+                staged.retain(|path| changes.files.iter().any(|file| file.path == *path));
+            }
+        });
         self.shown.set(Remote {
             value: Some(changes),
             error: None,
@@ -250,22 +259,59 @@ impl Review {
         }
     }
 
-    fn is_picked(self, file: &ChangedFile) -> bool {
-        let choice = self.picks.with(|picks| picks.get(&file.path).copied());
-        file.blocked.is_none() && choice.unwrap_or(!file.secret)
-    }
-
-    fn picked(self) -> Vec<ChangedFile> {
-        self.read(|changes| {
-            let files = changes.files.iter();
-            files.filter(|file| self.is_picked(file)).cloned().collect()
+    /// Those that are staged, and all others.
+    fn divided(self, cockpit: Cockpit) -> (Vec<ChangedFile>, Vec<ChangedFile>) {
+        let folder = folder_on_screen(cockpit).unwrap_or_default();
+        let files = self.read(|changes| changes.files.clone());
+        self.staged.with(|staged| {
+            let staged = staged.get(&folder);
+            files.into_iter().partition(|file| {
+                file.blocked.is_none() && staged.is_some_and(|paths| paths.contains(&file.path))
+            })
         })
     }
 
-    fn pick(self, path: String, picked: bool) {
+    /// What a commit takes.
+    fn picked(self, cockpit: Cockpit) -> Vec<ChangedFile> {
+        let (staged, mut others) = self.divided(cockpit);
+        if !staged.is_empty() {
+            return staged;
+        }
+        others.retain(|file| file.blocked.is_none() && !file.secret);
+        others
+    }
+
+    fn stage(self, cockpit: Cockpit, path: String, is_wanted: bool) {
+        let Some(folder) = untrack(|| folder_on_screen(cockpit)) else {
+            return;
+        };
         self.allow_secrets.set(false);
-        self.picks.update(|picks| {
-            picks.insert(path, picked);
+        self.staged.update(|staged| {
+            let paths = staged.entry(folder).or_default();
+            if is_wanted {
+                paths.insert(path);
+            } else {
+                paths.remove(&path);
+            }
+        });
+    }
+
+    /// Those that may hold secrets are only ever staged one by one.
+    fn stage_all(self, cockpit: Cockpit, is_wanted: bool) {
+        let Some(folder) = untrack(|| folder_on_screen(cockpit)) else {
+            return;
+        };
+        let files = untrack(|| self.read(|changes| changes.files.clone()));
+        let files = files.into_iter();
+        let plain = files.filter(|file| file.blocked.is_none() && !file.secret);
+        self.allow_secrets.set(false);
+        self.staged.update(|staged| {
+            let paths = staged.entry(folder).or_default();
+            if is_wanted {
+                paths.extend(plain.map(|file| file.path));
+            } else {
+                paths.clear();
+            }
         });
     }
 
@@ -277,7 +323,7 @@ impl Review {
     }
 
     fn can_commit(self, cockpit: Cockpit) -> bool {
-        let picked = self.picked();
+        let picked = self.picked(cockpit);
         self.is_ready(cockpit)
             && !self.is_resting.get()
             && !picked.is_empty()
@@ -294,7 +340,7 @@ impl Review {
         if !untrack(|| self.can_commit(cockpit)) {
             return;
         }
-        let picked = untrack(|| self.picked());
+        let picked = untrack(|| self.picked(cockpit));
         let shown = self.shown.with_untracked(|shown| shown.value.clone());
         let shown = shown.unwrap_or_default();
         let wanted = CommitRequest {
@@ -387,7 +433,7 @@ impl Review {
                         self.asked.update_value(|n| *n += 1);
                         self.is_loading.set(false);
                         self.allow_secrets.set(false);
-                        self.show(changes, false);
+                        self.show(&folder, changes, false);
                         self.outcome.set(Some(Ok(words)));
                     }
                 }
@@ -678,12 +724,6 @@ pub fn GitPage() -> impl IntoView {
     let has_files = Memo::new(move |_| review.read(|changes| !changes.files.is_empty()));
     let is_loaded = move || review.shown.with(|shown| shown.value.is_some());
     let error = move || review.shown.with(|shown| shown.error.clone());
-    let paths = move || {
-        review.read(|changes| {
-            let files = changes.files.iter();
-            files.map(|file| file.path.clone()).collect::<Vec<_>>()
-        })
-    };
     let left_out = move || {
         review.read(|changes| {
             let shown = changes.files.len() as u32;
@@ -745,12 +785,7 @@ pub fn GitPage() -> impl IntoView {
                 </Show>
                 <Push review=review />
                 <Show when=move || has_files.get() fallback=move || view! { <p class="left-note">{nothing}</p> }>
-                    <AllFiles review=review />
-                    <ul class="changes-files">
-                        <For each=paths key=|path| path.clone() let:path>
-                            <FileRow review=review path=path />
-                        </For>
-                    </ul>
+                    <ChangedFiles review=review />
                     {move || left_out().map(|note| view! { <p class="changes-note">{note}</p> })}
                 </Show>
                 <Commits review=review />
@@ -852,41 +887,6 @@ fn Push(review: Review) -> impl IntoView {
     }
 }
 
-/// Ticks or unticks all at once. Those that may hold secrets are only ever ticked one by one.
-#[component]
-fn AllFiles(review: Review) -> impl IntoView {
-    let counts = Memo::new(move |_| {
-        review.read(|changes| {
-            let files = changes.files.iter();
-            let open = files.filter(|file| file.blocked.is_none());
-            let picked = open.clone().filter(|file| review.is_picked(file));
-            let plain = open.clone().filter(|file| !file.secret).count();
-            let plain_picked = picked.clone().filter(|file| !file.secret).count();
-            (
-                picked.count(),
-                open.count(),
-                plain > 0 && plain == plain_picked,
-            )
-        })
-    });
-    let set_all = move |event| {
-        let picked = event_target_checked(&event);
-        let files = untrack(|| review.read(|changes| changes.files.clone()));
-        review.allow_secrets.set(false);
-        review.picks.update(|picks| {
-            for file in files {
-                picks.insert(file.path, picked && !file.secret);
-            }
-        });
-    };
-    view! {
-        <label class="changes-all">
-            <input type="checkbox" prop:checked=move || counts.get().2 on:change=set_all />
-            <span>{move || { let (picked, all, _) = counts.get(); format!("{picked} of {} chosen", plural(all as u32, "file")) }}</span>
-        </label>
-    }
-}
-
 /// A path without line breaks or characters that do not show, from the folder on screen.
 fn path_in_words(path: &str, within: &str) -> (String, String) {
     let inside = path.strip_prefix(within);
@@ -949,72 +949,6 @@ fn Tags(file: Memo<Option<ChangedFile>>) -> impl IntoView {
                 </span>
             }
         })
-    }
-}
-
-#[component]
-fn FileRow(review: Review, path: String) -> impl IntoView {
-    let opened = Opened { commit: None, path };
-    let path = StoredValue::new(opened.path.clone());
-    let file = find(review, StoredValue::new(opened.clone()));
-    let words = words_of(review, file);
-    let picked = move || file.with(|file| file.as_ref().is_some_and(|file| review.is_picked(file)));
-    let is_blocked = move || file.with(|f| f.as_ref().is_some_and(|f| f.blocked.is_some()));
-    let name = move || words.with(|((parents, name), _)| format!("{parents}{name}"));
-    view! {
-        <li>
-            <FileButton review=review opened=opened>
-                <label>
-                    <input
-                        type="checkbox"
-                        aria-label=move || format!("Commit {}", name())
-                        prop:checked=picked
-                        disabled=is_blocked
-                        on:change=move |event| review.pick(path.get_value(), event_target_checked(&event))
-                    />
-                </label>
-            </FileButton>
-        </li>
-    }
-}
-
-/// The name of a file and what has happened to it, which opens its diff.
-#[component]
-fn FileButton(
-    review: Review,
-    opened: Opened,
-    #[prop(optional)] children: Option<Children>,
-) -> impl IntoView {
-    let cockpit = use_cockpit();
-    let opened = StoredValue::new(opened);
-    let file = find(review, opened);
-    let words = words_of(review, file);
-    let is_shown = Memo::new(move |_| {
-        review
-            .open
-            .with(|open| opened.with_value(|opened| open.as_ref() == Some(opened)))
-    });
-    let name = move || words.with(|((parents, name), _)| format!("{parents}{name}"));
-    let title = move || match words.with(|(_, from)| from.clone()) {
-        Some(from) => format!("{from} \u{2192} {}", name()),
-        None => name(),
-    };
-    view! {
-        <div class="changes-file" class:is-shown=is_shown>
-            {children.map(|children| children())}
-            <button
-                type="button"
-                title=title
-                aria-current=move || is_shown.get().then_some("true")
-                on:click=move |_| review.open(cockpit, opened.get_value())
-            >
-                <span class="changes-path">
-                    <b>{move || words.with(|((_, name), _)| name.clone())}</b>
-                    <span class="muted">{move || words.with(|((parents, _), _)| parents.trim_end_matches('/').to_owned())}</span>
-                </span>
-                <Tags file=file />
-            </button>
-        </div>
     }
 }
 
@@ -1209,9 +1143,9 @@ fn to_html(path: &str, diff: &FileDiff) -> String {
 fn CommitForm(review: Review) -> impl IntoView {
     let cockpit = use_cockpit();
     let message = Memo::new(move |_| review.message(cockpit));
-    let picked = Memo::new(move |_| review.picked().len() as u32);
+    let picked = Memo::new(move |_| review.picked(cockpit).len() as u32);
     let secrets = Memo::new(move |_| {
-        let picked = review.picked();
+        let picked = review.picked(cockpit);
         let names = picked.into_iter().filter(|file| file.secret);
         let names: Vec<_> = names.map(|file| spelled_out(&file.path)).collect();
         names.join(", ")

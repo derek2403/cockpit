@@ -6,8 +6,9 @@ use leptos::prelude::*;
 use protocol::{ChangedFile, Changes, History, PastCommit, PastFiles};
 use wasm_bindgen_futures::spawn_local;
 
+use super::files::Row as FileRow;
 use super::graph::{Graph, Row, rows};
-use super::{FileButton, Opened, Review, folder_on_screen, url};
+use super::{Opened, Review, folder_on_screen, url};
 use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
 use crate::dom::local_time;
 use crate::format::age_words;
@@ -344,7 +345,7 @@ fn CommitFiles(review: Review, id: StoredValue<String>) -> impl IntoView {
                 commit: Some(id.get_value()),
                 path: file.path,
             };
-            view! { <FileButton review=review opened=opened /> }
+            view! { <FileRow review=review opened=opened /> }
         });
         view! {
             {(!message.is_empty()).then(|| view! { <p class="past-message">{message}</p> })}
