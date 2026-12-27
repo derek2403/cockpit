@@ -20,7 +20,8 @@ enum Mode {
     All,
     Chat,
     Archived,
-    Actions(SessionSummary),
+    /// What went wrong with a button of a row, which has no room for it.
+    Failed(String),
 }
 
 #[derive(Clone, Copy)]
@@ -61,16 +62,71 @@ pub fn Pinned(session: String) -> impl IntoView {
     view! {<Show when=move || row(cockpit,&session).is_some_and(|s|s.pinned)><Icon glyph=Glyph::Pin /></Show>}
 }
 
+/// Pin and fork, beside renaming and deleting.
 #[component]
-pub fn Options(session: String) -> impl IntoView {
+pub fn Tools(session: String) -> impl IntoView {
     let cockpit = use_cockpit();
     let library = library();
-    let show = move |_| {
-        if let Some(s) = untrack(|| row(cockpit, &session)) {
-            library.mode.set(Mode::Actions(s));
-        }
+    let busy = RwSignal::new(false);
+    let id = StoredValue::new(session);
+    let pinned = Memo::new(move |_| {
+        id.with_value(|id| row(cockpit, id))
+            .is_some_and(|s| s.pinned)
+    });
+    let label = move || match pinned.get() {
+        true => "Unpin this chat",
+        false => "Pin this chat to the top",
     };
-    view! {<button class="icon-button chat-options" type="button" title="Chat actions" aria-label="Chat actions" on:click=show><Icon glyph=Glyph::More /></button>}
+    let toggle = move |_| {
+        let mark = match pinned.get_untracked() {
+            true => ChatMark::Unpin,
+            false => ChatMark::Pin,
+        };
+        busy.set(true);
+        spawn_local(async move {
+            let result = mark_chat(cockpit, id.get_value(), mark).await;
+            busy.try_set(false);
+            if let Err(failure) = result {
+                library.mode.set(Mode::Failed(failure.message()));
+            }
+        });
+    };
+    view! {
+        <button type="button" class="icon-button chat-pin" aria-label=label title=label aria-pressed=move || pinned.get().to_string() disabled=busy on:click=toggle>
+            <Icon glyph=Glyph::Pin />
+        </button>
+        <Fork id=id.get_value() />
+    }
+}
+
+/// Also leaves a chat that was archived while it was on screen.
+pub async fn mark_chat(cockpit: Cockpit, id: String, mark: ChatMark) -> Result<(), Failure> {
+    let route = cockpit.route.get_untracked();
+    let settings = cockpit.settings.get_value();
+    let path = format!("/api/sessions/{}/mark", encode(&id));
+    let json = serde_json::to_string(&mark).ok();
+    api::exchange::<()>(&settings, "PUT", &path, json, REQUEST_TIMEOUT_MS)
+        .await
+        .inspect_err(|failure| cockpit.check(failure))?;
+    // The list from the Mac takes a moment.
+    if let ChatMark::Pin | ChatMark::Unpin = mark {
+        cockpit.sessions.update(|sessions| {
+            let mut chats = sessions.value.iter_mut().flatten();
+            if let Some(chat) = chats.find(|chat| chat.session_id == id) {
+                chat.pinned = matches!(mark, ChatMark::Pin);
+            }
+        });
+    }
+    if matches!(mark, ChatMark::Archive)
+        && cockpit.route.get_untracked() == route
+        && route.session == Some(id)
+        && let Some(folder) = route.folder
+    {
+        cockpit.navigate(folder, None, true);
+    }
+    cockpit.refresh_sessions();
+    cockpit.refresh_folders();
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -97,7 +153,6 @@ impl Hit {
 #[derive(Clone, Copy)]
 struct Search {
     cockpit: Cockpit,
-    library: Library,
     serial: StoredValue<u64>,
     hits: RwSignal<Vec<Hit>>,
     note: RwSignal<String>,
@@ -244,45 +299,23 @@ impl Search {
         );
     }
 
-    fn mark(self, id: String, mark: ChatMark) {
+    fn restore(self, id: String) {
         self.busy.set(true);
         self.error.set(None);
-        let cockpit = self.cockpit;
-        let route = cockpit.route.get_untracked();
-        let settings = cockpit.settings.get_value();
         let serial = self.serial.get_value();
         spawn_local(async move {
-            let path = format!("/api/sessions/{}/mark", encode(&id));
-            let result = api::exchange::<()>(
-                &settings,
-                "PUT",
-                &path,
-                serde_json::to_string(&mark).ok(),
-                REQUEST_TIMEOUT_MS,
-            )
-            .await;
+            let result = mark_chat(self.cockpit, id.clone(), ChatMark::Restore).await;
             if !self.valid(serial) {
                 return;
             }
             self.busy.set(false);
-            if let Err(failure) = result {
-                return self.error(failure);
+            match result {
+                Ok(()) => {
+                    self.hits.update(|list| list.retain(|hit| hit.id != id));
+                    self.note.set("Restored".into());
+                }
+                Err(failure) => self.error.set(Some(failure.message())),
             }
-            if matches!(mark, ChatMark::Restore) {
-                self.hits.update(|list| list.retain(|hit| hit.id != id));
-                self.note.set("Restored".into());
-            } else {
-                self.library.mode.set(Mode::Closed);
-            }
-            if matches!(mark, ChatMark::Archive)
-                && cockpit.route.get_untracked() == route
-                && route.session == Some(id)
-                && let Some(folder) = route.folder
-            {
-                cockpit.navigate(folder, None, true);
-            }
-            cockpit.refresh_sessions();
-            cockpit.refresh_folders();
         });
     }
 }
@@ -333,14 +366,18 @@ pub fn Fork(
                 }
                 Err(failure) => {
                     cockpit.check(&failure);
-                    error.try_set(Some(failure.message()));
+                    if key.is_none() {
+                        library.mode.set(Mode::Failed(failure.message()));
+                    } else {
+                        error.try_set(Some(failure.message()));
+                    }
                 }
             }
         });
     };
     view! {
-        <button type="button" class=if key.is_some(){"reply-fork"}else{"button"} title=if key.is_some(){"Fork through this reply (Codex includes its whole turn)"}else{"Fork this chat"} disabled=busy on:click=fork>
-            <Icon glyph=Glyph::Branch />{move || if busy.get(){"Forking…"}else{"Fork"}}
+        <button type="button" class=if key.is_some(){"reply-fork"}else{"icon-button chat-fork"} title=if key.is_some(){"Fork through this reply (Codex includes its whole turn)"}else{"Fork this chat"} aria-label=key.is_none().then_some("Fork this chat") aria-busy=move || busy.get().to_string() disabled=busy on:click=fork>
+            <Icon glyph=Glyph::Branch />{key.is_some().then_some(move || if busy.get(){"Forking…"}else{"Fork"})}
         </button>
         {move || error.get().map(|message|view!{<p class="group-note" role="alert">{message}</p>})}
     }
@@ -357,7 +394,6 @@ pub fn Dialog() -> impl IntoView {
     let field = NodeRef::<html::Input>::new();
     let search = Search {
         cockpit,
-        library,
         serial: StoredValue::new(0),
         hits: RwSignal::default(),
         note: RwSignal::default(),
@@ -402,7 +438,7 @@ pub fn Dialog() -> impl IntoView {
     let title = move || match mode.get() {
         Mode::Chat => "Find in this chat",
         Mode::Archived => "Archived chats",
-        Mode::Actions(_) => "Chat actions",
+        Mode::Failed(_) => "That did not work",
         _ => "Search chats",
     };
     view! {
@@ -411,19 +447,8 @@ pub fn Dialog() -> impl IntoView {
                 <h2>{title}</h2>
                 <button class="icon-button" type="button" aria-label="Close" on:click=move |_|mode.set(Mode::Closed)><Icon glyph=Glyph::Close /></button>
             </div>
-            {move || if let Mode::Actions(chat)=mode.get() {
-                let id=StoredValue::new(chat.session_id);
-                let pin=if chat.pinned {ChatMark::Unpin}else{ChatMark::Pin};
-                view!{
-                    <p class="library-title">{chat.title}</p>
-                    <button class="button" type="button" disabled=search.busy on:click=move |_|search.mark(id.get_value(),pin)>
-                        <Icon glyph=Glyph::Pin />{if chat.pinned{"Unpin"}else{"Pin"}}
-                    </button>
-                    <Fork id=id.get_value() />
-                    {(!chat.running && !chat.open_elsewhere).then(||view!{
-                        <button class="button" type="button" disabled=search.busy on:click=move |_|search.mark(id.get_value(),ChatMark::Archive)>"Archive"</button>
-                    })}
-                }.into_any()
+            {move || if let Mode::Failed(message)=mode.get() {
+                view!{<p role="alert">{message}</p>}.into_any()
             } else if open() {
                 view!{
                     <div class="library-query">
@@ -438,7 +463,7 @@ pub fn Dialog() -> impl IntoView {
                             view!{
                                 <li>
                                     <button type="button" class="session" disabled=search.busy on:click=move |_|{
-                                        if untrack(archive) {return search.mark(id.clone(),ChatMark::Restore)}
+                                        if untrack(archive) {return search.restore(id.clone())}
                                         mode.set(Mode::Closed);
                                         cockpit.sidebar_open.set(false);
                                         if untrack(||side.is_covering()){side.close();}

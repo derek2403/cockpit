@@ -360,7 +360,7 @@ fn ChatRow(
                 </span>
             </button>
             <span class="chat-tools">
-                <crate::library::Options session=id.get_value() />
+                <crate::library::Tools session=id.get_value() />
                 <button
                     type="button"
                     class="icon-button"

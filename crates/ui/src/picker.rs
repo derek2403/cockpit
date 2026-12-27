@@ -16,7 +16,7 @@ use crate::mascot::{Flag, Mascot};
 use crate::opener::label;
 use crate::panel::use_side;
 use crate::state::{unsent, use_cockpit};
-use protocol::{Agent, RunFlag};
+use protocol::{Agent, ChatMark, RunFlag};
 
 /// What is asked over the row of a chat.
 #[derive(Clone, PartialEq)]
@@ -205,7 +205,7 @@ pub fn ChatBar() -> impl IntoView {
                     <span class="session-meta">{meta}</span>
                 </button>
                 {is_sent.then(|| view! {
-                    <crate::library::Options session=id.get_value() />
+                    <crate::library::Tools session=id.get_value() />
                     <button
                         type="button"
                         class="icon-button session-rename"
@@ -378,6 +378,7 @@ pub fn DeleteChat(
     let cockpit = use_cockpit();
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    let archived = StoredValue::new(session.clone());
     // Not the other one: a key pressed once too often deletes nothing.
     let cancel = NodeRef::<html::Button>::new();
     Effect::new(move || {
@@ -403,6 +404,19 @@ pub fn DeleteChat(
             }
         });
     };
+    let archive = move |_| {
+        busy.set(true);
+        let session = archived.get_value();
+        spawn_local(async move {
+            match crate::library::mark_chat(cockpit, session, ChatMark::Archive).await {
+                Ok(()) => drop(asking.try_set(None)),
+                Err(failure) => {
+                    error.try_set(Some(failure.message()));
+                    busy.try_set(false);
+                }
+            }
+        });
+    };
     view! {
         <div class="session-ask" role="group" aria-label="Delete this chat?">
             <span class:is-error=move || error.with(Option::is_some) role="status">
@@ -412,6 +426,7 @@ pub fn DeleteChat(
                 }}
             </span>
             <button type="button" class="button is-small is-delete" disabled=busy on:click=delete>"Delete"</button>
+            <button type="button" class="button is-small" title="Hide it here. Search chats, Archived brings it back." disabled=busy on:click=archive>"Archive"</button>
             <button type="button" class="button is-small" node_ref=cancel on:click=move |_| asking.set(None)>"Cancel"</button>
         </div>
     }

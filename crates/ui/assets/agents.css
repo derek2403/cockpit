@@ -343,44 +343,61 @@
   }
 }
 
-/* Chat actions share the space at the end of the row. */
-.session-row:has(.chat-options) .session {
-  padding-right: 108px;
+/* Pin and fork stand before renaming and deleting. */
+.session-row:has(.chat-fork) .session {
+  padding-right: 120px;
 }
 
-.session-row .chat-options {
+.session-row :is(.chat-pin, .chat-fork) {
   position: absolute;
+  top: calc(50% - 14px);
   right: 60px;
-  top: calc(50% - 20px);
-  width: 40px;
-  height: 40px;
+  width: 28px;
+  height: 28px;
+  opacity: 0;
 }
 
-.chat-tools .chat-options {
-  width: 40px;
-  min-height: 40px;
-  align-self: center;
+.session-row .chat-pin {
+  right: 88px;
+}
+
+.session-row:is(:hover, :focus-within) :is(.chat-pin, .chat-fork) {
+  opacity: 1;
+}
+
+.chat-pin[aria-pressed="true"] {
+  background: none;
 }
 
 .chat-item:is(:hover, :focus-within) .chat-row {
-  padding-right: 98px;
+  padding-right: 110px;
 }
 
 @media (max-width: 800px), (pointer: coarse) {
-  .session-row:has(.chat-options) .session {
+  .session-row:has(.chat-fork) .session {
+    padding-right: 180px;
+  }
+
+  .session-row :is(.chat-pin, .chat-fork) {
+    top: calc(50% - 22px);
+    right: 88px;
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+
+  .session-row .chat-pin {
+    right: 132px;
+  }
+}
+
+@media (pointer: coarse) {
+  .chat-item.is-current .chat-row {
     padding-right: 136px;
   }
 
-  .session-row .chat-options {
-    right: 88px;
-  }
-
-  .chat-item.is-current .chat-row {
-    padding-right: 120px;
-  }
-
-  .chat-item.is-current .chat-tools .chat-options {
-    width: 40px;
+  .chat-item.is-current .chat-tools .icon-button {
+    width: 33px;
   }
 }
 
@@ -395,7 +412,6 @@
   min-height: 40px;
 }
 
-.library-title,
 .excerpt,
 .library .error-box {
   overflow-wrap: anywhere;
