@@ -1,4 +1,5 @@
 //! Runs over the shared Codex app-server. Each turn listens only to its own thread.
+mod agents;
 mod controls;
 pub use controls::{models, usage};
 mod events;
@@ -193,6 +194,7 @@ pub async fn turn(
     }
     drop(reservation);
     let mut events = events::Events::default();
+    let mut agents = agents::Agents::default();
     let mut stopping = false;
     let mut error = None;
     loop {
@@ -241,12 +243,21 @@ pub async fn turn(
             }
             continue;
         }
-        if p["turnId"].as_str().is_some_and(|id| id != turn) {
-            continue;
-        }
         let Some(method) = message["method"].as_str() else {
             continue;
         };
+        if method == "thread/started" || p["threadId"] != thread {
+            agents.child(&run.session, method, p);
+            continue;
+        }
+        if p["turnId"].as_str().is_some_and(|id| id != turn) {
+            continue;
+        }
+        if matches!(method, "item/started" | "item/completed")
+            && p["item"]["type"] == "collabAgentToolCall"
+        {
+            agents.collaboration(&run.session, &p["item"]);
+        }
         match method {
             "serverRequest/resolved" => {
                 if let Some((id, outcome)) = run.requests.resolve(&p["requestId"]) {

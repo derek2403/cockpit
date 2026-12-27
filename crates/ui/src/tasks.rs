@@ -71,8 +71,13 @@ pub fn MessageButton(#[prop(into)] task: Signal<TaskInfo>) -> impl IntoView {
     let side = use_side();
     let offered = Memo::new(move |_| {
         task.with(takes_messages)
-            && side.read(|chat| Some(chat.running.try_get()? && !chat.elsewhere.try_get()?))
-                == Some(true)
+            && side.read(|chat| {
+                Some(
+                    !chat.codex.try_get()?
+                        && chat.running.try_get()?
+                        && !chat.elsewhere.try_get()?,
+                )
+            }) == Some(true)
     });
     let aim = move |_| {
         let (key, title) = task.with_untracked(|task| (task.key.clone(), task.title.clone()));

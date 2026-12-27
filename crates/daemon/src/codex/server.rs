@@ -108,6 +108,7 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let mut calls = HashMap::<u64, Reply>::new();
     let mut streams = HashMap::<String, mpsc::UnboundedSender<Value>>::new();
+    let mut children = super::agents::Children::default();
     let mut next = 0u64;
     let mut idle = false;
     let mut last = Instant::now();
@@ -129,6 +130,7 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
             message = rx.recv() => match message {
                 Some(Message::Reply(reply)) => reply,
                 Some(Message::Listen(id, tx)) => {
+                    children.prune();
                     streams.retain(|_, stream| !stream.is_closed());
                     streams.insert(id, tx);
                     continue;
@@ -169,7 +171,7 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
                         continue;
                     }
                     None => {
-                        if let Some(tx) = msg["params"]["threadId"].as_str().and_then(|id| streams.get(id))
+                        if let Some(tx) = children.route(&streams,&msg)
                             && tx.send(msg).is_ok()
                         {
                             last = Instant::now();

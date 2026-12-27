@@ -208,6 +208,15 @@ for line in sys.stdin:
             elif text != "silent":
                 pending[request] = thread, turn, expected
             continue
+        if text == "agents":
+            send(method="thread/started", params=dict(thread=dict(id="child", parentThreadId=thread,
+                 agentNickname="Scout", agentRole="explorer")))
+            notify("item/completed", item=dict(type="collabAgentToolCall", id="spawn",
+                   tool="spawnAgent", receiverThreadIds=["child", "second"], status="completed",
+                   agentsStates={"child": dict(status="running"),"second": dict(status="pendingInit")},
+                   prompt="Look around", model="small"))
+            send(method="item/agentMessage/delta", params=dict(threadId="child", delta="private"))
+            continue
         if text == "die":
             sys.exit(1)
         if text == "fail":
@@ -238,6 +247,12 @@ for line in sys.stdin:
             assert p["input"][1]["type"] == "localImage"
         saved[thread][0]["items"].append(dict(type="userMessage", id="steered", content=p["input"]))
         send(id=key, result=dict(turnId=turn))
+        if p["input"][0]["text"] == "finish child":
+            send(method="turn/completed", params=dict(threadId="child", turn=dict(id=turn, status="completed")))
+            notify("item/completed", item=dict(type="collabAgentToolCall", id="wait",
+                   tool="wait", receiverThreadIds=["second"], status="completed",
+                   agentsStates={"second":dict(status="completed")}))
+            continue
         finish("completed")
     elif method == "turn/interrupt" and p["threadId"] in forks:
         (home / "side-stopped").touch()

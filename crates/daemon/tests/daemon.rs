@@ -5530,3 +5530,38 @@ async fn codex_cancels_only_the_side_turn_and_rejects_a_bad_fork() {
     send(&mut ws, json!({"type":"abort"})).await;
     assert_eq!(done(&whole_run(&mut ws).await), (false, true));
 }
+
+#[tokio::test]
+async fn codex_subagents_only_update_the_working_list() {
+    let cockpit = Cockpit::with_codex();
+    let mut events = cockpit.ws("/ws/events").await;
+    next(&mut events).await;
+    let (id, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "agents").await;
+    let tasks = at_work(&mut ws, "child second").await;
+    assert_eq!(tasks[0].task.title, "Scout");
+    assert_eq!(tasks[1].task.title, "Look around");
+    let mut late = cockpit.chat(&id).await;
+    assert_eq!(at_work(&mut late, "child second").await, tasks);
+    say(&mut ws, "finish child", None).await;
+    let message = next_list(&mut ws).await.0.remove(0);
+    change(&mut ws, "send_now", &message.id).await;
+    at_work(&mut ws, "").await;
+    let mut replay = cockpit.chat(&id).await;
+    send(&mut ws, json!({"type":"abort"})).await;
+    let frames = whole_run(&mut replay).await;
+    assert!(text_of(&frames).is_empty());
+    assert_eq!(done(&frames), (false, true));
+    loop {
+        if let DashboardEvent::RunFinished {
+            session_id,
+            aborted,
+            ..
+        } = next_event(&mut events).await
+        {
+            assert_eq!(session_id, id);
+            assert!(aborted);
+            break;
+        }
+    }
+}

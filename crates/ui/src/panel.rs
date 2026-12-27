@@ -271,14 +271,10 @@ pub fn SidePanel() -> impl IntoView {
                         <Limit name="Weekly limit" short="Week" window=codex_week />
                     </Show>
                 </Fold>
-                <Show when=move || !codex()>
-                    <Show when=has_chat>
-                        <Fold id="tasks" title="Subagents" value=working note=working node_ref=tasks>
-                            <Working />
-                        </Fold>
-                    </Show>
-                </Show>
                 <Show when=has_chat>
+                    <Fold id="tasks" title="Subagents" value=working note=working node_ref=tasks>
+                        <Working />
+                    </Fold>
                     <Details />
                 </Show>
             </div>

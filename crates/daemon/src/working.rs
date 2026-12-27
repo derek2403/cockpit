@@ -64,6 +64,16 @@ pub fn follow(state: &Shared, session: &Arc<Session>) -> watch::Receiver<Option<
 
 /// `open` holds the tasks of our own run, if there is one. Blocking.
 fn working(state: &Shared, id: Uuid, open: Option<Vec<OpenTask>>) -> Vec<WorkingTask> {
+    if state.chats.is_codex(id) {
+        return open
+            .unwrap_or_default()
+            .into_iter()
+            .map(|task| WorkingTask {
+                task: task.info,
+                agents: Vec::new(),
+            })
+            .collect();
+    }
     let config = &state.config;
     let find = || folders::find_transcript(&config.projects_dir(), id);
     let (open, transcript) = match open {
