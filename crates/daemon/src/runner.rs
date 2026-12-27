@@ -1387,15 +1387,14 @@ impl Run {
                 run.title.clone()
             })
         };
-        if !self.quiet {
-            push::question(
-                &self.state,
-                &self.folder,
-                self.session.id,
-                &id,
-                title.clone(),
-            );
-        }
+        // A helper is quiet, but only the user can answer it.
+        push::question(
+            &self.state,
+            &self.folder,
+            self.session.id,
+            &id,
+            title.clone(),
+        );
         self.state.notify(DashboardEvent::QuestionAsked {
             folder: self.folder.clone(),
             session_id: self.session.id.to_string(),

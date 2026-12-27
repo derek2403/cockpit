@@ -449,7 +449,11 @@ async fn strange_subscriptions_are_refused() {
 
 #[tokio::test]
 async fn unanswered_questions_push_once_for_either_agent() {
-    for (agent, prompt) in [("Claude", "ask"), ("Codex", "approve")] {
+    for (agent, prompt, helps) in [
+        ("Claude", "ask", false),
+        ("Codex", "approve", false),
+        ("Claude", "helper ask", true),
+    ] {
         let home = prepare();
         if agent == "Codex" {
             let cli = home.path().join("codex.sh");
@@ -468,7 +472,20 @@ async fn unanswered_questions_push_once_for_either_agent() {
         cockpit
             .subscribe(browser.subscription(&format!("{service}/answer")))
             .await;
-        let mut request = format!("ws://{}/ws/chat/{ID}", cockpit.address)
+        let mut id = ID.to_owned();
+        if helps {
+            // A reviewer in Brain, whose end is no news.
+            let act = async |body: Value| {
+                let (status, body) = cockpit.call(Method::POST, "/api/brain", body).await;
+                assert_eq!(status, 200, "{body}");
+                serde_json::from_str::<Value>(&body).unwrap()
+            };
+            let task = json!({"type":"create","folder":"app","title":"Shop","goal":"Test it"});
+            let task = act(task).await["id"].clone();
+            let task = act(json!({"type":"cluster","id":task,"name":"Check","agent":"claude","helper":"reviewer"})).await;
+            id = task["members"][0]["session_id"].as_str().unwrap().into();
+        }
+        let mut request = format!("ws://{}/ws/chat/{id}", cockpit.address)
             .into_client_request()
             .unwrap();
         request.headers_mut().insert(
@@ -489,7 +506,7 @@ async fn unanswered_questions_push_once_for_either_agent() {
         let (_, _, body) = timeout(PATIENCE, pushes.recv()).await.unwrap().unwrap();
         let note = browser.open(&body);
         assert_eq!(note["title"], format!("{agent} needs an answer"));
-        assert_eq!(note["session_id"], ID);
+        assert_eq!(note["session_id"], id);
         assert_eq!(note["folder"], "app");
         ws.send(Message::text(json!({"type":"abort"}).to_string()))
             .await

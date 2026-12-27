@@ -158,6 +158,7 @@ case "$prompt" in
         esac
         result 'helper answer'
         exit 0 ;;
+    "helper ask"*) prompt=ask ;;
     "Planning: ask plan"*"<cockpit-brain>"*) prompt="ask plan" ;;
     *"Brain planning chat."*)
         case "$prompt" in

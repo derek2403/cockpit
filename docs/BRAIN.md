@@ -30,7 +30,8 @@ Normal chats stay as they are.
 2. Never install or restart cockpit; say when a step is ready. The Update button does it.
 3. Real prompts cost the user's limits. Use the fake agents; ask before any real prompt.
 4. Brain itself is plain software. No agent runs only to supervise.
-5. Subagents and helpers never make a sound. A main agent rings as a chat does.
+5. Subagents and helpers never ring, and their end is no news. A helper's question does send a
+   notification, as only the user can answer it. A main agent rings as a chat does.
 6. Only the user answers questions and approvals, never another agent.
 7. Below, *open* marks what nobody has tried yet. Try it before building on it.
 
