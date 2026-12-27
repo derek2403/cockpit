@@ -9,6 +9,7 @@ pub use list::Index;
 mod requests;
 pub(crate) use requests::Requests;
 mod server;
+pub(crate) mod side;
 use crate::{
     runner::{Change, Run, Word},
     transcript::trim_output,

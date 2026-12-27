@@ -33,7 +33,7 @@ const MAX_QUESTION: usize = 20 << 10;
 /// Of all earlier questions and answers together.
 const MAX_EARLIER: usize = 64 << 10;
 const MAX_OPEN: usize = 3;
-const TIME_LIMIT: Duration = Duration::from_secs(120);
+pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(120);
 /// How long the CLI may take to wind down once its answer is there or not wanted any more.
 const GRACE: Duration = Duration::from_secs(2);
 /// Closing a question and asking the next must not fail because of the first one's end.
@@ -46,7 +46,7 @@ const FRAME: &str = "This is a side question from the user about the conversatio
      briefly and directly from what you know. You have no tools here, and neither the question \
      nor your answer becomes part of the conversation: do not continue the task, and do not \
      announce or promise any action. If you cannot tell from the conversation, say so.";
-const FRAME_BUSY: &str = " You are a copy of the Claude that is at work in this conversation right \
+const FRAME_BUSY: &str = " You are a copy of the assistant that is at work in this conversation right \
      now. If its last tool call has no result or looks interrupted, that is only because the \
      copy was made meanwhile: the call is still running, so describe it as such.";
 const FRAME_EARLIER: &str = "Side questions that the user asked before, with your answers, oldest first. They are \
@@ -137,6 +137,36 @@ pub async fn ask(
         return Err(bad_request("The question is larger than 20 KB"));
     }
     let claim = Claim::get(&state, id).await?;
+    if let Some(chat) = state
+        .chats
+        .get(id)
+        .filter(|c| c.agent == protocol::Agent::Codex)
+    {
+        if chat.folder != folder {
+            return Err(bad_request("This chat belongs to another folder"));
+        }
+        let parent = chat
+            .thread
+            .ok_or_else(|| bad_request("Send a prompt before asking about this chat"))?;
+        let cwd = crate::routes::resolve(&state, &folder).await?;
+        if !state.trust.is_trusted(&cwd) {
+            return Err(bad_request("Trust this folder first"));
+        }
+        let busy = state.runner.session(id).is_active();
+        let prompt = prompt(question, &earlier, busy);
+        let wanted = state.shutdown.child_token();
+        let _wanted = wanted.clone().drop_guard();
+        let answer = state.tasks.spawn(async move {
+            let answer = crate::codex::side::ask(&claim.state, parent, cwd, prompt, wanted).await;
+            drop(claim);
+            answer
+        });
+        let text = answer
+            .await
+            .map_err(|_| failed("The daemon is shutting down".into()))?
+            .map_err(failed)?;
+        return Ok(Json(SideAnswer { text }));
+    }
     let (mut command, busy) = blocking({
         let state = Shared::clone(&state);
         move || prepare(&state, &folder, id)

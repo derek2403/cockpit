@@ -5469,3 +5469,64 @@ async fn codex_keeps_the_queue_without_a_device_and_returns_it_on_stop() {
     assert!(waiting(&frames).is_empty());
     assert_eq!(done(&frames), (false, true));
 }
+
+#[tokio::test]
+async fn codex_side_questions_leave_the_parent_untouched() {
+    let cockpit = Cockpit::with_codex();
+    let (id, mut ws) = cockpit.codex_chat().await;
+    assert_eq!(
+        cockpit.btw("app", &id, "empty").await.0,
+        StatusCode::BAD_REQUEST
+    );
+    prompt(&mut ws, "app", "first").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    let before = cockpit.history(&id).await;
+    let mapping = fs::read(cockpit.path("state/chats.json")).unwrap();
+    assert_eq!(
+        cockpit.btw("app", &id, "idle").await,
+        (StatusCode::OK, "side answer".into())
+    );
+    assert_eq!(cockpit.history(&id).await, before);
+    assert!(cockpit.path("fake/released").exists());
+    prompt(&mut ws, "app", "hold").await;
+    until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await;
+    let during = cockpit.history(&id).await;
+    assert_eq!(
+        cockpit.btw("app", &id, "busy").await,
+        (StatusCode::OK, "side answer".into())
+    );
+    assert_eq!(cockpit.history(&id).await, during);
+    assert_eq!(fs::read(cockpit.path("state/chats.json")).unwrap(), mapping);
+    send(&mut ws, json!({"type":"abort"})).await;
+    let frames = whole_run(&mut ws).await;
+    assert!(text_of(&frames).is_empty());
+    assert_eq!(done(&frames), (false, true));
+}
+
+#[tokio::test]
+async fn codex_cancels_only_the_side_turn_and_rejects_a_bad_fork() {
+    let cockpit = Cockpit::with_codex();
+    let (id, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "hold").await;
+    until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await;
+    let http = cockpit.http.clone();
+    let url = cockpit.url(&format!("/api/sessions/{id}/btw"));
+    let asking = tokio::spawn(async move {
+        http.post(url)
+            .bearer_auth(TOKEN)
+            .json(&json!({"folder":"app","question":"slow"}))
+            .send()
+            .await
+    });
+    cockpit.wait_for_file("fake/asking").await;
+    asking.abort();
+    cockpit.wait_for_file("fake/side-stopped").await;
+    cockpit.wait_for_file("fake/released").await;
+    fs::write(cockpit.path("fake/bad-fork"), "").unwrap();
+    assert_eq!(
+        cockpit.btw("app", &id, "again").await.0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    send(&mut ws, json!({"type":"abort"})).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+}

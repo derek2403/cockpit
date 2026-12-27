@@ -164,8 +164,7 @@ pub fn Composer(
     let draft = RwSignal::new(drafts::get(&session));
     let name = StoredValue::new(folder.clone());
     let images = Attachments::new(&folder, &session);
-    let asks =
-        Memo::new(move |_| !chat.codex.get() && draft.with(|draft| btw::question(draft).is_some()));
+    let asks = Memo::new(move |_| draft.with(|draft| btw::question(draft).is_some()));
     let place = StoredValue::new((folder, session));
     let field = chat.field;
 
@@ -285,9 +284,7 @@ pub fn Composer(
         }
     };
     let send_quick = move |text: String| {
-        if !chat.codex.get_untracked()
-            && let Some(question) = btw::question(&text)
-        {
+        if let Some(question) = btw::question(&text) {
             side.btw.open_with(question);
             return true;
         }
@@ -487,9 +484,8 @@ pub fn Composer(
                             mentions=mentions
                             disabled=Signal::derive(move || blocked() || chat.sending.get())
                         />
-                        <Show when=move || !chat.codex.get() fallback=|| view! { <span class="tag">"Codex"</span> }>
-                            <BtwButton on_click=open_btw />
-                        </Show>
+                        <Show when=move || chat.codex.get()><span class="tag">"Codex"</span></Show>
+                        <BtwButton on_click=open_btw />
                         <button
                             type="button"
                             class="run-options"

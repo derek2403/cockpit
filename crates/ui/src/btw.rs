@@ -418,7 +418,7 @@ pub fn SideQuestions() -> impl IntoView {
             </div>
             <div class="btw-body" node_ref=scroller tabindex="0" role="region" aria-label="Side questions and answers" on:scroll=on_scroll>
                 <Show when=is_empty>
-                    <p class="btw-empty">"Ask about this chat, also while Claude works. Claude knows the conversation, and nothing from here goes into it."</p>
+                    <p class="btw-empty">"Ask about this chat while work continues. Side questions and answers stay out of the chat."</p>
                 </Show>
                 <div class="btw-thread" role="log" on:click=on_copy_click>
                     <For each=move || btw.read(|thread| thread.turns.clone()) key=|turn| (turn.id, turn.stage == Stage::Waiting, turn.stage == Stage::Stopped) let:turn>
@@ -477,7 +477,7 @@ fn TurnView(btw: Btw, turn: Turn) -> impl IntoView {
         Stage::Waiting => view! {
             <p class="btw-waiting">
                 <i class="dot is-running" aria-hidden="true"></i>
-                "Claude is answering\u{2026}"
+                "Answering\u{2026}"
             </p>
         }
         .into_any(),
@@ -524,7 +524,7 @@ pub fn BtwButton(on_click: impl Fn() + 'static) -> impl IntoView {
         <button
             type="button"
             class="btw-button"
-            title="Ask a side question about this chat, also while Claude works. It stays out of the chat."
+            title="Ask a side question while work continues. It stays out of the chat."
             on:click=move |_| on_click()
         >
             "btw"

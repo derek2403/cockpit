@@ -16,6 +16,7 @@ with (home / "starts").open("a") as log:
 
 saved = {}
 pending = {}
+forks = set()
 older = dict(id="old", status="completed", items=[
     dict(id="first", type="userMessage", content=[dict(type="text", text="Earlier")])])
 recent = dict(id="recent", status="completed", items=[
@@ -125,6 +126,31 @@ for line in sys.stdin:
             assert p["excludeTurns"]
             (home / "resumed").touch()
         send(id=key, result=dict(thread=dict(id=thread)))
+    elif method == "thread/fork":
+        assert p["threadId"] in saved and p["ephemeral"] and p["excludeTurns"]
+        assert p["approvalPolicy"] == "never" and p["sandbox"] == "read-only"
+        assert Path(p["cwd"]).name == "app"
+        if (home / "bad-fork").exists():
+            send(id=key, result=dict(thread=dict(id=p["threadId"], ephemeral=False)))
+            continue
+        fork = "fork-" + str(key)
+        forks.add(fork)
+        send(id=key, result=dict(thread=dict(id=fork, ephemeral=True, forkedFromId=p["threadId"])))
+    elif method == "thread/unsubscribe":
+        forks.remove(p["threadId"])
+        (home / "released").touch()
+        send(id=key, result={})
+    elif method == "turn/start" and p["threadId"] in forks:
+        assert p["sandboxPolicy"]["type"] == "readOnly" and p["approvalPolicy"] == "never"
+        assert "side question" in p["input"][0]["text"]
+        side = dict(threadId=p["threadId"], turnId=str(key))
+        send(id=key, result=dict(turn=dict(id=str(key))))
+        if p["input"][0]["text"].endswith("slow"):
+            (home / "asking").touch()
+            continue
+        send(method="item/agentMessage/delta", params=dict(side, delta="side answer"))
+        send(method="item/completed", params=dict(side, item=dict(type="agentMessage", text="side answer")))
+        send(method="turn/completed", params=dict(side, turn=dict(id=str(key), status="completed")))
     elif method == "turn/start":
         thread = p["threadId"]
         turn = str(key)
@@ -213,6 +239,9 @@ for line in sys.stdin:
         saved[thread][0]["items"].append(dict(type="userMessage", id="steered", content=p["input"]))
         send(id=key, result=dict(turnId=turn))
         finish("completed")
+    elif method == "turn/interrupt" and p["threadId"] in forks:
+        (home / "side-stopped").touch()
+        send(id=key, result={})
     elif method == "turn/interrupt":
         thread, turn = p["threadId"], p["turnId"]
         send(id=key, result={})

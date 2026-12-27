@@ -111,6 +111,7 @@ async fn load(state: &Shared, name: &str) -> Result<Vec<SessionSummary>, String>
                 continue;
             };
             if thread["cwd"].as_str().map(Path::new) != Some(cwd.as_path())
+                || thread["ephemeral"] == true
                 || !thread["parentThreadId"].is_null()
                 || thread["source"].get("subAgent").is_some()
                 || thread["source"] == "subAgent"
