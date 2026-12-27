@@ -652,10 +652,9 @@ pub async fn answer(session: &Session, question: String, answer: Answer) -> Resu
 fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<PathBuf>), String> {
     let (cwd, transcript) = locate(state, folder, id)?;
     if transcript.is_none() || state.chats.is_codex(id) {
-        let chat = state
-            .chats
-            .get(id)
-            .ok_or("Unknown chat. Start a new chat")?;
+        let chat = state.chats.get(id).ok_or(
+            "This draft has no saved chat. Copy your text, choose New chat and paste it there.",
+        )?;
         if chat.folder != folder {
             return Err("This session belongs to a different folder".into());
         }

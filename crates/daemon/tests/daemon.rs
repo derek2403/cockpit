@@ -5026,7 +5026,7 @@ async fn codex_is_optional_and_unknown_ids_are_not_claude() {
     prompt(&mut ws, "app", "unknown").await;
     assert!(matches!(
         frame(&mut ws).await.event,
-        ChatEvent::Error { .. }
+        ChatEvent::Error { message } if message.contains("Copy your text") && message.contains("New chat")
     ));
     assert!(!cockpit.path("args").exists());
 }
