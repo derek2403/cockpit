@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use crate::brain::mcp;
+use crate::brain::{board, mcp};
 use axum::extract::ws::Utf8Bytes;
 use protocol::{
     Answer, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, LiveMessage, MAX_PROMPT_BYTES,
@@ -101,6 +101,7 @@ struct SessionState {
 struct ActiveRun {
     run_id: u64,
     planning: Option<crate::brain::planning::ReplySlot>,
+    card: Option<board::Answer>,
     delegated: Option<mcp::Reply>,
     folder: String,
     title: Option<String>,
@@ -480,6 +481,9 @@ impl SessionState {
         if let Some(slot) = &mut run.planning {
             slot.observe(&event);
         }
+        if let Some(card) = &mut run.card {
+            card.observe(&event);
+        }
         if let Some(reply) = &mut run.delegated {
             reply.observe(&event);
         }
@@ -501,6 +505,7 @@ pub enum Prompt {
     Scheduled(String),
     Followup(String),
     Delegated(String, mcp::Reply),
+    Card(String, board::Answer),
     Planning(String, crate::brain::planning::ReplySlot),
     /// The handover request waits until the new chat can be opened.
     Review(oneshot::Sender<Result<(), String>>, protocol::ReviewRequest),
@@ -517,14 +522,20 @@ pub async fn start(
 ) -> Result<(), String> {
     let may_use_budget_confirmation = !matches!(
         &prompt,
-        Prompt::Scheduled(_) | Prompt::Followup(_) | Prompt::Delegated(..)
+        Prompt::Scheduled(_) | Prompt::Followup(_) | Prompt::Delegated(..) | Prompt::Card(..)
     );
+    let mut card = None;
     let mut planning = None;
     let mut delegated = None;
     let (text, review) = match prompt {
         Prompt::Text(text) | Prompt::Scheduled(text) | Prompt::Followup(text) => (text, None),
         Prompt::Delegated(text, reply) => {
             delegated = Some(reply);
+            (text, None)
+        }
+        Prompt::Card(text, answer) => {
+            card = Some(answer);
+            options.ask_first = true;
             (text, None)
         }
         Prompt::Planning(text, reply) => {
@@ -564,10 +575,18 @@ pub async fn start(
     // Membership edits also take session.starting. A stale client, scheduled
     // prompt or queued follow-up cannot opt another member out of plan mode.
     state.brain.check_checkout(state, session.id).await?;
+    let on_board = card.is_some();
+    if !on_board && state.brain.checkout_in_use(&folder) {
+        return Err(
+            "A Brain card is using this checkout. Wait for its checks or stop it first.".into(),
+        );
+    }
     let in_planning = planning.is_some();
     let preset = state.brain.helper(session.id);
     let quiet = delegated.is_some() || preset.is_some();
-    let plan_only = state.brain.configure_turn(session.id, &mut options)
+    let plan_only = state
+        .brain
+        .configure_turn(session.id, &mut options, on_board)
         || in_planning
         || preset.is_some()
         || (delegated.is_some() && options.plan);
@@ -619,6 +638,7 @@ pub async fn start(
     let abort = delegated
         .as_ref()
         .map(|reply| reply.stop.clone())
+        .or_else(|| card.as_ref().map(|answer| answer.stop.clone()))
         .unwrap_or_else(|| state.shutdown.child_token());
     if abort.is_cancelled() {
         return Err("Caller stopped".into());
@@ -636,6 +656,7 @@ pub async fn start(
         session_state.active = Some(ActiveRun {
             run_id,
             planning,
+            card,
             delegated,
             folder: folder.clone(),
             title,
@@ -690,7 +711,7 @@ pub async fn start(
         turns,
     };
     state.notify_session(&run.folder, session.id);
-    if run.review.is_none() && !in_planning && !quiet {
+    if run.review.is_none() && !in_planning && !quiet && !on_board {
         prompts::record(state, &text);
     }
     // Keep the user's own words in the live chat and prompt history.
@@ -732,7 +753,12 @@ pub async fn start(
     if let Some(access) = &run.access {
         access.claude(&mut command);
     }
-    if state.brain.push_blocked() {
+    if on_board {
+        command.args([
+            "--disallowedTools",
+            "Bash(git push:*),Bash(git -C * push:*),Bash(git merge:*),Bash(git -C * merge:*)",
+        ]);
+    } else if state.brain.push_blocked() {
         command.args([
             "--disallowedTools",
             "Bash(git push:*),Bash(git -C * push:*)",
@@ -784,7 +810,7 @@ pub async fn say(
     let inbox = {
         let current = lock(&session.state);
         let active = current.active.as_ref().ok_or(OVER)?;
-        if active.planning.is_some() || active.delegated.is_some() {
+        if active.planning.is_some() || active.delegated.is_some() || active.card.is_some() {
             return Err("Wait for the shared reply before sending a private message".into());
         }
         active.inbox.clone()
@@ -1694,6 +1720,7 @@ impl Run {
                         .usage
                         .report_limits(protocol::UsageProvider::Claude, &usage);
                     self.flush();
+                    board::wake(&self.state);
                     self.publish(ChatEvent::UsageUpdate { usage });
                 }
             }
@@ -1792,6 +1819,10 @@ impl Drop for Run {
         if let Some(slot) = ended.as_mut().and_then(|r| r.planning.take()) {
             slot.finish(&self.state, self.outcome.aborted, self.outcome.is_error);
         }
+        if let Some(answer) = ended.as_mut().and_then(|r| r.card.take()) {
+            answer.finish(self.outcome.aborted, self.outcome.is_error);
+        }
+        board::wake(&self.state);
         if let Some(reply) = ended.as_mut().and_then(|r| r.delegated.take()) {
             reply.finish(self.outcome.aborted, self.outcome.is_error);
         }
@@ -1947,6 +1978,7 @@ mod tests {
             active: Some(ActiveRun {
                 run_id: 9,
                 planning: None,
+                card: None,
                 delegated: None,
                 folder: String::new(),
                 title: None,

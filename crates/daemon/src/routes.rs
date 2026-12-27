@@ -78,6 +78,10 @@ pub fn router(state: Shared) -> Router {
             get(crate::brain::usage::get).post(crate::brain::usage::change),
         )
         .route(
+            "/api/brain/board",
+            get(crate::brain::board::get).post(crate::brain::board::change),
+        )
+        .route(
             "/api/brain/plan",
             get(crate::brain::planning::get).post(crate::brain::planning::change),
         )

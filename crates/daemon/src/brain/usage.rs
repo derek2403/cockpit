@@ -181,6 +181,18 @@ impl Ledger {
         self.persist(&saved);
     }
 
+    pub(crate) fn exhausted(&self, provider: UsageProvider) -> bool {
+        let now = crate::state::now_ms();
+        lock(&self.saved)
+            .snapshot
+            .plan_usage
+            .iter()
+            .filter(|p| p.provider == Some(provider))
+            .flat_map(|p| [&p.five_hour, &p.seven_day])
+            .flatten()
+            .any(|w| w.used_percent >= 100.0 && w.resets_at_ms.is_none_or(|t| t > now))
+    }
+
     pub fn provider_enabled(&self, provider: UsageProvider) -> bool {
         lock(&self.saved)
             .snapshot
@@ -347,6 +359,7 @@ pub async fn change(
             }
         }
     }
+    super::board::wake(&state);
     Ok(axum::Json(state.brain.usage.snapshot()))
 }
 

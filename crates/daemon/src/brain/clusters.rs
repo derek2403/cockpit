@@ -135,7 +135,12 @@ pub(super) async fn add(
 impl Rooms {
     /// Called under session.starting. A prompt may override the cluster's
     /// default model or effort but may never grant the lead more access.
-    pub(crate) fn configure_turn(&self, session: Uuid, options: &mut RunOptions) -> bool {
+    pub(crate) fn configure_turn(
+        &self,
+        session: Uuid,
+        options: &mut RunOptions,
+        on_board: bool,
+    ) -> bool {
         let id = session.to_string();
         let tasks = lock(&self.current);
         let Some((index, member)) = tasks
@@ -153,7 +158,8 @@ impl Rooms {
             options.effort.clone_from(&saved.effort);
         }
         options.ask_first |= saved.ask_first;
-        (member.folder.is_none() && index != 0) || saved.plan
+        // Approved cards hold the exclusive primary-checkout reservation.
+        (!on_board && member.folder.is_none() && index != 0) || saved.plan
     }
 
     /// Agent-specific Codex configuration for one member. Empty settings are

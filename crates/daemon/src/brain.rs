@@ -18,6 +18,7 @@ use crate::{
     state::{Shared, lock, read_private, write_private},
 };
 
+pub(crate) mod board;
 mod budget;
 mod clusters;
 pub(crate) mod mcp;
@@ -31,6 +32,7 @@ pub(crate) struct Rooms {
     path: PathBuf,
     current: Mutex<Vec<BrainTask>>,
     planning: Mutex<planning::Ledger>,
+    board: board::Store,
     /// Serialize roster changes through the first prompt. Runs only read
     /// current, so even a new member sees its role when it starts.
     writer: tokio::sync::Mutex<()>,
@@ -43,6 +45,7 @@ impl Rooms {
             usage: usage::Ledger::load(dir),
             tools: Default::default(),
             current: Mutex::new(read_private(&path)),
+            board: board::Store::load(dir),
             planning: Mutex::new(planning::Ledger::load(dir)),
             writer: Default::default(),
             path,
@@ -181,6 +184,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     {
         return Err(bad_request("Reopen the task before changing a cluster"));
     }
+    rooms.board.protect_plan(&next[index], &action)?;
     // A run and a change to that chat's membership cannot pass each other.
     // Keep the session alive until the new roster is durable.
     let session;

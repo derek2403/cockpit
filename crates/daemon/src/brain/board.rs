@@ -1,0 +1,385 @@
+//! Only the authenticated dashboard can approve cards or set project commands.
+//! Every change (including a reservation for a run) is durable before publication.
+mod engine;
+mod proposal;
+mod verify;
+
+use super::*;
+use axum::extract::Query;
+pub(crate) use engine::{Answer, wake};
+use protocol::{Board, BoardAction, BoardCard, BoardRequest, CardDraft, CardState::*};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use tokio_util::sync::CancellationToken;
+
+const FILE: &str = "brain-board.json";
+type Projects = HashMap<String, Project>;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Project {
+    revision: u64,
+    commands: Vec<String>,
+    max_parallel: u8,
+    tasks: HashMap<String, Vec<BoardCard>>,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            commands: vec![],
+            max_parallel: 2,
+            tasks: HashMap::new(),
+        }
+    }
+}
+
+impl Project {
+    fn view(&self, id: &str) -> Board {
+        Board {
+            revision: self.revision,
+            cards: self.tasks.get(id).cloned().unwrap_or_default(),
+            commands: self.commands.clone(),
+            max_parallel: self.max_parallel,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.tasks.values().flatten().any(reserved)
+    }
+}
+
+fn reserved(card: &BoardCard) -> bool {
+    matches!(card.state, Queued | Running | Checking)
+}
+
+pub(super) struct Store {
+    projects: Mutex<Projects>,
+    stops: Mutex<HashMap<String, CancellationToken>>,
+}
+
+impl Rooms {
+    pub(crate) fn checkout_in_use(&self, folder: &str) -> bool {
+        let tasks = lock(&self.current);
+        let projects = lock(&self.board.projects);
+        tasks.iter().any(|t| {
+            projects
+                .get(&t.folder)
+                .and_then(|p| p.tasks.get(&t.id))
+                .is_some_and(|cards| {
+                    cards.iter().any(|c| {
+                        matches!(c.state, Running | Checking)
+                            && owner(t, c)
+                                .is_ok_and(|m| m.folder.as_ref().unwrap_or(&t.folder) == folder)
+                    })
+                })
+        })
+    }
+}
+
+impl Store {
+    pub(super) fn load(dir: &Path) -> Self {
+        let mut projects: Projects = read_private(&dir.join(FILE));
+        for project in projects.values_mut() {
+            if project.active() {
+                project.revision += 1;
+                for card in project.tasks.values_mut().flatten().filter(|c| reserved(c)) {
+                    card.state = Interrupted;
+                    card.error =
+                        "Interrupted by a restart. Review this card before approving it again."
+                            .into();
+                }
+            }
+        }
+        Self {
+            projects: Mutex::new(projects),
+            stops: Mutex::default(),
+        }
+    }
+
+    fn project(&self, task: &BrainTask) -> Project {
+        lock(&self.projects)
+            .get(&task.folder)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn protect_plan(
+        &self,
+        task: &BrainTask,
+        action: &BrainAction,
+    ) -> Result<(), ApiFailure> {
+        let projects = lock(&self.projects);
+        let Some(cards) = projects
+            .get(&task.folder)
+            .and_then(|p| p.tasks.get(&task.id))
+        else {
+            return Ok(());
+        };
+        let affected = cards.iter().filter(|c| reserved(c)).any(|c| match action {
+            BrainAction::SetDone { done: true, .. } | BrainAction::Remove { .. } => true,
+            BrainAction::Configure { session_id, .. }
+            | BrainAction::AssignCheckout { session_id, .. } => session_id == &c.draft.session_id,
+            _ => false,
+        });
+        if affected {
+            return Err(bad_request(
+                "Stop this task’s queued and running cards before changing their clusters or closing the task",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// All callers hold Rooms::writer. Never keep a std mutex across an await.
+async fn publish(state: &Shared, folder: &str, mut project: Project) -> Result<(), ApiFailure> {
+    project.revision += 1;
+    let mut projects = lock(&state.brain.board.projects).clone();
+    projects.insert(folder.to_owned(), project);
+    let path = state.config.state_dir.join(FILE);
+    let saved = blocking(move || {
+        let bytes = serde_json::to_vec(&projects).map_err(|_| routes::internal())?;
+        write_private(&path, &bytes).map_err(|e| not_saved(FILE, &e))?;
+        Ok::<_, ApiFailure>(projects)
+    })
+    .await??;
+    *lock(&state.brain.board.projects) = saved;
+    state.notify(DashboardEvent::BrainChanged);
+    Ok(())
+}
+
+pub(crate) async fn get(
+    State(state): State<Shared>,
+    Query(query): Query<planning::TaskQuery>,
+) -> Reply<Board> {
+    let task = planning::task(&state, &query.id).await?;
+    Ok(Json(state.brain.board.project(&task).view(&task.id)))
+}
+
+pub(crate) async fn change(
+    State(state): State<Shared>,
+    body: Result<Json<BoardRequest>, JsonRejection>,
+) -> Reply<Board> {
+    let Json(request) =
+        body.map_err(|e| ApiFailure(e.status(), "Cannot read the board change".into()))?;
+    state
+        .tasks
+        .spawn(apply(state.clone(), request))
+        .await
+        .map_err(|_| routes::internal())?
+}
+
+fn find<'a>(cards: &'a mut [BoardCard], id: &str) -> Result<&'a mut BoardCard, ApiFailure> {
+    cards
+        .iter_mut()
+        .find(|c| c.id == id)
+        .ok_or_else(|| bad_request("Unknown card"))
+}
+
+fn owner<'a>(task: &'a BrainTask, card: &BoardCard) -> Result<&'a BrainMember, ApiFailure> {
+    task.members
+        .iter()
+        .find(|m| m.session_id == card.draft.session_id)
+        .ok_or_else(|| bad_request("Assign each card to a current cluster"))
+}
+
+fn fresh(draft: CardDraft, source: Option<String>) -> BoardCard {
+    BoardCard {
+        id: Uuid::new_v4().to_string(),
+        draft,
+        source,
+        state: Draft,
+        attempts: 0,
+        commit: None,
+        error: String::new(),
+        result: String::new(),
+        check_result: String::new(),
+    }
+}
+
+fn validate_graph(cards: &[BoardCard]) -> Result<(), ApiFailure> {
+    if cards.len() > 200 {
+        return Err(bad_request("Use at most 200 cards per task"));
+    }
+    let mut visited = HashSet::new();
+    loop {
+        let before = visited.len();
+        for c in cards {
+            if c.draft.depends_on.iter().all(|d| visited.contains(d)) {
+                visited.insert(&c.id);
+            }
+        }
+        if visited.len() == cards.len() {
+            return Ok(());
+        }
+        if visited.len() == before {
+            return Err(bad_request(
+                "Dependencies must be existing cards and cannot form a cycle",
+            ));
+        }
+    }
+}
+
+async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
+    let _guard = state.brain.writer.lock().await;
+    let task = planning::task(&state, &request.id).await?;
+    let store = &state.brain.board;
+    let mut project = store.project(&task);
+    if task.done {
+        return Err(bad_request("Reopen this task to change its board"));
+    }
+    if project.revision != request.revision {
+        return Err(bad_request(
+            "The board changed. Review the latest cards and try again.",
+        ));
+    }
+    let cards = project.tasks.entry(task.id.clone()).or_default();
+    match request.action {
+        BoardAction::Settings {
+            commands,
+            max_parallel,
+        } => {
+            if project.active() {
+                return Err(bad_request(
+                    "Stop or finish all approved cards in this project before changing checks",
+                ));
+            }
+            if !(1..=8).contains(&max_parallel)
+                || commands.len() > 16
+                || commands.iter().any(|cmd| {
+                    cmd.trim().is_empty()
+                        || cmd.len() > 4096
+                        || cmd.contains(['\0', '\n', '\r'])
+                        || planning::sensitive(cmd)
+                })
+            {
+                return Err(bad_request(
+                    "Choose 1–8 concurrent cards and up to 16 single-line commands without credentials",
+                ));
+            }
+            project.commands = commands;
+            project.max_parallel = max_parallel;
+        }
+        BoardAction::Save { card, mut draft } => {
+            draft.title = label(&draft.title)?;
+            if draft.details.chars().count() > 8000 || draft.depends_on.len() > 200 {
+                return Err(bad_request(
+                    "Use up to 8000 characters of card details and at most 200 dependencies",
+                ));
+            }
+            draft.depends_on.sort();
+            draft.depends_on.dedup();
+            let mut new = fresh(draft, None);
+            if !new.draft.session_id.is_empty() {
+                owner(&task, &new)?;
+            }
+            if let Some(id) = card {
+                let current = find(cards, &id)?;
+                if !matches!(current.state, Draft | Failed | Interrupted) {
+                    return Err(bad_request(
+                        "Only unapproved, failed or interrupted cards can be edited",
+                    ));
+                }
+                new.id = id;
+                new.source.clone_from(&current.source);
+                *current = new;
+            } else {
+                cards.push(new);
+            }
+            validate_graph(cards)?;
+        }
+        BoardAction::Import { message } => {
+            if cards.iter().any(|c| c.source.as_ref() == Some(&message)) {
+                return Err(bad_request("This reply is already on the board"));
+            }
+            let plan = lock(&state.brain.planning);
+            let reply = plan
+                .messages
+                .get(&task.id)
+                .into_iter()
+                .flatten()
+                .find(|m| {
+                    m.id == message
+                        && m.session_id.is_some()
+                        && m.state == protocol::PlanState::Done
+                })
+                .ok_or_else(|| bad_request("Choose a completed lead reply from this task"))?;
+            cards.extend(proposal::parse(&task, reply)?);
+            validate_graph(cards)?;
+        }
+        BoardAction::Delete { card } => {
+            if !matches!(find(cards, &card)?.state, Draft | Failed | Interrupted) {
+                return Err(bad_request("This card cannot be deleted"));
+            }
+            cards.retain(|c| c.id != card);
+            validate_graph(cards)?;
+        }
+        BoardAction::Start { cards: ids } => {
+            if project.commands.is_empty() {
+                return Err(bad_request(
+                    "Set at least one project check before approving the plan",
+                ));
+            }
+            if ids.is_empty() || ids.len() > cards.len() {
+                return Err(bad_request("Choose the draft cards to approve"));
+            }
+            for id in ids {
+                let c = find(cards, &id)?;
+                if c.state != Draft {
+                    return Err(bad_request("Approve draft cards only"));
+                }
+                owner(&task, c)?;
+                c.state = Queued;
+            }
+        }
+        BoardAction::Stop { card } => {
+            let c = find(cards, &card)?;
+            if c.state == Queued {
+                c.state = Interrupted;
+                c.error = "Stopped before starting. Review and approve again to resume.".into();
+            } else if matches!(c.state, Running | Checking) {
+                if let Some(stop) = lock(&store.stops).get(&card) {
+                    stop.cancel();
+                    return Ok(Json(project.view(&task.id)));
+                }
+                c.state = Interrupted;
+                c.error = "Stopped".into();
+            } else {
+                return Err(bad_request("This card is not running"));
+            }
+        }
+        BoardAction::Accept { card } => {
+            let c = find(cards, &card)?;
+            if c.state != Review {
+                return Err(bad_request("This card has not passed verification"));
+            }
+            engine::accept(&state, &task, c).await?;
+            c.state = Done;
+        }
+        BoardAction::Revise { card, feedback } => {
+            let c = find(cards, &card)?;
+            if !matches!(c.state, Review | Failed | Interrupted) {
+                return Err(bad_request("Choose a card to revise"));
+            }
+            let mut draft = c.draft.clone();
+            if !feedback.trim().is_empty() {
+                draft
+                    .details
+                    .push_str(&format!("\nRevision requested: {}", feedback.trim()));
+            }
+            if draft.details.chars().count() > 8000 {
+                return Err(bad_request("Shorten the revision request"));
+            }
+            let mut revised = fresh(draft, c.source.clone());
+            revised.id = card;
+            *c = revised;
+        }
+        BoardAction::Refresh => {
+            wake(&state);
+            return Ok(Json(project.view(&task.id)));
+        }
+    }
+    publish(&state, &task.folder, project).await?;
+    wake(&state);
+    Ok(Json(store.project(&task).view(&task.id)))
+}
