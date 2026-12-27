@@ -34,6 +34,17 @@ const NOTABLE_MS: u64 = 10_000;
 #[component]
 pub fn ToolView(call: ToolCall) -> impl IntoView {
     match call.name.as_str() {
+        "subAgentActivity" => {
+            let input = call.input.clone();
+            let name = text(&input, "prompt");
+            view! {
+                <div class="entry is-step">
+                    <span>"Subagent · " {name} " "</span>
+                    <crate::child::ChildLinks input=input/>
+                </div>
+            }
+            .into_any()
+        }
         "collabAgentToolCall" => {
             let input = call.input.clone();
             view! { <LineView call=call /><crate::child::ChildLinks input=input/> }.into_any()

@@ -250,12 +250,12 @@ pub fn SidePanel() -> impl IntoView {
         at_work(&tasks.unwrap_or_default())
     });
     let is_at_work = Memo::new(move |_| {
-        let tasks = side.read(|chat| chat.working.try_get());
-        tasks.is_some_and(|tasks| !tasks.is_empty())
-            || side.read(|chat| {
-                chat.tasks
-                    .try_with(|tasks| tasks.iter().any(|t| t.kind == protocol::TaskKind::Agent))
-            }) == Some(true)
+        side.read(|chat| {
+            let codex = chat.codex.try_get()?;
+            let active = chat.working.try_read()?;
+            let known = chat.tasks.try_read()?;
+            Some(crate::working::show_section(codex, &active, &known))
+        }) == Some(true)
     });
     let has_chat = move || side.chat.with(Option::is_some);
     let agent = Memo::new(move |_| if codex() { Agent::Codex } else { Agent::Claude });

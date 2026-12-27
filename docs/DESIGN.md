@@ -218,8 +218,14 @@ told why it asks, nor the id of the call.
   - *Side questions.* Only a separate ephemeral `thread/fork` can take the question.
     It runs read-only, with approvals off. Closing the request interrupts the fork,
     and the daemon unsubscribes when done. No chat id is assigned to it.
-  - *Subagents.* Collaboration items and child thread status update the working list
-    of the parent. A child's text and turn endings stay out of the parent stream.
+  - *Subagents.* Handle both `collabAgentToolCall` and the `subAgentActivity` reports
+    in Codex 0.180.0. The latter name the child by the last component of `agentPath`.
+    The activity kind controls membership in the working list. Even an `item/completed`
+    notification can announce a child starting work. A child can register descendants
+    on the same stream. If their turn began before registration, look up the current
+    turn id before steering, interrupting or matching a question. Child replies stay
+    on the child's thread. After the working list empties, transcript links still
+    open those threads. Verify their ancestry against the root chat on every read.
   - *Review.* The menu defaults to the other agent where available. Check the source
     folder, trust and Git target again on submit. A branch must exist, and a commit
     is resolved to a full id. A clean checkout can still be reviewed against a branch

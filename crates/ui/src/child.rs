@@ -24,12 +24,23 @@ pub fn OpenChild(task: Signal<TaskInfo>) -> impl IntoView {
     let available = move || {
         task.with(|t| t.kind == TaskKind::Agent && !t.key.is_empty())
             && side
-                .read(|chat| chat.child.try_with(Option::is_none))
+                .read(|chat| {
+                    chat.children.try_with(|stack| {
+                        stack.is_empty()
+                            || (chat.codex.get()
+                                && task.with(|t| stack.iter().all(|entry| entry.key != t.key)))
+                    })
+                })
                 .unwrap_or(false)
     };
     let open = move |_| {
         if let Some(chat) = untrack(|| side.read(Some)) {
-            chat.child.set(Some(task.get_untracked()));
+            // A narrow panel makes the chat (including its child dialogs) inert.
+            let selected = task.get_untracked();
+            if untrack(|| side.is_covering()) {
+                side.close();
+            }
+            chat.children.update(|stack| stack.push(selected));
         }
     };
     view! {<Show when=available><button type="button" class="more open-child" on:click=open>
@@ -346,7 +357,9 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
     };
     let can_send = move || chat.running.get() && ready.get();
     view! {
-        <dialog class="child-chat" node_ref=dialog aria-label="Subagent" on:close=move |_| chat.child.set(None)>
+        <dialog class="child-chat" node_ref=dialog aria-label="Subagent" on:close=move |_| chat.children.update(|stack| {
+            if stack.last().is_some_and(|entry|entry.key==key.get_value()){stack.pop();}
+        })>
             <div class="side-head">
                 <button type="button" class="button is-quiet" on:click=move |_| if let Some(d)=dialog.get_untracked(){d.close()}>"Back"</button>
                 <b>{if codex {"Codex"}else{"Claude"}}" · "{title}</b>

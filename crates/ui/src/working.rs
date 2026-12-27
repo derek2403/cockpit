@@ -51,6 +51,11 @@ pub fn at_work(tasks: &[WorkingTask]) -> String {
     }
 }
 
+/// Codex leaves links in the transcript. Only Claude needs the earlier list.
+pub fn show_section(codex: bool, active: &[WorkingTask], known: &[TaskInfo]) -> bool {
+    !active.is_empty() || (!codex && known.iter().any(|t| t.kind == TaskKind::Agent))
+}
+
 #[component]
 pub fn Working() -> impl IntoView {
     let side = use_side();
@@ -64,7 +69,15 @@ pub fn Working() -> impl IntoView {
     };
     let (agents, commands) = (split(false), split(true));
     let earlier = move || {
-        let mut known = side.read(|chat| chat.tasks.try_get()).unwrap_or_default();
+        // Codex keeps a link on the conversation item itself.
+        let mut known = side
+            .read(|chat| {
+                if chat.codex.try_get()? {
+                    return None;
+                }
+                chat.tasks.try_get()
+            })
+            .unwrap_or_default();
         tasks.with(|open| {
             known.retain(|task| {
                 task.kind == TaskKind::Agent && !open.iter().any(|t| t.task.key == task.key)
@@ -173,6 +186,20 @@ mod tests {
             can_stop: false,
             task: info(kind),
             agents: (0..agents).map(|_| info(TaskKind::Other)).collect(),
+        }
+    }
+
+    #[test]
+    fn codex_section_empties_even_when_history_keeps_the_agent() {
+        let active = [task(TaskKind::Agent, 0)];
+        let mut known = [active[0].task.clone()];
+        assert!(!show_section(true, &[], &[]));
+        assert!(show_section(true, &active, &[]));
+        assert!(show_section(true, &active, &known));
+        for state in [TaskState::Unknown, TaskState::Completed, TaskState::Stopped] {
+            known[0].state = state;
+            assert!(!show_section(true, &[], &known));
+            assert!(show_section(false, &[], &known));
         }
     }
 
