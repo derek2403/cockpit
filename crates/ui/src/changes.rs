@@ -3,6 +3,7 @@
 
 mod branches;
 mod graph;
+mod pulls;
 mod history;
 
 use std::collections::HashMap;
@@ -602,6 +603,9 @@ pub fn GitPage() -> impl IntoView {
             </div>
             <div class="changes-body">
                 {move || error().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
+                <Show when=move || is_there.get()>
+                    <pulls::PullRequests review=review />
+                </Show>
                 <Push review=review />
                 <Show when=move || has_files.get() fallback=move || view! { <p class="left-note">{nothing}</p> }>
                     <AllFiles review=review />

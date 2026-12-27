@@ -18,6 +18,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
 use tempfile::TempDir;
 
+mod pulls;
+
 const TOKEN: &str = "0123456789abcdef-test-token-0123456789";
 const ODD_NAMES: [&str; 8] = [
     "with space.txt",
@@ -90,7 +92,7 @@ impl Cockpit {
             .env_clear()
             .env("HOME", &root)
             // As short as launchd's.
-            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("PATH", format!("{}/bin:/usr/bin:/bin:/usr/sbin:/sbin", root.display()))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_DIR", "/nowhere")
             .env("WATCH_ROOT", root.join("Developer"))

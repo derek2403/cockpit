@@ -153,7 +153,25 @@ impl Git {
 
     /// As the user would run it, except that nothing can ask for a password.
     pub fn plain(&self) -> Command {
-        let mut command = Command::new(&self.bin);
+        self.program(&self.bin)
+    }
+
+    pub fn github(&self) -> Option<Command> {
+        let bin = std::env::split_paths(&self.path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("gh"))
+            .find(|bin| is_git(bin))?;
+        let mut command = self.program(&bin);
+        command
+            .env_remove("GH_REPO")
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
+        Some(command)
+    }
+
+    fn program(&self, bin: &Path) -> Command {
+        let mut command = Command::new(bin);
         for key in scrubbed_env() {
             command.env_remove(key);
         }

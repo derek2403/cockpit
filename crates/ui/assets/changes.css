@@ -619,3 +619,33 @@
     font-size: 1rem;
   }
 }
+
+.git-tools,
+.git-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.git-actions {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.git-tools {
+  flex-direction: column;
+  margin: 0 12px 10px;
+  overflow-wrap: anywhere;
+}
+
+.git-tools :is(input, textarea, select, button, a) {
+  min-height: max(40px, var(--control));
+  max-width: 100%;
+}
+
+.git-tools :is(input, textarea, select) {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: inherit;
+  background: transparent;
+}

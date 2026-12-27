@@ -9,6 +9,7 @@ mod clone;
 mod diff;
 mod git;
 mod history;
+mod pulls;
 mod snapshot;
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, time::Duration};
@@ -65,6 +66,7 @@ pub fn router() -> Router<Shared> {
         .route("/api/folders/{name}/changes/create", post(branches::create))
         .route("/api/folders/{name}/changes/fetch", post(branches::fetch))
         .route("/api/folders/{name}/changes/pull", post(branches::pull))
+        .route("/api/folders/{name}/changes/pull-request", get(pulls::list).post(pulls::create))
 }
 
 /// git in an open and trusted folder.

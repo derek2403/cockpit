@@ -217,3 +217,34 @@ pub struct PushRequest {
     #[serde(default)]
     pub set_upstream: bool,
 }
+
+/// The newest pull request on this branch, when GitHub CLI can reach the repository.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: String,
+    #[serde(alias = "isDraft")]
+    pub draft: bool,
+    #[serde(alias = "statusCheckRollup")]
+    pub checks: Vec<PullCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullCheck {
+    #[serde(alias = "context")]
+    pub name: String,
+    #[serde(alias = "state")]
+    pub status: String,
+    pub conclusion: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatePullRequest {
+    pub branch: String,
+    pub head: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+}
