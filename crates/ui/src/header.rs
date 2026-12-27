@@ -9,6 +9,7 @@ use crate::opener::{Standing, standing};
 use crate::picker::ChatBar;
 use crate::state::{Connection, Drawer, use_cockpit};
 use crate::theme::ThemeButton;
+use crate::update::UpdateButton;
 
 #[component]
 pub fn Header() -> impl IntoView {
@@ -45,6 +46,7 @@ pub fn Header() -> impl IntoView {
             <Show when=move || has_folder.get() fallback=|| view! { <span class="spacer"></span> }>
                 <ChatBar />
             </Show>
+            <UpdateButton />
             <FilesButton />
             <button
                 type="button"

@@ -1249,6 +1249,8 @@ pub enum DashboardEvent {
     AwakeChanged,
     /// Something in [`WakeStatus`] has changed; fetch it again.
     WakeChanged,
+    /// `GET /api/update` has news.
+    UpdateChanged,
     Lagged,
 }
 
@@ -1270,6 +1272,50 @@ pub struct WakeStatus {
     pub problem: Option<String>,
     /// To be run once in a terminal on the Mac.
     pub command: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStep {
+    #[default]
+    Idle,
+    /// Chats go on meanwhile.
+    Building,
+    /// Built. It waits until nothing runs.
+    Waiting,
+    /// The daemon is about to be replaced.
+    Installing,
+}
+
+/// `GET /api/update`, and the answer to a `PUT` of [`SetUpdate`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    /// `None` if cockpit was not installed from a Git checkout. Then it cannot update itself.
+    pub installed: Option<InstalledVersion>,
+    /// What `main` has and the installed version has not: the first lines of the newest
+    /// commits.
+    pub changes: Vec<String>,
+    /// How many there are, also those that `changes` leaves out.
+    pub count: usize,
+    pub step: UpdateStep,
+    /// What runs now, which an update lets finish.
+    pub running: Vec<String>,
+    /// Why the last update did not happen.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct InstalledVersion {
+    /// Short.
+    pub commit: String,
+    pub subject: String,
+    pub date_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetUpdate {
+    /// False cancels it, until it is being installed.
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

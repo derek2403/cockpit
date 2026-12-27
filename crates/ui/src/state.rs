@@ -27,6 +27,7 @@ use crate::settings::Settings;
 use crate::tabs::{Tabs, drawer_at_start};
 use crate::terminal;
 use crate::terminals::Terminals;
+use crate::update::Updates;
 use crate::wake::Wake;
 
 /// Decides between the connection screen and the dashboard.
@@ -87,6 +88,7 @@ pub struct Cockpit {
     pub opener: Opener,
     pub mac: MacSection,
     pub wake: Wake,
+    pub update: Updates,
     pub tabs: Tabs,
     pub changes: Review,
     /// What the prompt box can offer; `None` with a daemon that offers no choice.
@@ -239,6 +241,7 @@ impl Cockpit {
             opener: Opener::new(),
             mac: MacSection::new(),
             wake: Wake::new(),
+            update: Updates::new(),
             tabs: Tabs::new(),
             changes: Review::new(),
             options: RwSignal::new(None),
@@ -374,11 +377,13 @@ impl Cockpit {
                     self.refresh_all();
                     self.load_options();
                     self.mac.refresh(self);
+                    self.update.connected(self);
                 }
                 Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
                 Ok(DashboardEvent::JobsChanged) => self.schedule.refresh(self),
                 Ok(DashboardEvent::AwakeChanged) => self.mac.refresh(self),
                 Ok(DashboardEvent::WakeChanged) => self.wake.refresh(self),
+                Ok(DashboardEvent::UpdateChanged) => self.update.refresh(self),
                 Ok(DashboardEvent::TerminalsChanged) => self.terminals.refresh(self),
                 Ok(DashboardEvent::CodexUsageUpdate { usage }) => self.codex_usage.set(usage),
                 Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
@@ -415,6 +420,8 @@ impl Cockpit {
                 }) => {
                     chime::run_finished(self, is_error, aborted);
                     self.changes.run_finished(self, &folder);
+                    // It may have committed something to cockpit itself.
+                    self.update.refresh(self);
                 }
                 Ok(DashboardEvent::QuestionAsked { by_subagent, .. }) => {
                     chime::question_asked(self, by_subagent)

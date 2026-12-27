@@ -48,6 +48,7 @@ pub mod terminal;
 pub mod transcript;
 pub mod trust;
 pub mod ui;
+mod update;
 pub mod uploads;
 pub mod usage;
 pub mod wake;

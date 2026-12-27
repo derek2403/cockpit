@@ -156,6 +156,13 @@ impl Git {
         self.program(&self.bin)
     }
 
+    /// A script for `sh`, in the same directory and environment.
+    pub fn shell(&self, script: &str) -> Command {
+        let mut command = self.program(Path::new("/bin/sh"));
+        command.args(["-c", script]);
+        command
+    }
+
     pub fn github(&self) -> Option<Command> {
         let bin = std::env::split_paths(&self.path)
             .filter(|dir| dir.is_absolute())

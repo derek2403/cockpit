@@ -7,7 +7,7 @@
 mod branches;
 mod clone;
 mod diff;
-mod git;
+pub(crate) mod git;
 mod history;
 mod pulls;
 mod rewind;

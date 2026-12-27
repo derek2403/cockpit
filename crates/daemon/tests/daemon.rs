@@ -16,8 +16,8 @@ use protocol::{
     About, Activity, ActivityState, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, FolderInfo,
     HistoryBody, HistoryPage, Job, Listing, LiveMessage, MAX_JOBS, NewSession, Place,
     PromptOptions, Prompts, Question, QuestionOutcome, RunFlag, RunState, SessionSummary, TaskInfo,
-    TaskKind, TaskState, TerminalEvent, TerminalInfo, UsageSnapshot, WS_PROTOCOL, Window,
-    WorkingTask,
+    TaskKind, TaskState, TerminalEvent, TerminalInfo, UpdateStatus, UpdateStep, UsageSnapshot,
+    WS_PROTOCOL, Window, WorkingTask,
 };
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -845,6 +845,7 @@ async fn a_run_streams_and_lands_in_history() {
             | DashboardEvent::QuestionClosed { .. }
             | DashboardEvent::AwakeChanged
             | DashboardEvent::WakeChanged
+            | DashboardEvent::UpdateChanged
             | DashboardEvent::JobsChanged
             | DashboardEvent::Lagged => {}
         }
@@ -6535,4 +6536,95 @@ async fn rewind_codex_first_prompt_keeps_original_and_opens_empty_chat() {
         .unwrap();
     assert_ne!(changed.session.as_ref().unwrap(), &id);
     assert_eq!(cockpit.history(&id).await, history);
+}
+
+#[tokio::test]
+async fn an_update_is_built_at_once_and_installed_when_nothing_runs() {
+    let cockpit = Cockpit::start();
+    let repo = cockpit.path("repo");
+    let copy = cockpit.path("copy");
+    fs::create_dir_all(repo.join("deploy")).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", cockpit.home.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let installer = "#!/bin/bash\necho \"$*\" >> \"$HOME/calls\"\n";
+    fs::write(repo.join("deploy/install.sh"), installer).unwrap();
+    git(&repo, &["init", "-qb", "main"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "Old one"]);
+    let old = git(&repo, &["rev-parse", "HEAD"]);
+    let place = copy.to_str().unwrap();
+    git(&repo, &["worktree", "add", "-q", "--detach", place]);
+    git(&repo, &["commit", "-qm", "New button", "--allow-empty"]);
+    let new = git(&repo, &["rev-parse", "HEAD"]);
+
+    let status = || cockpit.json::<UpdateStatus>("/api/update");
+    assert_eq!(status().await, UpdateStatus::default());
+    let prefix = cockpit.path("prefix");
+    let source = format!("{place}\n{old}\n{}\n", prefix.display());
+    fs::write(cockpit.path("state/source"), source).unwrap();
+    let before = status().await;
+    assert_eq!(before.installed.unwrap().subject, "Old one");
+    assert_eq!(
+        (before.count, &before.changes[..]),
+        (1, &["New button".to_owned()][..])
+    );
+
+    let set = async |on: bool| {
+        let request = cockpit.http.put(cockpit.url("/api/update"));
+        let request = request.bearer_auth(TOKEN).json(&json!({"on": on}));
+        request.send().await.unwrap().status()
+    };
+    let until = async |step: UpdateStep| {
+        let start = Instant::now();
+        loop {
+            let now = status().await;
+            if now.step == step {
+                return now;
+            }
+            assert!(start.elapsed() < PATIENCE, "still {now:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    // Somebody's work in the checkout is left alone.
+    fs::write(copy.join("deploy/install.sh"), "mine").unwrap();
+    assert_eq!(set(true).await, StatusCode::OK);
+    let refused = until(UpdateStep::Idle).await;
+    assert!(refused.problem.unwrap().contains("not committed"));
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), old);
+    git(&copy, &["checkout", "-q", "deploy/install.sh"]);
+
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    cockpit.wait_for_file("started").await;
+    let calls = || fs::read_to_string(cockpit.path("calls")).unwrap_or_default();
+    let build = format!("--build-only --prefix {}\n", prefix.display());
+    let install = format!("--built --prefix {}\n", prefix.display());
+    assert_eq!(set(true).await, StatusCode::OK);
+    let waiting = until(UpdateStep::Waiting).await;
+    assert_eq!(waiting.running.len(), 1, "{waiting:?}");
+    assert_eq!(calls(), build);
+    assert_eq!(
+        set(true).await,
+        StatusCode::BAD_REQUEST,
+        "only one at a time"
+    );
+    assert_eq!(set(false).await, StatusCode::OK);
+    assert_eq!(status().await.step, UpdateStep::Idle);
+
+    assert_eq!(set(true).await, StatusCode::OK);
+    until(UpdateStep::Waiting).await;
+    fs::write(cockpit.path("go"), "").unwrap();
+    eventually(|| calls() == format!("{build}{build}{install}")).await;
+    assert_eq!(status().await.step, UpdateStep::Installing);
+    assert_eq!(git(&copy, &["rev-parse", "HEAD"]), new);
 }

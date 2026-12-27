@@ -199,6 +199,16 @@ told why it asks, nor the id of the call.
   paths ending with that name in this chat, the last one first, then the project. Outside
   the home folder it reads only the temporary folders. Content decides what a picture is.
 
+- **Cockpit installs its own updates.** `deploy/install.sh` leaves in `state/source` where it
+  was run and which commit it installed. The Update button compares that with `main` of the
+  same repository. It builds first, while chats go on, waits until no chat, side question or
+  program in a terminal has run for a few seconds, and then starts the installer in a process
+  group of its own, as launchd ends the daemon's group. A checkout with uncommitted changes, on
+  another branch or with commits of its own is left alone and the dialog says so. The log is
+  `logs/update.log`. An executable `after-update` beside `env` runs afterwards, for steps
+  that belong to one Mac only. A page compares the name of its script with the one its server
+  has now, and offers to reload.
+
 ### Agent sessions
 
 - **Codex chats** share one app-server. The daemon starts it on demand and closes its

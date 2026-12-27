@@ -88,6 +88,13 @@ async fn exchange_until<T: DeserializeOwned>(
     })
 }
 
+/// The page as its own server has it now, which need not be the Mac. Without the token.
+pub async fn own_page() -> Result<String, Failure> {
+    let own = Settings::default();
+    let signal = AbortSignal::timeout_with_u32(REQUEST_TIMEOUT_MS);
+    fetch_text(&own, "GET", "/", None, &signal).await
+}
+
 pub async fn chat_markdown(
     settings: &Settings,
     folder: &str,
@@ -118,9 +125,11 @@ async fn fetch_text(
 ) -> Result<String, Failure> {
     let unreachable = |_: JsValue| Failure::Unreachable;
     let headers = Headers::new().map_err(unreachable)?;
-    headers
-        .set("Authorization", &format!("Bearer {}", settings.token))
-        .map_err(unreachable)?;
+    if !settings.token.is_empty() {
+        headers
+            .set("Authorization", &format!("Bearer {}", settings.token))
+            .map_err(unreachable)?;
+    }
     let init = RequestInit::new();
     init.set_method(method);
     if let Some(json) = json {

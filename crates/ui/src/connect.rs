@@ -12,6 +12,7 @@ use crate::push::{self, PushChoice};
 use crate::settings::{Settings, check_token, is_mixed_content, parse_base, published_base};
 use crate::state::{Gate, use_cockpit};
 use crate::theme::ThemeChoice;
+use crate::update::VersionRow;
 
 #[component]
 pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) -> impl IntoView {
@@ -222,6 +223,7 @@ pub fn SettingsDialog(
                 <ThemeChoice />
                 <PushChoice />
                 <KeyTest />
+                <VersionRow leave=open />
                 <ConnectForm on_change=on_change />
             </Show>
             <button type="button" class="button is-quiet" on:click=disconnect>

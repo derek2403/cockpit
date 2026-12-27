@@ -344,6 +344,11 @@ impl Runner {
         self.collect_active(|id, run| Some((id, run.folder.clone(), !run.questions.is_empty())))
     }
 
+    /// Folder and title of each chat with a run.
+    pub fn at_work(&self) -> Vec<(String, Option<String>)> {
+        self.collect_active(|_, run| Some((run.folder.clone(), run.title.clone())))
+    }
+
     pub fn active_in(&self, folder: &str) -> Vec<ActiveSession> {
         self.collect_active(|id, run| {
             (run.folder == folder).then(|| ActiveSession {

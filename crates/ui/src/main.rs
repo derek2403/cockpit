@@ -59,6 +59,7 @@ mod terminals;
 mod theme;
 mod timeline;
 mod tools;
+mod update;
 mod wake;
 mod working;
 

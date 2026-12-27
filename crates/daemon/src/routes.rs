@@ -137,6 +137,10 @@ pub fn router(state: Shared) -> Router {
             post(outside::ask).layer(DefaultBodyLimit::max(outside::MAX_EVENT)),
         )
         .route("/api/wake", get(wake::status).put(wake::set))
+        .route(
+            "/api/update",
+            get(crate::update::status).put(crate::update::set),
+        )
         .route("/api/mac", get(mac::status))
         .route("/api/mac/awake", get(mac::awake).put(mac::set_awake))
         .route("/api/mac/stop", post(mac::stop))

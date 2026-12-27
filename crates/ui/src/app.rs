@@ -27,6 +27,7 @@ use crate::signin::{self, Link, ReplaceToken};
 use crate::state::{Cockpit, Connection, Drawer, Gate};
 use crate::tabs::shortcut;
 use crate::terminal::{TerminalDrawer, is_toggle};
+use crate::update::UpdateDialog;
 
 const NARROW: &str = "(max-width: 800px)";
 
@@ -471,6 +472,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <crate::library::Dialog />
             <crate::rewind::Dialog />
             <PreviewsDialog />
+            <UpdateDialog />
             <ScheduleDialog />
         </div>
         <Show when=move || cockpit.mac.screen_open.get()>
