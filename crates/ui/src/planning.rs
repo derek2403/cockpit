@@ -1,5 +1,6 @@
 //! A planning round sends one turn to each selected lead. The conversation
 //! belongs to the task, while notes are shared across the whole project.
+mod board;
 mod chat;
 mod memory;
 mod usage;
@@ -34,6 +35,7 @@ struct Room {
     scope: RwSignal<String>,
     editing: RwSignal<bool>,
     revision: StoredValue<u64>,
+    tab: RwSignal<bool>,
 }
 
 impl Room {
@@ -155,6 +157,7 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
         scope: RwSignal::new("project".into()),
         editing: RwSignal::default(),
         revision: StoredValue::default(),
+        tab: RwSignal::default(),
     };
     Effect::new(move || {
         cockpit.brain.plan_changes.track();
@@ -168,18 +171,23 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
     };
     view! {
         <div class="planning" class:show-notes=room.memory>
-            <section class="plan-main" aria-label="Planning chat">
+            <section class="plan-main" aria-label="Task workspace">
                 <div class="plan-bar">
                     <div>
                         <h2>{move ||task.with(|t|t.as_ref().map(|t|t.title.clone()))}</h2>
-                        <span>"Planning chat"</span>
+
                     </div>
                     <usage::Usage room=room />
-                    <button type="button" class="button plan-open-notes" on:click=move |_|room.memory.set(true)>
+                    <div class="plan-tabs" role="tablist" aria-label="Task workspace">
+                        <button role="tab" aria-selected=move ||(!room.tab.get()).to_string() class:active=move ||!room.tab.get() on:click=move |_|room.tab.set(false)>"Planning chat"</button>
+                        <button role="tab" aria-selected=move ||room.tab.get().to_string() class:active=room.tab on:click=move |_|room.tab.set(true)>"Board"</button>
+                    </div>
+                    <Show when=move ||!room.tab.get()><button type="button" class="button plan-open-notes" on:click=move |_|room.memory.set(true)>
                         <Icon glyph=Glyph::Pin />"Memory" <span>{notes}</span>
-                    </button>
+                    </button></Show>
                 </div>
-                <chat::Conversation room=room />
+                <div class="plan-chat-wrap" class:plan-tab-hidden=move ||room.tab.get()><chat::Conversation room=room /></div>
+                <Show when=move ||room.tab.get()><board::BoardView room=room /></Show>
             </section>
             <memory::Memory room=room />
             {move || room.error.get().or_else(||room.load_error.get()).map(|e|view!{

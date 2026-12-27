@@ -551,3 +551,44 @@
 }
 .plan-review-import:hover, .plan-seen:hover { background: var(--hover); }
 .plan-notes .plan-return { justify-content: center; }
+
+.plan-chat-wrap { display: contents; }
+.plan-chat-wrap.plan-tab-hidden { display: none; }
+.plan-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  background: var(--hover);
+  border-radius: 10px;
+}
+.plan-tabs button {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  padding: 7px 12px;
+  font-size: var(--size-meta);
+  white-space: nowrap;
+}
+.plan-tabs button.active {
+  background: var(--bg);
+  box-shadow: 0 1px 3px #0001;
+  color: var(--strong);
+  font-weight: 600;
+}
+.plan-send .draft-cards {
+  border-radius: var(--radius);
+  padding: 0 9px;
+  font-size: var(--size-meta);
+  border: 0;
+  background: var(--surface);
+}
+.plan-send .draft-cards:disabled { display: none; }
+.plan-send span { flex: 1; }
+.plan-message .plan-keep { display: inline-flex; margin-right: 12px; }
+@media (max-width: 620px) {
+  .plan-main > .plan-bar { height: auto; min-height: 60px; flex-wrap: wrap; padding-block: 6px; }
+  .plan-bar .plan-tabs { order: 1; flex: 1 0 100%; }
+  .plan-tabs button { flex: 1; min-height: 32px; }
+}
