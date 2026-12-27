@@ -199,11 +199,13 @@ pub fn ChatBar() -> impl IntoView {
                             let agent = if codex { Agent::Codex } else { Agent::Claude };
                             view! { <AgentMark agent=agent /><span class="visually-hidden">{agent_name(agent)}": "</span> }
                         })}
+                        {is_sent.then(|| view! { <crate::library::Pinned session=id.get_value() /> })}
                         {title}
                     </span>
                     <span class="session-meta">{meta}</span>
                 </button>
                 {is_sent.then(|| view! {
+                    <crate::library::Options session=id.get_value() />
                     <button
                         type="button"
                         class="icon-button session-rename"

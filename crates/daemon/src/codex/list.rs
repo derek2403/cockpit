@@ -49,7 +49,7 @@ impl Index {
         let shared = state.clone();
         state.tasks.spawn(async move {
             loop {
-                let result = load(&shared, &name).await;
+                let result = load(&shared, &name, false).await;
                 let mut folders = lock(&shared.codex_index.0);
                 let Some(folder) = folders.get_mut(&name) else {
                     return;
@@ -89,7 +89,7 @@ impl Index {
     }
 }
 
-async fn load(state: &Shared, name: &str) -> Result<Vec<SessionSummary>, String> {
+pub(crate) async fn load(state: &Shared, name: &str, archived: bool) -> Result<Vec<SessionSummary>, String> {
     let cwd = state.opened.resolve(name).ok_or("Folder closed")?;
     if !state.trust.is_trusted(&cwd) {
         return Ok(vec![]);
@@ -102,7 +102,7 @@ async fn load(state: &Shared, name: &str) -> Result<Vec<SessionSummary>, String>
         let page = client
             .call(
                 "thread/list",
-                json!({"cwd":cwd,"archived":false,"cursor":cursor,"limit":100}),
+                json!({"cwd":cwd,"archived":archived,"cursor":cursor,"limit":100}),
             )
             .await?;
         let threads = page["data"].as_array().ok_or("Invalid Codex list")?;
@@ -125,6 +125,7 @@ async fn load(state: &Shared, name: &str) -> Result<Vec<SessionSummary>, String>
                 .or_else(|| thread["preview"].as_str().and_then(title_from_prompt))
                 .unwrap_or_else(|| "Untitled chat".into());
             rows.push(SessionSummary {
+        pinned: false,
                 agent: Agent::Codex,
                 session_id: id.into(),
                 title,

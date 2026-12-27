@@ -83,6 +83,10 @@ pub fn router(state: Shared) -> Router {
         .route("/api/sessions/{id}", delete(delete_session))
         .route("/api/sessions/{id}/title", put(rename_session))
         .route("/api/sessions/{id}/history", get(history))
+        .route("/api/sessions/{id}/mark", put(crate::library::mark))
+        .route("/api/folders/{name}/library", get(crate::library::list))
+        .route("/api/sessions/{id}/find", post(crate::library::find))
+        .route("/api/sessions/{id}/fork", post(crate::fork::fork))
         .route("/api/sessions/{id}/markdown", get(crate::markdown::export))
         .route("/api/sessions/{id}/btw", post(btw::ask))
         .route("/api/sessions/{id}/tasks/stop", post(stop_task))
@@ -421,7 +425,7 @@ async fn review(
     ))
 }
 
-async fn create_chat(
+pub(crate) async fn create_chat(
     state: &Shared,
     name: &str,
     agent: protocol::Agent,
@@ -532,8 +536,12 @@ async fn history(
     let query = parsed(query)?;
     let id = session_id(&id)?;
     let limit = query.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
+    history_page(state, id, query.before, limit).await
+}
+
+pub(crate) async fn history_page(state: Shared, id: Uuid, before: Option<u64>, limit: usize) -> Reply<HistoryPage> {
     if state.chats.is_codex(id) {
-        return crate::codex::page(&state, id, query.before, limit).await;
+        return crate::codex::page(&state, id, before, limit).await;
     }
     let slots = Arc::clone(&state);
     let _slot = slots.scan_slots.acquire().await.map_err(|_| internal())?;
@@ -547,7 +555,7 @@ async fn history(
         // A Claude process elsewhere may still be busy with what it has started.
         let alive_since = live::held_since(&state.config.live_sessions_dir(), id, &[]);
         let page = match bounds.transcript {
-            Some(path) => transcript::page(&path, bounds.end, query.before, limit, alive_since)
+            Some(path) => transcript::page(&path, bounds.end, before, limit, alive_since)
                 .map_err(|e| match e {
                     HistoryError::BadCursor => {
                         bad_request("before is not a cursor of this session")

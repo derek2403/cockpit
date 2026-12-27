@@ -244,7 +244,8 @@ impl Snapshot {
             pinned_ms,
             ..
         } = folder;
-        let sessions = session_files(state, path);
+        let mut sessions = session_files(state, path);
+        sessions.retain(|s| !state.marks.hidden(s.id));
         let codex = state.codex_index.rows(name);
         let runs = || self.active.iter().filter(|run| run.0 == *name);
         let is_working = |agent: &Agent| {

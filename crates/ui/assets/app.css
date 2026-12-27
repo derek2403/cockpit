@@ -1394,6 +1394,7 @@ button:disabled {
   padding: 4px 0 12px 22px;
 }
 
+.reply-fork,
 .reply-copy {
   display: inline-flex;
   align-items: center;
@@ -1408,14 +1409,21 @@ button:disabled {
   font-size: var(--size-label);
 }
 
+.reply-fork:hover,
 .reply-copy:hover {
   background: var(--surface);
   color: var(--strong);
 }
 
+.reply-fork .icon,
 .reply-copy .icon {
   width: 14px;
   height: 14px;
+}
+
+.reply-fork {
+  margin-left: 4px;
+  min-height: 40px;
 }
 
 /* More steps follow: only under the mouse, and without moving anything. */

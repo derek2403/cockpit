@@ -75,7 +75,7 @@ for line in sys.stdin:
         while (home / "slow").exists():
             time.sleep(0.02)
         rows = []
-        if (home / "external").exists() and not (home / "archived").exists():
+        if (home / "external").exists() and bool(p.get("archived")) == (home / "archived").exists():
             name = (home / "name").read_text() if (home / "name").exists() else None
             row = dict(id="outside", cwd=p["cwd"], preview="Earlier", name=name,
                        source="cli", updatedAt=1)
@@ -93,6 +93,13 @@ for line in sys.stdin:
             end = start + p["limit"]
         cursor = f"page:{end}" if end < len(turns) else None
         send(id=key, result=dict(data=turns[start:end], nextCursor=cursor))
+    elif method == "thread/name/set" and p["threadId"].startswith("saved-"):
+        (home / "fork-name").write_text(p["name"])
+        send(id=key, result={})
+    elif method == "thread/unarchive":
+        assert p["threadId"] == "outside"
+        (home / "archived").unlink()
+        send(id=key, result={})
     elif method == "thread/name/set":
         assert p["threadId"] == "outside"
         (home / "name").write_text(p["name"])
@@ -161,6 +168,16 @@ for line in sys.stdin:
         notify("item/completed", item=leave)
         if not (home / "hold-review").exists():
             finish("completed")
+    elif method == "thread/fork" and not p.get("ephemeral"):
+        assert p["excludeTurns"] and Path(p["cwd"]).name == "app"
+        fork = "saved-" + str(key)
+        forks.add(fork)
+        rows = saved[p["threadId"]]
+        if p.get("lastTurnId"):
+            start = next(i for i, r in enumerate(rows) if r["id"] == p["lastTurnId"])
+            rows = rows[start:]
+        saved[fork] = rows.copy()
+        send(id=key, result=dict(thread=dict(id=fork, ephemeral=False, forkedFromId=p["threadId"])))
     elif method == "thread/fork":
         assert p["threadId"] in saved and p["ephemeral"] and p["excludeTurns"]
         assert p["approvalPolicy"] == "never" and p["sandbox"] == "read-only"

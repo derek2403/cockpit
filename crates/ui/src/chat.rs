@@ -995,6 +995,51 @@ impl Chat {
     // Scrolling. The view sticks to the bottom until the reader scrolls up; otherwise
     // the entry at the top of the view stays where it is while the list changes.
 
+    pub fn item_id(self, key: u64) -> Option<String> {
+        self.with(|inner| inner.timeline.id_for(key)).flatten()
+    }
+
+    fn follow_match(self) {
+        let jump = crate::library::library().jump;
+        Effect::new(move || {
+            let Some((session, item)) = jump.get() else {
+                return;
+            };
+            if !self.is_session(&session) || self.phase.get() != Phase::Ready {
+                return;
+            }
+            self.entries.track();
+            if let Some(key) = self.with(|inner| inner.timeline.key_for(&item)).flatten() {
+                jump.set(None);
+                self.release_bottom();
+                request_animation_frame(move || {
+                    if self.is_gone() {
+                        return;
+                    }
+                    if let Some(row) = document().get_element_by_id(&format!("message-{key}")) {
+                        row.scroll_into_view();
+                        let _ = row.set_attribute("data-found", "");
+                        spawn_local(async move {
+                            sleep(3000).await;
+                            let _ = row.remove_attribute("data-found");
+                        });
+                    }
+                });
+            } else {
+                match self.older.get() {
+                    Older::Available => self.load_older(),
+                    Older::Loading => (),
+                    _ => {
+                        jump.set(None);
+                        self.rejected.set(Some(
+                            "Could not find that message. Try the search again.".into(),
+                        ));
+                    }
+                }
+            }
+        });
+    }
+
     pub fn jump_to_latest(self) {
         self.with(|inner| inner.stick = true);
         self.settle_scroll();
@@ -1176,6 +1221,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
         });
     });
     chat.follow_choice();
+    chat.follow_match();
     chat.start();
 
     Effect::new(move || {
@@ -1229,7 +1275,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                                     class:is-followed=move || chunk.line.get().1
                                 >
                                     <For each=move || chunk.rows.get() key=|entry| entry.key let:entry>
-                                        <EntryView entry=entry />
+                                        <EntryView entry=entry primary=true />
                                     </For>
                                 </div>
                             </For>

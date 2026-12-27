@@ -857,6 +857,7 @@ fn Details() -> impl IntoView {
     let summary = Memo::new(move |_| summary(cockpit));
     let path = move || folder.with(|f| f.as_ref().map(|f| f.path.clone()));
     let branch = move || folder.with(|f| f.as_ref()?.git_branch.clone());
+    let library = crate::library::library();
     let messages = move || summary.with(|s| s.as_ref().map_or(0, |s| s.message_count));
     let side = use_side();
     let codex = move || side.read(|c| c.codex.try_get()) == Some(true);
@@ -877,6 +878,9 @@ fn Details() -> impl IntoView {
                     <dd>{messages}</dd>
                 </Show>
             </dl>
+            <button type="button" class="button find-message" on:click=move |_| library.search(true)>
+                <Icon glyph=Glyph::Search />"Find in this chat"
+            </button>
             <CopyCommand />
             {move || side.chat.get().map(|chat| view! { <crate::export::Export chat=chat /> })}
 

@@ -15,6 +15,7 @@ use crate::state::{Remote, use_cockpit};
 #[component]
 pub fn ChatsPage() -> impl IntoView {
     let cockpit = use_cockpit();
+    let library = crate::library::library();
     let filter = RwSignal::new(String::new());
     let names = Memo::new(move |_| {
         let needle = filter.with(|f| f.trim().to_lowercase());
@@ -76,6 +77,9 @@ pub fn ChatsPage() -> impl IntoView {
                     on:input=move |event| filter.set(event_target_value(&event))
                 />
             </div>
+            <button type="button" class="foot-button search-chats" hidden=move || is_empty.get() on:click=move |_| library.search(false)>
+                <Icon glyph=Glyph::Search /><span>"Search chats"</span>
+            </button>
             <button type="button" class="foot-button open-folder" hidden=move || is_empty.get() on:click=move |_| cockpit.opener.show()>
                 <Icon glyph=Glyph::Plus />
                 <span>"Open folder\u{2026}"</span>
@@ -326,6 +330,7 @@ fn ChatRow(
                     <AgentMark agent=agent />
                     <span class="visually-hidden">{agent_name(agent)}": "</span>
                 })}
+                <Show when=move || get(|chat| chat.pinned)><Icon glyph=Glyph::Pin /></Show>
                 <span class="chat-row-title">{title}</span>
                 <Show when=move || get(|chat| chat.waiting)>
                     <span class="needs-answer" title="Waits for your answer">"Answer"</span>
@@ -346,6 +351,7 @@ fn ChatRow(
                 </span>
             </button>
             <span class="chat-tools">
+                <crate::library::Options session=id.get_value() />
                 <button
                     type="button"
                     class="icon-button"
@@ -381,6 +387,7 @@ mod tests {
     #[test]
     fn the_chat_on_screen_is_always_listed() {
         let chat = |id: usize| SessionSummary {
+        pinned: false,
             agent: Agent::Claude,
             session_id: id.to_string(),
             title: String::new(),

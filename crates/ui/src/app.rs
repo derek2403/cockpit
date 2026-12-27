@@ -288,6 +288,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     provide_context(cockpit);
     cockpit.start();
     provide_context(Folds::load());
+    provide_context(crate::library::Library::new());
     let side = Side::new(cockpit);
     provide_context(side);
     let files = Files::new(cockpit);
@@ -456,6 +457,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <OpenFolderDialog />
             <CloneDialog />
             <MacDialog />
+            <crate::library::Dialog />
             <PreviewsDialog />
             <ScheduleDialog />
         </div>

@@ -254,6 +254,8 @@ pub struct CreateSession {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSummary {
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
     pub agent: Agent,
     pub session_id: String,
     pub title: String,
@@ -1593,4 +1595,26 @@ mod tests {
         assert_eq!(v["kind"], "tool_use");
         assert_eq!(serde_json::from_value::<HistoryItem>(v).unwrap(), h);
     }
+}
+
+/// PUT /api/sessions/{id}/mark
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMark {
+    Pin,
+    Unpin,
+    Archive,
+    Restore,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatHit {
+    pub item: String,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChatHits {
+    pub hits: Vec<ChatHit>,
+    pub before: Option<u64>,
 }

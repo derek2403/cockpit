@@ -5981,11 +5981,165 @@ async fn codex_markdown_follows_the_cursor_and_respects_the_folder() {
 
 #[tokio::test]
 async fn codex_fast_is_checked_against_the_selected_model() {
-    let cockpit=Cockpit::with_codex();
-    let (_,mut ws)=cockpit.codex_chat().await;
-    for (model,fast,error) in [("small",true,true),("large",true,false),("large",false,false)] {
-        let text=if fast {"fast turn"} else {"standard turn"};
+    let cockpit = Cockpit::with_codex();
+    let (_, mut ws) = cockpit.codex_chat().await;
+    for (model, fast, error) in [
+        ("small", true, true),
+        ("large", true, false),
+        ("large", false, false),
+    ] {
+        let text = if fast { "fast turn" } else { "standard turn" };
         send(&mut ws,json!({"type":"prompt","folder":"app","text":text,"options":{"model":model,"fast":fast}})).await;
-        assert_eq!(done(&whole_run(&mut ws).await),(error,false));
+        assert_eq!(done(&whole_run(&mut ws).await), (error, false));
     }
+}
+
+impl Cockpit {
+    async fn library_request(&self, id: &str, action: &str, value: Value) -> reqwest::Response {
+        let method = if action == "mark" {
+            Method::PUT
+        } else {
+            Method::POST
+        };
+        self.http
+            .request(method, self.url(&format!("/api/sessions/{id}/{action}")))
+            .bearer_auth(TOKEN)
+            .json(&value)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn library_finds_older_messages_and_archives_without_moving_claude() {
+    let cockpit = Cockpit::start();
+    let mut items = vec![cockpit.user("app", "Needle in original")];
+    items.extend((0..405).map(|_| cockpit.user("app", "later")));
+    let path = cockpit.write_transcript("app", ID, &items);
+    let before = fs::read(&path).unwrap();
+    let first: protocol::ChatHits = cockpit
+        .library_request(ID, "find", json!({"text":"needle"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(first.hits.is_empty() && first.before.is_some());
+    let earlier: protocol::ChatHits = cockpit
+        .library_request(ID, "find", json!({"text":"needle","before":first.before}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(earlier.hits[0].item, "0:0");
+    for action in ["pin", "archive", "restore", "unpin"] {
+        assert_eq!(
+            cockpit
+                .library_request(ID, "mark", json!(action))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        let chats: Vec<SessionSummary> = cockpit.json("/api/folders/app/sessions").await;
+        if action == "archive" {
+            assert!(chats.is_empty());
+            let archived: Vec<SessionSummary> = cockpit
+                .json("/api/folders/app/library?agent=claude&archived=true")
+                .await;
+            assert_eq!(archived[0].session_id, ID);
+        } else {
+            assert_eq!(chats[0].pinned, action != "unpin");
+        }
+    }
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[tokio::test]
+async fn library_codex_find_archive_restore_and_fork() {
+    let cockpit = Cockpit::with_codex();
+    let id = cockpit.external_chat().await.session_id;
+    let result: protocol::ChatHits = cockpit
+        .library_request(&id, "find", json!({"text":"DONE"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result.hits[0].excerpt, "Done");
+    let before = cockpit.history(&id).await;
+    let fork: NewSession = cockpit
+        .library_request(
+            &id,
+            "fork",
+            json!({"folder":"app","title":"Sample","item":result.hits[0].item}),
+        )
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(fork.session_id, id);
+    assert_eq!(cockpit.history(&fork.session_id).await.items, before.items);
+    assert_eq!(
+        read_trimmed(&cockpit.path("fake/fork-name")),
+        "Fork of Sample"
+    );
+    assert_eq!(cockpit.history(&id).await, before);
+    assert_eq!(
+        cockpit
+            .library_request(&id, "mark", json!("archive"))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let archived: Vec<SessionSummary> = cockpit
+        .json("/api/folders/app/library?agent=codex&archived=true")
+        .await;
+    assert_eq!(archived[0].session_id, id);
+    assert_eq!(
+        cockpit
+            .library_request(&id, "mark", json!("restore"))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(!cockpit.path("fake/archived").exists());
+}
+
+#[tokio::test]
+async fn library_claude_forks_through_a_reply_without_touching_the_original() {
+    let cockpit = Cockpit::start();
+    let reply = json!({"type":"assistant","uuid":session_ids().next().unwrap(),"message":{"model":"claude-test-1","content":[{"type":"text","text":"ok"}]}});
+    let path = cockpit.write_transcript(
+        "app",
+        ID,
+        &[
+            cockpit.user("app", "Earlier"),
+            reply,
+            cockpit.user("app", "Later"),
+        ],
+    );
+    let before = fs::read(&path).unwrap();
+    let history = cockpit.history(ID).await;
+    let fork: NewSession = cockpit
+        .library_request(
+            ID,
+            "fork",
+            json!({"folder":"app","title":"Sample","item":history.items[1].id}),
+        )
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(fork.session_id, ID);
+    assert_eq!(cockpit.history(&fork.session_id).await.items.len(), 2);
+    assert_eq!(fs::read(path).unwrap(), before);
+    let chats: Vec<SessionSummary> = cockpit.json("/api/folders/app/sessions").await;
+    assert!(
+        chats
+            .iter()
+            .any(|chat| chat.session_id == fork.session_id && chat.title == "Fork of Sample")
+    );
 }

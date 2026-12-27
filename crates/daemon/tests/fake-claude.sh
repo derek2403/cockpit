@@ -2,6 +2,23 @@
 # Stands in for the real CLI: same arguments, stream and transcript shapes. The prompt
 # picks the behaviour. Files in $HOME let a test look inside and hold a run open.
 note() { echo '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","origin":{"kind":"task-notification"}}'; }
+case " $* " in *" --fork-session --session-id "*)
+    [ "$(cat)" = "/context" ] || exit 1
+    dir="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')"
+    src="$dir/$3.jsonl"
+    dst="$dir/$6.jsonl"
+    [ ! -e "$dst" ] || exit 1
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = --resume-session-at ]; then
+            awk -v id="$2" '{ print; if (index($0, id)) exit }' "$src" > "$dst"
+            exit $?
+        fi
+        shift
+    done
+    cp "$src" "$dst"
+    exit $?
+    ;;
+esac
 case " $* " in *" --fork-session "*)
     # A side question. Its last word picks the behaviour and names the files.
     question=$(cat)
@@ -30,7 +47,7 @@ case " $* " in *" --fork-session "*)
         wait
         ;;
     esac
-    echo '{"type":"system","subtype":"init","model":"claude-test-1"}'
+    echo '{"type":"system","subtype":"init","model":"claude-test-1","slash_commands":["init","__internal","shell","my-skill"],"terminal_slash_commands":["shell"]}'
     note
     echo '{"type":"result","subtype":"success","is_error":false,"result":"It is **42**"}'
     rm "$live"

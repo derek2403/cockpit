@@ -6,7 +6,7 @@ mod events;
 mod history;
 pub(crate) use history::export;
 pub use history::{Cursors, page};
-mod list;
+pub(crate) mod list;
 pub use list::Index;
 mod requests;
 pub(crate) use requests::Requests;

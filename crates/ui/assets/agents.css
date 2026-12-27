@@ -351,3 +351,88 @@
     top: 2px;
   }
 }
+
+/* Chat actions share the space at the end of the row. */
+.session-row:has(.chat-options) .session {
+  padding-right: 108px;
+}
+
+.session-row .chat-options {
+  position: absolute;
+  right: 60px;
+  top: calc(50% - 20px);
+  width: 40px;
+  height: 40px;
+}
+
+.chat-tools .chat-options {
+  width: 40px;
+  min-height: 40px;
+  align-self: center;
+}
+
+.chat-item:is(:hover, :focus-within) .chat-row {
+  padding-right: 98px;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .session-row:has(.chat-options) .session {
+    padding-right: 136px;
+  }
+
+  .session-row .chat-options {
+    right: 88px;
+  }
+
+  .chat-item.is-current .chat-row {
+    padding-right: 120px;
+  }
+
+  .chat-item.is-current .chat-tools .chat-options {
+    width: 40px;
+  }
+}
+
+.library button,
+.find-message,
+.search-chats {
+  min-height: 40px;
+}
+
+.library-title,
+.excerpt,
+.library .error-box {
+  overflow-wrap: anywhere;
+}
+
+.library-query {
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.library-query input {
+  min-width: 0;
+  flex: 1;
+  padding: 0 8px;
+  font-size: 1rem;
+  border: 1px solid var(--edge);
+  color: var(--text);
+  background: var(--field);
+  border-radius: var(--radius);
+}
+
+.library-hits {
+  max-height: 54vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.entry[data-found] {
+  outline: 2px solid var(--edge);
+  background: var(--selected);
+}
+
+.entry[id] {
+  scroll-margin-top: 18px;
+}

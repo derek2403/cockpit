@@ -28,6 +28,7 @@ mod highlight;
 mod icons;
 mod keyrow;
 mod left;
+mod library;
 mod mac;
 mod markdown;
 mod mascot;

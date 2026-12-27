@@ -13,7 +13,7 @@ use crate::mention::with_mentions;
 use crate::timeline::{Body, Entry, Prose};
 
 #[component]
-pub fn EntryView(entry: Entry) -> impl IntoView {
+pub fn EntryView(entry: Entry, #[prop(optional)] primary: bool) -> impl IntoView {
     match &entry.body {
         Body::User {
             text,
@@ -25,7 +25,7 @@ pub fn EntryView(entry: Entry) -> impl IntoView {
                 view! { <p class="attachment">{format!("{} attached", plural(*images, "image"))}</p> }
             });
             view! {
-                <article class="entry is-user" aria-label="You" title=entry.at_ms.map(local_time)>
+                <article id=primary.then(|| format!("message-{}", entry.key)) class="entry is-user" aria-label="You" title=entry.at_ms.map(local_time)>
                     {to.clone().map(|title| view! { <p class="sent-to">"To " {title}</p> })}
                     {(!text.is_empty()).then(|| view! { <div class="prompt">{with_mentions(text)}</div> })}
                     {(!uploads.is_empty()).then(|| view! { <SentImages ids=uploads.clone() /> })}
@@ -35,7 +35,8 @@ pub fn EntryView(entry: Entry) -> impl IntoView {
             .into_any()
         }
         Body::Assistant(prose) => {
-            view! { <ProseView prose=prose.clone() at_ms=entry.at_ms /> }.into_any()
+            view! { <ProseView entry_key=primary.then_some(entry.key) prose=prose.clone() at_ms=entry.at_ms /> }
+                .into_any()
         }
         Body::Tool(call) => view! { <ToolView call=call.clone() /> }.into_any(),
         Body::Notice(text) => {
@@ -83,7 +84,7 @@ fn CopyReply(text: ArcRwSignal<String>) -> impl IntoView {
 /// Finished text renders once. Streaming text renders block by block: settled blocks
 /// are appended and left alone, and only the last block is replaced.
 #[component]
-fn ProseView(prose: Prose, at_ms: Option<u64>) -> impl IntoView {
+fn ProseView(entry_key: Option<u64>, prose: Prose, at_ms: Option<u64>) -> impl IntoView {
     let settled = NodeRef::<html::Div>::new();
     let tail = NodeRef::<html::Div>::new();
     let Prose { text, streaming } = prose;
@@ -121,12 +122,13 @@ fn ProseView(prose: Prose, at_ms: Option<u64>) -> impl IntoView {
         });
     }
     view! {
-        <article class="entry is-step is-claude" aria-label="Reply" title=at_ms.map(local_time)>
+        <article id=entry_key.map(|key|format!("message-{key}")) class="entry is-step is-claude" aria-label="Reply" title=at_ms.map(local_time)>
             <i class="dot" aria-hidden="true"></i>
             <div class="markdown" node_ref=settled inner_html=initial></div>
             <div class="markdown" node_ref=tail></div>
             <Show when=move || !is_live.get()>
                 <CopyReply text=written.clone() />
+                {entry_key.map(|key|view!{<crate::library::Fork key=key />})}
             </Show>
         </article>
     }

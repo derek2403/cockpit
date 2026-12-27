@@ -468,6 +468,22 @@ impl Timeline {
         Some(run) > self.completed_run && low.is_some_and(|low| run >= low)
     }
 
+    pub fn key_for(&self, id: &str) -> Option<u64> {
+        self.history
+            .iter()
+            .find(|s| s.id == id)?
+            .entry
+            .as_ref()
+            .map(|entry| entry.key)
+    }
+
+    pub fn id_for(&self, key: u64) -> Option<String> {
+        self.history
+            .iter()
+            .find(|s| s.entry.as_ref().is_some_and(|entry| entry.key == key))
+            .map(|s| s.id.clone())
+    }
+
     pub fn prev_cursor(&self) -> Option<u64> {
         self.prev_cursor
     }
