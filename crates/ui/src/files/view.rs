@@ -67,7 +67,7 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
             </div>
             {move || files.error.get().map(|error| view! { <ErrorLine error=error /> })}
             <div class="file-body" node_ref=body tabindex="0" role="region" aria-label="Content">
-                <Content path=shown facts=facts wait=0 />
+                <Content path=shown facts=facts wait=0 line=alone.then(||files.line.get_value()).flatten() />
             </div>
         </div>
     }
@@ -75,7 +75,12 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
 
 /// What is in a file. It is asked for after `wait`, if it is still on screen by then.
 #[component]
-pub fn Content(path: String, facts: RwSignal<Option<String>>, wait: u32) -> impl IntoView {
+pub fn Content(
+    path: String,
+    facts: RwSignal<Option<String>>,
+    wait: u32,
+    #[prop(default=None)] line: Option<usize>,
+) -> impl IntoView {
     let files = use_files();
     let name = StoredValue::new(name_of(&path).to_owned());
     let language = StoredValue::new(highlight::file_language(name_of(&path)));
@@ -135,7 +140,21 @@ pub fn Content(path: String, facts: RwSignal<Option<String>>, wait: u32) -> impl
             FileContent::Text { text, cut } => {
                 let language = language.get_value();
                 let is_markdown = matches!(language.as_str(), "md" | "markdown");
-                let shown = if is_markdown {
+                let shown = if let Some(line)=line {
+                    let start=text.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum::<usize>();
+                    let end=start+text[start..].find('\n').unwrap_or(text.len()-start);
+                    let before=highlight::file_to_html(&language,&text[..start]);
+                    let after=highlight::file_to_html(&language,&text[end..]);
+                    let current=text[start..end].to_owned();
+                    request_animation_frame(move || {
+                        if !preview.is_disposed() && let Ok(Some(mark))=document().query_selector(".file-view.is-alone mark.file-line"){
+                            let options=web_sys::ScrollIntoViewOptions::new();
+                            options.set_block(web_sys::ScrollLogicalPosition::Center);
+                            mark.scroll_into_view_with_scroll_into_view_options(&options);
+                        }
+                    });
+                    view! {<pre class="file-text"><code><span inner_html=before></span><mark class="file-line">{current}</mark><span inner_html=after></span></code></pre>}.into_any()
+                }else if is_markdown {
                     let html = markdown::to_html(&text);
                     view! { <div class="markdown file-page" on:click=on_copy_click inner_html=html></div> }
                         .into_any()

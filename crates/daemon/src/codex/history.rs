@@ -234,7 +234,12 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path, trim: bool) {
             let mut image_count = 0;
             for part in item["content"].as_array().into_iter().flatten() {
                 match part["type"].as_str() {
-                    Some("text") => text.push(part["text"].as_str().unwrap_or_default()),
+                    Some("text") => {
+                        let (visible, files) =
+                            uploads::split(part["text"].as_str().unwrap_or_default());
+                        text.push(visible);
+                        images.extend(files);
+                    }
                     Some("image") => image_count += 1,
                     Some("localImage") => {
                         if let Some(id) = part["path"]
@@ -275,12 +280,14 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path, trim: bool) {
                     input,
                 },
                 ChatEvent::ToolResult {
+                    pictures,
                     tool_use_id,
                     content,
                     is_error,
                     truncated,
                     ..
                 } => Body::ToolResult {
+                    pictures,
                     tool_use_id,
                     content,
                     is_error,

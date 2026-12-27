@@ -1,4 +1,4 @@
-//! Images in prompts: attaching, preparing and uploading them, and showing sent ones.
+//! Files and images in prompts: attaching, preparing and uploading them, and showing sent ones.
 //!
 //! The attachments of each chat live outside the components, so that uploads go on while
 //! another chat is open. Finished ones are also kept in `localStorage`, next to the text
@@ -266,7 +266,11 @@ fn failure(status: u16, body: &str) -> Failure {
 async fn upload(settings: &Settings, blob: &Blob, item: &Item) -> Result<String, Failure> {
     let broken = |_: JsValue| Failure::Unreachable;
     let request = XmlHttpRequest::new().map_err(broken)?;
-    let url = format!("{}/api/uploads", settings.origin(&page_origin()));
+    let mut url = format!("{}/api/uploads", settings.origin(&page_origin()));
+    if item.document() {
+        url.push_str("?name=");
+        url.push_str(&crate::route::encode(&item.name));
+    }
     request.open("POST", &url).map_err(broken)?;
     request.set_timeout(UPLOAD_TIMEOUT_MS);
     request
@@ -413,6 +417,13 @@ impl Item {
         }))
     }
 
+    fn document(&self) -> bool {
+        match &self.source {
+            Some(source) => !is_image(&blob_mime(source), &self.name),
+            None => matches!(self.stage.get_untracked(), Stage::Ready(id) if id.contains(".file.")),
+        }
+    }
+
     fn fail(&self, reason: String, retry: bool) {
         self.stage.set(Stage::Failed { reason, retry });
     }
@@ -492,11 +503,22 @@ impl Shelf {
             return;
         }
         item.stage.set(Stage::Preparing);
-        let (blob, thumbnail) = match prepare(source).await {
-            Ok(prepared) => prepared,
-            Err(reason) => return item.fail(reason, false),
+        let blob = if item.document() {
+            if source.size() > MAX_UPLOAD_BYTES as f64 {
+                return item.fail(
+                    format!("Up to {} MB per file", MAX_UPLOAD_BYTES >> 20),
+                    false,
+                );
+            }
+            (**source).clone()
+        } else {
+            let (blob, thumbnail) = match prepare(source).await {
+                Ok(prepared) => prepared,
+                Err(reason) => return item.fail(reason, false),
+            };
+            item.thumbnail.set(Some(thumbnail));
+            blob
         };
-        item.thumbnail.set(Some(thumbnail.clone()));
         if !self.has(item) {
             return;
         }
@@ -504,7 +526,9 @@ impl Shelf {
         let result = upload(settings, &blob, item).await;
         match result {
             Ok(id) if self.has(item) => {
-                remember_thumbnail(&id, &thumbnail);
+                if let Some(thumbnail) = item.thumbnail.get_untracked() {
+                    remember_thumbnail(&id, &thumbnail);
+                }
                 item.stage.set(Stage::Ready(id));
                 self.save();
             }
@@ -563,9 +587,15 @@ impl Attachments {
         if ids.is_empty() {
             return;
         }
-        let items = ids
-            .into_iter()
-            .map(|id| Item::new("Image".into(), None, Stage::Ready(id)));
+        let items = ids.into_iter().map(|id| {
+            Item::new(
+                id.split_once(".file.")
+                    .map_or("Image", |(_, name)| name)
+                    .into(),
+                None,
+                Stage::Ready(id),
+            )
+        });
         self.shelf.with_value(|shelf| {
             shelf.items.update(|shown| {
                 shown.extend(items);
@@ -626,20 +656,16 @@ impl Attachments {
     fn add(self, files: Vec<(String, Blob)>) {
         self.notice.set(None);
         let shelf = self.shelf.get_value();
-        let total = files.len();
+
         let mut added: Vec<Item> = files
             .into_iter()
-            .filter(|(name, blob)| is_image(&blob_mime(blob), name))
             .map(|(name, blob)| Item::new(name, Some(blob), Stage::Preparing))
             .collect();
-        if added.len() < total {
-            self.notice.set(Some("Only images can be attached".into()));
-        }
         let room = MAX_PROMPT_IMAGES.saturating_sub(shelf.items.with_untracked(Vec::len));
         if added.len() > room {
             added.truncate(room);
             self.notice.set(Some(format!(
-                "A message can have at most {MAX_PROMPT_IMAGES} images"
+                "A message can have at most {MAX_PROMPT_IMAGES} attachments"
             )));
         }
         if added.is_empty() {
@@ -686,7 +712,7 @@ impl Attachments {
         let Stage::Ready(id) = item.stage.get_untracked() else {
             return;
         };
-        if item.thumbnail.with_untracked(Option::is_some) {
+        if item.document() || item.thumbnail.with_untracked(Option::is_some) {
             return;
         }
         let (cockpit, settings, item) = (
@@ -737,7 +763,7 @@ impl Attachments {
         } else if self.any(|stage| matches!(stage, Stage::Failed { .. })) {
             Some("Try again or remove what could not be attached".into())
         } else if self.waiting.get() {
-            Some("Sends when the images are uploaded".into())
+            Some("Sends when the files are uploaded".into())
         } else {
             None
         }
@@ -807,15 +833,15 @@ pub fn AttachmentTray(images: Attachments, disabled: Signal<bool>) -> impl IntoV
     let summary = move || {
         images.note().unwrap_or_else(|| match images.items().len() {
             0 => String::new(),
-            _ if images.any(Stage::is_busy) => "Uploading images".into(),
-            1 => "1 image attached".into(),
-            n => format!("{n} images attached"),
+            _ if images.any(Stage::is_busy) => "Uploading files".into(),
+            1 => "1 file attached".into(),
+            n => format!("{n} files attached"),
         })
     };
     view! {
         <div class="shots-tray" node_ref=root>
             <Show when=move || !images.items().is_empty()>
-                <ul class="shots" aria-label="Attached images">
+                <ul class="shots" aria-label="Attachments">
                     <For each=move || images.items() key=|item| item.key let:item>
                         <Tile images=images item=item />
                     </For>
@@ -833,12 +859,14 @@ fn listen_to_form(images: Attachments, disabled: Signal<bool>, form: &web_sys::E
         let Some(clipboard) = event.clipboard_data() else {
             return;
         };
-        let mut files = list(clipboard.files());
-        files.retain(|(name, blob)| is_image(&blob_mime(blob), name));
+        let files = list(clipboard.files());
         let text = |kind| clipboard.get_data(kind).unwrap_or_default();
         if !files.is_empty()
             && !disabled.get_untracked()
-            && is_about_images(&text("text/plain"), &text("text/html"))
+            && (files
+                .iter()
+                .any(|(name, blob)| !is_image(&blob_mime(blob), name))
+                || is_about_images(&text("text/plain"), &text("text/html")))
         {
             event.prevent_default();
             images.add(files);
@@ -907,6 +935,7 @@ fn Tile(images: Attachments, item: Item) -> impl IntoView {
         "" => "image".to_owned(),
         name => name.to_owned(),
     };
+    let document = item.document();
     let failed = {
         let stage = stage.clone();
         move || match stage.get() {
@@ -965,6 +994,7 @@ fn Tile(images: Attachments, item: Item) -> impl IntoView {
                     let name = name.clone();
                     move || match thumbnail.get() {
                         Some(url) => view! { <img src=url alt=name.clone() draggable="false" /> }.into_any(),
+                        None if document => view! { <span class="shot-name">{name.clone()}</span> }.into_any(),
                         None => view! { <span class="visually-hidden">{name.clone()}</span> }.into_any(),
                     }
                 }
@@ -1015,10 +1045,10 @@ pub fn AttachButton(images: Attachments, disabled: Signal<bool>) -> impl IntoVie
         }
     };
     view! {
-        <button type="button" class="shots-add" aria-label="Attach images" title="Attach images" disabled=disabled on:click=choose>
+        <button type="button" class="shots-add" aria-label="Attach files" title="Attach files" disabled=disabled on:click=choose>
             <Shape path=CLIP />
         </button>
-        <input type="file" accept="image/*" multiple hidden node_ref=input on:change=chosen />
+        <input type="file" multiple hidden node_ref=input on:change=chosen />
         {needs_paste_button().then(|| view! {
             <button type="button" class="shots-add" aria-label="Paste image" title="Paste image" disabled=disabled on:click=move |_| images.paste_from_clipboard()>
                 <Shape path=CLIPBOARD />
@@ -1054,9 +1084,14 @@ pub fn SentImages(ids: Vec<String>) -> impl IntoView {
             1 => "Attached image".to_owned(),
             _ => format!("Attached image {} of {count}", i + 1),
         };
-        view! { <li><Picture id=id label=label /></li> }
+        if let Some((_,name))=id.split_once(".file.") {
+            let name=name.to_owned();
+            view! { <li><span class="shot-picture" title=name.clone()><span class="shot-name">{name.clone()}</span></span></li> }.into_any()
+        } else {
+            view! { <li><Picture id=id label=label /></li> }.into_any()
+        }
     });
-    view! { <ul class="shots is-sent" aria-label="Attached images">{pictures.collect_view()}</ul> }
+    view! { <ul class="shots is-sent" aria-label="Attachments">{pictures.collect_view()}</ul> }
 }
 
 #[component]
@@ -1105,6 +1140,20 @@ fn Picture(id: String, label: String) -> impl IntoView {
     }
 }
 
+#[component]
+pub fn ToolPicture(url: String) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let src = StoredValue::new(url.clone());
+    view! {
+        <button type="button" class="shot-picture" aria-haspopup="dialog" title="Show larger" on:click=move |_|open.set(true)>
+            <img src=url alt="Tool image" loading="lazy" />
+        </button>
+        <Show when=move ||open.get()>
+            <Viewer id=src.get_value() label="Tool image".to_owned() open=open />
+        </Show>
+    }
+}
+
 /// One picture over the whole page.
 #[component]
 fn Viewer(id: String, label: String, open: RwSignal<bool>) -> impl IntoView {
@@ -1113,7 +1162,11 @@ fn Viewer(id: String, label: String, open: RwSignal<bool>) -> impl IntoView {
     let shown = RwSignal::new(Shown::Loading);
     let settings = cockpit.settings.get_value();
     spawn_local(async move {
-        shown.try_set(load(&settings, &id).await.into());
+        if id.starts_with("data:image/") {
+            shown.try_set(Shown::Picture(id));
+        } else {
+            shown.try_set(load(&settings, &id).await.into());
+        }
     });
     Effect::new(move || {
         if let Some(dialog) = dialog.get() {

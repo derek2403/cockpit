@@ -1,4 +1,4 @@
-//! Images attached to prompts: short-lived files that Claude opens by path.
+//! Attachments to prompts are short-lived files that agents open by path.
 //!
 //! A client only ever names an image by its id. The prompt that reaches Claude ends with a
 //! block that [`split`] recognises in the transcript, so the chat shows pictures, not paths.
@@ -30,6 +30,23 @@ use crate::{
     state::{Shared, lock},
 };
 
+/// No network references or active formats from a tool. Limit inline pictures to
+/// one upload's worth per result, in addition to the normal text budget.
+pub(crate) fn picture(pictures: &mut Vec<String>, data: &str) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let raw = data.split_once(";base64,").map_or(data, |(_, raw)| raw);
+    if pictures.len() >= MAX_PROMPT_IMAGES
+        || raw.len() + pictures.iter().map(String::len).sum::<usize>() > MAX_UPLOAD_BYTES
+    {
+        return;
+    }
+    if let Ok(bytes) = STANDARD.decode(raw)
+        && let Some(kind) = ImageKind::sniff(&bytes)
+    {
+        pictures.push(format!("data:{};base64,{raw}", kind.mime()));
+    }
+}
+
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 const MAX_TOTAL: u64 = 500 << 20;
 /// What a write that was cut off leaves behind goes sooner.
@@ -45,27 +62,40 @@ static WRITING: Mutex<()> = Mutex::new(());
 
 // ---------------------------------------------------------------- HTTP
 
-/// `POST /api/uploads`
+#[derive(serde::Deserialize)]
+pub struct Options {
+    name: Option<String>,
+}
+
+/// Named uploads are files. The original endpoint still verifies every image.
 pub async fn create(
     State(state): State<Shared>,
+    extract::Query(options): extract::Query<Options>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<(StatusCode, Json<Upload>), ApiFailure> {
     let _slot = SLOTS.acquire().await.map_err(|_| storage_failed())?;
     let image = receive(&headers, body).await?;
-    let kind = ImageKind::sniff(&image).ok_or_else(|| {
-        ApiFailure(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "only PNG, JPEG, GIF and WebP images can be attached".into(),
-        )
-    })?;
-    let id = blocking(move || store(&folder(&state.config.state_dir), kind, &image))
+    let ext = if let Some(name) = options.name {
+        format!("file.{}", safe_name(&name))
+    } else {
+        ImageKind::sniff(&image)
+            .ok_or_else(|| {
+                ApiFailure(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "only PNG, JPEG, GIF and WebP images can be attached".into(),
+                )
+            })?
+            .extension()
+            .to_owned()
+    };
+    let id = blocking(move || store(&folder(&state.config.state_dir), &ext, &image))
         .await?
         .map_err(|e| {
             tracing::error!("cannot store an image: {e}");
             storage_failed()
         })?;
-    Ok((StatusCode::CREATED, Json(Upload { id: id.to_string() })))
+    Ok((StatusCode::CREATED, Json(Upload { id })))
 }
 
 /// `GET /api/uploads/{id}`
@@ -73,6 +103,22 @@ pub async fn read(
     State(state): State<Shared>,
     extract::Path(id): extract::Path<String>,
 ) -> Result<Response, ApiFailure> {
+    if is_document(&id) {
+        let bytes = blocking(move || {
+            let path = find_upload(&folder(&state.config.state_dir), &id)?;
+            fs::read(path).ok()
+        })
+        .await?
+        .ok_or_else(gone)?;
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "application/octet-stream"),
+                (header::CONTENT_DISPOSITION, "attachment"),
+            ],
+            bytes,
+        )
+            .into_response());
+    }
     let id = parse_id(&id)?;
     let found = blocking(move || {
         let image = fs::read(find(&folder(&state.config.state_dir), id)?).ok()?;
@@ -92,9 +138,11 @@ pub async fn delete(
     State(state): State<Shared>,
     extract::Path(id): extract::Path<String>,
 ) -> Result<StatusCode, ApiFailure> {
-    let id = parse_id(&id)?;
+    if !is_document(&id) {
+        parse_id(&id)?;
+    }
     let removed = blocking(move || {
-        let path = find(&folder(&state.config.state_dir), id)?;
+        let path = find_upload(&folder(&state.config.state_dir), &id)?;
         fs::remove_file(path).ok()
     });
     removed.await?.ok_or_else(gone)?;
@@ -105,7 +153,7 @@ pub async fn delete(
 /// read to the end: a browser that is still sending would not see the answer.
 async fn receive(headers: &HeaderMap, mut body: Body) -> Result<Vec<u8>, ApiFailure> {
     let too_large = || {
-        let text = format!("an image can have at most {} MB", MAX_UPLOAD_BYTES >> 20);
+        let text = format!("a file can have at most {} MB", MAX_UPLOAD_BYTES >> 20);
         ApiFailure(StatusCode::PAYLOAD_TOO_LARGE, text)
     };
     let announced = headers
@@ -184,10 +232,49 @@ fn known_id(raw: &str) -> Option<Uuid> {
     Uuid::parse_str(raw).ok().filter(|id| id.to_string() == raw)
 }
 
-/// The id in a file name such as `<uuid>.png`, and its extension.
+/// Keep the extension without allowing a path or Claude mention syntax.
+fn safe_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .rev()
+        .take(128)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "attachment".into()
+    } else {
+        clean.chars().rev().collect()
+    }
+}
+
+pub(crate) fn is_document(id: &str) -> bool {
+    id.split_once(".file.").is_some_and(|(uuid, name)| {
+        known_id(uuid).is_some() && name.len() <= 128 && safe_name(name) == name
+    })
+}
+
+fn find_upload(dir: &Path, id: &str) -> Option<PathBuf> {
+    if is_document(id) {
+        let path = dir.join(id);
+        return path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file())
+            .then_some(path);
+    }
+    find(dir, known_id(id)?)
+}
+
 fn parse_name(name: &str) -> Option<(Uuid, &str)> {
     let (id, extension) = name.split_once('.')?;
-    let known = extension == TEMPORARY || ImageKind::ALL.iter().any(|k| k.extension() == extension);
+    let known = is_document(name)
+        || extension == TEMPORARY
+        || ImageKind::ALL.iter().any(|k| k.extension() == extension);
     known_id(id).filter(|_| known).map(|id| (id, extension))
 }
 
@@ -206,7 +293,7 @@ fn find(folder: &Path, id: Uuid) -> Option<PathBuf> {
         .find(|path| path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
 }
 
-fn store(folder: &Path, kind: ImageKind, image: &[u8]) -> io::Result<Uuid> {
+fn store(folder: &Path, ext: &str, image: &[u8]) -> io::Result<String> {
     let _writing = lock(&WRITING);
     fs::DirBuilder::new()
         .recursive(true)
@@ -222,16 +309,17 @@ fn store(folder: &Path, kind: ImageKind, image: &[u8]) -> io::Result<Uuid> {
             .mode(0o600)
             .open(&temporary)?;
         file.write_all(image)?;
-        fs::rename(
-            &temporary,
-            folder.join(format!("{id}.{}", kind.extension())),
-        )
+        fs::rename(&temporary, folder.join(format!("{id}.{ext}")))
     };
     write().inspect_err(|_| {
         let _ = fs::remove_file(&temporary);
     })?;
     prune(folder, SystemTime::now(), MAX_TOTAL);
-    Ok(id)
+    Ok(if ext.starts_with("file.") {
+        format!("{id}.{ext}")
+    } else {
+        id.to_string()
+    })
 }
 
 /// Deletes what has expired. Called when the daemon starts; later, each upload does it.
@@ -287,7 +375,7 @@ const CLOSE: &str = "</cockpit_images>";
 pub fn resolve(state_dir: &Path, ids: &[String]) -> Result<Vec<PathBuf>, String> {
     if ids.len() > MAX_PROMPT_IMAGES {
         return Err(format!(
-            "A message can have at most {MAX_PROMPT_IMAGES} images"
+            "A message can have at most {MAX_PROMPT_IMAGES} images or files"
         ));
     }
     let folder = folder(state_dir);
@@ -295,12 +383,9 @@ pub fn resolve(state_dir: &Path, ids: &[String]) -> Result<Vec<PathBuf>, String>
     let folder = folder.canonicalize().unwrap_or(folder);
     ids.iter()
         .map(|id| {
-            known_id(id)
-                .and_then(|id| find(&folder, id))
-                .ok_or_else(|| {
-                    "An attached image is no longer on the Mac; remove it and attach it again"
-                        .to_owned()
-                })
+            find_upload(&folder, id).ok_or_else(|| {
+                "An attached image or file is no longer on the Mac; remove it and attach it again".to_owned()
+            })
         })
         .collect()
 }
@@ -313,7 +398,7 @@ pub fn prompt(text: String, images: &[PathBuf]) -> String {
         return text;
     }
     let mut prompt = format!(
-        "{}\n\n{OPEN}\nImages attached by the user, kept in temporary files:\n",
+        "{}\n\n{OPEN}\nFiles attached by the user, kept in temporary files:\n",
         text.trim_end()
     );
     for path in images {
@@ -332,7 +417,13 @@ pub fn split(text: &str) -> (&str, Vec<String>) {
                     .rsplit('/')
                     .next()
             })
-            .filter_map(|name| Some(parse_name(name)?.0.to_string()))
+            .filter_map(|name| {
+                if is_document(name) {
+                    Some(name.to_owned())
+                } else {
+                    Some(parse_name(name)?.0.to_string())
+                }
+            })
             .collect()
     };
     let parts = text
@@ -359,6 +450,15 @@ mod tests {
     use super::*;
 
     const ID: &str = "2b1f7c3e-0c5e-4d83-9f0a-6a5b1d1c9e10";
+
+    #[test]
+    fn files_keep_their_extension_but_never_choose_a_path() {
+        let id = format!("{ID}.file.{}", safe_name("../a#b\".pdf"));
+        assert!(is_document(&id) && id.ends_with(".pdf") && !id.contains('/'));
+        assert!(!is_document(&format!("{ID}.file.../x")));
+        let prompt = prompt("inspect".into(), &[PathBuf::from(&id)]);
+        assert_eq!(split(&prompt), ("inspect", vec![id]));
+    }
 
     #[test]
     fn prompts_and_back() {

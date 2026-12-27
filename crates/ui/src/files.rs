@@ -95,6 +95,7 @@ pub struct Files {
     shown: RwSignal<Option<String>>,
     /// The file on screen over the chat, without the Finder.
     alone: RwSignal<Option<String>>,
+    line: StoredValue<Option<usize>>,
     /// Whether the sidebar is out, where there is no room for it.
     places_open: RwSignal<bool>,
     uploads: Uploads,
@@ -241,6 +242,7 @@ impl Files {
             copied: RwSignal::new(Vec::new()),
             shown: RwSignal::new(None),
             alone: RwSignal::new(None),
+            line: StoredValue::new(None),
             places_open: RwSignal::new(false),
             uploads: Uploads::new(),
             upload_into: StoredValue::new(None),
@@ -301,6 +303,24 @@ impl Files {
 
     /// Shows just this one file in the place of the chat, which closing it leads back to.
     pub fn open_alone(self, path: String) {
+        self.open_at(path, None);
+    }
+
+    pub fn open_reference(self, reference: &str) {
+        let Some((file, line)) = crate::markdown::file_reference(reference) else {
+            return;
+        };
+        let Some(root) = self.project() else { return };
+        let path = if file.starts_with('/') {
+            file.to_owned()
+        } else {
+            format!("{root}/{}", file.trim_start_matches("./"))
+        };
+        self.open_at(path, line);
+    }
+
+    fn open_at(self, path: String, line: Option<usize>) {
+        self.line.set_value(line);
         self.cockpit.sidebar_open.set(false);
         self.before_alone.set_value(focused());
         self.alone.set(Some(path));

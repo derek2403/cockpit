@@ -92,7 +92,7 @@ fn ProseView(prose: Prose, at_ms: Option<u64>) -> impl IntoView {
     let initial = if was_streaming {
         String::new()
     } else {
-        text.with_untracked(|t| markdown::to_html(t))
+        text.with_untracked(|t| markdown::reply_html(t))
     };
 
     if was_streaming {
@@ -105,18 +105,18 @@ fn ProseView(prose: Prose, at_ms: Option<u64>) -> impl IntoView {
             text.with(|text| {
                 if !live {
                     // Once more as a whole, for references that cross blocks.
-                    settled.set_inner_html(&markdown::to_html(text));
+                    settled.set_inner_html(&markdown::reply_html(text));
                     tail.set_inner_html("");
                     return;
                 }
                 let rest = &text[offset.get_value()..];
                 let cut = markdown::last_block_start(rest);
                 if cut > 0 {
-                    let _ =
-                        settled.insert_adjacent_html("beforeend", &markdown::to_html(&rest[..cut]));
+                    let _ = settled
+                        .insert_adjacent_html("beforeend", &markdown::reply_html(&rest[..cut]));
                     offset.update_value(|offset| *offset += cut);
                 }
-                tail.set_inner_html(&markdown::to_html(&rest[cut..]));
+                tail.set_inner_html(&markdown::reply_html(&rest[cut..]));
             });
         });
     }

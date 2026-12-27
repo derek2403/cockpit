@@ -106,13 +106,14 @@ impl Events {
             "fileChange" if start => {
                 return Some(tool(id, "FileChange", json!({"changes":item["changes"]})));
             }
-            "webSearch"
-            | "mcpToolCall"
-            | "dynamicToolCall"
-            | "imageView"
-            | "collabAgentToolCall"
-                if start =>
-            {
+            "collabAgentToolCall" if start => {
+                return Some(tool(
+                    id,
+                    kind,
+                    json!({"tool":item["tool"],"prompt":item["prompt"],"children":item["receiverThreadIds"]}),
+                ));
+            }
+            "webSearch" | "mcpToolCall" | "dynamicToolCall" | "imageView" if start => {
                 return Some(tool(
                     id,
                     kind,
@@ -141,7 +142,25 @@ impl Events {
             item["status"].as_str(),
             Some("failed" | "declined" | "cancelled")
         ) || item["exitCode"].as_i64().is_some_and(|code| code != 0);
+        let mut pictures = Vec::new();
+        for part in [&item["result"]["content"], &item["contentItems"]]
+            .into_iter()
+            .filter_map(Value::as_array)
+            .flatten()
+        {
+            let image = match part["type"].as_str() {
+                Some("image") => part["data"].as_str(),
+                Some("inputImage") => part["imageUrl"]
+                    .as_str()
+                    .filter(|v| v.starts_with("data:image/")),
+                _ => None,
+            };
+            if let Some(data) = image {
+                crate::uploads::picture(&mut pictures, data);
+            }
+        }
         Some(Event::ToolResult {
+            pictures,
             tool_use_id: id,
             content,
             truncated,
@@ -198,6 +217,20 @@ pub(super) fn command(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_tool_pictures_do_not_follow_remote_urls() {
+        let mut events = Events::default();
+        for item in [
+            json!({"id":"t","type":"mcpToolCall","result":{"content":[{"type":"image","data":"R0lGODlh"}]}}),
+            json!({"id":"t","type":"dynamicToolCall","contentItems":[{"type":"inputImage","imageUrl":"data:image/gif;base64,R0lGODlh"},{"type":"inputImage","imageUrl":"https://example.invalid/a.png"}]}),
+        ] {
+            assert!(
+                matches!(events.saved(&item,true),Some(Event::ToolResult{pictures,..}) if pictures==["data:image/gif;base64,R0lGODlh"])
+            );
+        }
+    }
+
     #[test]
     fn unwrap_only_the_outer_shell() {
         assert_eq!(command(r#"/bin/zsh -lc "echo \"ok\"""#), r#"echo "ok""#);

@@ -129,14 +129,29 @@ fn RowEnd(call: ToolCall, #[prop(optional)] quiet: bool) -> impl IntoView {
 /// The dot, name and title that start every call.
 #[component]
 fn Row(name: String, title: String, children: Children) -> impl IntoView {
+    let files = matches!(name.as_str(), "Edit" | "MultiEdit" | "FileChange" | "Write");
     view! {
         <div class="row">
             <i class="dot" aria-hidden="true"></i>
             <span class="tool-name">{name}</span>
-            <span class="tool-title" title=title.clone()>{title.clone()}</span>
+            {file_title(title,files)}
             {children()}
         </div>
     }
+}
+
+fn file_title(title: String, files: bool) -> AnyView {
+    if !files {
+        return view! {<span class="tool-title" title=title.clone()>{title.clone()}</span>}
+            .into_any();
+    }
+    let names=title.split(", ").enumerate().map(|(i,path)|{
+        let name=path.to_owned();
+        if markdown::file_reference(path).is_some() {
+            view!{ {(i>0).then_some(", ")} <button type="button" class="chat-file" data-file=name.clone()>{name.clone()}</button> }.into_any()
+        }else {name.into_any()}
+    }).collect_view();
+    view! {<span class="tool-title" title=title.clone()>{names}</span>}.into_any()
 }
 
 /// Coloured by kind of token. Longer lines wrap or scroll as the style says.
@@ -228,9 +243,10 @@ fn Output(
 fn output(outcome: &Arc<Outcome>, lines: usize, label: &'static str) -> AnyView {
     let content = strip_ansi(&outcome.content);
     let content = content.trim_end().trim_start_matches('\n').to_owned();
-    if content.is_empty() {
+    if content.is_empty() && outcome.pictures.is_empty() {
         return ().into_any();
     }
+    let pictures = outcome.pictures.clone();
     let class = if outcome.is_error {
         "is-out is-error"
     } else {
@@ -246,8 +262,11 @@ fn output(outcome: &Arc<Outcome>, lines: usize, label: &'static str) -> AnyView 
     let copied = content.clone();
     view! {
         <Part label=label class=class>
-            <CopyButton text=copied label="Copy output" />
-            <Clip text=content lines=lines raw=true />
+            {(!content.is_empty()).then(|| view!{
+                <CopyButton text=copied label="Copy output" />
+                <Clip text=content lines=lines raw=true />
+            })}
+            {pictures.into_iter().map(|url| view!{<crate::attachments::ToolPicture url=url />}).collect_view()}
             {truncated.then(|| view! {
                 <p class="truncated">"Shortened. The full text is in the transcript on the Mac."</p>
             })}
@@ -787,7 +806,7 @@ fn LineView(call: ToolCall) -> impl IntoView {
             <summary class="row" on:click=move |_| chat.release_bottom()>
                 <i class="dot" aria-hidden="true"></i>
                 <span class="tool-name">{summary.label}</span>
-                <span class="tool-title" title=summary.detail.clone()>{summary.detail.clone()}</span>
+                {file_title(summary.detail.clone(),matches!(call.name.as_str(),"Read"|"NotebookEdit"|"FileChange"))}
                 <span class="row-chevron"><Icon glyph=Glyph::Chevron /></span>
                 <RowEnd call=call />
             </summary>

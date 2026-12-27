@@ -498,13 +498,14 @@ impl Translator {
             let Some(tool_use_id) = block.tool_use_id else {
                 continue;
             };
-            let (content, truncated) =
-                trim_output(block.content.map(Content::into_text).unwrap_or_default());
+            let (content, pictures) = Content::tool_output(block.content);
+            let (content, truncated) = trim_output(content);
             let task = report.take().and_then(|report| {
                 self.tasks
                     .result(&tool_use_id, report, now_ms(), Instant::now())
             });
             out.push(Output::Event(ChatEvent::ToolResult {
+                pictures,
                 tool_use_id,
                 content,
                 is_error: block.is_error == Some(true),

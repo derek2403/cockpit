@@ -60,6 +60,12 @@ fn failure(error: &Value) -> String {
 }
 
 fn user_input(text: String, files: Vec<PathBuf>) -> Value {
+    let (documents, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| {
+        file.file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(crate::uploads::is_document)
+    });
+    let text = crate::uploads::prompt(text, &documents);
     let mut input = Vec::new();
     if !text.is_empty() {
         input.push(json!({"type":"text","text":text}))

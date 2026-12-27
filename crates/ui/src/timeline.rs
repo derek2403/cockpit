@@ -139,6 +139,7 @@ pub enum ToolStatus {
 
 #[derive(Debug, PartialEq)]
 pub struct Outcome {
+    pub pictures: Vec<String>,
     pub content: String,
     pub is_error: bool,
     pub truncated: bool,
@@ -147,8 +148,9 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn new(content: String, is_error: bool, truncated: bool) -> Self {
+    fn new(content: String, pictures: Vec<String>, is_error: bool, truncated: bool) -> Self {
         Self {
+            pictures,
             lines: content.trim_end().lines().count(),
             content,
             is_error,
@@ -702,12 +704,13 @@ impl Timeline {
         } = item;
         let body = match body {
             HistoryBody::ToolResult {
+                pictures,
                 tool_use_id,
                 content,
                 is_error,
                 truncated,
             } => {
-                let outcome = Outcome::new(content, is_error, truncated);
+                let outcome = Outcome::new(content, pictures, is_error, truncated);
                 self.settle(tool_use_id, outcome, timestamp_ms);
                 return Slot { id, entry: None };
             }
@@ -984,6 +987,7 @@ impl Timeline {
                 }
             }
             ChatEvent::ToolResult {
+                pictures,
                 tool_use_id,
                 content,
                 is_error,
@@ -997,7 +1001,7 @@ impl Timeline {
                         }
                     });
                 } else {
-                    let outcome = Outcome::new(content, is_error, truncated);
+                    let outcome = Outcome::new(content, pictures, is_error, truncated);
                     self.settle(tool_use_id, outcome, now_ms);
                 }
             }
@@ -1178,6 +1182,7 @@ mod tests {
     }
     fn result(id: &str) -> ChatEvent {
         ChatEvent::ToolResult {
+            pictures: vec![],
             tool_use_id: id.into(),
             content: "out".into(),
             is_error: false,
@@ -1227,6 +1232,7 @@ mod tests {
         item(
             id,
             HistoryBody::ToolResult {
+                pictures: vec![],
                 tool_use_id: tool.into(),
                 content,
                 is_error,
@@ -2165,6 +2171,7 @@ mod tests {
         assert_eq!(facts(&call), (ToolState::Running, None));
         assert_eq!(took(&call), Some(4_000));
         let returned_at = ChatEvent::ToolResult {
+            pictures: vec![],
             tool_use_id: "t1".into(),
             content: "a\n\nb\n\n".into(),
             is_error: true,

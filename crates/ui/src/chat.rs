@@ -1150,6 +1150,18 @@ pub fn on_copy_click(event: ev::MouseEvent) {
 
 #[component]
 pub fn ChatView(folder: String, session: String) -> impl IntoView {
+    let files = expect_context::<crate::files::Files>();
+    let click = move |event: ev::MouseEvent| {
+        if let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok())
+            && let Ok(Some(button)) = target.closest("button[data-file]")
+            && let Some(path) = button.get_attribute("data-file")
+        {
+            event.prevent_default();
+            files.open_reference(&path);
+        } else {
+            on_copy_click(event);
+        }
+    };
     let cockpit = use_cockpit();
     let chat = Chat::new(cockpit, folder.clone(), session.clone());
     provide_context(chat);
@@ -1207,7 +1219,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                                 <p>{move || if chat.codex.get() { "Codex" } else { "Claude Code" }} " starts in this folder when you send the first message."</p>
                             </div>
                         </Show>
-                        <div class="entries" node_ref=chat.list on:click=on_copy_click>
+                        <div class="entries" node_ref=chat.list on:click=click>
                             <For each=move || chat.chunks.get() key=|chunk| chunk.id let:chunk>
                                 <div
                                     class="chunk"

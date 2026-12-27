@@ -116,6 +116,7 @@ pub struct Block {
     pub input: Option<Value>,
     pub tool_use_id: Option<String>,
     pub content: Option<Content>,
+    pub source: Option<Value>,
     pub is_error: Option<bool>,
 }
 
@@ -157,6 +158,27 @@ impl<'de> Deserialize<'de> for Content {
 }
 
 impl Content {
+    pub fn tool_output(content: Option<Self>) -> (String, Vec<String>) {
+        let mut pictures = Vec::new();
+        let Some(mut content) = content else {
+            return Default::default();
+        };
+        if let Self::Blocks(blocks) = &mut content {
+            blocks.retain(|block| {
+                let before = pictures.len();
+                if block.kind == "image"
+                    && let Some(source) = &block.source
+                    && source["type"] == "base64"
+                    && let Some(data) = source["data"].as_str()
+                {
+                    uploads::picture(&mut pictures, data);
+                }
+                before == pictures.len()
+            });
+        }
+        (content.into_text(), pictures)
+    }
+
     /// Flattens tool output to text; other media is named, not included.
     pub fn into_text(self) -> String {
         match self {
@@ -322,7 +344,7 @@ impl Record {
                             let Some(tool_use_id) = block.tool_use_id else {
                                 continue;
                             };
-                            let content = block.content.map(Content::into_text).unwrap_or_default();
+                            let (content, pictures) = Content::tool_output(block.content);
                             let (content, truncated) = if trim {
                                 trim_output(content)
                             } else {
@@ -333,6 +355,7 @@ impl Record {
                                 .take()
                                 .and_then(|result| task::reported(&tool_use_id, &result, at));
                             bodies.push(HistoryBody::ToolResult {
+                                pictures,
                                 tool_use_id,
                                 content,
                                 is_error: block.is_error == Some(true),
@@ -921,6 +944,19 @@ mod tests {
         assert_eq!(
             bodies(json!({"type":"system","subtype":"turn_duration"})),
             []
+        );
+    }
+
+    #[test]
+    fn raster_tools_keep_the_picture_and_text() {
+        let got = user(
+            json!([{"type":"tool_result","tool_use_id":"t","content":[
+               {"type":"text","text":"caption"},{"type":"image","source":{"type":"base64","data":"R0lGODlh"}}
+            ]}]),
+            None,
+        );
+        assert!(
+            matches!(&got[..],[HistoryBody::ToolResult{content,pictures,..}] if content=="caption" && pictures==&["data:image/gif;base64,R0lGODlh"])
         );
     }
 

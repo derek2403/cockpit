@@ -330,7 +330,7 @@ pub enum HistoryBody {
         text: String,
         /// Images inside the message itself, which this API does not serve.
         image_count: u32,
-        /// Ids of uploaded images. They may have expired since.
+        /// Ids of uploaded files or images. They may have expired since.
         #[serde(default)]
         images: Vec<String>,
     },
@@ -345,6 +345,9 @@ pub enum HistoryBody {
     ToolResult {
         tool_use_id: String,
         content: String,
+        /// Raster image data URLs from tool output, never external addresses.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<String>,
         is_error: bool,
         truncated: bool,
     },
@@ -496,7 +499,7 @@ impl CodexModel {
 
 // ---------------------------------------------------------------- uploads
 
-/// Largest body of `POST /api/uploads`, which is the image itself.
+/// Largest body of `POST /api/uploads`, which is the attachment itself.
 pub const MAX_UPLOAD_BYTES: usize = 10 << 20;
 pub const MAX_PROMPT_IMAGES: usize = 10;
 
@@ -1003,6 +1006,9 @@ pub enum ChatEvent {
     ToolResult {
         tool_use_id: String,
         content: String,
+        /// Raster image data URLs from tool output, never external addresses.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pictures: Vec<String>,
         is_error: bool,
         truncated: bool,
         parent_tool_use_id: Option<String>,

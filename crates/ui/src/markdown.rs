@@ -65,10 +65,59 @@ fn demote(level: HeadingLevel) -> HeadingLevel {
     }
 }
 
+/// A local file with an optional :line, :line:column or #Lline. These are
+/// buttons handled on a tap. They can never become URLs that the browser loads.
+pub fn file_reference(reference: &str) -> Option<(&str, Option<usize>)> {
+    let mut path = reference;
+    let mut line = None;
+    if let Some((file, suffix)) = reference.split_once("#L") {
+        line = Some(suffix.split('-').next()?.parse().ok()?);
+        path = file;
+    } else {
+        for _ in 0..2 {
+            let Some((file, suffix)) = path.rsplit_once(':') else {
+                break;
+            };
+            line = Some(suffix.split('-').next()?.parse().ok()?);
+            path = file;
+        }
+    }
+    if path.is_empty()
+        || path.starts_with("//")
+        || path.contains([':', '?', '#', '\\', '"', '<', '>'])
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|part| part == "..")
+    {
+        return None;
+    }
+    let leaf = path.rsplit('/').next()?;
+    let known = matches!(
+        leaf,
+        "Makefile" | "Dockerfile" | "LICENSE" | "README" | "Justfile"
+    );
+    if !known
+        && !leaf.rsplit_once('.').is_some_and(|(_, ext)| {
+            !ext.is_empty() && ext.len() <= 12 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+    {
+        return None;
+    }
+    Some((path, line.filter(|n| *n > 0)))
+}
+
+fn file_button(path: &str) -> String {
+    format!(
+        r#"<button type="button" class="chat-file" data-file="{}" title="Open {}">"#,
+        escape(path),
+        escape(path)
+    )
+}
+
 struct Sanitize<'a, I> {
     events: I,
     /// One flag per open link or image: whether it wrote an anchor.
-    anchors: Vec<bool>,
+    anchors: Vec<&'static str>,
+    chat: bool,
     image_text: Vec<bool>,
     queued: Option<Event<'a>>,
 }
@@ -76,8 +125,8 @@ struct Sanitize<'a, I> {
 impl<'a, I: Iterator<Item = Event<'a>>> Sanitize<'a, I> {
     fn open(&mut self, url: Option<String>, title: &str, class: &str) -> Event<'a> {
         // Anchors cannot nest: `[![alt](img)](link)` keeps the outer one only.
-        let url = url.filter(|_| !self.anchors.contains(&true));
-        self.anchors.push(url.is_some());
+        let url = url.filter(|_| self.anchors.is_empty());
+        self.anchors.push(if url.is_some() { "</a>" } else { "" });
         Event::InlineHtml(match url {
             Some(url) => anchor(&url, title, class),
             None => "".into(),
@@ -85,8 +134,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Sanitize<'a, I> {
     }
 
     fn close(&mut self) -> Event<'a> {
-        let wrote = self.anchors.pop().unwrap_or(false);
-        Event::InlineHtml(if wrote { "</a>" } else { "" }.into())
+        Event::InlineHtml(self.anchors.pop().unwrap_or_default().into())
     }
 }
 
@@ -112,7 +160,47 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
                 dest_url,
                 title,
                 ..
-            }) => self.open(safe_url(&dest_url, link_type), &title, ""),
+            }) => {
+                if self.chat && self.anchors.is_empty() && file_reference(&dest_url).is_some() {
+                    self.anchors.push("</button>");
+                    Event::InlineHtml(file_button(&dest_url).into())
+                } else {
+                    self.open(safe_url(&dest_url, link_type), &title, "")
+                }
+            }
+            Event::Code(code)
+                if self.chat && self.anchors.is_empty() && file_reference(&code).is_some() =>
+            {
+                Event::InlineHtml(
+                    format!(
+                        "{}<code>{}</code></button>",
+                        file_button(&code),
+                        escape(&code)
+                    )
+                    .into(),
+                )
+            }
+            Event::Text(text) if self.chat && self.anchors.is_empty() && text.contains('.') => {
+                let mut html = String::new();
+                for word in text.split_inclusive(char::is_whitespace) {
+                    let candidate = word.trim_end().trim_matches(['(', ')', ',', '.', ';']);
+                    if file_reference(candidate).is_some()
+                        && !candidate.contains('@')
+                        && !candidate.starts_with("www.")
+                        && !candidate.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    {
+                        let pos = word.find(candidate).unwrap_or(0);
+                        html += &escape(&word[..pos]);
+                        html += &file_button(candidate);
+                        html += &escape(candidate);
+                        html += "</button>";
+                        html += &escape(&word[pos + candidate.len()..]);
+                    } else {
+                        html += &escape(word);
+                    }
+                }
+                Event::InlineHtml(html.into())
+            }
             Event::End(TagEnd::Link) => self.close(),
             Event::Start(Tag::Image {
                 link_type,
@@ -182,7 +270,16 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
 }
 
 pub fn to_html(text: &str) -> String {
+    render(text, false)
+}
+
+pub fn reply_html(text: &str) -> String {
+    render(text, true)
+}
+
+fn render(text: &str, chat: bool) -> String {
     let events = Sanitize {
+        chat,
         events: Parser::new_ext(text, options()),
         anchors: Vec::new(),
         image_text: Vec::new(),
@@ -273,6 +370,27 @@ mod tests {
                 "unsafe href in {html}"
             );
         }
+    }
+
+    #[test]
+    fn links_to_files_need_a_tap_and_keep_the_line() {
+        let html = reply_html("[source](src/a.rs#L22) and b.txt:3 plus `Cargo.toml`");
+        assert_eq!(html.matches("data-file=").count(), 3);
+        assert_eq!(
+            file_reference("src/a.rs:17:9"),
+            Some(("src/a.rs", Some(17)))
+        );
+        assert_eq!(file_reference("a.md#L22"), Some(("a.md", Some(22))));
+        for bad in [
+            "file:///a.md",
+            "../a.md",
+            "//example.com/a.rs",
+            "x\\n.md",
+            "javascript:alert.md",
+        ] {
+            assert!(file_reference(bad).is_none(), "{bad}");
+        }
+        assert_inert(&html);
     }
 
     #[test]

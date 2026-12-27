@@ -1054,6 +1054,42 @@ async fn uploads_expire() {
 }
 
 #[tokio::test]
+async fn both_agents_receive_uploaded_documents() {
+    let cockpit = Cockpit::with_codex();
+    let upload: protocol::Upload = cockpit
+        .http
+        .post(cockpit.url("/api/uploads?name=notes%20today.pdf"))
+        .bearer_auth(TOKEN)
+        .body("%PDF-example")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let file = upload.id;
+    assert!(file.ends_with(".file.notes_today.pdf"));
+    let res = cockpit.get(&format!("/api/uploads/{file}")).await;
+    assert_eq!(res.headers()["content-type"], "application/octet-stream");
+    assert_eq!(res.text().await.unwrap(), "%PDF-example");
+    let mut claude = cockpit.chat(ID).await;
+    idle_hello(&mut claude).await;
+    let (codex_id, codex) = cockpit.codex_chat().await;
+    for (id, mut ws) in [(ID, claude), (codex_id.as_str(), codex)] {
+        send(
+            &mut ws,
+            json!({"type":"prompt","folder":"app","text":"check file","images":[file]}),
+        )
+        .await;
+        assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+        let history = cockpit.history(id).await;
+        assert!(history.items.iter().any(|item|matches!(&item.body,HistoryBody::User{text,images,..} if text=="check file" && images==std::slice::from_ref(&file))));
+    }
+}
+
+#[tokio::test]
 async fn prompts_with_images() {
     let cockpit = Cockpit::start();
     let mut ws = cockpit.chat(ID).await;
