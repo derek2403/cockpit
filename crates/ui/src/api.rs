@@ -359,6 +359,20 @@ pub async fn new_session(
     .await
 }
 
+/// The daemon rechecks Git and waits for the reviewer to start.
+pub async fn review(
+    settings: &Settings,
+    folder: &str,
+    source: &str,
+) -> Result<NewSession, Failure> {
+    let path = format!(
+        "/api/folders/{}/sessions/{}/review",
+        encode(folder),
+        encode(source)
+    );
+    exchange(settings, "POST", &path, None, 135_000).await
+}
+
 /// Lets prompts run in a folder from now on.
 pub async fn trust(settings: &Settings, folder: &str) -> Result<FolderInfo, Failure> {
     request(

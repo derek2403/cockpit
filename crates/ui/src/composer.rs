@@ -7,6 +7,7 @@ use protocol::LiveMessage;
 use crate::ask::Questions;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::btw::{self, BtwButton};
+use crate::changes::ReviewButton;
 use crate::chat::{Aim, Chat, Phase, Wanted};
 use crate::dom::now_ms;
 use crate::format::{duration, plural};
@@ -393,10 +394,11 @@ pub fn Composer(
                 <span class="time" role="status">{status}</span>
                 <Show when=move || tasks.with(|text| !text.is_empty())>
                     <button type="button" class="more running-tasks" title="Show them in the panel" on:click=move |_| side.show_tasks()>
-                        {tasks}
+                        <span>{tasks}</span>
                         <Icon glyph=Glyph::Chevron />
                     </button>
                 </Show>
+                <ReviewButton chat=chat />
             </div>
             <Show when=blocked>
                 <p class="elsewhere" id="elsewhere">

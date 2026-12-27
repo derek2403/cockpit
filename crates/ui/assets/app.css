@@ -2190,11 +2190,26 @@ b.state-word {
   font-size: var(--size-meta);
 }
 
+/* Leave room for both touch targets on narrow screens. */
+.activity:has(.review-button) .running-tasks {
+  min-width: 0;
+  margin-right: 8px;
+}
+
+.activity:has(.review-button) .running-tasks span,
+.activity:has(.review-button) .time {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity .review-button,
 .activity .running-tasks {
   margin-left: auto;
   color: var(--text);
 }
 
+.activity .review-button .icon,
 .activity .running-tasks .icon {
   transform: none;
 }

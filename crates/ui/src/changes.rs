@@ -18,7 +18,8 @@ use serde::de::DeserializeOwned;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
-use crate::dom::sleep;
+use crate::chat::{Chat, Phase};
+use crate::dom::{listen, sleep};
 use crate::format::{plural, strip_ansi};
 use crate::highlight;
 use crate::icons::{Glyph, Icon};
@@ -115,6 +116,12 @@ impl Review {
                 self.refresh(cockpit);
             }
             folder
+        });
+        // Changes made in another app while cockpit was in the background.
+        listen(&window(), "focus", move |_| {
+            if untrack(|| cockpit.has_codex() && self.is_ready(cockpit) && !self.is_loading.get()) {
+                self.refresh(cockpit);
+            }
         });
         // The end of a run elsewhere; the daemon's own may be too short to be seen here.
         let is_running = Memo::new(move |_| is_running(cockpit));
@@ -436,6 +443,71 @@ fn is_trusted(cockpit: Cockpit) -> bool {
 
 pub fn is_running(cockpit: Cockpit) -> bool {
     of_folder(cockpit, |folder| folder.running)
+}
+
+/// Handover belongs to the open chat. Its draft and the default for New chat
+/// both stay as they were.
+#[component]
+pub fn ReviewButton(chat: Chat) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let review = cockpit.changes;
+    let starting = RwSignal::new(false);
+    let available = move || {
+        cockpit.has_codex()
+            && chat.phase.get() == Phase::Ready
+            && is_trusted(cockpit)
+            && review.shown.with(|shown| {
+                shown.error.is_none()
+                    && shown
+                        .value
+                        .as_ref()
+                        .is_some_and(|changes| changes.total > 0)
+            })
+    };
+    let disabled = move || {
+        starting.get() || !review.is_ready(cockpit) || review.is_loading.get() || chat.sending.get()
+    };
+    let start = move |_| {
+        if untrack(disabled) {
+            return;
+        }
+        let before = cockpit.route.get_untracked();
+        let (Some(folder), Some(source)) = (before.folder.clone(), before.session.clone()) else {
+            return;
+        };
+        if !chat.is_session(&source) {
+            return;
+        }
+        starting.set(true);
+        spawn_local(async move {
+            let Some(settings) = cockpit.settings.try_get_value() else {
+                return;
+            };
+            let result = api::review(&settings, &folder, &source).await;
+            if starting.try_set(false).is_some()
+                || cockpit.route.try_get_untracked() != Some(before)
+            {
+                return;
+            }
+            match result {
+                Ok(new) => cockpit.navigate(new.folder, Some(new.session_id), false),
+                Err(failure) => {
+                    cockpit.check(&failure);
+                    chat.rejected.set(Some(failure.message()));
+                    review.refresh(cockpit);
+                }
+            }
+        });
+    };
+    view! {
+        <Show when=available>
+            <button type="button" class="more review-button" disabled=disabled on:click=start
+                title="Review the uncommitted changes in a new chat in this folder">
+                {move || if starting.get() { "Starting review…" } else if chat.codex.get() { "Let Claude review this" } else { "Let Codex review this" }}
+                <Icon glyph=Glyph::Chevron />
+            </button>
+        </Show>
+    }
 }
 
 #[component]

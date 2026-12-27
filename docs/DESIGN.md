@@ -159,6 +159,12 @@ told why it asks, nor the id of the call.
     and the daemon unsubscribes when done. No chat id is assigned to it.
   - *Subagents.* Collaboration items and child thread status update the working list
     of the parent. A child's text and turn endings stay out of the parent stream.
+  - *Review.* The chat offers the other agent when Source Control shows uncommitted
+    changes. The daemon checks the source chat, folder, trust and Git again on click.
+    It creates a fresh chat in the same folder. Codex runs `review/start` inline there
+    with the `uncommittedChanges` target in a read-only sandbox. Claude gets a fixed
+    review prompt in plan mode. The request waits for startup so the original page
+    can report a refusal. Neither the draft nor earlier messages go to the reviewer.
   - *Deleting* uses `thread/archive` after confirmation. Codex can undo it.
 
 - **Auth**: a bearer token is required everywhere except `/api/health`, the static UI and
