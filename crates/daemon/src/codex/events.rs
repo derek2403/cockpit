@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 pub struct Events {
     started: std::collections::HashMap<String, u64>,
     text_seen: bool,
+    last_reply: String,
     plan: u64,
 }
 
@@ -64,8 +65,19 @@ impl Events {
                 return Some(Event::TextStart);
             }
             "agentMessage" => {
+                self.last_reply = item["text"].as_str().unwrap_or_default().into();
                 return (!self.text_seen).then(|| Event::TextDelta {
-                    text: item["text"].as_str().unwrap_or_default().into(),
+                    text: self.last_reply.clone(),
+                });
+            }
+            "exitedReviewMode" if start => return Some(Event::TextStart),
+            "exitedReviewMode" => {
+                // Some turns also contain the review as the final agent message.
+                let review = item["review"].as_str()?;
+                return (!review.is_empty() && review != self.last_reply).then(|| {
+                    Event::TextDelta {
+                        text: review.into(),
+                    }
                 });
             }
             "reasoning" if start => {

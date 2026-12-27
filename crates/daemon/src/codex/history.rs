@@ -121,7 +121,9 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path) {
     };
     let mut events = Events::default();
     let started = turn["startedAt"].as_u64().map(|s| s.saturating_mul(1000));
-    for (index, item) in turn["items"].as_array().into_iter().flatten().enumerate() {
+    let entries = turn["items"].as_array().into_iter().flatten();
+    let has_prompt = entries.clone().any(|item| item["type"] == "userMessage");
+    for (index, item) in entries.enumerate() {
         let when = item["startedAtMs"].as_u64().or(started);
         let mut push = |body, at, end| {
             items.push(HistoryItem {
@@ -130,6 +132,22 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path) {
                 body,
             })
         };
+        if item["type"] == "enteredReviewMode" && !has_prompt {
+            push(
+                Body::User {
+                    text: item["review"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Review")
+                        .into(),
+                    images: vec![],
+                    image_count: 0,
+                },
+                when,
+                false,
+            );
+            continue;
+        }
         if item["type"] == "userMessage" {
             let mut text = Vec::new();
             let mut images = Vec::new();
@@ -206,5 +224,32 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path) {
                 text: super::failure(&turn["error"]),
             },
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_items_supply_the_prompt_and_result_only_once() {
+        for with_messages in [false, true] {
+            let mut entries =
+                vec![json!({"id":"enter","type":"enteredReviewMode","review":"Review changes"})];
+            if with_messages {
+                entries.insert(0,json!({"id":"user","type":"userMessage","content":[{"type":"text","text":"Review changes"}]}));
+                entries.push(json!({"id":"reply","type":"agentMessage","text":"Finding"}));
+            }
+            entries.push(json!({"id":"exit","type":"exitedReviewMode","review":"Finding"}));
+            let mut items = Vec::new();
+            append(
+                &mut items,
+                &json!({"id":"turn","items":entries}),
+                Path::new("."),
+            );
+            assert_eq!(items.len(), 2);
+            assert!(matches!(&items[0].body,Body::User{text,..} if text=="Review changes"));
+            assert!(matches!(&items[1].body,Body::Assistant{text} if text=="Finding"));
+        }
     }
 }
