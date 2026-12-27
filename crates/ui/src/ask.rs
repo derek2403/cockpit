@@ -26,16 +26,19 @@ const ARM_MS: u32 = 700;
 #[component]
 pub fn Questions(chat: Chat) -> impl IntoView {
     let front = Memo::new(move |_| {
-        chat.questions
-            .with(|open| open.first().map(|question| question.id.clone()))
+        // A history refresh can set the same agent again. Keep any answers in progress.
+        let id = chat
+            .questions
+            .with(|open| open.first().map(|q| q.id.clone()))?;
+        Some((id, chat.codex.get()))
     });
     let card = move || {
-        let id = front.get()?;
+        let (id, codex) = front.get()?;
         let question = chat.questions.with_untracked(|open| {
             let question = open.iter().find(|question| question.id == id);
             question.cloned()
         })?;
-        Some(view! { <Card chat=chat question=question /> })
+        Some(view! { <Card chat=chat question=question codex=codex /> })
     };
     view! { {card} }
 }
@@ -51,12 +54,14 @@ struct Words {
     field: Option<&'static str>,
 }
 
-fn words(about: &About) -> Words {
+fn words(about: &About, codex: bool) -> Words {
     match about {
         About::Tool { name, input, .. } => {
             let title = match name.as_str() {
                 "Bash" => "Allow this command?".to_owned(),
-                "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => "Allow this change?".to_owned(),
+                "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "FileChange" => {
+                    "Allow this change?".to_owned()
+                }
                 _ => {
                     let label = summarize(name, input, "").label;
                     format!("Allow {}?", spelled_out(&label))
@@ -67,7 +72,7 @@ fn words(about: &About) -> Words {
                 allow: "Allow",
                 deny: "Deny",
                 deny_with: "Deny and tell Claude",
-                field: Some("Tell Claude what to do instead"),
+                field: (!codex).then_some("Tell Claude what to do instead"),
             }
         }
         About::Plan { .. } => Words {
@@ -78,7 +83,12 @@ fn words(about: &About) -> Words {
             field: Some("Tell Claude what to change"),
         },
         About::Choices { .. } => Words {
-            title: "Claude wants to know".to_owned(),
+            title: if codex {
+                "Codex wants to know"
+            } else {
+                "Claude wants to know"
+            }
+            .to_owned(),
             allow: "Send answers",
             deny: "Skip",
             deny_with: "Skip",
@@ -175,7 +185,7 @@ fn fit(field: &web_sys::HtmlTextAreaElement) {
 }
 
 #[component]
-fn Card(chat: Chat, question: Question) -> impl IntoView {
+fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
     let Question {
         id,
         agent,
@@ -189,7 +199,7 @@ fn Card(chat: Chat, question: Question) -> impl IntoView {
         deny,
         deny_with,
         field,
-    } = words(&about);
+    } = words(&about, codex);
     let id = StoredValue::new(id);
     let choices = StoredValue::new(match &about {
         About::Choices { questions } => questions.clone(),
@@ -426,7 +436,7 @@ fn Tool(
         let path = summarize(&name, &input, &root_path()).detail;
         view! { <p class="ask-path">{spelled_out(&path)}</p> }
     });
-    let class = if is_change {
+    let class = if is_change || name == "FileChange" {
         "ask-code diff"
     } else {
         "ask-code"
@@ -440,7 +450,7 @@ fn Tool(
             </p>
         })}
         {path}
-        <pre class=class tabindex="0" aria-label="What Claude wants to do"><code>{whole(&name, &input)}</code></pre>
+        <pre class=class tabindex="0" aria-label="Requested action"><code>{whole(&name, &input)}</code></pre>
         <Extras fields=extras(&name, &input) />
         {description.map(|text| view! { <p class="ask-said">"Claude says: " {spelled_out(&text)}</p> })}
     }

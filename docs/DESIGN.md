@@ -127,7 +127,8 @@ told why it asks, nor the id of the call.
 - **Codex chats** share one app-server. The daemon starts it on demand and closes its
   input after a minute without requests or turns. Claude uses its own processes as before.
   - *Identity.* Private `chats.json` ties each new chat to its folder and agent. The Codex
-    thread id is saved after `turn/start` succeeds. A missing rollout allows a fresh
+    thread id is reserved in memory before `turn/start` so a concurrent list finds the
+    same chat. It is saved after the call succeeds. A missing rollout allows a fresh
     thread only until the first completed turn. Imported threads and older mappings
     without that information keep their id. An unknown id with no Claude transcript
     cannot start either agent.
@@ -142,6 +143,13 @@ told why it asks, nor the id of the call.
     If the boundary changes during a read, the daemon reads again. Saved items and
     live notifications use the same translation. Live reasoning timestamps are on the
     two notifications, saved timestamps on the item.
+  - *Controls.* The model list and usage windows load independently of Claude. Choices
+    are remembered per chat, with separate last choices for each agent. The daemon checks
+    explicit choices against the efforts of the selected Codex model.
+  - *Questions.* Only the listening turn receives the request. The daemon keeps the server
+    request id private and sends the first valid answer once. The card closes on
+    `serverRequest/resolved`. A turn ending also withdraws any unanswered questions.
+    Secret input requests are refused since chat answers are plain text.
   - *Deleting* uses `thread/archive` after confirmation. Codex can undo it.
 
 - **Auth**: a bearer token is required everywhere except `/api/health`, the static UI and

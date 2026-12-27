@@ -15,6 +15,7 @@ with (home / "starts").open("a") as log:
 
 
 saved = {}
+pending = {}
 older = dict(id="old", status="completed", items=[
     dict(id="first", type="userMessage", content=[dict(type="text", text="Earlier")])])
 recent = dict(id="recent", status="completed", items=[
@@ -52,6 +53,12 @@ for line in sys.stdin:
     msg = json.loads(line)
     method = msg.get("method")
     if method == "initialized":
+        continue
+    if method is None and msg["id"] in pending:
+        thread, turn, expected = pending.pop(msg["id"])
+        assert msg["result"] == expected
+        notify("serverRequest/resolved", requestId=msg["id"])
+        finish("completed")
         continue
     if method is None:
         assert msg["error"]["code"] == -32601
@@ -143,6 +150,38 @@ for line in sys.stdin:
         saved.setdefault(thread, []).insert(0, dict(id=turn, status="inProgress", items=[user]))
         send(id=key, result=dict(turn=dict(id=turn)))
         notify("turn/started", turn=dict(id=turn))
+        if text in ("approve", "deny", "choices", "withdraw", "silent", "skip", "lost"):
+            fields = dict(threadId=thread, turnId=turn, itemId="action")
+            request = key
+            if text in ("choices", "skip"):
+                method = "item/tool/requestUserInput"
+                fields.update(isBlocking=True, questions=[
+                    dict(id="color", header="Color", question="Which color?",
+                         options=[dict(label="Blue", description="Cool")]),
+                    dict(id="size", header="Size", question="What size?", options=None)])
+                expected = dict(answers=dict(color=dict(answers=["Blue"]), size=dict(answers=["10"])))
+                if text == "skip":
+                    expected = dict(answers={})
+            elif text == "deny":
+                request = "file-" + turn
+                method = "item/fileChange/requestApproval"
+                fields.update(grantRoot="src", reason="Save")
+                changes = [dict(path="src/x", kind=dict(type="add"), diff="one")]
+                notify("item/started", item=dict(type="fileChange", id="action", changes=changes))
+                expected = dict(decision="decline")
+            else:
+                method = "item/commandExecution/requestApproval"
+                fields.update(command='/bin/zsh -lc "pwd"', cwd="app", reason="Check")
+                expected = dict(decision="accept")
+            send(id=request, method=method, params=fields)
+            if text == "withdraw":
+                # Stay active so the test can distinguish resolution from end of turn.
+                notify("serverRequest/resolved", requestId=request)
+            elif text == "lost":
+                sys.exit(1)
+            elif text != "silent":
+                pending[request] = thread, turn, expected
+            continue
         if text == "die":
             sys.exit(1)
         if text == "fail":

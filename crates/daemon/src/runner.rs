@@ -124,6 +124,27 @@ enum Word {
     },
 }
 
+/// Only answers are accepted during a Codex turn.
+pub(crate) struct Answers(mpsc::Receiver<Word>);
+
+impl Answers {
+    pub(crate) async fn next(
+        &mut self,
+    ) -> Option<(String, Answer, oneshot::Sender<Result<(), String>>)> {
+        while let Some(word) = self.0.recv().await {
+            if let Word::Answered {
+                question,
+                answer,
+                result,
+            } = word
+            {
+                return Some((question, answer, result));
+            }
+        }
+        None
+    }
+}
+
 struct Said {
     message: LiveMessage,
     /// As Claude is to read it, with the paths of the images.
@@ -546,6 +567,7 @@ pub async fn start(
         context: None,
         input: None,
         questions: Questions::default(),
+        requests: Default::default(),
         unread: Vec::new(),
         dropped: Vec::new(),
         held: Vec::new(),
@@ -561,7 +583,7 @@ pub async fn start(
     if state.chats.is_codex(session.id) {
         state.tasks.spawn(async move {
             let mut run = run;
-            match crate::codex::turn(&mut run, cwd, text, files, abort).await {
+            match crate::codex::turn(&mut run, cwd, text, files, abort, Answers(inbox)).await {
                 Ok(aborted) => {
                     run.outcome = Outcome {
                         is_error: false,
@@ -819,7 +841,7 @@ enum Ending {
 pub(crate) struct Run {
     pub(crate) state: Shared,
     pub(crate) session: Arc<Session>,
-    folder: String,
+    pub(crate) folder: String,
     pub(crate) options: RunOptions,
     started: Instant,
     outcome: Outcome,
@@ -832,6 +854,7 @@ pub(crate) struct Run {
     /// Lines for the CLI. It ends by itself some time after this is closed.
     input: Option<mpsc::UnboundedSender<String>>,
     questions: Questions,
+    pub(crate) requests: crate::codex::Requests,
     /// In the order in which Claude will read them.
     unread: Vec<Unread>,
     /// Those that Claude will not read any more.
@@ -1075,6 +1098,9 @@ impl Run {
     /// From here on nothing can be answered any more.
     fn close_input(&mut self) {
         self.input = None;
+        for (id, outcome) in self.requests.finish() {
+            self.close_question(id, outcome);
+        }
         for id in self.questions.withdraw_all() {
             self.close_question(id, QuestionOutcome::Withdrawn);
         }
@@ -1090,30 +1116,7 @@ impl Run {
             .questions
             .ask(request, self.session.id, &self.folder, agent)
         {
-            Ok(Some(question)) => {
-                self.flush();
-                let id = question.id.clone();
-                let summary = questions::summary(&question);
-                let by_subagent = question.agent.is_some();
-                let title = {
-                    let mut state = lock(&self.session.state);
-                    state.publish(ChatEvent::Question { question });
-                    state.active.as_mut().and_then(|run| {
-                        run.questions += 1;
-                        run.title.clone()
-                    })
-                };
-                self.state.notify(DashboardEvent::QuestionAsked {
-                    folder: self.folder.clone(),
-                    session_id: self.session.id.to_string(),
-                    question_id: id,
-                    title,
-                    summary,
-                    by_subagent,
-                });
-                // For the marks in the folder and chat lists.
-                self.state.notify(DashboardEvent::FoldersChanged);
-            }
+            Ok(Some(question)) => self.show_question(question),
             Ok(None) => {}
             Err(refusal) => {
                 tracing::warn!(session = %self.session.id, "refused an unknown request of claude");
@@ -1142,7 +1145,32 @@ impl Run {
         sent.then_some(()).ok_or_else(|| NOT_OPEN.to_owned())
     }
 
-    fn close_question(&mut self, id: String, outcome: QuestionOutcome) {
+    pub(crate) fn show_question(&mut self, question: protocol::Question) {
+        self.flush();
+        let id = question.id.clone();
+        let summary = questions::summary(&question);
+        let by_subagent = question.agent.is_some();
+        let title = {
+            let mut state = lock(&self.session.state);
+            state.publish(ChatEvent::Question { question });
+            state.active.as_mut().and_then(|run| {
+                run.questions += 1;
+                run.title.clone()
+            })
+        };
+        self.state.notify(DashboardEvent::QuestionAsked {
+            folder: self.folder.clone(),
+            session_id: self.session.id.to_string(),
+            question_id: id,
+            title,
+            summary,
+            by_subagent,
+        });
+        // For the marks in the folder and chat lists.
+        self.state.notify(DashboardEvent::FoldersChanged);
+    }
+
+    pub(crate) fn close_question(&mut self, id: String, outcome: QuestionOutcome) {
         self.flush();
         {
             let mut state = lock(&self.session.state);

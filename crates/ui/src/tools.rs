@@ -203,6 +203,11 @@ pub fn detail(name: &str, input: &Value) -> Detail {
 /// What [`detail`] leaves out, such as `run_in_background`. Whoever is to allow a call has
 /// to see all of it. The description is not part of what runs.
 pub fn extras(name: &str, input: &Value) -> Vec<(String, String)> {
+    if name == "FileChange" {
+        return fields_besides(input, &[])
+            .filter(|(key, _)| key != "changes")
+            .collect();
+    }
     if name == "MultiEdit"
         && let Some(edits) = input.get("edits").and_then(Value::as_array)
     {

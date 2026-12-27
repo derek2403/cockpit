@@ -6,6 +6,8 @@ mod history;
 pub use history::{Cursors, page};
 mod list;
 pub use list::Index;
+mod requests;
+pub(crate) use requests::Requests;
 mod server;
 use crate::{runner::Run, transcript::trim_output};
 use protocol::ChatEvent;
@@ -53,6 +55,7 @@ pub async fn turn(
     text: String,
     files: Vec<PathBuf>,
     abort: CancellationToken,
+    mut answers: crate::runner::Answers,
 ) -> Result<bool, String> {
     let state = run.state.clone();
     let id = run.session.id;
@@ -171,6 +174,15 @@ pub async fn turn(
                 }
                 continue;
             }
+            Some((question, answer, result)) = answers.next() => {
+                let reply = if stopping || abort.is_cancelled() {
+                    Err(crate::questions::NOT_OPEN.into())
+                } else {
+                    run.requests.answer(&client, &question, answer).await
+                };
+                let _ = result.send(reply);
+                continue;
+            }
             _ = run.flush_due() => {
                 run.flush();
                 continue;
@@ -178,6 +190,18 @@ pub async fn turn(
             msg = stream.recv() => msg.ok_or(server::LOST)?,
         };
         let p = &message["params"];
+        if let Some(request) = message.get("id") {
+            if !stopping
+                && !abort.is_cancelled()
+                && p["turnId"] == turn
+                && let Some(question) = run.requests.ask(&message, id, &run.folder)
+            {
+                run.show_question(question);
+            } else {
+                client.reply(json!({"id":request,"error":{"code":-32602,"message":"Cannot answer this request"}})).await?;
+            }
+            continue;
+        }
         if p["turnId"].as_str().is_some_and(|id| id != turn) {
             continue;
         }
@@ -185,6 +209,11 @@ pub async fn turn(
             continue;
         };
         match method {
+            "serverRequest/resolved" => {
+                if let Some((id, outcome)) = run.requests.resolve(&p["requestId"]) {
+                    run.close_question(id, outcome);
+                }
+            }
             "turn/completed" if p["turn"]["id"] == turn => {
                 return match p["turn"]["status"].as_str() {
                     Some("interrupted") => Ok(true),
@@ -203,6 +232,7 @@ pub async fn turn(
             }),
             "error" => error = Some(failure(&p["error"])),
             _ => {
+                run.requests.item(method, &p["item"]);
                 if let Some(event) = events.translate(method, p) {
                     run.event(event)
                 }

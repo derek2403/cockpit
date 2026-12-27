@@ -5321,3 +5321,86 @@ async fn codex_controls_and_limits_are_separate() {
     let claude: protocol::UsageSnapshot = cockpit.json("/api/usage").await;
     assert!(claude.five_hour.is_none());
 }
+
+#[tokio::test]
+async fn codex_waits_for_approval_and_replays_it_to_another_device() {
+    let cockpit = Cockpit::with_codex();
+    let (id, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "approve").await;
+    let command = question(&mut ws).await;
+    assert!(
+        matches!(&command.about,About::Tool{name,input,reason,..} if name=="Bash" && input["command"]=="pwd" && input["cwd"]=="app" && reason.as_deref()==Some("Check"))
+    );
+    drop(ws);
+    let mut late = cockpit.chat(&id).await;
+    assert_eq!(question(&mut late).await, command);
+    let (_, mut other) = cockpit.codex_chat().await;
+    prompt(&mut other, "app", "deny").await;
+    let file = question(&mut other).await;
+    assert!(
+        matches!(&file.about,About::Tool{name,input,..} if name=="FileChange" && input["changes"][0]["diff"]=="one" && input["grantRoot"]=="src")
+    );
+    answer(&mut other, &command.id, json!({"decision":"allow"})).await;
+    assert_eq!(refused(&mut other).await.0, command.id);
+    answer(&mut other, &file.id, json!({"decision":"deny"})).await;
+    assert_eq!(closed(&mut other).await, (file.id, QuestionOutcome::Denied));
+    assert_eq!(done(&whole_run(&mut other).await), (false, false));
+    answer(&mut late, &command.id, json!({"decision":"allow"})).await;
+    assert_eq!(
+        closed(&mut late).await,
+        (command.id, QuestionOutcome::Allowed)
+    );
+    assert_eq!(done(&whole_run(&mut late).await), (false, false));
+}
+
+#[tokio::test]
+async fn codex_maps_answers_to_the_original_questions() {
+    let cockpit = Cockpit::with_codex();
+    let (_, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "choices").await;
+    let q = question(&mut ws).await;
+    assert!(
+        matches!(&q.about,About::Choices{questions} if questions.len()==2 && questions[0].options[0].label=="Blue" && questions[1].options.is_empty())
+    );
+    answer(&mut ws, &q.id, json!({"decision":"allow"})).await;
+    assert_eq!(refused(&mut ws).await.0, q.id);
+    answer(
+        &mut ws,
+        &q.id,
+        json!({"decision":"allow","answers":{"Which color?":"Blue","What size?":"10"}}),
+    )
+    .await;
+    assert_eq!(closed(&mut ws).await, (q.id, QuestionOutcome::Allowed));
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    prompt(&mut ws, "app", "skip").await;
+    let q = question(&mut ws).await;
+    answer(&mut ws, &q.id, json!({"decision":"deny"})).await;
+    assert_eq!(closed(&mut ws).await, (q.id, QuestionOutcome::Denied));
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+}
+
+#[tokio::test]
+async fn codex_withdraws_unanswered_questions() {
+    let cockpit = Cockpit::with_codex();
+    for text in ["withdraw", "silent", "lost"] {
+        let (_, mut ws) = cockpit.codex_chat().await;
+        prompt(&mut ws, "app", text).await;
+        let q = question(&mut ws).await;
+        if text == "silent" {
+            send(&mut ws, json!({"type":"abort"})).await;
+        }
+        assert_eq!(
+            closed(&mut ws).await,
+            (q.id.clone(), QuestionOutcome::Withdrawn)
+        );
+        if text == "withdraw" {
+            answer(&mut ws, &q.id, json!({"decision":"allow"})).await;
+            assert_eq!(refused(&mut ws).await.0, q.id);
+            send(&mut ws, json!({"type":"abort"})).await;
+        }
+        assert_eq!(
+            done(&whole_run(&mut ws).await),
+            (text == "lost", text != "lost")
+        );
+    }
+}

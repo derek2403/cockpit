@@ -234,7 +234,12 @@ pub fn too_late(outcome: &QuestionOutcome) -> &'static str {
     }
 }
 
-fn about(name: String, input: Value, description: Option<String>, reason: Option<String>) -> About {
+pub(crate) fn about(
+    name: String,
+    input: Value,
+    description: Option<String>,
+    reason: Option<String>,
+) -> About {
     if name == "AskUserQuestion"
         && let Some(questions) = choices(&input)
     {
@@ -366,7 +371,7 @@ fn with_answers(
     serde_json::value::to_raw_value(&input).map_err(|error| error.to_string())
 }
 
-fn check_length(bytes: usize) -> Result<(), String> {
+pub(crate) fn check_length(bytes: usize) -> Result<(), String> {
     if bytes > MAX_PROMPT_BYTES {
         return Err("The answer is larger than 1 MB".into());
     }

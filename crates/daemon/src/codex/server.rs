@@ -15,6 +15,7 @@ const WAIT: Duration = Duration::from_secs(30);
 type Reply = oneshot::Sender<Value>;
 enum Message {
     Call(&'static str, Value, Reply),
+    Reply(Value),
     Listen(String, mpsc::UnboundedSender<Value>),
 }
 #[derive(Default)]
@@ -75,6 +76,13 @@ impl Client {
         }
         Ok(reply["result"].take())
     }
+    pub(super) async fn reply(&self, message: Value) -> Result<(), String> {
+        self.0
+            .send(Message::Reply(message))
+            .await
+            .map_err(|_| LOST.into())
+    }
+
     pub async fn listen(&self, id: String) -> Result<mpsc::UnboundedReceiver<Value>, String> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.0
@@ -119,6 +127,7 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
                 continue;
             }
             message = rx.recv() => match message {
+                Some(Message::Reply(reply)) => reply,
                 Some(Message::Listen(id, tx)) => {
                     streams.retain(|_, stream| !stream.is_closed());
                     streams.insert(id, tx);
@@ -136,6 +145,14 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
                 match msg.get("id") {
                     Some(id) if msg.get("method").is_some() => {
+                        let id = id.clone();
+                        if super::requests::supported(&msg["method"])
+                            && let Some(tx) = msg["params"]["threadId"].as_str().and_then(|id| streams.get(id))
+                            && tx.send(msg).is_ok()
+                        {
+                            last = Instant::now();
+                            continue;
+                        }
                         json!({"id":id,"error":{"code":-32601,"message":"Unsupported request"}})
                     }
                     Some(id) => {
