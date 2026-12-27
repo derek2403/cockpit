@@ -383,3 +383,10 @@
 .has-keyboard .ask:focus-within {
   max-height: calc(var(--page-height, 100dvh) * 0.8);
 }
+
+.ask-preview.mcp-intro {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  margin: 0 0 10px;
+}

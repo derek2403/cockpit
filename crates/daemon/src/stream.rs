@@ -31,6 +31,7 @@ pub enum Output {
     /// What became of the request to give a message back.
     TakenBack(TakenBack),
     Commands(Vec<String>, Vec<String>),
+    Inventory(Box<protocol::AgentInventory>),
     Limits(RateLimitInfo),
     /// Claude waits for an answer to this.
     Ask(Request),
@@ -536,8 +537,9 @@ impl Translator {
             let commands = line.slash_commands.map(|names| {
                 Output::Commands(names, line.terminal_slash_commands.unwrap_or_default())
             });
+            let inventory = crate::inventory::init(raw).map(|info|Output::Inventory(Box::new(info)));
             return commands
-                .into_iter()
+                .into_iter().chain(inventory)
                 .chain(self.answered_by(line.model))
                 .collect();
         }
@@ -613,7 +615,7 @@ mod tests {
                     Output::TakenBack(TakenBack { id, done }) => {
                         out += &format!("<taken back {id} {done:?}>");
                     }
-                    Output::Commands(..) => {}
+                    Output::Commands(..) | Output::Inventory(..) => {}
                     Output::Limits(_) => out += "<L>",
                     Output::Ask(request) => out += &format!("<ask {}>", request.request_id),
                     Output::Withdrawn(id) => out += &format!("<withdrawn {id}>"),

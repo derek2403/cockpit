@@ -44,6 +44,12 @@ impl Request {
 #[derive(Debug, Deserialize)]
 struct Body {
     subtype: String,
+    #[serde(alias = "mcpServerName", alias = "server_name", alias = "serverName")]
+    mcp_server_name: Option<String>,
+    mode: Option<String>,
+    message: Option<String>,
+    #[serde(alias = "requestedSchema")]
+    requested_schema: Option<Value>,
     #[serde(alias = "permissionSuggestions")]
     permission_suggestions: Option<Value>,
     #[serde(alias = "suppressAlwaysAllowRule")]
@@ -160,6 +166,7 @@ fn local_rule(value: &Value, tool: &str) -> bool {
 }
 
 struct Open {
+    form: Option<crate::mcp::Form>,
     request_id: String,
     asked: Asked,
 }
@@ -200,6 +207,38 @@ impl Questions {
             return Ok(None);
         }
         let refuse = |why: &str| Err(error_line(&request_id, why));
+        if let Some(body) = request.as_ref().filter(|b| b.subtype == "elicitation") {
+            let Some(form) = crate::mcp::Form::parse(
+                body.mcp_server_name.as_deref().unwrap_or_default(),
+                body.message.as_deref().unwrap_or_default(),
+                body.mode.as_deref().unwrap_or("form"),
+                body.requested_schema.as_ref().unwrap_or(&Value::Null),
+            ) else {
+                return refuse("cockpit cannot display this MCP form");
+            };
+            let question = Question {
+                save_rule: None,
+                id: Uuid::new_v4().to_string(),
+                session_id: session_id.to_string(),
+                folder: folder.into(),
+                asked_at_ms: now_ms(),
+                tool_use_id: body.tool_use_id.clone(),
+                agent,
+                elsewhere: None,
+                about: form.show(),
+            };
+            let asked = Asked {
+                suggestion: None,
+                question: question.clone(),
+                input: RawValue::NULL.to_owned(),
+            };
+            self.open.push(Open {
+                request_id,
+                asked,
+                form: Some(form),
+            });
+            return Ok(Some(question));
+        }
         let Some(body) = request.filter(|body| body.subtype == "can_use_tool") else {
             return refuse("cockpit does not support this request");
         };
@@ -243,7 +282,11 @@ impl Questions {
             asked.suggestion = Some(suggestion.clone());
         }
         let question = asked.question.clone();
-        self.open.push(Open { request_id, asked });
+        self.open.push(Open {
+            request_id,
+            asked,
+            form: None,
+        });
         Ok(Some(question))
     }
 
@@ -346,7 +389,12 @@ pub(crate) fn about(
 }
 
 fn choices(input: &Value) -> Option<Vec<Choice>> {
-    let questions = Vec::<Choice>::deserialize(input.get("questions")?).ok()?;
+    let mut questions = Vec::<Choice>::deserialize(input.get("questions")?).ok()?;
+    for q in &mut questions {
+        q.mcp = false;
+        q.optional = false;
+        q.fixed = false;
+    }
     (!questions.is_empty()).then_some(questions)
 }
 
@@ -377,7 +425,19 @@ pub fn summary(question: &Question) -> String {
 }
 
 fn settle(open: &Open, answer: Answer) -> Result<Settled, String> {
+    if let Some(form) = &open.form {
+        let (outcome, reply) = form.answer(answer)?;
+        return settled_line(open, reply, outcome);
+    }
     let (reply, outcome) = open.asked.settle(answer)?;
+    settled_line(open, reply, outcome)
+}
+
+fn settled_line(
+    open: &Open,
+    reply: impl Serialize,
+    outcome: QuestionOutcome,
+) -> Result<Settled, String> {
     let response = Response {
         kind: "control_response",
         response: Success {
@@ -452,17 +512,17 @@ fn denial(about: &About, instead: &str) -> String {
 }
 
 #[derive(Serialize)]
-struct Response<'a> {
+struct Response<'a, T> {
     #[serde(rename = "type")]
     kind: &'static str,
-    response: Success<'a>,
+    response: Success<'a, T>,
 }
 
 #[derive(Serialize)]
-struct Success<'a> {
+struct Success<'a, T> {
     subtype: &'static str,
     request_id: &'a str,
-    response: Reply,
+    response: T,
 }
 
 /// The decision in the form that Claude Code reads, from its input and from hooks alike.

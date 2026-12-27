@@ -300,6 +300,12 @@ ask | "ask cancel" | "ask crash")
     result "Went on."
     further_turns
     ;;
+"mcp form")
+    echo '{"type":"system","subtype":"init","model":"claude-test-1","skills":["summarize"],"plugins":[{"name":"files","path":"private"}],"mcp_servers":[{"name":"lists","status":"connected"},{"name":"docs","status":"needs-auth"}]}'
+    echo '{"type":"control_request","request_id":"e1","request":{"subtype":"elicitation","mcp_server_name":"notes","message":"Where?","mode":"form","requested_schema":{"type":"object","properties":{"region":{"type":"string","enum":["A","B"]},"latest":{"type":"boolean"}},"required":["region"]}}}'
+    next_answer && result "Went on."
+    further_turns
+    ;;
 "ask save rule")
     ask r1 Bash '{"command":"git status"}' ',"permission_suggestions":[{"type":"addRules","destination":"localSettings","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"git status"}]}]'
     next_answer && result "Went on."

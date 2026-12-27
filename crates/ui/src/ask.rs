@@ -92,6 +92,13 @@ fn words(about: &About, codex: bool) -> Words {
             deny_with: "Send changes",
             field: Some("What should change?"),
         },
+        About::Choices { questions } if questions.first().is_some_and(|q| q.mcp) => Words {
+            title: "MCP form".into(),
+            allow: "Send to server",
+            deny: "Decline",
+            deny_with: "Decline",
+            field: None,
+        },
         About::Choices { .. } => Words {
             title: if codex {
                 "Codex wants to know"
@@ -170,7 +177,16 @@ impl Pick {
         let chosen = self.options.iter().filter_map(|&at| choice.options.get(at));
         let own = Some(self.own.trim()).filter(|own| !own.is_empty());
         let all: Vec<&str> = chosen.map(|o| o.label.as_str()).chain(own).collect();
-        (!all.is_empty()).then(|| all.join(", "))
+        if choice.optional && all.is_empty() {
+            return Some(String::new());
+        }
+        (!all.is_empty()).then(|| {
+            if choice.mcp && choice.multi_select {
+                serde_json::to_string(&all).expect("plain text")
+            } else {
+                all.join(", ")
+            }
+        })
     }
 }
 
@@ -489,6 +505,14 @@ fn Extras(fields: Vec<(String, String)>) -> impl IntoView {
 #[component]
 fn ChoiceView(choice: Choice, at: usize, picks: RwSignal<Vec<Pick>>) -> impl IntoView {
     let multi = choice.multi_select;
+    let header = (choice.mcp && !choice.header.is_empty()).then(|| spelled_out(&choice.header));
+    let optional = choice.optional;
+    let fixed = choice.fixed;
+    let placeholder = if choice.mcp {
+        "Your answer"
+    } else {
+        "Or write your own answer"
+    };
     let update = move |change: &dyn Fn(&mut Pick)| {
         picks.update(|picks| picks.get_mut(at).into_iter().for_each(change));
     };
@@ -515,8 +539,10 @@ fn ChoiceView(choice: Choice, at: usize, picks: RwSignal<Vec<Pick>>) -> impl Int
     let label = format!("Another answer to: {}", choice.question);
     view! {
         <div class="ask-choice" role=if multi { "group" } else { "radiogroup" } aria-label=choice.question.clone()>
+            {header.map(|text|view!{<p class="ask-preview mcp-intro">{text}</p>})}
             <p class="ask-question">
                 {spelled_out(&choice.question)}
+                {optional.then(||view!{<span class="muted">" (optional)"</span>})}
                 {multi.then(|| view! { <span class="muted">" Choose any number."</span> })}
             </p>
             {options.collect_view()}
@@ -524,7 +550,7 @@ fn ChoiceView(choice: Choice, at: usize, picks: RwSignal<Vec<Pick>>) -> impl Int
                 class="ask-field"
                 rows="1"
                 aria-label=label
-                placeholder="Or write your own answer"
+                hidden=fixed disabled=fixed placeholder=placeholder
                 prop:value=move || picks.with(|p| p[at].own.clone())
                 on:input=move |event| {
                     fit(&event_target(&event));

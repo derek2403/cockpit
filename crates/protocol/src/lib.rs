@@ -881,6 +881,12 @@ pub enum About {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Choice {
+    #[serde(default)]
+    pub mcp: bool,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub fixed: bool,
     /// Also the key of the answer in [`Answer::Allow`].
     pub question: String,
     #[serde(default)]
@@ -1659,4 +1665,29 @@ pub struct ChatHit {
 pub struct ChatHits {
     pub hits: Vec<ChatHit>,
     pub before: Option<u64>,
+}
+
+/// Project capabilities, without command bodies, server URLs or credentials.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentInventory {
+    pub skills: Vec<String>,
+    pub servers: BTreeMap<String,String>,
+    pub plugins: Vec<String>,
+    pub hooks: Vec<String>,
+    pub notes: Vec<String>,
+    /// None for a file that cannot be safely edited. Empty for a new file.
+    pub instructions: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProjectAgents {
+    pub claude: AgentInventory,
+    pub codex: Option<AgentInventory>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct EditInstructions {
+    pub agent: Agent,
+    pub original: String,
+    pub text: String,
 }

@@ -3358,3 +3358,30 @@ kbd {
 }
 
 .resume-job { align-self: start; min-height: 40px; white-space: normal; }
+
+.dialog.inventory {
+  width: min(620px, calc(100vw - 24px));
+  overflow-wrap: anywhere;
+  font-size: var(--size-ui);
+}
+.inventory p { margin: 8px 0 14px; }
+.inventory details { border-top: 1px solid var(--line); }
+.inventory summary { padding: 14px 0; cursor: pointer; font-weight: 600; }
+.inventory summary span { float: right; font-weight: 400; }
+.inventory ul { margin: 0; padding: 0 0 10px; list-style: none; }
+.inventory li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; }
+.inventory li span:last-child { text-align: right; }
+.inventory-error { color: var(--error-text); }
+.inventory-editor { margin-bottom: 20px; }
+.inventory-editor textarea {
+  display: block;
+  width: 100%;
+  margin: 6px 0;
+  padding: 8px;
+  background: var(--field);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-block);
+  font-size: 16px;
+}
+.inventory-editor span { margin-left: 8px; }

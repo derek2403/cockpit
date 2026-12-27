@@ -115,6 +115,18 @@ for line in sys.stdin:
         assert p["threadId"] == "outside"
         (home / "archived").touch()
         send(id=key, result={})
+    elif method == "mcpServerStatus/list":
+        if p.get("cursor"):
+            assert p["cursor"] == "page"
+            send(id=key, result=dict(data=[dict(name="source", runtimeStatus="failed", toolsError="private")]))
+        else:
+            send(id=key, result=dict(data=[dict(name="notes", authStatus="notLoggedIn", httpUrl="private")], nextCursor="page"))
+    elif method == "plugin/installed":
+        plugin = dict(name="labels", installed=True, enabled=True, source="private")
+        send(id=key, result=dict(marketplaces=[dict(plugins=[plugin])]))
+    elif method == "hooks/list":
+        hook = dict(eventName="sessionStart", enabled=True, source="user", sourcePath="private")
+        send(id=key, result=dict(data=[dict(hooks=[hook])]))
     elif method == "skills/list":
         assert len(p["cwds"]) == 1
         skills = [dict(name=name, path="/fake/skill", enabled=active, description="Check the tree")
@@ -248,10 +260,15 @@ for line in sys.stdin:
         saved.setdefault(thread, []).insert(0, dict(id=turn, status="inProgress", items=[user]))
         send(id=key, result=dict(turn=dict(id=turn)))
         notify("turn/started", turn=dict(id=turn))
-        if text in ("approve", "ask save rule", "deny", "choices", "withdraw", "silent", "skip", "lost"):
+        if text in ("mcp form", "approve", "ask save rule", "deny", "choices", "withdraw", "silent", "skip", "lost"):
             fields = dict(threadId=thread, turnId=turn, itemId="action")
             request = key
-            if text in ("choices", "skip"):
+            if text == "mcp form":
+                method = "mcpServer/elicitation/request"
+                schema = dict(type="object", properties=dict(region=dict(type="string", enum=["A","B"]), latest=dict(type="boolean")), required=["region"])
+                fields = dict(threadId=thread, turnId=None, message="Where?", mode="form", serverName="notes", requestedSchema=schema)
+                expected = dict(action="accept", content=dict(region="A", latest=False))
+            elif text in ("choices", "skip"):
                 method = "item/tool/requestUserInput"
                 fields.update(isBlocking=True, questions=[
                     dict(id="color", header="Color", question="Which color?",

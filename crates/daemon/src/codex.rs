@@ -305,7 +305,7 @@ pub async fn turn(
             let expected=other.map_or(Some(turn),|child|agents.turn(child));
             if !stopping
                 && !abort.is_cancelled()
-                && expected.is_some_and(|expected| p["turnId"]==expected)
+                && expected.is_some_and(|expected| p["turnId"]==expected || (message["method"]==requests::FORM && p["turnId"].is_null()))
                 && let Some(mut question) = run.requests.ask(&message, id, &run.folder)
             {
                 question.agent = other.and_then(|child|agents.asker(child));

@@ -8,13 +8,15 @@ use uuid::Uuid;
 
 const COMMAND: &str = "item/commandExecution/requestApproval";
 const FILE: &str = "item/fileChange/requestApproval";
+pub const FORM: &str = "mcpServer/elicitation/request";
 const INPUT: &str = "item/tool/requestUserInput";
 
 pub(super) fn supported(method: &Value) -> bool {
-    matches!(method.as_str(), Some(COMMAND | FILE | INPUT))
+    matches!(method.as_str(), Some(COMMAND | FILE | INPUT | FORM))
 }
 
 struct Pending {
+    form: Option<crate::mcp::Form>,
     persistent: Option<Value>,
     request: Value,
     // Cockpit keys each answer by question text. Codex wants its own ids back.
@@ -69,9 +71,25 @@ impl Requests {
             return None;
         }
         let params = &message["params"];
-        let item = params["itemId"].as_str()?;
+        let mut form = None;
+        let item = if message["method"] == FORM {
+            ""
+        } else {
+            params["itemId"].as_str()?
+        };
         let mut fields = Vec::new();
         let about = match message["method"].as_str()? {
+            FORM => {
+                let parsed = crate::mcp::Form::parse(
+                    params["serverName"].as_str()?,
+                    params["message"].as_str()?,
+                    params["mode"].as_str()?,
+                    &params["requestedSchema"],
+                )?;
+                let about = parsed.show();
+                form = Some(parsed);
+                about
+            }
             INPUT => {
                 let mut questions = Vec::new();
                 for q in params["questions"].as_array()? {
@@ -86,7 +104,10 @@ impl Requests {
                     if data["options"].is_null() {
                         data["options"] = json!([])
                     }
-                    let choice: Choice = serde_json::from_value(data).ok()?;
+                    let mut choice: Choice = serde_json::from_value(data).ok()?;
+                    choice.mcp = false;
+                    choice.optional = false;
+                    choice.fixed = false;
                     if choice.question.trim().is_empty()
                         || fields.iter().any(|(text, _)| text == &choice.question)
                     {
@@ -155,6 +176,7 @@ impl Requests {
         self.open.insert(
             id.clone(),
             Pending {
+                form,
                 persistent,
                 request: request.clone(),
                 fields,
@@ -167,7 +189,7 @@ impl Requests {
             session_id: session.to_string(),
             folder: folder.to_owned(),
             asked_at_ms: now_ms(),
-            tool_use_id: Some(item.to_owned()),
+            tool_use_id: (!item.is_empty()).then(|| item.to_owned()),
             agent: None,
             elsewhere: None,
             about,
@@ -186,45 +208,50 @@ impl Requests {
             .filter(|p| p.outcome.is_none())
             .ok_or(questions::NOT_OPEN)?;
         let approval = pending.fields.is_empty();
-        let (outcome, result) = match answer {
-            Answer::AllowAlways => {
-                let decision = pending
-                    .persistent
-                    .as_ref()
-                    .ok_or("No matching rule was offered")?;
-                (QuestionOutcome::Allowed, json!({"decision":decision}))
-            }
-            Answer::Deny { .. } => (
-                QuestionOutcome::Denied,
-                if approval {
-                    json!({"decision":"decline"})
-                } else {
-                    json!({"answers":{}})
-                },
-            ),
-            Answer::Allow { answers } => {
-                questions::check_length(answers.values().map(String::len).sum())?;
-                let mut values = json!({});
-                for (text, key) in &pending.fields {
-                    let Some(answer) = answers.get(text).filter(|s| !s.trim().is_empty()) else {
-                        return Err("Answer each Codex question".into());
-                    };
-                    values[key] = json!({"answers":[answer]});
+        let (outcome, result) = if let Some(form) = &pending.form {
+            form.answer(answer)?
+        } else {
+            match answer {
+                Answer::AllowAlways => {
+                    let decision = pending
+                        .persistent
+                        .as_ref()
+                        .ok_or("No matching rule was offered")?;
+                    (QuestionOutcome::Allowed, json!({"decision":decision}))
                 }
-                if answers
-                    .keys()
-                    .any(|text| !pending.fields.iter().any(|(q, _)| q == text))
-                {
-                    return Err("Unexpected answer for Codex".into());
-                }
-                (
-                    QuestionOutcome::Allowed,
+                Answer::Deny { .. } => (
+                    QuestionOutcome::Denied,
                     if approval {
-                        json!({"decision":"accept"})
+                        json!({"decision":"decline"})
                     } else {
-                        json!({"answers":values})
+                        json!({"answers":{}})
                     },
-                )
+                ),
+                Answer::Allow { answers } => {
+                    questions::check_length(answers.values().map(String::len).sum())?;
+                    let mut values = json!({});
+                    for (text, key) in &pending.fields {
+                        let Some(answer) = answers.get(text).filter(|s| !s.trim().is_empty())
+                        else {
+                            return Err("Answer each Codex question".into());
+                        };
+                        values[key] = json!({"answers":[answer]});
+                    }
+                    if answers
+                        .keys()
+                        .any(|text| !pending.fields.iter().any(|(q, _)| q == text))
+                    {
+                        return Err("Unexpected answer for Codex".into());
+                    }
+                    (
+                        QuestionOutcome::Allowed,
+                        if approval {
+                            json!({"decision":"accept"})
+                        } else {
+                            json!({"answers":values})
+                        },
+                    )
+                }
             }
         };
         client

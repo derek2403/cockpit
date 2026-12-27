@@ -2285,6 +2285,87 @@ async fn only_the_offered_rule_can_be_remembered() {
 }
 
 #[tokio::test]
+async fn mcp_forms_and_agent_settings_for_both_agents() {
+    let cockpit = Cockpit::with_codex();
+    let mut claude = cockpit.chat(ID).await;
+    idle_hello(&mut claude).await;
+    let (_, codex) = cockpit.codex_chat().await;
+    for mut ws in [claude, codex] {
+        prompt(&mut ws, "app", "mcp form").await;
+        let q = question(&mut ws).await;
+        let About::Choices { questions } = q.about else {
+            panic!("missing MCP form")
+        };
+        assert!(questions[0].header.contains("notes"));
+        assert!(questions.iter().all(|field| field.fixed && field.mcp));
+        assert!(questions.iter().any(|field| field.optional));
+        answer(
+            &mut ws,
+            &q.id,
+            json!({"decision":"allow","answers":{"region":"INVALID"}}),
+        )
+        .await;
+        assert_eq!(refused(&mut ws).await.0, q.id);
+        answer(
+            &mut ws,
+            &q.id,
+            json!({"decision":"allow","answers":{"region":"A","latest":"false"}}),
+        )
+        .await;
+        assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    }
+    assert_eq!(
+        cockpit.answers()[0].1,
+        json!({"action":"accept","content":{"region":"A","latest":false}})
+    );
+    let path = "/api/folders/app/agents";
+    let root = cockpit.path("Developer/app");
+    fs::create_dir_all(root.join(".claude")).unwrap();
+    fs::write(
+        root.join(".claude/settings.json"),
+        r#"{"hooks":{"PreToolUse":[{"command":"private"}]}}"#,
+    )
+    .unwrap();
+    let listed: Value = cockpit.json(path).await;
+    assert!(!listed.to_string().contains("private"));
+    assert_eq!(listed["claude"]["skills"], json!(["summarize"]));
+    assert_eq!(listed["claude"]["servers"]["docs"], "Sign in required");
+    assert_eq!(listed["claude"]["plugins"], json!(["files"]));
+    assert_eq!(listed["claude"]["hooks"], json!(["PreToolUse · project"]));
+    assert_eq!(listed["codex"]["skills"], json!(["audit"]));
+    assert_eq!(listed["codex"]["plugins"], json!(["labels"]));
+    assert_eq!(listed["codex"]["hooks"], json!(["sessionStart · user"]));
+    assert_eq!(listed["codex"]["servers"]["source"], "Failed");
+    assert_eq!(listed["codex"]["servers"]["notes"], "Sign in required");
+    for (agent, file) in [("claude", "CLAUDE.md"), ("codex", "AGENTS.md")] {
+        let body = json!({"agent":agent,"original":"","text":"Use the tests."});
+        let response = cockpit.job_request(Method::PUT, path, body.clone()).await;
+        assert_eq!(response.0, StatusCode::OK, "{response:?}");
+        assert_eq!(
+            fs::read_to_string(root.join(file)).unwrap(),
+            "Use the tests."
+        );
+        assert_eq!(
+            cockpit.job_request(Method::PUT, path, body).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    fs::remove_file(root.join("AGENTS.md")).unwrap();
+    std::os::unix::fs::symlink(root.join("CLAUDE.md"), root.join("AGENTS.md")).unwrap();
+    let listed: Value = cockpit.json(path).await;
+    assert!(listed["codex"]["instructions"].is_null());
+    let body = json!({"agent":"codex","original":"Use the tests.","text":"Unsafe"});
+    assert_eq!(
+        cockpit.job_request(Method::PUT, path, body).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+        "Use the tests."
+    );
+}
+
+#[tokio::test]
 async fn manual_approvals_only_tighten_the_daemon_policy() {
     let home = prepare();
     let dir = home.path().join("fake");

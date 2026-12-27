@@ -63,6 +63,7 @@ const SYSTEM_FOLDERS: [&str; 14] = [
 ];
 
 /// `<sys/fcntl.h>`, `<sys/stdio.h>` and `<sys/stat.h>`; not all of them are in `libc`.
+const RENAME_SWAP: libc::c_uint = 0x2;
 const RENAME_EXCL: libc::c_uint = 0x4;
 const RENAME_NOFOLLOW_ANY: libc::c_uint = 0x10;
 const UF_HIDDEN: u32 = 0x8000;
@@ -443,11 +444,28 @@ impl<'a> Area<'a> {
     }
 }
 
+pub(crate) fn project_area(state: &AppState, path: &Path) -> Result<(), ApiFailure> {
+    let area = Area::new(state);
+    for name in ["CLAUDE.md", "AGENTS.md"] {
+        area.refuse_secret(&path.join(name))?;
+    }
+    Ok(())
+}
+
 /// Never replaces anything, and follows no link that has appeared meanwhile.
-fn move_to(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn move_to(from: &Path, to: &Path) -> io::Result<()> {
+    rename_safely(from, to, RENAME_EXCL)
+}
+
+/// Keep both versions when exchanging project instructions with a prepared file.
+pub(crate) fn swap(from: &Path, to: &Path) -> io::Result<()> {
+    rename_safely(from, to, RENAME_SWAP)
+}
+
+fn rename_safely(from: &Path, to: &Path, operation: libc::c_uint) -> io::Result<()> {
     let text = |path: &Path| CString::new(path.as_os_str().as_bytes());
     let (from, to) = (text(from)?, text(to)?);
-    let flags = RENAME_EXCL | RENAME_NOFOLLOW_ANY;
+    let flags = operation | RENAME_NOFOLLOW_ANY;
     // SAFETY: both are strings that outlive the call.
     match unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } {
         0 => Ok(()),

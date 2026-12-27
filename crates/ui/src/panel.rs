@@ -274,6 +274,7 @@ pub fn SidePanel() -> impl IntoView {
                     <RunSettings />
                     <Context />
                 </Show>
+                <crate::inventory::AgentSettings />
                 <Fold id="limits" title="Usage limits" value=limits>
                     {move || {
                         // The one that answers here comes first.

@@ -2,6 +2,8 @@
 //! and a terminal on this Mac.
 
 pub mod activity;
+mod inventory;
+mod mcp;
 pub mod auth;
 pub mod browse;
 pub mod btw;
