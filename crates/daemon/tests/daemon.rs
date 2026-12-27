@@ -4969,3 +4969,136 @@ async fn scheduled_prompts_can_be_changed() {
     let new = cockpit.save_job(yearly("four")).await;
     assert!(new.id > later.id);
 }
+
+impl Cockpit {
+    fn with_codex() -> Self {
+        let home = prepare();
+        let dir = home.path().join("fake");
+        Self::start_with(
+            home,
+            &[
+                ("CODEX_HOME", dir.to_str().unwrap()),
+                (
+                    "CODEX_BIN",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py"),
+                ),
+            ],
+        )
+    }
+
+    async fn codex_chat(&self) -> (String, Ws) {
+        let new: NewSession = self
+            .http
+            .post(self.url("/api/folders/app/sessions"))
+            .bearer_auth(TOKEN)
+            .json(&json!({"agent":"codex"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(new.agent, protocol::Agent::Codex);
+        let mut ws = self.chat(&new.session_id).await;
+        idle_hello(&mut ws).await;
+        (new.session_id, ws)
+    }
+}
+
+#[tokio::test]
+async fn codex_is_optional_and_unknown_ids_are_not_claude() {
+    let cockpit = Cockpit::start();
+    let options: PromptOptions = cockpit.json("/api/options").await;
+    assert!(!options.codex);
+    let res = cockpit
+        .http
+        .post(cockpit.url("/api/folders/app/sessions"))
+        .bearer_auth(TOKEN)
+        .json(&json!({"agent":"codex"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let mut ws = cockpit.chat(&uuid::Uuid::new_v4().to_string()).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "unknown").await;
+    assert!(matches!(
+        frame(&mut ws).await.event,
+        ChatEvent::Error { .. }
+    ));
+    assert!(!cockpit.path("args").exists());
+}
+
+#[tokio::test]
+async fn codex_replays_a_turn_and_stops_only_that_chat() {
+    let cockpit = Cockpit::with_codex();
+    let (id, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "hold").await;
+    while !matches!(frame(&mut ws).await.event, ChatEvent::TextDelta { .. }) {}
+    drop(ws);
+    let (_, mut other) = cockpit.codex_chat().await;
+    let image = cockpit.upload(PNG).await;
+    send(&mut other,json!({"type":"prompt","folder":"app","text":"picture","images":[image],"options":{"plan":true}})).await;
+    let frames = whole_run(&mut other).await;
+    assert_eq!(done(&frames), (false, false), "{frames:?}");
+    assert_eq!(text_of(&frames), "reply");
+    assert_eq!(cockpit.history(&id).await.agent, protocol::Agent::Codex);
+    let mut late = cockpit.chat(&id).await;
+    send(&mut late, json!({"type":"abort"})).await;
+    let frames = whole_run(&mut late).await;
+    assert_ordered(&frames);
+    assert_eq!(text_of(&frames), "reply");
+    assert_eq!(done(&frames), (false, true));
+    for tool in ["Bash", "FileChange"] {
+        assert!(
+            frames
+                .iter()
+                .any(|f| matches!(&f.event,ChatEvent::ToolUse{name,..} if name==tool))
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(cockpit.path("fake/starts")).unwrap(),
+        "start\n"
+    );
+    cockpit.wait_for_file("fake/refused").await;
+}
+
+#[tokio::test]
+async fn codex_reports_failures_and_restarts() {
+    let cockpit = Cockpit::with_codex();
+    let (_, mut ws) = cockpit.codex_chat().await;
+    for (text, why) in [("fail", "limit"), ("die", "server stopped")] {
+        prompt(&mut ws, "app", text).await;
+        let frames = whole_run(&mut ws).await;
+        assert_eq!(done(&frames), (true, false));
+        assert!(
+            frames
+                .iter()
+                .any(|f| matches!(&f.event,ChatEvent::Error{message} if message.contains(why))),
+            "{frames:?}"
+        );
+    }
+    prompt(&mut ws, "app", "again").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    assert!(cockpit.path("fake/resumed").exists());
+    fs::write(cockpit.path("fake/signed-out"), "").unwrap();
+    prompt(&mut ws, "app", "login").await;
+    let frames = whole_run(&mut ws).await;
+    assert!(frames.iter().any(
+        |f| matches!(&f.event,ChatEvent::Error{message} if message=="Run `codex login` on the Mac")
+    ));
+}
+
+#[tokio::test]
+async fn codex_ends_with_the_test_daemon() {
+    let mut cockpit = Cockpit::with_codex();
+    let (_, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "hold").await;
+    while !matches!(frame(&mut ws).await.event, ChatEvent::TextDelta { .. }) {}
+    let pid = cockpit.process.id().to_string();
+    assert!(Command::new("kill").arg(pid).status().unwrap().success());
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+    eventually(|| cockpit.process.try_wait().unwrap().is_some()).await;
+}

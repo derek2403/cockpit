@@ -1,17 +1,26 @@
 //! The session list of a folder, and renaming or deleting one of them.
 
 use std::{
+    collections::HashMap,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
-use crate::state::{lock, read_private, write_private};
 use axum::http::StatusCode;
 use protocol::{Agent, SessionSummary};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::Mutex};
+use tokio::task::JoinSet;
+use uuid::Uuid;
+
+use crate::{
+    files::trash,
+    folders::{self, SessionFile},
+    live,
+    routes::ApiFailure,
+    state::{Shared, lock, millis, read_private, write_private},
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Chat {
@@ -24,37 +33,34 @@ pub struct Chat {
 pub struct Chats {
     path: PathBuf,
     entries: Mutex<HashMap<String, Chat>>,
+    writer: Mutex<()>,
 }
 impl Chats {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("chats.json");
         Self {
             entries: Mutex::new(read_private(&path)),
+            writer: Mutex::new(()),
             path,
         }
     }
     pub fn get(&self, id: Uuid) -> Option<Chat> {
         lock(&self.entries).get(&id.to_string()).cloned()
     }
+    pub fn is_codex(&self, id: Uuid) -> bool {
+        self.get(id).is_some_and(|chat| chat.agent == Agent::Codex)
+    }
+
     pub fn save(&self, id: Uuid, chat: Chat) -> io::Result<()> {
-        let mut entries = lock(&self.entries);
-        let mut next = entries.clone();
+        // Readers do not wait for the disk.
+        let _writer = lock(&self.writer);
+        let mut next = lock(&self.entries).clone();
         next.insert(id.to_string(), chat);
         write_private(&self.path, &serde_json::to_vec(&next)?)?;
-        *entries = next;
+        *lock(&self.entries) = next;
         Ok(())
     }
 }
-use tokio::task::JoinSet;
-use uuid::Uuid;
-
-use crate::{
-    files::trash,
-    folders::{self, SessionFile},
-    live,
-    routes::ApiFailure,
-    state::{Shared, millis},
-};
 
 const UNTITLED: &str = "Untitled session";
 const MAX_NAME_CHARS: usize = 100;

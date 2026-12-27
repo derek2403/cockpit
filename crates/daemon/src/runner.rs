@@ -538,6 +538,27 @@ pub async fn start(
     };
     state.notify_session(&run.folder, session.id);
     prompts::record(state, &text);
+    if state.chats.is_codex(session.id) {
+        state.tasks.spawn(async move {
+            let mut run = run;
+            match crate::codex::turn(&mut run, cwd, text, files, abort).await {
+                Ok(aborted) => {
+                    run.outcome = Outcome {
+                        is_error: false,
+                        aborted,
+                    }
+                }
+                Err(_) if run.state.shutdown.is_cancelled() => {
+                    run.outcome = Outcome {
+                        is_error: false,
+                        aborted: true,
+                    }
+                }
+                Err(message) => run.event(ChatEvent::Error { message }),
+            }
+        });
+        return Ok(());
+    }
     let mut command = command(
         &state.config,
         session.id,
@@ -572,6 +593,9 @@ pub async fn say(
 ) -> Result<(), String> {
     const OVER: &str = "Claude has finished meanwhile; send this as a new prompt";
     check_text(&text, &images)?;
+    if state.chats.is_codex(session.id) {
+        return Err("Wait for Codex to finish first".into());
+    }
     let inbox = session.inbox().ok_or(OVER)?;
     let files = {
         let (state, images) = (Arc::clone(state), images.clone());
@@ -627,20 +651,16 @@ pub async fn answer(session: &Session, question: String, answer: Answer) -> Resu
 /// Resolves the folder and makes sure the session may run there. Blocking.
 fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<PathBuf>), String> {
     let (cwd, transcript) = locate(state, folder, id)?;
-    if state
-        .chats
-        .get(id)
-        .is_some_and(|c| c.agent == protocol::Agent::Codex)
-    {
-        return Err("Codex is unavailable".into());
-    }
-    if transcript.is_none() {
+    if transcript.is_none() || state.chats.is_codex(id) {
         let chat = state
             .chats
             .get(id)
             .ok_or("Unknown chat. Start a new chat")?;
         if chat.folder != folder {
             return Err("This session belongs to a different folder".into());
+        }
+        if chat.agent == protocol::Agent::Codex {
+            return Ok((cwd, None));
         }
     }
     if let Some(path) = &transcript
@@ -695,23 +715,28 @@ pub fn locate(
 
 /// `claude -p` in its own process group, with pipes and without this daemon's own settings.
 pub fn claude(config: &Config, cwd: &Path) -> Command {
-    let mut command = Command::new(&config.claude_bin);
+    let mut command = agent_command(&config.claude_bin, cwd);
+    if config.claude_dir_is_custom {
+        command.env("CLAUDE_CONFIG_DIR", &config.claude_dir);
+    }
+    command.arg("-p");
+    command
+}
+
+pub(crate) fn agent_command(bin: &Path, cwd: &Path) -> Command {
+    let mut command = Command::new(bin);
     for key in scrubbed_env() {
         command.env_remove(key);
     }
-    // `claude` may be a script run by the `node` beside it, which launchd's PATH lacks.
-    if let Some(bin_dir) = config.claude_bin.parent() {
+    // Either CLI may be a script run by the `node` beside it, which launchd's PATH lacks.
+    if let Some(bin_dir) = bin.parent() {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let dirs = std::iter::once(bin_dir.to_path_buf()).chain(std::env::split_paths(&path));
         if let Ok(path) = std::env::join_paths(dirs) {
             command.env("PATH", path);
         }
     }
-    if config.claude_dir_is_custom {
-        command.env("CLAUDE_CONFIG_DIR", &config.claude_dir);
-    }
     command
-        .arg("-p")
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -772,11 +797,11 @@ enum Ending {
 
 /// The task driving one CLI process. Dropping it ends the run, so not even a panic can
 /// leave a session marked as running.
-struct Run {
-    state: Shared,
-    session: Arc<Session>,
+pub(crate) struct Run {
+    pub(crate) state: Shared,
+    pub(crate) session: Arc<Session>,
     folder: String,
-    options: RunOptions,
+    pub(crate) options: RunOptions,
     started: Instant,
     outcome: Outcome,
     /// Text not yet sent.
@@ -902,10 +927,6 @@ impl Run {
         let mut status = None;
         let mut deadline: Option<Instant> = None;
         while reading || status.is_none() {
-            let flush_at = self
-                .last_flush
-                .filter(|_| !self.pending.is_empty())
-                .map(|last| last + TEXT_INTERVAL);
             let tasks_at = self.translator.next_task_due();
             let close_at = self.input_ends();
             tokio::select! {
@@ -930,7 +951,7 @@ impl Run {
                     self.close_input();
                     deadline = Some(Instant::now() + DRAIN);
                 }
-                () = at(flush_at) => self.flush(),
+                () = self.flush_due() => self.flush(),
                 () = at(close_at) => self.close_input(),
                 Some(word) = inbox.recv() => match word {
                     Word::Said(said) => {
@@ -1353,7 +1374,19 @@ impl Run {
         self.publish(ChatEvent::Context { context });
     }
 
-    fn flush(&mut self) {
+    pub(crate) fn event(&mut self, event: ChatEvent) {
+        self.emit(match event {
+            ChatEvent::TextDelta { text } => Output::Text(text),
+            other => Output::Event(other),
+        })
+    }
+    pub(crate) fn flush_due(&self) -> impl Future<Output = ()> + use<> {
+        at(self
+            .last_flush
+            .filter(|_| !self.pending.is_empty())
+            .map(|last| last + TEXT_INTERVAL))
+    }
+    pub(crate) fn flush(&mut self) {
         if !self.pending.is_empty() {
             let text = std::mem::take(&mut self.pending);
             self.publish(ChatEvent::TextDelta { text });

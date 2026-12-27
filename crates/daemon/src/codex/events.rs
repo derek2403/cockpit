@@ -1,0 +1,127 @@
+//! Translate item pairs, never the content of a reasoning item.
+use crate::transcript::{trim_input, trim_output};
+use protocol::{ChatEvent as Event, ContextUsage};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+pub struct Events {
+    text_seen: bool,
+    plan: u64,
+}
+
+impl Events {
+    pub fn translate(&mut self, method: &str, p: &Value) -> Option<Event> {
+        match method {
+            "item/agentMessage/delta" => {
+                let text = p["delta"].as_str()?.to_owned();
+                self.text_seen = true;
+                Some(Event::TextDelta { text })
+            }
+            "item/started" | "item/completed" => self.item(&p["item"], method == "item/started"),
+            "thread/tokenUsage/updated" => {
+                let usage = &p["tokenUsage"];
+                Some(Event::Context {
+                    context: ContextUsage {
+                        used_tokens: usage["last"]["totalTokens"].as_u64()?,
+                        window_tokens: usage["modelContextWindow"].as_u64(),
+                    },
+                })
+            }
+            "turn/plan/updated" => {
+                self.plan += 1;
+                let todos: Vec<_> = p["plan"]
+                    .as_array()?
+                    .iter()
+                    .map(|step| {
+                        let status = match step["status"].as_str() {
+                            Some("inProgress") => "in_progress",
+                            Some("completed") => "completed",
+                            _ => "pending",
+                        };
+                        json!({"content":step["step"],"status":status})
+                    })
+                    .collect();
+                Some(tool(
+                    format!("plan-{}", self.plan),
+                    "TodoWrite",
+                    json!({"todos":todos}),
+                ))
+            }
+            _ => None,
+        }
+    }
+    fn item(&mut self, item: &Value, start: bool) -> Option<Event> {
+        let id = item["id"].as_str()?.to_owned();
+        let kind = item["type"].as_str()?;
+        match kind {
+            "agentMessage" if start => {
+                self.text_seen = false;
+                return Some(Event::TextStart);
+            }
+            "agentMessage" => {
+                return (!self.text_seen).then(|| Event::TextDelta {
+                    text: item["text"].as_str().unwrap_or_default().into(),
+                });
+            }
+            "reasoning" if !start => {
+                return Some(Event::Thought {
+                    duration_ms: item["completedAtMs"]
+                        .as_u64()?
+                        .saturating_sub(item["startedAtMs"].as_u64()?),
+                });
+            }
+            "commandExecution" if start => {
+                return Some(tool(id, "Bash", json!({"command":item["command"]})));
+            }
+            "fileChange" if start => {
+                return Some(tool(id, "FileChange", json!({"changes":item["changes"]})));
+            }
+            "webSearch"
+            | "mcpToolCall"
+            | "dynamicToolCall"
+            | "imageView"
+            | "collabAgentToolCall"
+                if start =>
+            {
+                return Some(tool(
+                    id,
+                    kind,
+                    json!({"tool":item["tool"],"query":item["query"]}),
+                ));
+            }
+            "commandExecution"
+            | "fileChange"
+            | "webSearch"
+            | "mcpToolCall"
+            | "dynamicToolCall"
+            | "imageView"
+            | "collabAgentToolCall" => {}
+            _ => return None,
+        }
+        let (content, truncated) = trim_output(
+            item["aggregatedOutput"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        );
+        let is_error = matches!(
+            item["status"].as_str(),
+            Some("failed" | "declined" | "cancelled")
+        ) || item["exitCode"].as_i64().is_some_and(|code| code != 0);
+        Some(Event::ToolResult {
+            tool_use_id: id,
+            content,
+            truncated,
+            is_error,
+            parent_tool_use_id: None,
+        })
+    }
+}
+fn tool(id: String, name: &str, input: Value) -> Event {
+    Event::ToolUse {
+        id,
+        name: name.into(),
+        input: trim_input(input),
+        parent_tool_use_id: None,
+    }
+}

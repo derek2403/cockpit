@@ -220,11 +220,7 @@ async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<
         .await
         .map_err(|_| "Cannot create chat")?
         .map_err(|_| "Cannot save chat")?;
-    } else if state
-        .chats
-        .get(id)
-        .is_some_and(|c| c.agent == protocol::Agent::Codex)
-    {
+    } else if state.chats.is_codex(id) {
         return Err("Scheduling needs a Claude chat".into());
     }
     let session = state.runner.session(id);
@@ -261,6 +257,9 @@ fn checked(state: &Shared, job: &mut Job) -> Result<(), String> {
         Some(id) => folders::parse_session_id(id).ok_or("That is not a chat")?,
         None => Uuid::new_v4(),
     };
+    if state.chats.is_codex(id) {
+        return Err("Scheduling needs a Claude chat".into());
+    }
     runner::locate(state, &job.folder, id)?;
     let now = now_ms();
     let next = match &mut job.when {
