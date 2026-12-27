@@ -6,6 +6,19 @@ messages during a run, questions and hooks: 2.1.357) and the decisions that foll
 
 ## Verified facts
 
+**Codex app-server 0.180.0** in a scratch folder:
+- Before a prompt, a thread could not be resumed after shutdown (no rollout). Keep a
+  cockpit id and start the thread only on the first prompt.
+- Here both the terminal and the app-server reported `vscode` and appeared in the default
+  list. Do not infer the client from that value. The schema says the default is interactive
+  sources only (subagents not tested).
+- A second server saw `notLoaded` even with the first writer open. Resume refused a second
+  writer with -32600. The list alone cannot warn of this. The ChatGPT app was not tested.
+- A command went from `inProgress` to `failed` with exit code 1, then a file change from
+  `inProgress` to `completed`, with changes on both item events. The turn succeeded.
+  An immediate interrupt failed with -32600, a later one ended with `interrupted`.
+  Quota exhaustion is from the schema only (`usageLimitExceeded`), not a live failure.
+
 **History directories.** The absolute path with every non-alphanumeric ASCII character
 replaced by `-` (`my_project` -> `-Users-me-Developer-my-project`). Encoding is
 lossy, so two folders can share a directory; the `cwd` field inside records disambiguates.

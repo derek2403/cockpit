@@ -74,7 +74,7 @@ Claude chats must keep working exactly as they do now.
 - When stdin closes, the process exits with 0 within a second.
 - The names of all requests and notifications are the same in 0.160.1 and 0.180.0.
 
-### From the schema only, not tried
+### Requests from the schema (see DESIGN.md for the live probes)
 
 | For | Message |
 |---|---|
