@@ -102,11 +102,9 @@ folders; context gauge and limits; Control or Command with 1 to 9 for folders.
   schedule form can already pick that time (`schedule.rs`). One tap plans it in the same chat,
   and it can be cancelled. Never without that tap.
 
-### 9. Goals
+### 9. Goals: skipped
 
-- *Goal* in the side panel: the agent goes on until a condition is met. Show the goal above the
-  prompt box while it is active, with a way to end it.
-- Claude: `/goal <condition>` and `/goal clear` work without a terminal. Codex: see the schema.
+The user does not want it. The number stays, so that the others keep theirs.
 
 ### 10. Better reviews
 
@@ -130,10 +128,26 @@ folders; context gauge and limits; Control or Command with 1 to 9 for folders.
 
 - Tap a line of a diff to leave a comment; collect several and send them as one message.
 
-### 14. Subagents
+### 14. Go into a subagent and prompt it
 
-- Open the whole conversation of a subagent, live, and message it from there. Finished ones stay
-  in reach until the chat is closed.
+- A tap on a subagent, in the side panel or at its call in the chat, opens it like a chat of
+  its own: its task, replies, commands and output, live while it works. *Back* leads to the main
+  chat at the place where the user was. The top bar says whose subagent it is.
+- It has the normal prompt box. What is written there goes to **this subagent**, not to the
+  main agent, and shows in its conversation at once: *waiting* until it has read it. Its answer
+  appears there too. *Stop* stops only this one (step 4).
+- While it works, it reads the message at its next step. When it has finished, a prompt wakes it
+  up again with all it knows, if the agent can do that; otherwise say so and hide the box.
+- Finished subagents stay in reach, also after a reload.
+- Claude: there is no direct line to a subagent. Today `ChatCommand::Message` with `to` asks the
+  main Claude to pass the text on, and only while the subagent runs. Keep that way, but check
+  that the text arrives unchanged, and say *passed on by Claude* in the view. Whether a finished
+  one can be woken that way is *open*. Its conversation is in a transcript of its own
+  (`transcript/subagent.rs`); `--forward-subagent-text` may give its words live (*open*).
+- Codex: a subagent has a thread of its own (`codex/agents.rs`). Find out in the schema whether
+  that thread takes a turn or a message directly while the main one runs (*open*). If so, use
+  that. Its commands may need an answer: show the question in its view as well.
+- Sending to a subagent uses the limits like any prompt. No sound when a subagent ends.
 
 ### 15. Permissions
 
