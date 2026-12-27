@@ -150,6 +150,15 @@ told why it asks, nor the id of the call.
     request id private and sends the first valid answer once. The card closes on
     `serverRequest/resolved`. A turn ending also withdraws any unanswered questions.
     Secret input requests are refused since chat answers are plain text.
+  - *Waiting messages.* The daemon holds the messages until the turn succeeds, then
+    sends them together in the next turn. Edit and Remove withdraw them locally.
+    Send now uses `turn/steer` with the expected turn id. A refusal leaves the message
+    waiting. Stopping or failing the turn returns unread messages to the sender.
+  - *Side questions.* Only a separate ephemeral `thread/fork` can take the question.
+    It runs read-only, with approvals off. Closing the request interrupts the fork,
+    and the daemon unsubscribes when done. No chat id is assigned to it.
+  - *Subagents.* Collaboration items and child thread status update the working list
+    of the parent. A child's text and turn endings stay out of the parent stream.
   - *Deleting* uses `thread/archive` after confirmation. Codex can undo it.
 
 - **Auth**: a bearer token is required everywhere except `/api/health`, the static UI and
@@ -378,6 +387,8 @@ told why it asks, nor the id of the call.
     If nothing can be sent now, or only its start is known, it goes into the box instead.
 - **Scheduled prompts** (`schedule.rs`, `cron.rs`, `jobs.json`, 0600) are sent by the daemon, so
   no page has to be open. The clock above the globe lists them. A job goes to one chat, or to a new one each time.
+  - *Agent.* A job saves the agent to use for a new chat. Old jobs default to Claude.
+    A job for an existing chat must agree with its saved agent and folder.
   - *When*: once, or by a cron line in the time zone of the Mac. The form writes the usual lines.
   - *Never twice*: a job is moved on and saved before it is sent. Dying in between loses one.
   - *Missed*, as the Mac slept or the daemon was off: sent once afterwards, however many times it
