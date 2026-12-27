@@ -51,7 +51,10 @@ for line in sys.stdin:
     elif method in ("thread/start", "thread/resume"):
         assert Path(p["cwd"]).name == "app"
         assert (p["approvalPolicy"], p["sandbox"]) in (
-            ("on-request", "workspace-write"), ("never", "read-only"))
+            ("on-request", "workspace-write"), ("never", "read-only"),
+            ("never", "danger-full-access"))
+        if (home / "full").exists():
+            assert (p["approvalPolicy"], p["sandbox"]) == ("never", "danger-full-access")
         thread = p.get("threadId", str(key))
         if method == "thread/resume":
             assert p["excludeTurns"]
@@ -61,6 +64,12 @@ for line in sys.stdin:
         thread = p["threadId"]
         turn = str(key)
         text = p["input"][0]["text"]
+        if text == "limited":
+            assert p["approvalPolicy"] == "on-request"
+            assert p["sandboxPolicy"]["type"] == "workspaceWrite"
+        if text == "full":
+            assert p["approvalPolicy"] == "never"
+            assert p["sandboxPolicy"]["type"] == "dangerFullAccess"
         if text == "picture":
             image = p["input"][1]
             assert image["type"] == "localImage" and Path(image["path"]).is_file()

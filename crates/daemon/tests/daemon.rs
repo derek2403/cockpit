@@ -5102,3 +5102,34 @@ async fn codex_ends_with_the_test_daemon() {
     assert_eq!(done(&whole_run(&mut ws).await), (false, true));
     eventually(|| cockpit.process.try_wait().unwrap().is_some()).await;
 }
+
+#[tokio::test]
+async fn codex_permissions_follow_settings_unless_overridden() {
+    for (mode, expected) in [("", "full"), ("acceptEdits", "limited")] {
+        let home = prepare();
+        let dir = home.path().join("fake");
+        fs::create_dir(&dir).unwrap();
+        if expected == "full" {
+            fs::write(dir.join("full"), "").unwrap();
+        }
+        fs::write(
+            home.path().join("cc/settings.json"),
+            r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#,
+        )
+        .unwrap();
+        let cockpit = Cockpit::start_with(
+            home,
+            &[
+                ("CLAUDE_PERMISSION_MODE", mode),
+                ("CODEX_HOME", dir.to_str().unwrap()),
+                (
+                    "CODEX_BIN",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py"),
+                ),
+            ],
+        );
+        let (_, mut ws) = cockpit.codex_chat().await;
+        prompt(&mut ws, "app", expected).await;
+        assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    }
+}

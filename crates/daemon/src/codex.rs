@@ -59,7 +59,10 @@ pub async fn turn(
     }
     let (approval, sandbox, policy) = if run.options.plan {
         ("never", "read-only", "readOnly")
-    } else if state.config.permission_mode.as_deref() == Some("bypassPermissions") {
+    } else if state
+        .settings
+        .bypass(state.config.permission_mode.as_deref())
+    {
         ("never", "danger-full-access", "dangerFullAccess")
     } else {
         ("on-request", "workspace-write", "workspaceWrite")

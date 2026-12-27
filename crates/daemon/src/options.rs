@@ -47,6 +47,7 @@ fn is_effort(name: &str) -> bool {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Defaults {
+    bypass: bool,
     model: Option<String>,
     effort: Option<String>,
 }
@@ -92,6 +93,13 @@ impl Settings {
         }
     }
 
+    pub fn bypass(&self, mode: Option<&str>) -> bool {
+        match mode {
+            Some(mode) => mode == "bypassPermissions",
+            None => self.defaults().bypass,
+        }
+    }
+
     fn defaults(&self) -> Defaults {
         let mut read = lock(&self.read);
         let version = fs::metadata(&self.path)
@@ -116,6 +124,7 @@ impl Settings {
             valid(value).then(|| value.to_owned())
         };
         let defaults = Defaults {
+            bypass: settings["permissions"]["defaultMode"] == "bypassPermissions",
             model: field("model", |m| is_model(m) && m != "default"),
             effort: field("effortLevel", is_effort),
         };

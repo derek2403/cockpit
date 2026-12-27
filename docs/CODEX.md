@@ -125,9 +125,10 @@ Write what you find into the "Verified facts" of `docs/DESIGN.md`.
 - **Settings.** `CODEX_BIN`, found like `CLAUDE_BIN` but optional. Without Codex, all is as it is
   today and nothing about it is shown. `codex` is a script run by the `node` beside it, which the
   `PATH` of launchd lacks; `runner::claude` shows the way out.
-- **Permissions** follow the setting that Claude has:
+- **Permissions** use `CLAUDE_PERMISSION_MODE` when set, otherwise `permissions.defaultMode`
+  in the Claude directory's `settings.json`. Plan mode always takes precedence.
 
-  | `CLAUDE_PERMISSION_MODE` | `approvalPolicy` | sandbox |
+  | Effective mode | `approvalPolicy` | sandbox |
   |---|---|---|
   | `bypassPermissions` | `never` | `danger-full-access` |
   | anything else | `on-request` | `workspace-write` |
