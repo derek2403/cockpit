@@ -236,11 +236,11 @@ pub fn SidePanel() -> impl IntoView {
         let figure = |window: Option<UsageWindow>| {
             format::meter("", window.as_ref(), cockpit.now.get()).value
         };
-        format!(
-            "{agent}5h {} \u{b7} Week {}",
-            figure(five_hour.get()),
-            figure(weekly.get())
-        )
+        let week = figure(weekly.get());
+        match five_hour.get() {
+            None if codex() => format!("{agent}Week {week}"),
+            session => format!("{agent}5h {} \u{b7} Week {week}", figure(session)),
+        }
     });
     let working = Signal::derive(move || {
         let tasks = side.read(|chat| chat.working.try_get());
@@ -267,7 +267,10 @@ pub fn SidePanel() -> impl IntoView {
                     <Limit name="Weekly limit" short="Week" window=weekly />
                     <Show when=move || cockpit.has_codex()>
                         <b>"Codex"</b>
-                        <Limit name="5-hour limit" short="5 hours" window=codex_five />
+                        // Not every plan has one.
+                        <Show when=move || codex_five.with(Option::is_some)>
+                            <Limit name="5-hour limit" short="5 hours" window=codex_five />
+                        </Show>
                         <Limit name="Weekly limit" short="Week" window=codex_week />
                     </Show>
                 </Fold>
@@ -629,9 +632,13 @@ fn Limit(
 pub fn LimitRings() -> impl IntoView {
     let cockpit = use_cockpit();
     let side = use_side();
+    let codex = move || side.read(|c| c.codex.try_get()) == Some(true);
+    // Not every Codex plan has a 5-hour limit.
+    let has_session =
+        Memo::new(move |_| !codex() || cockpit.codex_usage.with(|u| u.five_hour.is_some()));
     let meters = Memo::new(move |_| {
         let now = cockpit.now.get();
-        let usage = if side.read(|c| c.codex.try_get()) == Some(true) {
+        let usage = if codex() {
             cockpit.codex_usage
         } else {
             cockpit.usage
@@ -643,7 +650,15 @@ pub fn LimitRings() -> impl IntoView {
             ]
         })
     });
-    let title = move || meters.with(|[session, week]| format!("{}\n{}", session.title, week.title));
+    let title = move || {
+        meters.with(|[session, week]| {
+            if has_session.get() {
+                format!("{}\n{}", session.title, week.title)
+            } else {
+                week.title.clone()
+            }
+        })
+    };
     let ring = move |at: usize| {
         let read = move |f: fn(&format::Meter) -> String| meters.with(|meters| f(&meters[at]));
         view! {
@@ -666,7 +681,7 @@ pub fn LimitRings() -> impl IntoView {
     };
     view! {
         <button type="button" class="rings" aria-label=title title=title on:click=move |_| side.show_limits()>
-            {ring(0)}
+            <Show when=move || has_session.get()>{ring(0)}</Show>
             {ring(1)}
         </button>
     }
