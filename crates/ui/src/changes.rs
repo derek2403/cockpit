@@ -4,9 +4,9 @@
 mod branches;
 mod comments;
 mod graph;
+mod history;
 mod pulls;
 mod worktrees;
-mod history;
 
 use std::collections::HashMap;
 
@@ -473,40 +473,89 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
     let disabled = move || {
         starting.get() || !review.is_ready(cockpit) || review.is_loading.get() || chat.sending.get()
     };
-    let dialog=NodeRef::<leptos::html::Dialog>::new();
-    let codex=RwSignal::new(false);
-    let target=RwSignal::new(String::new());
-    let reference=RwSignal::new(String::new());
-    let focus=RwSignal::new(String::new());
-    let choices=RwSignal::new(Vec::<(String,String)>::new());
-    let open=move |_|{
-        codex.set(untrack(||cockpit.has_codex() && !chat.codex.get()));
+    let dialog = NodeRef::<leptos::html::Dialog>::new();
+    let codex = RwSignal::new(false);
+    let target = RwSignal::new(String::new());
+    let reference = RwSignal::new(String::new());
+    let focus = RwSignal::new(String::new());
+    let choices = RwSignal::new(Vec::<(String, String)>::new());
+    let open = move |_| {
+        codex.set(untrack(|| cockpit.has_codex() && !chat.codex.get()));
         reference.set(String::new());
         focus.set(String::new());
-        target.set(if untrack(||review.count())>0 {"local"}else{"commit"}.into());
-        if let Some(d)=dialog.get_untracked(){let _=d.show_modal();}
+        target.set(
+            if untrack(|| review.count()) > 0 {
+                "local"
+            } else {
+                "commit"
+            }
+            .into(),
+        );
+        if let Some(d) = dialog.get_untracked() {
+            let _ = d.show_modal();
+        }
     };
-    Effect::new(move ||{
-        let kind=target.get();
+    Effect::new(move || {
+        let kind = target.get();
         choices.set(vec![]);
-        if kind!="branch" && kind!="commit" {return}
-        let Some(folder)=untrack(||folder_on_screen(cockpit)) else{return};
-        let settings=cockpit.settings.get_value();
-        spawn_local(async move{
-            let list=if kind=="branch"{
-                api::exchange::<protocol::Branches>(&settings,"GET",&url(&folder,"branches"),None,REQUEST_TIMEOUT_MS).await.ok().map(|bs|bs.list.into_iter().map(|b|{
-                    let name=match b.remote {Some(r)=>format!("{r}/{}",b.name),None=>b.name};
-                    (name,b.subject)
-                }).collect())
-            }else{
-                api::exchange::<protocol::History>(&settings,"GET",&url(&folder,"history?skip=0"),None,REQUEST_TIMEOUT_MS).await.ok().map(|h|h.commits.into_iter().map(|c|(c.short,c.subject)).collect())
+        if kind != "branch" && kind != "commit" {
+            return;
+        }
+        let Some(folder) = untrack(|| folder_on_screen(cockpit)) else {
+            return;
+        };
+        let settings = cockpit.settings.get_value();
+        spawn_local(async move {
+            let list = if kind == "branch" {
+                api::exchange::<protocol::Branches>(
+                    &settings,
+                    "GET",
+                    &url(&folder, "branches"),
+                    None,
+                    REQUEST_TIMEOUT_MS,
+                )
+                .await
+                .ok()
+                .map(|bs| {
+                    bs.list
+                        .into_iter()
+                        .map(|b| {
+                            let name = match b.remote {
+                                Some(r) => format!("{r}/{}", b.name),
+                                None => b.name,
+                            };
+                            (name, b.subject)
+                        })
+                        .collect()
+                })
+            } else {
+                api::exchange::<protocol::History>(
+                    &settings,
+                    "GET",
+                    &url(&folder, "history?skip=0"),
+                    None,
+                    REQUEST_TIMEOUT_MS,
+                )
+                .await
+                .ok()
+                .map(|h| {
+                    h.commits
+                        .into_iter()
+                        .map(|c| (c.short, c.subject))
+                        .collect()
+                })
             };
-            if target.try_get_untracked()==Some(kind){choices.set(list.unwrap_or_default());}
+            if target.try_get_untracked() == Some(kind) {
+                choices.set(list.unwrap_or_default());
+            }
         });
     });
-    let invalid=move || disabled() || match target.get().as_str() {
-        "local"=>review.count()==0,
-        _=>reference.with(|v|v.trim().is_empty())
+    let invalid = move || {
+        disabled()
+            || match target.get().as_str() {
+                "local" => review.count() == 0,
+                _ => reference.with(|v| v.trim().is_empty()),
+            }
     };
     let start = move |_| {
         if untrack(invalid) {
@@ -519,23 +568,29 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
         if !chat.is_session(&source) {
             return;
         }
-        let value=reference.get_untracked().trim().to_owned();
-        let wanted=protocol::ReviewRequest{
-            agent:if codex.get_untracked(){protocol::Agent::Codex}else{protocol::Agent::Claude},
-            target:match target.get_untracked().as_str(){
-                "branch"=>protocol::ReviewTarget::BaseBranch{branch:value},
-                "commit"=>protocol::ReviewTarget::Commit{sha:value},
-                _=>protocol::ReviewTarget::UncommittedChanges
+        let value = reference.get_untracked().trim().to_owned();
+        let wanted = protocol::ReviewRequest {
+            agent: if codex.get_untracked() {
+                protocol::Agent::Codex
+            } else {
+                protocol::Agent::Claude
             },
-            focus:focus.get_untracked()
+            target: match target.get_untracked().as_str() {
+                "branch" => protocol::ReviewTarget::BaseBranch { branch: value },
+                "commit" => protocol::ReviewTarget::Commit { sha: value },
+                _ => protocol::ReviewTarget::UncommittedChanges,
+            },
+            focus: focus.get_untracked(),
         };
-        if let Some(d)=dialog.get_untracked(){d.close();}
+        if let Some(d) = dialog.get_untracked() {
+            d.close();
+        }
         starting.set(true);
         spawn_local(async move {
             let Some(settings) = cockpit.settings.try_get_value() else {
                 return;
             };
-            let result = api::review(&settings, &folder, &source,&wanted).await;
+            let result = api::review(&settings, &folder, &source, &wanted).await;
             if starting.try_set(false).is_some()
                 || cockpit.route.try_get_untracked() != Some(before)
             {

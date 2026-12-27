@@ -403,7 +403,14 @@ pub async fn review(
         encode(folder),
         encode(source)
     );
-    exchange(settings, "POST", &path, Some(serde_json::to_string(wanted).unwrap()), 135_000).await
+    exchange(
+        settings,
+        "POST",
+        &path,
+        Some(serde_json::to_string(wanted).unwrap()),
+        135_000,
+    )
+    .await
 }
 
 /// Lets prompts run in a folder from now on.

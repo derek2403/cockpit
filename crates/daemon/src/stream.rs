@@ -537,9 +537,11 @@ impl Translator {
             let commands = line.slash_commands.map(|names| {
                 Output::Commands(names, line.terminal_slash_commands.unwrap_or_default())
             });
-            let inventory = crate::inventory::init(raw).map(|info|Output::Inventory(Box::new(info)));
+            let inventory =
+                crate::inventory::init(raw).map(|info| Output::Inventory(Box::new(info)));
             return commands
-                .into_iter().chain(inventory)
+                .into_iter()
+                .chain(inventory)
                 .chain(self.answered_by(line.model))
                 .collect();
         }

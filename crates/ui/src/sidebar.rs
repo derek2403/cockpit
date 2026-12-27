@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn the_chat_on_screen_is_always_listed() {
         let chat = |id: usize| SessionSummary {
-        pinned: false,
+            pinned: false,
             agent: Agent::Claude,
             session_id: id.to_string(),
             title: String::new(),

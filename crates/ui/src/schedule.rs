@@ -227,40 +227,63 @@ impl Schedule {
     }
 }
 
-const CONTINUE:&str="Continue where you left off before the usage limit was reached.";
+const CONTINUE: &str = "Continue where you left off before the usage limit was reached.";
 
 #[component]
-pub fn ContinueAtReset(chat:crate::chat::Chat)->impl IntoView{
-    let cockpit=use_cockpit();
-    let schedule=cockpit.schedule;
-    let reset=Memo::new(move |_|{
-        if !chat.finished.get().is_some_and(|done|done.limited) || chat.running.get(){return None}
-        let usage=if chat.codex.get(){cockpit.codex_usage}else{cockpit.usage};
-        usage.with(|report|limit_reset(report,now_ms()))
-    });
-    let pending=Memo::new(move |_|{
-        let id=cockpit.route.with(|r|r.session.clone())?;
-        schedule.jobs.with(|list|list.as_ref()?.iter().find(|j|j.text==CONTINUE && j.session_id.as_ref()==Some(&id) && j.next_ms.is_some()).map(|job|job.id))
-    });
-    let click=move |_|{
-        if let Some(id)=pending.get_untracked(){
-            schedule.send(cockpit,Request::Remove(id));
-            return
+pub fn ContinueAtReset(chat: crate::chat::Chat) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let schedule = cockpit.schedule;
+    let reset = Memo::new(move |_| {
+        if !chat.finished.get().is_some_and(|done| done.limited) || chat.running.get() {
+            return None;
         }
-        let route=cockpit.route.get_untracked();
-        let (Some(folder),Some(id),Some(at_ms))=(route.folder,route.session,reset.get_untracked())else{return};
-        if !chat.is_session(&id) || at_ms<=now_ms(){return}
-        let job=Job{
-            session_id:Some(id),
-            when:When::Once{at_ms},
-            agent:if chat.codex.get_untracked(){Agent::Codex}else{Agent::Claude},
-            text:CONTINUE.into(),
-            options:cockpit.choice.get_untracked(),
+        let usage = if chat.codex.get() {
+            cockpit.codex_usage
+        } else {
+            cockpit.usage
+        };
+        usage.with(|report| limit_reset(report, now_ms()))
+    });
+    let pending = Memo::new(move |_| {
+        let id = cockpit.route.with(|r| r.session.clone())?;
+        schedule.jobs.with(|list| {
+            list.as_ref()?
+                .iter()
+                .find(|j| {
+                    j.text == CONTINUE && j.session_id.as_ref() == Some(&id) && j.next_ms.is_some()
+                })
+                .map(|job| job.id)
+        })
+    });
+    let click = move |_| {
+        if let Some(id) = pending.get_untracked() {
+            schedule.send(cockpit, Request::Remove(id));
+            return;
+        }
+        let route = cockpit.route.get_untracked();
+        let (Some(folder), Some(id), Some(at_ms)) =
+            (route.folder, route.session, reset.get_untracked())
+        else {
+            return;
+        };
+        if !chat.is_session(&id) || at_ms <= now_ms() {
+            return;
+        }
+        let job = Job {
+            session_id: Some(id),
+            when: When::Once { at_ms },
+            agent: if chat.codex.get_untracked() {
+                Agent::Codex
+            } else {
+                Agent::Claude
+            },
+            text: CONTINUE.into(),
+            options: cockpit.choice.get_untracked(),
             ..blank(folder)
         };
-        schedule.send(cockpit,Request::Save(Box::new(job)));
+        schedule.send(cockpit, Request::Save(Box::new(job)));
     };
-    view!{
+    view! {
         <Show when=move || reset.get().is_some()>
             <button type="button" class="button resume-job" disabled=move ||schedule.busy.get() ||schedule.jobs.with(Option::is_none) on:click=click>
                 {move ||if pending.get().is_some(){"Cancel scheduled continuation".into()}else{

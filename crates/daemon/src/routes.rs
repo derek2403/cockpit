@@ -62,8 +62,14 @@ pub type Reply<T> = Result<Json<T>, ApiFailure>;
 
 pub fn router(state: Shared) -> Router {
     let api = Router::new()
-        .route("/api/folders/{name}/commands/{agent}",get(crate::commands::list))
-        .route("/api/folders/{name}/agents",get(crate::inventory::get).put(crate::inventory::save))
+        .route(
+            "/api/folders/{name}/commands/{agent}",
+            get(crate::commands::list),
+        )
+        .route(
+            "/api/folders/{name}/agents",
+            get(crate::inventory::get).put(crate::inventory::save),
+        )
         .route("/api/health", get(health))
         .route("/api/codex/models", get(crate::codex::models))
         .route("/api/codex/usage", get(crate::codex::usage))
@@ -89,7 +95,10 @@ pub fn router(state: Shared) -> Router {
         .route("/api/sessions/{id}/find", post(crate::library::find))
         .route("/api/sessions/{id}/fork", post(crate::fork::fork))
         .route("/api/sessions/{id}/markdown", get(crate::markdown::export))
-        .route("/api/sessions/{id}/child", get(crate::child::read).post(crate::child::send))
+        .route(
+            "/api/sessions/{id}/child",
+            get(crate::child::read).post(crate::child::send),
+        )
         .route("/api/sessions/{id}/tasks/stop", post(stop_task))
         .route("/api/sessions/{id}/btw", post(btw::ask))
         .route(
@@ -225,9 +234,9 @@ async fn prompt_options(State(state): State<Shared>) -> Reply<PromptOptions> {
     blocking(move || {
         let mut options = state.settings.prompt_options();
         options.codex = state.config.codex_bin.is_some();
-        let mode=state.config.permission_mode.as_deref();
-        options.claude_manual=state.settings.can_ask_first(mode);
-        options.codex_manual=options.codex && state.settings.bypass(mode);
+        let mode = state.config.permission_mode.as_deref();
+        options.claude_manual = state.settings.can_ask_first(mode);
+        options.codex_manual = options.codex && state.settings.bypass(mode);
         options
     })
     .await
@@ -399,9 +408,12 @@ async fn review(
             Agent::Codex
         }
     };
-    let mut review=wanted.map(|Json(w)|w).unwrap_or(protocol::ReviewRequest{agent,..Default::default()});
-    let agent=review.agent;
-    changes::check_review(&state,&name,&mut review).await?;
+    let mut review = wanted.map(|Json(w)| w).unwrap_or(protocol::ReviewRequest {
+        agent,
+        ..Default::default()
+    });
+    let agent = review.agent;
+    changes::check_review(&state, &name, &mut review).await?;
     let id = create_chat(&state, &name, agent).await?;
     let session = state.runner.session(id);
     let options = protocol::RunOptions {
@@ -413,7 +425,7 @@ async fn review(
         &state,
         &session,
         name.clone(),
-        crate::runner::Prompt::Review(ready,review),
+        crate::runner::Prompt::Review(ready, review),
         options,
         Vec::new(),
     )
@@ -547,7 +559,12 @@ async fn history(
     history_page(state, id, query.before, limit).await
 }
 
-pub(crate) async fn history_page(state: Shared, id: Uuid, before: Option<u64>, limit: usize) -> Reply<HistoryPage> {
+pub(crate) async fn history_page(
+    state: Shared,
+    id: Uuid,
+    before: Option<u64>,
+    limit: usize,
+) -> Reply<HistoryPage> {
     if state.chats.is_codex(id) {
         return crate::codex::page(&state, id, before, limit).await;
     }
@@ -563,8 +580,8 @@ pub(crate) async fn history_page(state: Shared, id: Uuid, before: Option<u64>, l
         // A Claude process elsewhere may still be busy with what it has started.
         let alive_since = live::held_since(&state.config.live_sessions_dir(), id, &[]);
         let page = match bounds.transcript {
-            Some(path) => transcript::page(&path, bounds.end, before, limit, alive_since)
-                .map_err(|e| match e {
+            Some(path) => transcript::page(&path, bounds.end, before, limit, alive_since).map_err(
+                |e| match e {
                     HistoryError::BadCursor => {
                         bad_request("before is not a cursor of this session")
                     }
@@ -575,7 +592,8 @@ pub(crate) async fn history_page(state: Shared, id: Uuid, before: Option<u64>, l
                             "the transcript cannot be read".into(),
                         )
                     }
-                })?,
+                },
+            )?,
             None => Page::default(),
         };
         let context = page.used_tokens.map(|used_tokens| ContextUsage {

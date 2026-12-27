@@ -108,10 +108,8 @@ impl Markdown {
                 tool_use_id,
                 content,
                 ..
-            } if self.pending.remove(&tool_use_id) => {
-                if !content.is_empty() {
-                    self.block("text", &content);
-                }
+            } if self.pending.remove(&tool_use_id) && !content.is_empty() => {
+                self.block("text", &content);
             }
             _ => {}
         }

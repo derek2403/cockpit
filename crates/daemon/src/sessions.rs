@@ -172,7 +172,7 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
             }
             // The CLI has not written anything yet.
             None => sessions.push(SessionSummary {
-        pinned: false,
+                pinned: false,
                 agent: state.chats.get(run.id).map(|c| c.agent).unwrap_or_default(),
                 session_id,
                 title: run.title.unwrap_or_else(|| UNTITLED.to_owned()),
@@ -195,10 +195,11 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
     }
     state.marks.arrange(&mut sessions);
     sessions.sort_by(|a, b| {
-        b.pinned.cmp(&a.pinned).then_with(||
-        b.updated_at_ms
-            .cmp(&a.updated_at_ms)
-            .then_with(|| a.session_id.cmp(&b.session_id)))
+        b.pinned.cmp(&a.pinned).then_with(|| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        })
     });
     sessions
 }
@@ -340,7 +341,7 @@ mod tests {
         let pending = chats.reserve("app", "thread", id);
         let list = |chats: &Chats| {
             let mut rows = [SessionSummary {
-        pinned: false,
+                pinned: false,
                 session_id: "thread".into(),
                 agent: Agent::Codex,
                 title: String::new(),

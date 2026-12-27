@@ -35,8 +35,8 @@ const NOTABLE_MS: u64 = 10_000;
 pub fn ToolView(call: ToolCall) -> impl IntoView {
     match call.name.as_str() {
         "collabAgentToolCall" => {
-            let input=call.input.clone();
-            view!{ <LineView call=call /><crate::child::ChildLinks input=input/> }.into_any()
+            let input = call.input.clone();
+            view! { <LineView call=call /><crate::child::ChildLinks input=input/> }.into_any()
         }
         "Bash" => view! { <CommandView call=call /> }.into_any(),
         "Agent" | "Task" => view! { <AgentView call=call /> }.into_any(),

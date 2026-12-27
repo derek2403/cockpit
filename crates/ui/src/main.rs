@@ -1,7 +1,6 @@
 //! cockpit web UI.
 
 mod agent;
-mod inventory;
 mod api;
 mod app;
 mod ask;
@@ -28,10 +27,10 @@ mod format;
 mod header;
 mod highlight;
 mod icons;
+mod inventory;
 mod keyrow;
 mod left;
 mod library;
-mod rewind;
 mod mac;
 mod markdown;
 mod mascot;
@@ -42,6 +41,7 @@ mod picker;
 mod previews;
 mod push;
 mod quick;
+mod rewind;
 mod route;
 mod schedule;
 mod screen;

@@ -2,8 +2,6 @@
 //! and a terminal on this Mac.
 
 pub mod activity;
-mod inventory;
-mod mcp;
 pub mod auth;
 pub mod browse;
 pub mod btw;
@@ -20,9 +18,12 @@ pub mod folders;
 mod fork;
 pub mod hook;
 pub mod hooks;
+mod inventory;
+pub mod library;
 pub mod live;
 pub mod mac;
 mod markdown;
+mod mcp;
 pub mod mentions;
 pub mod messages;
 pub mod opened;
@@ -39,7 +40,6 @@ pub mod schedule;
 pub mod screen;
 pub mod scrollback;
 pub mod server;
-pub mod library;
 pub mod sessions;
 pub mod state;
 pub mod stream;

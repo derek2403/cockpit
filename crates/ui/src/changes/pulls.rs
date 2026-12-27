@@ -99,7 +99,7 @@ pub(super) fn PullRequests(review: Review) -> impl IntoView {
         <Show when=move || available.with(Option::is_some)>
             <section class="git-tools" aria-label="Pull request">
                 <div class="git-actions">
-                    <button type="button" class="button" aria-expanded=move || more.get().to_string() on:click=move |_| more.update(|v| *v=!*v)>{summary}</button>
+                    <button type="button" class="button" aria-expanded=move || more.get().to_string() on:click=move |_| more.update(|v| *v = !*v)>{summary}</button>
                     <button type="button" class="button" disabled=disabled on:click=move |_| load(false)>"Refresh PR"</button>
                 </div>
                 <Show when=move || more.get()>

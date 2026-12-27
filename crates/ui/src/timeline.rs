@@ -175,15 +175,23 @@ pub struct Finished {
     pub duration_ms: u64,
 }
 
-fn usage_limit(error:&str)->bool{
-    let error=error.to_lowercase().replace('’',"'");
-    ["usage limit", "you've hit your limit", "you've hit your session limit",
-     "you've hit your weekly limit","claude ai usage limit","limit reached · resets","out of extra usage"]
-        .iter().any(|s|error.contains(s))
+fn usage_limit(error: &str) -> bool {
+    let error = error.to_lowercase().replace('’', "'");
+    [
+        "usage limit",
+        "you've hit your limit",
+        "you've hit your session limit",
+        "you've hit your weekly limit",
+        "claude ai usage limit",
+        "limit reached · resets",
+        "out of extra usage",
+    ]
+    .iter()
+    .any(|s| error.contains(s))
 }
 
 #[test]
-fn only_usage_failures_offer_to_continue(){
+fn only_usage_failures_offer_to_continue() {
     assert!(usage_limit("The Codex usage limit has been reached."));
     assert!(usage_limit("You’ve hit your session limit · resets soon"));
     assert!(!usage_limit("Context limit exceeded"));

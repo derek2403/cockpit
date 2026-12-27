@@ -191,7 +191,7 @@ fn reply_id(path: &std::path::Path, item: &str) -> Result<Uuid, ApiFailure> {
             .map_err(|_| invalid())?;
         let mut byte = [0];
         file.read_exact(&mut byte).map_err(|_| invalid())?;
-        if byte != [b'\n'] {
+        if byte[0] != b'\n' {
             return Err(invalid());
         }
     }

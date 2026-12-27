@@ -89,7 +89,11 @@ impl Index {
     }
 }
 
-pub(crate) async fn load(state: &Shared, name: &str, archived: bool) -> Result<Vec<SessionSummary>, String> {
+pub(crate) async fn load(
+    state: &Shared,
+    name: &str,
+    archived: bool,
+) -> Result<Vec<SessionSummary>, String> {
     let cwd = state.opened.resolve(name).ok_or("Folder closed")?;
     if !state.trust.is_trusted(&cwd) {
         return Ok(vec![]);
@@ -125,7 +129,7 @@ pub(crate) async fn load(state: &Shared, name: &str, archived: bool) -> Result<V
                 .or_else(|| thread["preview"].as_str().and_then(title_from_prompt))
                 .unwrap_or_else(|| "Untitled chat".into());
             rows.push(SessionSummary {
-        pinned: false,
+                pinned: false,
                 agent: Agent::Codex,
                 session_id: id.into(),
                 title,

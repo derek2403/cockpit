@@ -4,8 +4,8 @@ mod controls;
 pub use controls::{models, usage};
 mod events;
 mod history;
-pub(crate) use history::{child_page, export};
 pub use history::{Cursors, page};
+pub(crate) use history::{child_page, export};
 pub(crate) mod list;
 pub use list::Index;
 mod requests;
@@ -126,8 +126,10 @@ pub async fn turn(
     if abort.is_cancelled() {
         return Ok(true);
     }
-    let compact = text.trim()=="/compact" && files.is_empty() && run.review.is_none();
-    if compact && chat.thread.is_none(){return Err("Send a prompt before compacting this chat".into())}
+    let compact = text.trim() == "/compact" && files.is_empty() && run.review.is_none();
+    if compact && chat.thread.is_none() {
+        return Err("Send a prompt before compacting this chat".into());
+    }
     let mut settings = json!({});
     if run.options.fast || run.options.model.is_some() || run.options.effort.is_some() {
         let models = controls::list(&client).await?;
@@ -154,9 +156,10 @@ pub async fn turn(
     }
     let (approval, sandbox, policy) = if run.options.plan {
         ("never", "read-only", "readOnly")
-    } else if !run.options.ask_first && state
-        .settings
-        .bypass(state.config.permission_mode.as_deref())
+    } else if !run.options.ask_first
+        && state
+            .settings
+            .bypass(state.config.permission_mode.as_deref())
     {
         ("never", "danger-full-access", "dangerFullAccess")
     } else {
@@ -194,19 +197,23 @@ pub async fn turn(
     let mut params = settings;
     params["threadId"] = json!(thread);
     let method = if compact {
-        params=json!({"threadId":thread});
+        params = json!({"threadId":thread});
         "thread/compact/start"
-    } else if let Some((_,target)) = &run.review {
+    } else if let Some((_, target)) = &run.review {
         params["target"] = target.clone();
         params["delivery"] = json!("inline");
         "review/start"
     } else {
-        let wanted = text.split_whitespace().next().and_then(|s|s.strip_prefix('/')).map(String::from);
+        let wanted = text
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.strip_prefix('/'))
+            .map(String::from);
         params["input"] = user_input(text, files);
-        if let Some(name)=wanted
-            && let Ok(data)=client.call("skills/list",json!({"cwds":[cwd]})).await
-            && let Some(skill)=crate::commands::skills(&data).find(|s|s["name"]==name)
-            && let Some(input)=params["input"].as_array_mut()
+        if let Some(name) = wanted
+            && let Ok(data) = client.call("skills/list", json!({"cwds":[cwd]})).await
+            && let Some(skill) = crate::commands::skills(&data).find(|s| s["name"] == name)
+            && let Some(input) = params["input"].as_array_mut()
         {
             input.push(json!({"type":"skill","name":name,"path":skill["path"]}));
         }
@@ -221,15 +228,25 @@ pub async fn turn(
     let mut result = client.call(method, params).await?;
     // Compaction returns an empty object. The next notification supplies its turn id.
     if compact {
-        run.event(ChatEvent::Notice{text:"Compacting the conversation…".into()});
-        result=tokio::time::timeout(Duration::from_secs(30),async {
-            while let Some(msg)=stream.recv().await {
-                if msg["params"]["threadId"]!=thread { continue }
-                if msg["method"]=="turn/started" {return Ok(msg["params"].clone())}
-                if msg["method"]=="error" {return Err(failure(&msg["params"]["error"]))}
+        run.event(ChatEvent::Notice {
+            text: "Compacting the conversation…".into(),
+        });
+        result = tokio::time::timeout(Duration::from_secs(30), async {
+            while let Some(msg) = stream.recv().await {
+                if msg["params"]["threadId"] != thread {
+                    continue;
+                }
+                if msg["method"] == "turn/started" {
+                    return Ok(msg["params"].clone());
+                }
+                if msg["method"] == "error" {
+                    return Err(failure(&msg["params"]["error"]));
+                }
             }
             Err(server::LOST.to_owned())
-        }).await.map_err(|_|"Codex did not start compaction")??;
+        })
+        .await
+        .map_err(|_| "Codex did not start compaction")??;
     }
     if result["reviewThreadId"]
         .as_str()
@@ -301,14 +318,17 @@ pub async fn turn(
         };
         let p = &message["params"];
         if let Some(request) = message.get("id") {
-            let other = p["threadId"].as_str().filter(|id| *id!=thread);
-            let expected=other.map_or(Some(turn),|child|agents.turn(child));
+            let other = p["threadId"].as_str().filter(|id| *id != thread);
+            let expected = other.map_or(Some(turn), |child| agents.turn(child));
             if !stopping
                 && !abort.is_cancelled()
-                && expected.is_some_and(|expected| p["turnId"]==expected || (message["method"]==requests::FORM && p["turnId"].is_null()))
+                && expected.is_some_and(|expected| {
+                    p["turnId"] == expected
+                        || (message["method"] == requests::FORM && p["turnId"].is_null())
+                })
                 && let Some(mut question) = run.requests.ask(&message, id, &run.folder)
             {
-                question.agent = other.and_then(|child|agents.asker(child));
+                question.agent = other.and_then(|child| agents.asker(child));
                 run.show_question(question);
             } else {
                 client.reply(json!({"id":request,"error":{"code":-32602,"message":"Cannot answer this request"}})).await?;
@@ -321,11 +341,11 @@ pub async fn turn(
         if method == "thread/started" || p["threadId"] != thread {
             match method {
                 "serverRequest/resolved" => {
-                    if let Some((id,outcome))=run.requests.resolve(&p["requestId"]) {
-                        run.close_question(id,outcome);
+                    if let Some((id, outcome)) = run.requests.resolve(&p["requestId"]) {
+                        run.close_question(id, outcome);
                     }
                 }
-                "item/started" | "item/completed" => run.requests.item(method,&p["item"]),
+                "item/started" | "item/completed" => run.requests.item(method, &p["item"]),
                 _ => agents.child(&run.session, method, p),
             }
             continue;
@@ -337,9 +357,9 @@ pub async fn turn(
             && p["item"]["type"] == "collabAgentToolCall"
         {
             agents.collaboration(&run.session, &p["item"]);
-            if method=="item/completed" {
+            if method == "item/completed" {
                 for task in agents::spawned(&p["item"]) {
-                    run.event(ChatEvent::Task {task});
+                    run.event(ChatEvent::Task { task });
                 }
             }
         }
@@ -353,7 +373,11 @@ pub async fn turn(
                 return match p["turn"]["status"].as_str() {
                     Some("interrupted") => Ok(true),
                     Some("completed") if error.is_none() => {
-                        if compact {run.event(ChatEvent::Notice{text:"Conversation compacted".into()})}
+                        if compact {
+                            run.event(ChatEvent::Notice {
+                                text: "Conversation compacted".into(),
+                            })
+                        }
                         if chat.unconfirmed {
                             chat.unconfirmed = false;
                             save(&state, id, &chat).await?;

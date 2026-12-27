@@ -5,14 +5,14 @@
 //! staged. A commit is made from such an index as well, which leaves the user's alone.
 
 mod branches;
-mod rewind;
 mod clone;
 mod diff;
 mod git;
 mod history;
 mod pulls;
-mod worktrees;
+mod rewind;
 mod snapshot;
+mod worktrees;
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, time::Duration};
 
@@ -68,9 +68,15 @@ pub fn router() -> Router<Shared> {
         .route("/api/folders/{name}/changes/switch", post(branches::switch))
         .route("/api/folders/{name}/changes/create", post(branches::create))
         .route("/api/folders/{name}/changes/fetch", post(branches::fetch))
-        .route("/api/folders/{name}/changes/worktrees", get(worktrees::list).post(worktrees::act))
+        .route(
+            "/api/folders/{name}/changes/worktrees",
+            get(worktrees::list).post(worktrees::act),
+        )
         .route("/api/folders/{name}/changes/pull", post(branches::pull))
-        .route("/api/folders/{name}/changes/pull-request", get(pulls::list).post(pulls::create))
+        .route(
+            "/api/folders/{name}/changes/pull-request",
+            get(pulls::list).post(pulls::create),
+        )
 }
 
 /// git in an open and trusted folder.
@@ -120,8 +126,12 @@ async fn list(State(state): State<Shared>, Path(name): Path<String>) -> Reply<Ch
 }
 
 /// The view may be out of date by the time the user requests a review.
-pub(crate) async fn check_review(state: &Shared, name: &str, review:&mut protocol::ReviewRequest) -> Result<(), ApiFailure> {
-    if review.focus.len()>1024 || review.focus.contains(char::is_control){
+pub(crate) async fn check_review(
+    state: &Shared,
+    name: &str,
+    review: &mut protocol::ReviewRequest,
+) -> Result<(), ApiFailure> {
+    if review.focus.len() > 1024 || review.focus.contains(char::is_control) {
         return Err(bad_request("Keep the review focus to one short line"));
     }
     let git = git_in(state, name.to_owned()).await?;
@@ -130,24 +140,51 @@ pub(crate) async fn check_review(state: &Shared, name: &str, review:&mut protoco
     let place = repo.place().await?;
     use protocol::ReviewTarget;
     match &mut review.target {
-        ReviewTarget::UncommittedChanges=>{
+        ReviewTarget::UncommittedChanges => {
             if Snapshot::take(&repo, &place, None).await?.total == 0 {
                 return Err(bad_request("There are no uncommitted changes to review"));
             }
         }
-        ReviewTarget::BaseBranch{branch}=>{
-            if branch.is_empty() || branch.len()>512 || branch.starts_with('-') || branch.contains(char::is_control)
-                || git.line(&["show-ref","--verify","--hash",&format!("refs/heads/{branch}")]).await?.is_none()
-                && git.line(&["show-ref","--verify","--hash",&format!("refs/remotes/{branch}")]).await?.is_none(){
+        ReviewTarget::BaseBranch { branch } => {
+            if branch.is_empty()
+                || branch.len() > 512
+                || branch.starts_with('-')
+                || branch.contains(char::is_control)
+                || git
+                    .line(&[
+                        "show-ref",
+                        "--verify",
+                        "--hash",
+                        &format!("refs/heads/{branch}"),
+                    ])
+                    .await?
+                    .is_none()
+                    && git
+                        .line(&[
+                            "show-ref",
+                            "--verify",
+                            "--hash",
+                            &format!("refs/remotes/{branch}"),
+                        ])
+                        .await?
+                        .is_none()
+            {
                 return Err(bad_request("Choose an existing branch"));
             }
         }
-        ReviewTarget::Commit{sha}=>{
-            if !(4..=64).contains(&sha.len()) || !sha.bytes().all(|b|b.is_ascii_hexdigit()){
+        ReviewTarget::Commit { sha } => {
+            if !(4..=64).contains(&sha.len()) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(bad_request("Enter a commit id"));
             }
-            *sha=git.line(&["rev-parse","--verify","--end-of-options",&format!("{sha}^{{commit}}")]).await?
-                .ok_or_else(||bad_request("Unknown commit"))?;
+            *sha = git
+                .line(&[
+                    "rev-parse",
+                    "--verify",
+                    "--end-of-options",
+                    &format!("{sha}^{{commit}}"),
+                ])
+                .await?
+                .ok_or_else(|| bad_request("Unknown commit"))?;
         }
     }
     Ok(())

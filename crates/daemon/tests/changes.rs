@@ -93,13 +93,22 @@ impl Cockpit {
             .env_clear()
             .env("HOME", &root)
             // As short as launchd's.
-            .env("PATH", format!("{}/bin:/usr/bin:/bin:/usr/sbin:/sbin", root.display()))
+            .env(
+                "PATH",
+                format!("{}/bin:/usr/bin:/bin:/usr/sbin:/sbin", root.display()),
+            )
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_DIR", "/nowhere")
             .env("WATCH_ROOT", root.join("Developer"))
             .env("CLAUDE_DIR", root.join("cc"))
-            .env("CLAUDE_BIN", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh"))
-            .env("CODEX_BIN", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py"))
+            .env(
+                "CLAUDE_BIN",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh"),
+            )
+            .env(
+                "CODEX_BIN",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py"),
+            )
             .env("CODEX_HOME", root.join("fake"))
             .env("COCKPIT_STATE_DIR", root.join("state"))
             .env("UI_DIR", root.join("ui"))

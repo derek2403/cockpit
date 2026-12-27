@@ -474,12 +474,12 @@ impl SessionState {
     }
 }
 
-type ReviewStart=(oneshot::Sender<Result<(),String>>,serde_json::Value);
+type ReviewStart = (oneshot::Sender<Result<(), String>>, serde_json::Value);
 
 pub enum Prompt {
     Text(String),
     /// The handover request waits until the new chat can be opened.
-    Review(oneshot::Sender<Result<(), String>>,protocol::ReviewRequest),
+    Review(oneshot::Sender<Result<(), String>>, protocol::ReviewRequest),
 }
 
 /// Starts a run, or says why not.
@@ -493,22 +493,26 @@ pub async fn start(
 ) -> Result<(), String> {
     let (text, review) = match prompt {
         Prompt::Text(text) => (text, None),
-        Prompt::Review(ready,review) => {
+        Prompt::Review(ready, review) => {
             let scope=match &review.target{
                 protocol::ReviewTarget::UncommittedChanges=>"the uncommitted changes in this folder, including staged, unstaged and untracked files".into(),
                 protocol::ReviewTarget::BaseBranch{branch}=>format!("the changes on the current branch since its merge base with {branch}"),
                 protocol::ReviewTarget::Commit{sha}=>format!("only the changes introduced by commit {sha}"),
             };
-            let mut text=format!("Review {scope}. Report actionable issues in order of severity with file names and line numbers. If you find none, say so. Do not edit files or commit anything.");
-            let target=if review.focus.trim().is_empty(){
-                serde_json::to_value(&review.target).map_err(|_|"Invalid review target")?
-            }else{
+            let mut text = format!(
+                "Review {scope}. Report actionable issues in order of severity with file names and line numbers. If you find none, say so. Do not edit files or commit anything."
+            );
+            let target = if review.focus.trim().is_empty() {
+                serde_json::to_value(&review.target).map_err(|_| "Invalid review target")?
+            } else {
                 text.push_str(" Focus on: ");
                 text.push_str(review.focus.trim());
                 serde_json::json!({"type":"custom","instructions":text})
             };
-            if review.agent==protocol::Agent::Claude {text.insert_str(0,"/code-review ")}
-            (text,Some((ready,target)))
+            if review.agent == protocol::Agent::Claude {
+                text.insert_str(0, "/code-review ")
+            }
+            (text, Some((ready, target)))
         }
     };
     check_text(&text, &images)?;
@@ -623,13 +627,7 @@ pub async fn start(
         });
         return Ok(());
     }
-    let mut command = command(
-        state,
-        session.id,
-        &cwd,
-        transcript.is_some(),
-        &options,
-    );
+    let mut command = command(state, session.id, &cwd, transcript.is_some(), &options);
     uploads::allow(&mut command, &state.config.state_dir);
     let text = uploads::prompt(text, &files);
     state.tasks.spawn(run.execute(command, text, inbox, abort));
@@ -657,7 +655,9 @@ pub async fn say(
 ) -> Result<(), String> {
     const OVER: &str = "The run has finished. Send this as a new prompt";
     check_text(&text, &images)?;
-    if state.chats.is_codex(session.id) && let Some(key) = &to {
+    if state.chats.is_codex(session.id)
+        && let Some(key) = &to
+    {
         if !lock(&session.children).contains(key) {
             return Err("This subagent is no longer attached to the run".into());
         }
@@ -833,8 +833,8 @@ pub(crate) fn agent_command(bin: &Path, cwd: &Path) -> Command {
 }
 
 /// `options` must have passed [`options::check`].
-fn command(state:&AppState, id: Uuid, cwd: &Path, resume: bool, options: &RunOptions) -> Command {
-    let config=&state.config;
+fn command(state: &AppState, id: Uuid, cwd: &Path, resume: bool, options: &RunOptions) -> Command {
+    let config = &state.config;
     let mut command = claude(config, cwd);
     command
         .arg(if resume { "--resume" } else { "--session-id" })
@@ -859,7 +859,11 @@ fn command(state:&AppState, id: Uuid, cwd: &Path, resume: bool, options: &RunOpt
     }
     let mode = if options.plan {
         Some("plan")
-    } else if options.ask_first && state.settings.can_ask_first(config.permission_mode.as_deref()){
+    } else if options.ask_first
+        && state
+            .settings
+            .can_ask_first(config.permission_mode.as_deref())
+    {
         Some("manual")
     } else {
         config.permission_mode.as_deref()
@@ -925,7 +929,7 @@ pub(crate) struct Run {
 
 impl Run {
     pub(crate) fn review_ready(&mut self, result: Result<(), String>) {
-        if let Some((ready,_)) = self.review.take() {
+        if let Some((ready, _)) = self.review.take() {
             let _ = ready.send(result);
         }
     }
@@ -1516,8 +1520,10 @@ impl Run {
                 self.flush();
                 self.publish(event);
             }
-            Output::Inventory(info)=>self.state.inventory.remember(&self.folder,*info),
-            Output::Commands(names,terminal)=>self.state.commands.remember(&self.folder,names,terminal),
+            Output::Inventory(info) => self.state.inventory.remember(&self.folder, *info),
+            Output::Commands(names, terminal) => {
+                self.state.commands.remember(&self.folder, names, terminal)
+            }
             Output::Limits(info) => {
                 if let Some(usage) = self.state.update_usage(&info) {
                     self.flush();

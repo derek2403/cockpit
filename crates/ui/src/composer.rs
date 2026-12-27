@@ -174,7 +174,7 @@ pub fn Composer(
         place.with_value(|(folder, session)| drafts::set(folder, session, &text));
         draft.set(text);
     };
-    let menu=crate::commands::Menu::new(chat,name.get_value(),draft,Callback::new(write));
+    let menu = crate::commands::Menu::new(chat, name.get_value(), draft, Callback::new(write));
     let mentions =
         place.with_value(|(folder, _)| Mentions::new(field, Callback::new(write), folder));
     // What is on its way is a quick prompt, so what is in the box stays there.
@@ -263,10 +263,16 @@ pub fn Composer(
     let can_send = move || is_free() && images.can_send(draft.with(|text| !text.trim().is_empty()));
     let deliver = move |text: String, images: Vec<String>, quick: bool| {
         is_quick.set_value(quick);
-        if text.trim()=="/clear" && images.is_empty() {
-            if !quick {write(String::new())}
-            cockpit.new_chat(if chat.codex.get_untracked(){Agent::Codex}else{Agent::Claude});
-            return
+        if text.trim() == "/clear" && images.is_empty() {
+            if !quick {
+                write(String::new())
+            }
+            cockpit.new_chat(if chat.codex.get_untracked() {
+                Agent::Codex
+            } else {
+                Agent::Claude
+            });
+            return;
         }
         if chat.running.get_untracked() {
             let to = chat.aim.get_untracked().map(|aim| aim.key);

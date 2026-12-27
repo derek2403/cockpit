@@ -194,21 +194,44 @@ pub(crate) async fn export(
     }
 }
 
-pub(crate) async fn child_page(state: &Shared, parent: &str, child: &str, before: Option<String>, active: bool) -> Reply<protocol::ChildPage> {
-    let client = state.codex.connect(state).await.map_err(|e| bad_request(&e))?;
-    let metadata = client.call("thread/read", json!({"threadId":child,"includeTurns":false})).await.map_err(|e| bad_request(&e))?;
+pub(crate) async fn child_page(
+    state: &Shared,
+    parent: &str,
+    child: &str,
+    before: Option<String>,
+    active: bool,
+) -> Reply<protocol::ChildPage> {
+    let client = state
+        .codex
+        .connect(state)
+        .await
+        .map_err(|e| bad_request(&e))?;
+    let metadata = client
+        .call(
+            "thread/read",
+            json!({"threadId":child,"includeTurns":false}),
+        )
+        .await
+        .map_err(|e| bad_request(&e))?;
     let info = &metadata["thread"];
     if child == parent || info["id"] != child || super::agents::parent(info) != Some(parent) {
         return Err(not_open());
     }
     let params = json!({"threadId":child,"itemsView":"full","sortDirection":"desc","cursor":before,"limit":10});
-    let result = client.call("thread/turns/list",params).await.map_err(|e| bad_request(&e))?;
-    let mut items=Vec::new();
-    let turns=result["data"].as_array().ok_or_else(not_open)?;
-    for turn in turns.iter().rev(){
+    let result = client
+        .call("thread/turns/list", params)
+        .await
+        .map_err(|e| bad_request(&e))?;
+    let mut items = Vec::new();
+    let turns = result["data"].as_array().ok_or_else(not_open)?;
+    for turn in turns.iter().rev() {
         append(&mut items, turn, &state.config.state_dir, true);
     }
-    Ok(Json(protocol::ChildPage{items,before:result["nextCursor"].as_str().map(str::to_owned),can_send: active}))
+    Ok(Json(protocol::ChildPage {
+        items,
+        before: result["nextCursor"].as_str().map(str::to_owned),
+        can_send: active,
+    }))
 }
 
 fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path, trim: bool) {
@@ -319,9 +342,13 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path, trim: bool) {
             };
             push(body, at, end);
         }
-        if item["type"]=="collabAgentToolCall" {
-            for task in super::agents::spawned(item){
-                items.push(HistoryItem{id:format!("{turn_id}/{index}/child/{}",task.key),timestamp_ms:when,body:Body::Task{task}});
+        if item["type"] == "collabAgentToolCall" {
+            for task in super::agents::spawned(item) {
+                items.push(HistoryItem {
+                    id: format!("{turn_id}/{index}/child/{}", task.key),
+                    timestamp_ms: when,
+                    body: Body::Task { task },
+                });
             }
         }
     }

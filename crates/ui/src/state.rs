@@ -806,7 +806,7 @@ mod tests {
     #[test]
     fn folders_open_at_unsent_drafts() {
         let summary = |id: &str| SessionSummary {
-        pinned: false,
+            pinned: false,
             agent: Default::default(),
             session_id: id.into(),
             title: String::new(),
