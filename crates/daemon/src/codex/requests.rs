@@ -15,6 +15,7 @@ pub(super) fn supported(method: &Value) -> bool {
 }
 
 struct Pending {
+    persistent: Option<Value>,
     request: Value,
     // Cockpit keys each answer by question text. Codex wants its own ids back.
     fields: Vec<(String, String)>,
@@ -25,6 +26,20 @@ struct Pending {
 pub(crate) struct Requests {
     open: HashMap<String, Pending>,
     changes: HashMap<String, Value>,
+}
+
+fn proposed_prefix(params: &Value) -> Option<Value> {
+    let prefix = params["proposedExecpolicyAmendment"].as_array()?;
+    if prefix.is_empty()
+        || prefix
+            .iter()
+            .any(|word| word.as_str().is_none_or(str::is_empty))
+    {
+        return None;
+    }
+    let decision = json!({"acceptWithExecpolicyAmendment":{"execpolicy_amendment":prefix}});
+    let available = &params["availableDecisions"];
+    (available.is_null() || available.as_array()?.contains(&decision)).then_some(decision)
 }
 
 impl Requests {
@@ -129,16 +144,25 @@ impl Requests {
             }
             _ => return None,
         };
+        let persistent =
+            if message["method"] == COMMAND && matches!(about, About::Tool { is_cut: false, .. }) {
+                proposed_prefix(params)
+            } else {
+                None
+            };
+        let save_rule = persistent.as_ref().map(|rule|format!("Allow commands starting with {} in $CODEX_HOME/rules/default.rules for all projects",rule["acceptWithExecpolicyAmendment"]["execpolicy_amendment"]));
         let id = Uuid::new_v4().to_string();
         self.open.insert(
             id.clone(),
             Pending {
+                persistent,
                 request: request.clone(),
                 fields,
                 outcome: None,
             },
         );
         Some(Question {
+            save_rule,
             id,
             session_id: session.to_string(),
             folder: folder.to_owned(),
@@ -163,6 +187,13 @@ impl Requests {
             .ok_or(questions::NOT_OPEN)?;
         let approval = pending.fields.is_empty();
         let (outcome, result) = match answer {
+            Answer::AllowAlways => {
+                let decision = pending
+                    .persistent
+                    .as_ref()
+                    .ok_or("No matching rule was offered")?;
+                (QuestionOutcome::Allowed, json!({"decision":decision}))
+            }
             Answer::Deny { .. } => (
                 QuestionOutcome::Denied,
                 if approval {

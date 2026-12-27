@@ -44,6 +44,10 @@ impl Request {
 #[derive(Debug, Deserialize)]
 struct Body {
     subtype: String,
+    #[serde(alias = "permissionSuggestions")]
+    permission_suggestions: Option<Value>,
+    #[serde(alias = "suppressAlwaysAllowRule")]
+    suppress_always_allow_rule: Option<bool>,
     tool_name: Option<String>,
     /// Exactly as it came, as this is what runs in the end.
     input: Option<Box<RawValue>>,
@@ -76,6 +80,7 @@ pub struct Call {
 
 /// A question together with what an answer to it needs.
 pub struct Asked {
+    suggestion: Option<Value>,
     pub question: Question,
     input: Box<RawValue>,
 }
@@ -85,7 +90,9 @@ impl Asked {
     pub fn new(call: Call) -> Option<Self> {
         let shown = transcript::parse::<Value>(call.input.get().as_bytes()).ok()?;
         Some(Self {
+            suggestion: None,
             question: Question {
+                save_rule: None,
                 id: Uuid::new_v4().to_string(),
                 session_id: call.session_id.to_string(),
                 folder: call.folder,
@@ -102,6 +109,19 @@ impl Asked {
     /// What Claude Code gets to hear, if the answer fits the question.
     pub fn settle(&self, answer: Answer) -> Result<(Reply, QuestionOutcome), String> {
         match answer {
+            Answer::AllowAlways => {
+                let rule = self
+                    .suggestion
+                    .as_ref()
+                    .ok_or("No matching rule was offered")?;
+                Ok((
+                    Reply::Allow {
+                        updated_input: Some(self.input.clone()),
+                        updated_permissions: Some(vec![rule.clone()]),
+                    },
+                    QuestionOutcome::Allowed,
+                ))
+            }
             Answer::Allow { answers } => {
                 let updated_input = match &self.question.about {
                     About::Choices { questions } => with_answers(&self.input, questions, answers)?,
@@ -109,7 +129,13 @@ impl Asked {
                     _ => return Err("This question can only be allowed or denied".into()),
                 };
                 let updated_input = Some(updated_input);
-                Ok((Reply::Allow { updated_input }, QuestionOutcome::Allowed))
+                Ok((
+                    Reply::Allow {
+                        updated_input,
+                        updated_permissions: None,
+                    },
+                    QuestionOutcome::Allowed,
+                ))
             }
             Answer::Deny { message } => {
                 let message = message.as_deref().map(str::trim).unwrap_or_default();
@@ -119,6 +145,18 @@ impl Asked {
             }
         }
     }
+}
+
+/// Only offer matching, project-local allow rules. Never persist a mode switch,
+/// extra working directory, blanket replacement or a rule supplied by the client.
+fn local_rule(value: &Value, tool: &str) -> bool {
+    value["type"] == "addRules"
+        && value["behavior"] == "allow"
+        && value["destination"] == "localSettings"
+        && value["rules"]
+            .as_array()
+            .is_some_and(|rules| !rules.is_empty() && rules.iter().all(|r| r["toolName"] == tool))
+        && value.to_string().len() <= MAX_SHOWN
 }
 
 struct Open {
@@ -183,9 +221,27 @@ impl Questions {
             description: said(body.description),
             reason: said(body.decision_reason),
         });
-        let Some(asked) = asked else {
+        let Some(mut asked) = asked else {
             return refuse("cockpit could not read this request");
         };
+        if body.suppress_always_allow_rule != Some(true)
+            && let About::Tool {
+                name,
+                is_cut: false,
+                ..
+            } = &asked.question.about
+            && let Some(suggestion) = body
+                .permission_suggestions
+                .as_ref()
+                .and_then(Value::as_array)
+                .and_then(|rules| rules.iter().find(|rule| local_rule(rule, name)))
+        {
+            asked.question.save_rule = Some(format!(
+                "Allow {} in .claude/settings.local.json for this project",
+                suggestion["rules"]
+            ));
+            asked.suggestion = Some(suggestion.clone());
+        }
         let question = asked.question.clone();
         self.open.push(Open { request_id, asked });
         Ok(Some(question))
@@ -416,6 +472,8 @@ pub enum Reply {
     Allow {
         #[serde(rename = "updatedInput", skip_serializing_if = "Option::is_none")]
         updated_input: Option<Box<RawValue>>,
+        #[serde(rename = "updatedPermissions", skip_serializing_if = "Option::is_none")]
+        updated_permissions: Option<Vec<Value>>,
     },
     Deny {
         message: String,

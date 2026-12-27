@@ -446,7 +446,7 @@ pub fn answer(
             Err(reason) => return Some(Err(reason)),
             Ok((mut reply, outcome)) => {
                 let open = book.close(id, outcome)?;
-                if let Reply::Allow { updated_input } = &mut reply
+                if let Reply::Allow { updated_input, .. } = &mut reply
                     && !open.repeats_input
                 {
                     *updated_input = None;

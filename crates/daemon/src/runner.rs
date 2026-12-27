@@ -609,7 +609,7 @@ pub async fn start(
         return Ok(());
     }
     let mut command = command(
-        &state.config,
+        state,
         session.id,
         &cwd,
         transcript.is_some(),
@@ -813,7 +813,8 @@ pub(crate) fn agent_command(bin: &Path, cwd: &Path) -> Command {
 }
 
 /// `options` must have passed [`options::check`].
-fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool, options: &RunOptions) -> Command {
+fn command(state:&AppState, id: Uuid, cwd: &Path, resume: bool, options: &RunOptions) -> Command {
+    let config=&state.config;
     let mut command = claude(config, cwd);
     command
         .arg(if resume { "--resume" } else { "--session-id" })
@@ -838,6 +839,8 @@ fn command(config: &Config, id: Uuid, cwd: &Path, resume: bool, options: &RunOpt
     }
     let mode = if options.plan {
         Some("plan")
+    } else if options.ask_first && state.settings.can_ask_first(config.permission_mode.as_deref()){
+        Some("manual")
     } else {
         config.permission_mode.as_deref()
     };

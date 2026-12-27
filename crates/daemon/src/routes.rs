@@ -223,6 +223,9 @@ async fn prompt_options(State(state): State<Shared>) -> Reply<PromptOptions> {
     blocking(move || {
         let mut options = state.settings.prompt_options();
         options.codex = state.config.codex_bin.is_some();
+        let mode=state.config.permission_mode.as_deref();
+        options.claude_manual=state.settings.can_ask_first(mode);
+        options.codex_manual=options.codex && state.settings.bypass(mode);
         options
     })
     .await

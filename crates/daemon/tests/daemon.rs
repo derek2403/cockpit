@@ -2253,6 +2253,70 @@ fn went_on(frames: &[ChatFrame]) -> bool {
 }
 
 #[tokio::test]
+async fn only_the_offered_rule_can_be_remembered() {
+    let cockpit = Cockpit::with_codex();
+    let mut claude = cockpit.chat(ID).await;
+    idle_hello(&mut claude).await;
+    let (_, codex) = cockpit.codex_chat().await;
+    for (mut ws, rule, where_saved) in [
+        (claude, "git status", ".claude/settings.local.json"),
+        (codex, "pwd", "rules/default.rules"),
+    ] {
+        prompt(&mut ws, "app", "ask save rule").await;
+        let q = question(&mut ws).await;
+        let shown = q.save_rule.unwrap();
+        assert!(shown.contains(rule) && shown.contains(where_saved));
+        answer(&mut ws, &q.id, json!({"decision":"allow_always"})).await;
+        assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    }
+    let answers = cockpit.answers();
+    assert_eq!(
+        answers[0].1["updatedPermissions"][0]["rules"][0]["ruleContent"],
+        "git status"
+    );
+    let (_, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "approve").await;
+    let q = question(&mut ws).await;
+    assert!(q.save_rule.is_none());
+    answer(&mut ws, &q.id, json!({"decision":"allow_always"})).await;
+    assert_eq!(refused(&mut ws).await.0, q.id);
+    answer(&mut ws, &q.id, json!({"decision":"allow"})).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+}
+
+#[tokio::test]
+async fn manual_approvals_only_tighten_the_daemon_policy() {
+    let home = prepare();
+    let dir = home.path().join("fake");
+    fs::create_dir(&dir).unwrap();
+    let cockpit = Cockpit::start_with(
+        home,
+        &[
+            ("CLAUDE_PERMISSION_MODE", "bypassPermissions"),
+            ("CODEX_HOME", dir.to_str().unwrap()),
+            (
+                "CODEX_BIN",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py"),
+            ),
+        ],
+    );
+    let options: PromptOptions = cockpit.json("/api/options").await;
+    assert!(options.claude_manual && options.codex_manual);
+    let mut claude = cockpit.chat(ID).await;
+    idle_hello(&mut claude).await;
+    let (_, codex) = cockpit.codex_chat().await;
+    for mut ws in [claude, codex] {
+        send(
+            &mut ws,
+            json!({"type":"prompt","folder":"app","text":"limited","options":{"ask_first":true}}),
+        )
+        .await;
+        assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    }
+    assert!(read_trimmed(&cockpit.path("args")).contains("--permission-mode manual"));
+}
+
+#[tokio::test]
 async fn a_question_reaches_all_devices_and_has_one_answer() {
     let cockpit = Cockpit::start();
     let mut events = cockpit.ws("/ws/events").await;

@@ -191,6 +191,7 @@ fn fit(field: &web_sys::HtmlTextAreaElement) {
 #[component]
 fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
     let Question {
+        save_rule,
         id,
         agent,
         elsewhere,
@@ -360,6 +361,16 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
                             .into_any()
                     }
                 }}
+                {save_rule.map(|rule|view!{
+                    <section class="ask-persistent">
+                        <p class="ask-said">{spelled_out(&rule)}</p>
+                        <button type="button" class="button" disabled=move || !ready() || has_text()
+                            on:mousedown=keep_focus
+                            on:focus=move |_|{focused_at.set_value(now_ms());strayed.set_value(false);}
+                            on:keydown=on_allow_keydown
+                            on:click=move |_|send(Answer::AllowAlways)>"Always allow this"</button>
+                    </section>
+                })}
             </div>
             // Outside of what scrolls, so that it is always in view.
             <Show when=move || goes_on.get()>

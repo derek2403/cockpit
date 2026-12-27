@@ -441,6 +441,9 @@ pub struct ContextUsage {
 /// How to run a prompt. Omitted values use the agent's defaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunOptions {
+    /// Only reduces authority. The daemon checks its current mode again at start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_first: bool,
     /// An alias or model name for the selected agent.
     #[serde(default)]
     pub model: Option<String>,
@@ -459,6 +462,11 @@ pub struct RunOptions {
 /// `GET /api/options`: what the prompt box can offer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PromptOptions {
+    /// Whether this agent can be switched to manual approvals from the daemon default.
+    #[serde(default)]
+    pub claude_manual: bool,
+    #[serde(default)]
+    pub codex_manual: bool,
     #[serde(default)]
     pub codex: bool,
     pub models: Vec<ModelOption>,
@@ -761,6 +769,9 @@ pub enum ChatCommand {
 /// until it is answered or withdrawn, however long that takes; silence never means yes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Question {
+    /// The agent's proposed rule and where it would persist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_rule: Option<String>,
     /// Given by the daemon, unique over all sessions.
     pub id: String,
     pub session_id: String,
@@ -864,6 +875,8 @@ pub struct ChoiceOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum Answer {
+    /// Only valid when a specific persistent rule was offered.
+    AllowAlways,
     Allow {
         /// One for each question of [`About::Choices`], by its text. Several chosen labels
         /// are joined with `, `; the user may also write something else. Otherwise empty.

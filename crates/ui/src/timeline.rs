@@ -1437,6 +1437,7 @@ mod tests {
 
     fn question(id: &str) -> Question {
         Question {
+            save_rule: None,
             id: id.into(),
             session_id: "s".into(),
             folder: "f".into(),

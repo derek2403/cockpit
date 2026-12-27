@@ -154,7 +154,7 @@ pub async fn turn(
     }
     let (approval, sandbox, policy) = if run.options.plan {
         ("never", "read-only", "readOnly")
-    } else if state
+    } else if !run.options.ask_first && state
         .settings
         .bypass(state.config.permission_mode.as_deref())
     {

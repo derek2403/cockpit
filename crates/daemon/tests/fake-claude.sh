@@ -280,6 +280,11 @@ ask | "ask cancel" | "ask crash")
     result "Went on."
     further_turns
     ;;
+"ask save rule")
+    ask r1 Bash '{"command":"git status"}' ',"permission_suggestions":[{"type":"addRules","destination":"localSettings","behavior":"allow","rules":[{"toolName":"Bash","ruleContent":"git status"}]}]'
+    next_answer && result "Went on."
+    further_turns
+    ;;
 "ask long")
     lines=$(awk 'BEGIN { for (i = 1; i <= 80; i++) printf "echo \\\"line %d\\\" >> out.txt && \\\\\\n", i }')
     ask r1 Bash '{"command":"'"$lines"'rm -rf the-very-last-line"}' "$why"

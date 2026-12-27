@@ -479,6 +479,18 @@ fn RunSettings() -> impl IntoView {
                     </button>
                 </section>
             </Show>
+            <Show when=move || cockpit.options.with(|opts|opts.as_ref().is_some_and(|o| if codex.get(){o.codex_manual}else{o.claude_manual}))>
+                <section class="group">
+                    <button type="button" class="switch-row" role="switch" disabled=plan
+                        aria-checked=move || choice.with(|o|o.ask_first.to_string())
+                        on:click=move |_|choice.update(|o|o.ask_first = !o.ask_first)>
+                        <span class="switch-text"><b>"Manual approvals"</b><span>
+                            {move || if codex.get(){"Use the workspace sandbox and ask for extra access"}else{"Ask before edits and commands unless already allowed"}}
+                        </span></span>
+                        <i class="switch" aria-hidden="true"></i>
+                    </button>
+                </section>
+            </Show>
             <section class="group" aria-label="Plan mode">
                 <button
                     type="button"

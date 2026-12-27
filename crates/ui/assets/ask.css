@@ -130,6 +130,18 @@
   font-weight: 500;
 }
 
+.ask-persistent {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.ask-persistent .button {
+  min-height: 40px;
+}
+
 .ask-said,
 .ask-extra {
   color: var(--muted);

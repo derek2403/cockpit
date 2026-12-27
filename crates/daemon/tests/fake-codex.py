@@ -236,7 +236,7 @@ for line in sys.stdin:
         saved.setdefault(thread, []).insert(0, dict(id=turn, status="inProgress", items=[user]))
         send(id=key, result=dict(turn=dict(id=turn)))
         notify("turn/started", turn=dict(id=turn))
-        if text in ("approve", "deny", "choices", "withdraw", "silent", "skip", "lost"):
+        if text in ("approve", "ask save rule", "deny", "choices", "withdraw", "silent", "skip", "lost"):
             fields = dict(threadId=thread, turnId=turn, itemId="action")
             request = key
             if text in ("choices", "skip"):
@@ -259,6 +259,9 @@ for line in sys.stdin:
                 method = "item/commandExecution/requestApproval"
                 fields.update(command='/bin/zsh -lc "pwd"', cwd="app", reason="Check")
                 expected = dict(decision="accept")
+                if text == "ask save rule":
+                    fields.update(proposedExecpolicyAmendment=["pwd"])
+                    expected = dict(decision=dict(acceptWithExecpolicyAmendment=dict(execpolicy_amendment=["pwd"])))
             send(id=request, method=method, params=fields)
             if text == "withdraw":
                 # Stay active so the test can distinguish resolution from end of turn.

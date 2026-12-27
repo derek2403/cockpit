@@ -78,7 +78,9 @@ pub mod choices {
 
     pub fn used(session: &str, options: &RunOptions, codex: bool) {
         save(session, options);
-        write(last_key(codex), options);
+        let mut shared = options.clone();
+        shared.ask_first = false;
+        write(last_key(codex), &shared);
     }
 }
 
@@ -230,6 +232,8 @@ mod tests {
     fn choices_that_are_not_offered_are_dropped() {
         use protocol::{ModelOption, PromptOptions, RunOptions};
         let options = PromptOptions {
+            claude_manual: false,
+            codex_manual: false,
             codex: false,
             models: vec![ModelOption {
                 value: "opus".into(),
@@ -398,7 +402,7 @@ fn changing_codex_model_keeps_only_supported_efforts() {
         model: Some("small".into()),
         effort: Some("high".into()),
         plan: true,
-            ..Default::default()
+        ..Default::default()
     };
     let changed = choices::codex(choice.clone(), &models);
     assert!(changed.effort.is_none() && changed.plan);

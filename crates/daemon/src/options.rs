@@ -47,7 +47,7 @@ fn is_effort(name: &str) -> bool {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Defaults {
-    bypass: bool,
+    mode: Option<String>,
     model: Option<String>,
     effort: Option<String>,
 }
@@ -85,6 +85,8 @@ impl Settings {
             });
         }
         PromptOptions {
+            claude_manual: false,
+            codex_manual: false,
             codex: false,
             models,
             efforts: EFFORTS.map(str::to_owned).to_vec(),
@@ -96,8 +98,18 @@ impl Settings {
     pub fn bypass(&self, mode: Option<&str>) -> bool {
         match mode {
             Some(mode) => mode == "bypassPermissions",
-            None => self.defaults().bypass,
+            None => self.defaults().mode.as_deref() == Some("bypassPermissions"),
         }
+    }
+
+    /// An explicit manual policy may only replace more permissive defaults.
+    pub fn can_ask_first(&self, mode: Option<&str>) -> bool {
+        matches!(
+            mode.map(str::to_owned)
+                .or_else(|| self.defaults().mode)
+                .as_deref(),
+            Some("bypassPermissions" | "acceptEdits" | "auto")
+        )
     }
 
     fn defaults(&self) -> Defaults {
@@ -124,7 +136,9 @@ impl Settings {
             valid(value).then(|| value.to_owned())
         };
         let defaults = Defaults {
-            bypass: settings["permissions"]["defaultMode"] == "bypassPermissions",
+            mode: settings["permissions"]["defaultMode"]
+                .as_str()
+                .map(str::to_owned),
             model: field("model", |m| is_model(m) && m != "default"),
             effort: field("effortLevel", is_effort),
         };
@@ -229,6 +243,22 @@ mod tests {
         ] {
             assert_eq!(label(model), expected);
         }
+    }
+
+    #[test]
+    fn no_override_of_an_already_restricted_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::new(dir.path());
+        for mode in [
+            None,
+            Some("plan"),
+            Some("dontAsk"),
+            Some("manual"),
+            Some("unknown"),
+        ] {
+            assert!(!settings.can_ask_first(mode));
+        }
+        assert!(settings.can_ask_first(Some("acceptEdits")));
     }
 
     #[test]
