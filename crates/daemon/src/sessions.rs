@@ -37,16 +37,36 @@ pub struct Chats {
     path: PathBuf,
     entries: Mutex<HashMap<String, Chat>>,
     writer: Mutex<()>,
+    pending: Mutex<HashMap<(String, String), Uuid>>,
+}
+
+/// A thread may appear in thread/list while turn/start is still in flight.
+/// Keep its identity in memory until the mapping is durable or the call fails.
+pub struct Reservation<'a> {
+    chats: &'a Chats,
+    key: (String, String),
+}
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        lock(&self.chats.pending).remove(&self.key);
+    }
 }
 impl Chats {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("chats.json");
         Self {
             entries: Mutex::new(read_private(&path)),
+            pending: Default::default(),
             writer: Mutex::new(()),
             path,
         }
     }
+    pub fn reserve(&self, folder: &str, thread: &str, id: Uuid) -> Reservation<'_> {
+        let key = (folder.to_owned(), thread.to_owned());
+        lock(&self.pending).insert(key.clone(), id);
+        Reservation { chats: self, key }
+    }
+
     pub fn get(&self, id: Uuid) -> Option<Chat> {
         lock(&self.entries).get(&id.to_string()).cloned()
     }
@@ -59,11 +79,16 @@ impl Chats {
     pub fn identify(&self, folder: &str, rows: &mut [SessionSummary]) -> io::Result<()> {
         let _writer = lock(&self.writer);
         let mut next = lock(&self.entries).clone();
-        let known: HashMap<_, _> = next
+        let mut known: HashMap<_, _> = next
             .iter()
             .filter(|(_, c)| c.folder == folder && c.agent == Agent::Codex)
             .filter_map(|(id, c)| Some((c.thread.clone()?, id.clone())))
             .collect();
+        for ((name, thread), id) in lock(&self.pending).iter() {
+            if name == folder {
+                known.insert(thread.clone(), id.to_string());
+            }
+        }
         let old = next.len();
         for row in rows {
             if let Some(id) = known.get(&row.session_id) {
@@ -269,4 +294,45 @@ fn summarize(state: &Shared, file: SessionFile) -> Option<SessionSummary> {
         open_elsewhere: false,
         flag: state.flags.get(file.id),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn listing_during_the_first_turn_keeps_the_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let chats = Chats::load(dir.path());
+        let id = Uuid::new_v4();
+        let mut chat = Chat {
+            folder: "app".into(),
+            agent: Agent::Codex,
+            thread: None,
+            unconfirmed: false,
+        };
+        chats.save(id, chat.clone()).unwrap();
+        let pending = chats.reserve("app", "thread", id);
+        let list = |chats: &Chats| {
+            let mut rows = [SessionSummary {
+                session_id: "thread".into(),
+                agent: Agent::Codex,
+                title: String::new(),
+                message_count: 0,
+                updated_at_ms: 0,
+                running: false,
+                waiting: false,
+                open_elsewhere: false,
+                flag: None,
+            }];
+            chats.identify("app", &mut rows).unwrap();
+            assert_eq!(rows[0].session_id, id.to_string());
+            assert_eq!(lock(&chats.entries).len(), 1);
+        };
+        list(&chats);
+        assert!(Chats::load(dir.path()).get(id).unwrap().thread.is_none());
+        chat.thread = Some("thread".into());
+        chats.save(id, chat).unwrap();
+        drop(pending);
+        list(&Chats::load(dir.path()));
+    }
 }

@@ -119,6 +119,10 @@ pub async fn turn(
         "approvalPolicy":approval,
         "sandboxPolicy":{"type":policy}
     });
+    let reservation = chat
+        .thread
+        .is_none()
+        .then(|| state.chats.reserve(&chat.folder, &thread, id));
     let result = client.call("turn/start", params).await?;
     let turn = result["turn"]["id"]
         .as_str()
@@ -130,6 +134,7 @@ pub async fn turn(
         chat.unconfirmed = true;
         save(&state, id, &chat).await?;
     }
+    drop(reservation);
     let mut events = events::Events::default();
     let mut stopping = false;
     let mut error = None;
