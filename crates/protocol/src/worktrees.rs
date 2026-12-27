@@ -9,6 +9,28 @@ pub struct Worktree {
     pub head: String,
     pub clean: bool,
     pub ahead: u64,
+    #[serde(default)]
+    pub behind: u64,
+    #[serde(default)]
+    pub ignored: bool,
+    #[serde(default)]
+    pub agent: Agent,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorktreeOverview {
+    pub managed: Vec<Worktree>,
+    pub other: Vec<LinkedCheckout>,
+}
+
+/// Reported by Git, without giving the client a path to act on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinkedCheckout {
+    pub branch: Option<String>,
+    pub head: String,
+    pub primary: bool,
+    /// Navigation is available only for an already open folder.
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

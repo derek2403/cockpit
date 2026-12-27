@@ -72,6 +72,10 @@ pub fn router() -> Router<Shared> {
             "/api/folders/{name}/changes/worktrees",
             get(worktrees::list).post(worktrees::act),
         )
+        .route(
+            "/api/folders/{name}/changes/worktrees/overview",
+            get(worktrees::overview),
+        )
         .route("/api/folders/{name}/changes/pull", post(branches::pull))
         .route(
             "/api/folders/{name}/changes/pull-request",

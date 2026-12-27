@@ -146,3 +146,45 @@ async fn parallel_worktrees_merge_cleanly_and_refuse_conflicts_before_changing_f
         "worktree"
     );
 }
+
+#[tokio::test]
+async fn overview_separates_git_checkouts_and_explains_merge_and_removal_state() {
+    let (cockpit, app) = Cockpit::with_commit();
+    let (_, child) = start(&cockpit, &app, Agent::Codex).await;
+    let outside = app.home.join("other checkout");
+    app.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        outside.to_str().unwrap(),
+    ]);
+    app.write(".git/info/exclude", "ignored.txt\n");
+    child.write("ignored.txt", "do not remove");
+    child.write("b.txt", "branch");
+    child.git(&["commit", "-qam", "Branch"]);
+    app.write("c.txt", "parent");
+    app.git(&["commit", "-qam", "Parent"]);
+    let page: protocol::WorktreeOverview =
+        cockpit.get("app/changes/worktrees/overview").await.unwrap();
+    assert_eq!(page.managed.len(), 1);
+    let tree = &page.managed[0];
+    assert_eq!((tree.ahead, tree.behind), (1, 1));
+    assert_eq!(tree.agent, Agent::Codex);
+    assert!(tree.clean && tree.ignored);
+    assert_eq!(page.other.len(), 1);
+    assert_eq!(page.other[0].branch, None);
+    assert_eq!(page.other[0].folder, None);
+    assert!(!page.other[0].primary);
+    assert!(
+        !serde_json::to_string(&page)
+            .unwrap()
+            .contains(outside.to_str().unwrap())
+    );
+    assert!(
+        cockpit
+            .get::<protocol::WorktreeOverview>("unsafe/changes/worktrees/overview")
+            .await
+            .is_err()
+    );
+}

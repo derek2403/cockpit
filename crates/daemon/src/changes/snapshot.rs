@@ -36,7 +36,7 @@ pub const DIFF: [&str; 7] = [
 pub struct Repo {
     /// At the top of the repository, as all paths begin there.
     pub git: Git,
-    top: PathBuf,
+    pub(super) top: PathBuf,
     git_dir: PathBuf,
     /// Of the folder, with a slash at the end; empty at the top.
     prefix: String,

@@ -1,5 +1,8 @@
 //! Only checkouts made here are managed. Keep their chat and branch when removing one.
-use protocol::{DashboardEvent, NewSession, OpenFolder, Worktree, WorktreeAction, WorktreeRequest};
+use protocol::{
+    DashboardEvent, LinkedCheckout, NewSession, OpenFolder, Worktree, WorktreeAction,
+    WorktreeOverview, WorktreeRequest,
+};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 use uuid::Uuid;
@@ -101,18 +104,27 @@ async fn inspect(
     if registered.as_deref() != tree.path.to_str() || !child.within().is_empty() {
         return Err(stale());
     }
-    let ahead = repo
+    let counts = repo
         .git
-        .line(&["rev-list", "--count", &format!("{head}..{child_head}")])
+        .line(&[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{head}...{child_head}"),
+        ])
         .await?
-        .and_then(|s| s.parse().ok())
         .ok_or_else(stale)?;
+    let (behind, ahead) = counts.split_once('\t').ok_or_else(stale)?;
+    let clean_files = child.unfinished().is_none() && clean(&git, false).await?;
     Ok(Worktree {
         folder: tree.chat.folder.clone(),
         branch,
         head: child_head,
-        clean: child.unfinished().is_none() && clean(&git, false).await?,
-        ahead,
+        clean: clean_files,
+        ignored: clean_files && !clean(&git, true).await?,
+        ahead: ahead.parse().map_err(|_| stale())?,
+        behind: behind.parse().map_err(|_| stale())?,
+        agent: tree.chat.agent,
     })
 }
 
@@ -120,21 +132,66 @@ pub(super) async fn list(
     State(state): State<Shared>,
     Path(name): Path<String>,
 ) -> Reply<Vec<Worktree>> {
+    Ok(Json(scan(state, name, false).await?.managed))
+}
+
+pub(super) async fn overview(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+) -> Reply<WorktreeOverview> {
+    scan(state, name, true).await.map(Json)
+}
+
+async fn scan(
+    state: Shared,
+    name: String,
+    include_other: bool,
+) -> Result<WorktreeOverview, ApiFailure> {
     let git = git_in(&state, name.clone()).await?;
     let _slot = READERS.acquire().await.map_err(|_| no_repository())?;
     let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
     let Some(head) = repo.place().await?.head else {
-        return Ok(Json(vec![]));
+        return Ok(WorktreeOverview::default());
     };
     let path = registry(&state);
     let trees: Vec<Tree> = blocking(move || read_private(&path)).await?;
-    let mut shown = vec![];
+    let mut shown = WorktreeOverview::default();
+    let mut known = vec![repo.top.clone()];
     for tree in trees.iter().filter(|t| t.owner == name) {
         if let Ok(item) = inspect(&state, &repo, tree, &head).await {
-            shown.push(item);
+            known.push(tree.path.clone());
+            shown.managed.push(item);
         }
     }
-    Ok(Json(shown))
+    if include_other {
+        // Only read Git's registration here. Never run a command in an external
+        // checkout or offer Merge/Remove there, even if its branch name matches.
+        let raw = repo
+            .git
+            .read(None, ["worktree", "list", "--porcelain", "-z"], vec![])
+            .await?;
+        let opened = state.opened.usable();
+        for (i, record) in String::from_utf8_lossy(&raw).split("\0\0").enumerate() {
+            let field = |prefix: &str| record.split('\0').find_map(|s| s.strip_prefix(prefix));
+            let (Some(path), Some(head)) = (field("worktree "), field("HEAD ")) else {
+                continue;
+            };
+            let path = std::path::Path::new(path);
+            if known.iter().any(|p| p == path) || field("prunable").is_some() {
+                continue;
+            }
+            shown.other.push(LinkedCheckout {
+                branch: field("branch refs/heads/").map(String::from),
+                head: head.into(),
+                primary: i == 0,
+                folder: opened
+                    .iter()
+                    .find(|f| f.path == path)
+                    .map(|f| f.name.clone()),
+            });
+        }
+    }
+    Ok(shown)
 }
 
 pub(super) async fn act(
