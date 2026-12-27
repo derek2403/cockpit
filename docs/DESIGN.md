@@ -172,10 +172,13 @@ told why it asks, nor the id of the call.
   and Codex's global command prefix have different scopes. The client sends only the
   decision. The daemon retains the original rule with the pending request.
 - **GitHub and worktrees.** Pull requests use a signed-in `gh` on the Mac and a pushed
-  branch. Publishing requires an explicit action. Worktrees start at the displayed
-  commit on a new branch and get their own folder and chat. Trust is separate. Check
-  both checkouts and preview a diverged merge with Git. Removal refuses dirty or
-  ignored files and leaves the branch intact.
+  branch. Publishing requires an explicit action. The Worktrees dialog in Source
+  control compares branches to the current checkout. A new worktree starts at the
+  displayed commit and gets its own branch, folder and chat. Trust is separate.
+  Git's other checkouts are listed for orientation. Open folders have a link back
+  to them. Only the original project can merge or remove a checkout it created.
+  Check both checkouts and preview a diverged merge with Git. Removal refuses
+  dirty or ignored files and leaves the branch intact.
 - **Go back.** The chat option forks before the chosen prompt. The original survives.
   Save a file checkpoint explicitly before a prompt to enable file restore. It covers
   existing eligible tracked UTF-8 text files at the same Git HEAD, up to 1 MiB each
@@ -239,7 +242,8 @@ told why it asks, nor the id of the call.
     turn id before steering, interrupting or matching a question. Child replies stay
     on the child's thread. After the working list empties, transcript links still
     open those threads. Verify their ancestry against the root chat on every read.
-  - *Review.* The menu defaults to the other agent where available. Check the source
+  - *Review.* The button in the Source control header opens a dialog that defaults
+    to the other agent where available. Check the source
     folder, trust and Git target again on submit. A branch must exist, and a commit
     is resolved to a full id. A clean checkout can still be reviewed against a branch
     or at a commit. Open a fresh chat after startup succeeds. Codex runs a read-only

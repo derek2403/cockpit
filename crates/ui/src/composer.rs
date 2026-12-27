@@ -8,7 +8,6 @@ use crate::agent::{AgentMark, agent_name};
 use crate::ask::Questions;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::btw::{self, BtwButton};
-use crate::changes::ReviewButton;
 use crate::chat::{Aim, Chat, Phase, Wanted};
 use crate::dom::now_ms;
 use crate::format::{duration, plural};
@@ -452,7 +451,6 @@ pub fn Composer(
                         <Icon glyph=Glyph::Chevron />
                     </button>
                 </Show>
-                <ReviewButton chat=chat />
             </div>
             <Show when=blocked>
                 <p class="elsewhere" id="elsewhere">

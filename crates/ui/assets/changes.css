@@ -665,14 +665,139 @@
 .review-menu button { min-height: 40px; }
 .review-menu .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
 
-.git-tools .tree-branch {
+.changes .review-button {
+  min-height: 40px;
+  padding: 0 8px;
+  margin-left: 4px;
+  border-color: transparent;
+  font-size: var(--size-ui);
+}
+
+.worktree-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 16px);
+  min-height: 40px;
+  margin: 0 8px 8px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+
+.worktree-button:hover { background: var(--hover); }
+.worktree-button .icon { color: var(--muted); }
+.worktree-button .icon:last-child { margin-left: auto; }
+
+.dialog.worktree-dialog {
+  width: min(540px, calc(100vw - 24px));
+  max-height: min(84dvh, 720px);
+  padding: 0;
+  font-size: var(--size-ui);
+  overflow-wrap: anywhere;
+}
+
+.worktree-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.worktree-dialog .dialog-head {
+  flex: none;
+  margin: 0;
+  padding: 6px 8px 6px 18px;
+}
+
+.worktree-dialog h2 { font-size: var(--size-text); }
+
+.tree-actions,
+.tree-current {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.worktree-dialog button { min-height: 40px; }
+.worktree-dialog .icon-button { min-width: 40px; }
+.tree-actions { justify-content: flex-end; flex-wrap: wrap; }
+.tree-actions .button { padding: 0 10px; }
+.tree-current {
+  flex: none;
+  gap: 10px;
+  margin: 0 16px 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border-radius: var(--radius-block);
+}
+
+.tree-info {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 3px;
+}
+
+.tree-info strong,
+.tree-confirm strong {
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.tree-info span,
+.tree-body h3 {
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.tree-body {
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 2px 18px 14px;
+}
+
+.tree-body ul { padding: 0; margin: 0; list-style: none; }
+.tree-body h3 { margin: 14px 0 0; font-weight: 600; }
+.tree-body > p, .tree-empty { margin: 10px 0; }
+.tree-empty { color: var(--muted); line-height: 1.5; }
+.tree-body .error-box { margin: 6px 0 12px; }
+.tree-row {
   display: flex;
   flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+
+.tree-row + .tree-row { border-top: 1px solid var(--line); }
+.tree-row .tree-info { flex: 1 1 200px; }
+.tree-row .changes-note { width: 100%; }
+.tree-row .tree-actions { justify-content: flex-start; }
+.tree-create, .tree-confirm { display: grid; gap: 12px; padding-top: 8px; }
+.tree-create label { display: grid; gap: 5px; font-weight: 500; }
+.tree-create input, .tree-create select {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  background: var(--field);
+  font-size: 16px;
+  color: var(--text);
+}
+
+.tree-confirm .is-remove { background: var(--error-text); color: var(--bg); }
+
+@media (max-width: 520px) {
+  .tree-row .tree-actions { width: 100%; }
+  .tree-row .tree-actions .button { flex: 1; padding: 0 6px; }
+  .tree-current { flex-wrap: wrap; }
+  .tree-current .tree-info { flex-basis: 120px; }
+  .tree-current > .button { padding: 0 8px; }
+  .tree-create, .tree-confirm { grid-template-columns: minmax(0, 1fr); }
 }
 
 .diff-notes {

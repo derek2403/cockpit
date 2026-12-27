@@ -454,13 +454,12 @@ pub fn is_running(cockpit: Cockpit) -> bool {
 /// Handover belongs to the open chat. Its draft and the default for New chat
 /// both stay as they were.
 #[component]
-pub fn ReviewButton(chat: Chat) -> impl IntoView {
+fn ReviewButton(chat: Chat) -> impl IntoView {
     let cockpit = use_cockpit();
     let review = cockpit.changes;
     let starting = RwSignal::new(false);
     let available = move || {
-        chat.phase.get() == Phase::Ready
-            && !chat.entries.with(Vec::is_empty)
+        chat.phase.try_get() == Some(Phase::Ready)
             && is_trusted(cockpit)
             && review.shown.with(|shown| {
                 shown.error.is_none()
@@ -471,7 +470,10 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
             })
     };
     let disabled = move || {
-        starting.get() || !review.is_ready(cockpit) || review.is_loading.get() || chat.sending.get()
+        starting.get()
+            || !review.is_ready(cockpit)
+            || review.is_loading.get()
+            || chat.sending.try_get().unwrap_or(true)
     };
     let dialog = NodeRef::<leptos::html::Dialog>::new();
     let codex = RwSignal::new(false);
@@ -597,10 +599,13 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
                 return;
             }
             match result {
-                Ok(new) => cockpit.navigate(new.folder, Some(new.session_id), false),
+                Ok(new) => {
+                    cockpit.sidebar_open.set(false);
+                    cockpit.navigate(new.folder, Some(new.session_id), false);
+                }
                 Err(failure) => {
                     cockpit.check(&failure);
-                    chat.rejected.set(Some(failure.message()));
+                    review.outcome.set(Some(Err(failure.message())));
                     review.refresh(cockpit);
                 }
             }
@@ -608,16 +613,9 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
     };
     view! {
         <Show when=available>
-            <button type="button" class="more review-button" disabled=disabled on:click=open
-                title="Choose a reviewer and changes to review">
-                {move || {
-                    if starting.get() {
-                        return "Starting review\u{2026}".to_owned();
-                    }
-                    let total=review.count();
-                    if total==0{"Review…".into()}else{format!("Review {}",plural(total,"changed file"))}
-                }}
-                <Icon glyph=Glyph::Chevron />
+            <button type="button" class="button review-button" disabled=disabled on:click=open
+                aria-haspopup="dialog" title="Choose a reviewer and changes to review">
+                {move || if starting.get() {"Starting…"} else {"Review"}}
             </button>
             <dialog class="dialog review-menu" node_ref=dialog aria-label="Review changes"
                 on:keydown=move |e| {
@@ -635,7 +633,7 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
                     </select></label>
                 </Show>
                 <label>"Review"<select prop:value=target on:change=move |e|{reference.set(String::new());target.set(event_target_value(&e))}>
-                    <option value="local" disabled=move ||review.count()==0>"Uncommitted changes"</option>
+                    <option value="local" disabled=move ||review.count()==0>{move || format!("Uncommitted changes ({})", review.count())}</option>
                     <option value="branch" disabled=move ||review.read(|c|c.head.is_none())>"Against a branch"</option>
                     <option value="commit" disabled=move ||review.read(|c|c.head.is_none())>"One commit"</option>
                 </select></label>
@@ -658,6 +656,7 @@ pub fn ReviewButton(chat: Chat) -> impl IntoView {
 #[component]
 pub fn GitPage() -> impl IntoView {
     let cockpit = use_cockpit();
+    let side = crate::panel::use_side();
     let review = cockpit.changes;
     review.refresh(cockpit);
     let is_there = Memo::new(move |_| review.read(|changes| changes.is_repository));
@@ -712,6 +711,7 @@ pub fn GitPage() -> impl IntoView {
         <section class="changes" aria-labelledby="changes-title">
             <div class="left-head">
                 <h2 id="changes-title">"Source control"</h2>
+                {move || side.chat.get().map(|chat| view! { <ReviewButton chat=chat /> })}
                 <button
                     type="button"
                     class="icon-button"
