@@ -219,7 +219,8 @@ fn jump_to_prompt(event: &web_sys::KeyboardEvent, tabbed: bool) -> bool {
     if is_busy || is_there("dialog[open], .mac-screen") {
         return false;
     }
-    let field = document().query_selector(".stage:not([inert]) .composer-box textarea");
+    let field =
+        document().query_selector(".stage:not([inert]) :is(.composer-box, .plan-input) textarea");
     let field = field.ok().flatten();
     let Some(field) = field.and_then(|f| f.dyn_into::<web_sys::HtmlTextAreaElement>().ok()) else {
         return false;
@@ -315,6 +316,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
         {
             cockpit.sidebar_open.set(false);
             cockpit.file_open.set(false);
+            cockpit.brain.planning.set(false);
             cockpit.route.set(route);
         }
     });
@@ -379,6 +381,12 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             .with(|r| Some((r.folder.clone()?, r.session.clone()?)))
     });
     let is_open = Memo::new(move |_| standing(cockpit) == Standing::Open);
+    let planning = Memo::new(move |_| cockpit.planning() && is_open.get());
+    Effect::new(move || {
+        if planning.get() {
+            side.btw.close(None);
+        }
+    });
     let no_folders = move || {
         cockpit
             .folders
@@ -434,18 +442,22 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                         }
                     >
                         <Show when=move || is_open.get()><SessionsError /></Show>
-                        {move || match session.get() {
-                            _ if !is_open.get() => view! { <FolderNotice /> }.into_any(),
-                            Some((folder, session)) => view! { <ChatView folder=folder session=session /> }.into_any(),
-                            None => view! {
-                                <div class="empty is-page">
-                                    {move || sessions_error().map(|error| view! {
-                                        <h2>"The chats could not be loaded"</h2>
-                                        <p>{error}</p>
-                                        <button type="button" class="button" on:click=move |_| cockpit.load_sessions()>"Try again"</button>
-                                    })}
-                                </div>
-                            }.into_any(),
+                        {move || if planning.get() {
+                            view!{ <crate::planning::PlanningPage /> }.into_any()
+                        } else {
+                            match session.get() {
+                                _ if !is_open.get() => view! { <FolderNotice /> }.into_any(),
+                                Some((folder, session)) => view! { <ChatView folder=folder session=session /> }.into_any(),
+                                None => view! {
+                                    <div class="empty is-page">
+                                        {move || sessions_error().map(|error| view! {
+                                            <h2>"The chats could not be loaded"</h2>
+                                            <p>{error}</p>
+                                            <button type="button" class="button" on:click=move |_| cockpit.load_sessions()>"Try again"</button>
+                                        })}
+                                    </div>
+                                }.into_any(),
+                            }
                         }}
                     </Show>
                     <Show when=move || cockpit.drawer.get() != Drawer::Closed>

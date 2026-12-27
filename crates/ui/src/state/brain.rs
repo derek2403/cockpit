@@ -1,11 +1,16 @@
 //! Roster changes matter to ordinary chats as well. Only a visible tree needs live snapshots.
 use super::*;
+use crate::dom::storage;
 use protocol::{AgentSnapshot, BrainMember, BrainTask, TaskInfo};
+
+const PLAN_ROUTE: &str = "cockpit.planning";
 
 #[derive(Clone, Copy)]
 pub struct Brain {
     pub tasks: RwSignal<Remote<Vec<BrainTask>>>,
     pub agents: RwSignal<Remote<Vec<AgentSnapshot>>>,
+    pub planning: RwSignal<bool>,
+    pub plan_changes: RwSignal<()>,
     pub selected: RwSignal<Option<String>>,
     pub open_child: RwSignal<Option<(String, Vec<TaskInfo>)>>,
     revision: StoredValue<u64>,
@@ -18,6 +23,8 @@ impl Brain {
         Self {
             tasks: RwSignal::default(),
             agents: RwSignal::default(),
+            planning: RwSignal::new(storage::get(PLAN_ROUTE).as_deref() == Some(&fragment())),
+            plan_changes: RwSignal::default(),
             selected: RwSignal::default(),
             open_child: RwSignal::default(),
             revision: StoredValue::default(),
@@ -52,6 +59,16 @@ impl Brain {
 }
 
 impl Cockpit {
+    pub fn planning(self) -> bool {
+        self.left.get() == Page::Brain && self.brain.planning.get()
+    }
+
+    pub(super) fn remember_view(self) {
+        // A link to a different session should always open that chat.
+        let route = self.planning().then(|| self.route.with(Route::fragment));
+        storage::set(PLAN_ROUTE, route.as_deref().unwrap_or_default());
+    }
+
     pub fn plan_only(self) -> bool {
         self.route.with(|route| {
             route.session.as_ref().is_some_and(|id| {
@@ -67,6 +84,7 @@ impl Cockpit {
     }
 
     pub fn refresh_brain(self) {
+        self.brain.plan_changes.set(());
         self.brain.roster.get_value().run(move || async move {
             let Some(settings) = self.settings.try_get_value() else {
                 return;

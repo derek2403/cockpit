@@ -270,6 +270,7 @@ impl Cockpit {
     /// Opens the event socket and starts following the route.
     pub fn start(self) {
         self.refresh_folders();
+        Effect::new(move || self.remember_view());
         chime::watch(self);
         push::watch(self);
         self.changes.watch(self);
@@ -658,6 +659,7 @@ impl Cockpit {
 
     pub fn navigate(self, folder: String, session: Option<String>, replace: bool) {
         if !replace {
+            self.brain.planning.set(false);
             self.file_open.set(false);
         }
         let route = Route {

@@ -40,6 +40,7 @@ mod mention;
 mod opener;
 mod panel;
 mod picker;
+mod planning;
 mod previews;
 mod push;
 mod quick;

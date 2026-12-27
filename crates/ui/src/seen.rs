@@ -14,7 +14,7 @@ use crate::state::{Cockpit, Connection};
 
 pub fn report(cockpit: Cockpit, events: StoredValue<Link, LocalStorage>) {
     let chat = Memo::new(move |_| {
-        let is_shown = standing(cockpit) == Standing::Open;
+        let is_shown = !cockpit.planning() && standing(cockpit) == Standing::Open;
         cockpit
             .route
             .with(|route| route.session.clone().filter(|_| is_shown))

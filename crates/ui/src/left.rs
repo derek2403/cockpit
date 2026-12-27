@@ -51,6 +51,12 @@ impl Page {
 pub fn show(cockpit: Cockpit, page: Page) {
     storage::set(PAGE_KEY, page.key());
     cockpit.left.set(page);
+    cockpit.brain.planning.set(page == Page::Brain);
+    if page == Page::Brain {
+        cockpit.changes.close();
+        cockpit.file_open.set(false);
+        cockpit.panel_open.set(false);
+    }
     if media(NARROW) {
         cockpit.sidebar_open.set(true);
     }

@@ -1,11 +1,11 @@
 //! A room belongs to the folder on screen. Its members are ordinary chats, so
 //! drafts, settings, questions and sending all stay with their existing owners.
 use leptos::{ev, html, prelude::*};
-use protocol::{Agent, BrainAction, BrainMember, BrainTask, RunOptions, SessionSummary};
+use protocol::{Agent, BrainAction, BrainMember, BrainRole, BrainTask, RunOptions, SessionSummary};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::{
-    agent::agent_name,
+    agent::{AgentMark, agent_name},
     api,
     brain_tree::AgentTree,
     changes::folder_on_screen,
@@ -81,23 +81,33 @@ pub fn BrainPage() -> impl IntoView {
     }
 }
 
+pub fn active_task(cockpit: Cockpit) -> Option<BrainTask> {
+    let folder = folder_on_screen(cockpit)?;
+    preferred(
+        &tasks(cockpit, &folder),
+        cockpit.brain.selected.get().as_deref(),
+        storage::get(&storage_key(&folder)).as_deref(),
+    )
+    .cloned()
+}
+
+fn planning(cockpit: Cockpit) {
+    left::show(cockpit, Page::Brain);
+    cockpit.brain.open_child.set(None);
+    cockpit.sidebar_open.set(false);
+}
+
 #[component]
 fn Room(folder: String) -> impl IntoView {
     let cockpit = use_cockpit();
     let folder = StoredValue::new(folder);
     let list = Memo::new(move |_| tasks(cockpit, &folder.get_value()));
-    let active = Memo::new(move |_| {
-        let selected = cockpit.brain.selected.get();
-        let key = storage_key(&folder.get_value());
-        list.with(|tasks| {
-            preferred(tasks, selected.as_deref(), storage::get(&key).as_deref()).cloned()
-        })
-    });
+    let active = Memo::new(move |_| active_task(cockpit));
     let editing = RwSignal::new(None::<Edit>);
     let new_task = move |_| editing.set(Some(Edit::Create(folder.get_value())));
-    let remove = Callback::new(move |member| {
+    let configure = Callback::new(move |member| {
         if let Some(task) = active.get_untracked() {
-            editing.set(Some(Edit::Remove(task, member)));
+            editing.set(Some(Edit::Configure(task, member)));
         }
     });
     let listing = RwSignal::new(false);
@@ -105,79 +115,113 @@ fn Room(folder: String) -> impl IntoView {
     let choose = move |task: &BrainTask| {
         select(cockpit, task);
         listing.set(false);
+        planning(cockpit);
     };
     let open = move |edit: fn(BrainTask) -> Edit| editing.set(active.get_untracked().map(edit));
     let can_add = move || trusted(cockpit, &folder.get_value());
     view! {
-        <div class="left-head">
-            <h2>{move || if listing.get() { "All tasks".into() } else { active.with(|t| t.as_ref().map_or_else(|| "Brain".into(), |t| t.title.clone())) }}</h2>
+        <div class="brain-switch">
+            <button type="button" title="All tasks" disabled=move || active.with(Option::is_none)
+                aria-expanded=move ||listing.get().to_string() on:click=move |_|listing.update(|b|*b = !*b)>
+                <span>
+                    <small>{folder.get_value()}</small>
+                    <b>{move || active.with(|t| t.as_ref().map_or_else(|| "Brain".into(), |t| t.title.clone()))}</b>
+                </span>
+                <Show when=move ||active.with(Option::is_some)><Icon glyph=Glyph::Chevron /></Show>
+            </button>
             <button class="icon-button" title="New task" aria-label="New task" disabled=move || !ready() on:click=new_task>
                 <Icon glyph=Glyph::Plus />
             </button>
         </div>
+        <Show when=move ||listing.get()>
+            <div class="brain-tasks">
+                {move || list.get().into_iter().map(move |task| {
+                    let selected = active.with_untracked(|current| current.as_ref().is_some_and(|t| t.id == task.id));
+                    let title = task.title.clone();
+                    let state = if task.done { "Done" } else { "Open" };
+                    let count = plural(task.members.len() as u32, "cluster");
+                    view! {
+                        <button class="brain-link brain-item" aria-pressed=selected.to_string() on:click=move |_| choose(&task)>
+                            <span><b>{title}</b><small>{state}" · "{count}</small></span>
+                            {selected.then(||view!{<Icon glyph=Glyph::Check/>})}
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
+        </Show>
         {move || {
-            if listing.get() {
-                return view! {
-                    <p class="brain-folder">{folder.get_value()}</p>
-                    {list.get().into_iter().map(move |task| {
-                        let selected = active.with_untracked(|current| current.as_ref().is_some_and(|t| t.id == task.id));
-                        let title = task.title.clone();
-                        let state = if task.done { "Done" } else { "Open" };
-                        let count = plural(task.members.len() as u32, "agent");
-                        view! {
-                            <button class="brain-link brain-item" aria-pressed=selected.to_string() on:click=move |_| choose(&task)>
-                                <b>{title}</b><small>{state}" · "{count}</small>
-                            </button>
-                        }
-                    }).collect_view()}
-                }.into_any()
-            }
             let Some(task) = active.get() else {
                 return view!{
                     <Show when=ready fallback=||view!{<p class="left-note">"Loading tasks…"</p>}>
                         <div class="brain-empty">
-                            <b>"No tasks in "{folder.get_value()}</b>
-                            <p>"Create a task to work with several agents and follow their progress."</p>
+                            <p>"Start a task to plan with your agents and follow their work."</p>
                             <button type="button" class="button is-primary" on:click=new_task>"Create task"</button>
                         </div>
                     </Show>
                 }.into_any();
             };
             let done = task.done;
-            let editor = task.members.first().map(|m|m.name.clone());
             view!{
+                <button class="brain-link brain-plan" aria-pressed=move ||cockpit.brain.planning.get().to_string()
+                    on:click=move |_|planning(cockpit)>
+                    <Icon glyph=Glyph::Chats/>"Planning chat"
+                </button>
                 <details class="brain-goal">
-                    <summary>"Task details"{if done {" · Done"} else {""}}</summary>
-                    <b>{task.title.clone()}</b><p>{task.goal.clone()}</p>
-                    <button class="button" on:click=move |_| open(Edit::SetDone)>
-                        {if done {"Reopen task"}else{"Mark done"}}
-                    </button>
+                    <summary class="brain-link"><Icon glyph=Glyph::File/>"Task details"
+                        {done.then_some(" · Done")}<span class="spacer"></span><Icon glyph=Glyph::Chevron/>
+                    </summary>
+                    <div>
+                        <b>{task.title.clone()}</b><p>{task.goal.clone()}</p>
+                        <button class="button" on:click=move |_| open(Edit::SetDone)>
+                            {if done {"Reopen task"}else{"Mark done"}}
+                        </button>
+                    </div>
                 </details>
-                <AgentTree task=task remove=remove />
+                <AgentTree task=task configure=configure />
                 {(!done).then(move || view!{
-                    <button class="brain-link" disabled=move || !can_add() on:click=move |_| open(Edit::Invite)>
-                        <Icon glyph=Glyph::Plus />"Bring in an agent"
-                    </button>
-                    <button class="brain-link" disabled=move || !can_add() on:click=move |_| open(Edit::Attach)>
-                        <Icon glyph=Glyph::Chats />"Add to a task"
-                    </button>
+                    <div class="brain-actions">
+                        <button class="button" disabled=move || !can_add() on:click=move |_| open(Edit::Cluster)>
+                            <Icon glyph=Glyph::Plus />"New cluster"
+                        </button>
+                        <button class="button is-quiet" disabled=move || !can_add() on:click=move |_| open(Edit::Attach)>
+                            "Use existing chat"
+                        </button>
+                    </div>
                     <Show when=move || !can_add()>
-                        <p class="left-note">"Confirm in the chat that you trust this project before adding agents."</p>
+                        <p class="left-note">"Trust this project in Chats before adding clusters."</p>
                     </Show>
                 })}
-                <p class="left-note brain-policy">{editor.map_or_else(
-                    || "Only the first agent can edit files. Others run in plan mode.".to_string(),
-                    |name| format!("Only {name} can edit files. Others run in plan mode.")
-                )}</p>
-                <button class="brain-link brain-all" on:click=move |_| listing.set(true)>
-                    <Icon glyph=Glyph::Rows />"All tasks"<span class="spacer"></span>{move ||list.with(Vec::len)}
-                </button>
             }.into_any()
         }}
         {move || editing.get().map(|edit| {
             listing.set(false);
             view! { <TaskDialog edit=edit editing=editing /> }
         })}
+    }
+}
+
+#[component]
+pub fn NewTask(folder: String) -> impl IntoView {
+    let editing = RwSignal::new(None);
+    view! {
+        <button type="button" class="button is-primary" on:click=move |_|editing.set(Some(Edit::Create(folder.clone())))>
+            <Icon glyph=Glyph::Plus/>"New task"
+        </button>
+        {move ||editing.get().map(|edit|view!{<TaskDialog edit=edit editing=editing/>})}
+    }
+}
+
+#[component]
+pub fn NewCluster(task: BrainTask) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let editing = RwSignal::new(None);
+    let folder = task.folder.clone();
+    view! {
+        <button type="button" class="button is-primary" disabled=move ||task.done||!trusted(cockpit,&folder)
+            on:click=move |_|editing.set(Some(Edit::Cluster(task.clone())))>
+            <Icon glyph=Glyph::Plus/>"New cluster"
+        </button>
+        {move ||editing.get().map(|edit|view!{<TaskDialog edit=edit editing=editing/>})}
     }
 }
 
@@ -233,7 +277,8 @@ pub fn AddToTask() -> impl IntoView {
 #[derive(Clone)]
 enum Edit {
     Create(String),
-    Invite(BrainTask),
+    Cluster(BrainTask),
+    Configure(BrainTask, BrainMember),
     Attach(BrainTask),
     Remove(BrainTask, BrainMember),
     SetDone(BrainTask),
@@ -254,9 +299,10 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     let side = use_side();
     let (title, confirm, task) = match &edit {
         Edit::Create(_) => ("New task", "Create task", None),
-        Edit::Invite(task) => ("Bring in an agent", "Start chat", Some(task)),
-        Edit::Attach(task) => ("Add to a task", "Add chat", Some(task)),
-        Edit::Remove(task, _) => ("Remove agent", "Remove", Some(task)),
+        Edit::Cluster(task) => ("New cluster", "Create cluster", Some(task)),
+        Edit::Configure(task, _) => ("Configure cluster", "Save changes", Some(task)),
+        Edit::Attach(task) => ("Use existing chat", "Add cluster", Some(task)),
+        Edit::Remove(task, _) => ("Remove cluster", "Remove", Some(task)),
         Edit::SetDone(task) if task.done => ("Reopen task", "Reopen", Some(task)),
         Edit::SetDone(task) => ("Mark task done", "Mark done", Some(task)),
     };
@@ -277,11 +323,33 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
             })
         })
     });
-    let name = RwSignal::new(String::new());
+    let member = match &edit {
+        Edit::Configure(_, member) => Some(member),
+        _ => None,
+    };
+    let name = RwSignal::new(member.map(|m| m.name.clone()).unwrap_or_default());
     let text = RwSignal::new(String::new());
-    let agent = RwSignal::new(cockpit.last_agent());
-    let options = RwSignal::new(RunOptions::default());
+    let agent = RwSignal::new(member.map_or_else(|| cockpit.last_agent(), |m| m.agent));
+    let options = RwSignal::new(member.map(|m| m.options.clone()).unwrap_or_default());
+    let roles = RwSignal::new(
+        member
+            .iter()
+            .flat_map(|m| m.roles.iter().cloned())
+            .map(RoleDraft::new)
+            .collect::<Vec<_>>(),
+    );
+    let read_roles = move || roles.get().into_iter().map(RoleDraft::read).collect();
     let busy = RwSignal::new(false);
+    let remove = member.map(|_| {
+        let remove = edit.clone();
+        view! {
+            <button type="button" class="button is-quiet cluster-remove" disabled=busy on:click=move |_|{
+                if let Edit::Configure(task,member)=remove.clone(){
+                    editing.set(Some(Edit::Remove(task,member)));
+                }
+            }>"Remove cluster"</button>
+        }
+    });
     let error = RwSignal::new(String::new());
     let dialog = NodeRef::<html::Dialog>::new();
     Effect::new(move || {
@@ -290,11 +358,26 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
         }
     });
     let edited = StoredValue::new(edit.clone());
+    let locked = move || {
+        edited.with_value(|e| matches!(e, Edit::Configure(..)))
+            && list.with(|tasks| {
+                tasks
+                    .iter()
+                    .any(|task| task.id == task_id.get() && task.done)
+            })
+    };
     let valid = move || {
         let named = || name.with(|value| !value.trim().is_empty());
         edited.with_value(|edit| match edit {
-            Edit::Create(_) | Edit::Invite(_) => {
-                named() && text.with(|value| !value.trim().is_empty())
+            Edit::Create(_) => named() && text.with(|value| !value.trim().is_empty()),
+            Edit::Cluster(_) | Edit::Configure(..) => {
+                !locked()
+                    && named()
+                    && roles.with(|roles| {
+                        roles
+                            .iter()
+                            .all(|role| role.name.with(|n| !n.trim().is_empty()))
+                    })
             }
             Edit::Attach(_) => {
                 named()
@@ -330,12 +413,19 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 name,
                 session_id: session.get(),
             },
-            Edit::Invite(_) => BrainAction::Invite {
+            Edit::Cluster(_) => BrainAction::Cluster {
                 id,
                 name,
                 agent: agent.get(),
                 options: options.get(),
-                message: text,
+                roles: read_roles(),
+            },
+            Edit::Configure(_, member) => BrainAction::Configure {
+                id,
+                session_id: member.session_id,
+                name,
+                options: options.get(),
+                roles: read_roles(),
             },
         }
     };
@@ -369,13 +459,13 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                         cockpit.brain.saved(saved.clone());
                         if matches!(
                             wanted,
-                            BrainAction::Invite { .. } | BrainAction::Attach { .. }
-                        ) && let Some(last) = saved.members.last()
-                        {
+                            BrainAction::Create { .. }
+                                | BrainAction::Cluster { .. }
+                                | BrainAction::Attach { .. }
+                                | BrainAction::Remove { .. }
+                        ) {
                             side.close();
-                            left::show(cockpit, Page::Brain);
-                            cockpit.sidebar_open.set(false);
-                            cockpit.navigate(saved.folder, Some(last.session_id.clone()), false);
+                            planning(cockpit);
                         }
                     }
                     editing.try_set(None);
@@ -399,6 +489,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 </button>
             </div>
             <form on:submit=submit>
+              <div class="brain-fields">
                 <p class="brain-folder">{folder.get_value()}
                     {task.filter(|_| !matches!(edit, Edit::Attach(_))).map(|t|format!(" / {}",t.title))}
                 </p>
@@ -422,18 +513,18 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                     <label>"Title"<input required maxlength="120" bind:value=name /></label>
                     <label>"Goal"<textarea required rows="4" maxlength="8000" bind:value=text></textarea></label>
                 })}
-                {matches!(edit,Edit::Invite(_) | Edit::Attach(_)).then(||view!{
-                    <label>"Name"<input required maxlength="120" bind:value=name /></label>
+                {matches!(edit,Edit::Cluster(_) | Edit::Attach(_) | Edit::Configure(..)).then(||view!{
+                    <label>"Cluster name"<input required maxlength="120" placeholder="e.g. Backend" bind:value=name /></label>
+                })}
+                {matches!(edit,Edit::Cluster(_) | Edit::Attach(_)).then(||view!{
                     <p class="muted">{move||list.with(|tasks| {
                         tasks.iter().find(|task|task.id == task_id.get()).map(|task| if task.members.is_empty(){
-                            "The first agent can edit files. Others run in plan mode."
-                        }else{"This agent will run in plan mode. Only the first agent can edit files."})
+                            "Only the first cluster can edit files, and only in its own chat.".to_string()
+                        }else{format!("This cluster will work in plan mode. Only {} can edit files.",task.members[0].name)})
                     })}</p>
                 })}
-                {matches!(edit, Edit::Invite(_)).then(||view!{
-                    <AgentOptions agent=agent options=options />
-                    <label>"First message"<textarea rows="4" required bind:value=text></textarea></label>
-                    <p class="muted">"Only this message is sent. Include the parts of the goal this agent needs."</p>
+                {matches!(edit,Edit::Cluster(_) | Edit::Configure(..)).then(||view!{
+                    <ClusterOptions agent=agent options=options roles=roles creating=member.is_none() />
                 })}
                 {match edit {
                     Edit::SetDone(task) => Some(if task.done {"Agents can join again.".into()}else{"Active chats will keep running. You can reopen this task later.".into()}),
@@ -444,8 +535,11 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                     }
                     _ => None
                 }}
+              </div>
+                <Show when=locked><p class="muted brain-locked">"Reopen the task to change this cluster."</p></Show>
                 <Show when=move||!error.with(String::is_empty)><div role="alert" class="error-box">{error}</div></Show>
                 <div class="brain-buttons">
+                    {remove}
                     <button type="button" class="button" on:click=move |_|editing.set(None) disabled=busy>"Cancel"</button>
                     <button type="submit" class="button is-primary" disabled=move ||busy.get()||!valid()>
                         {move||if busy.get(){"Saving…"}else{confirm}}
@@ -456,19 +550,138 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RoleDraft {
+    name: RwSignal<String>,
+    instructions: RwSignal<String>,
+    options: RwSignal<RunOptions>,
+}
+
+impl RoleDraft {
+    fn new(role: BrainRole) -> Self {
+        Self {
+            name: RwSignal::new(role.name),
+            instructions: RwSignal::new(role.instructions),
+            options: RwSignal::new(role.options),
+        }
+    }
+
+    fn read(self) -> BrainRole {
+        BrainRole {
+            name: self.name.get().trim().to_owned(),
+            instructions: self.instructions.get().trim().to_owned(),
+            options: self.options.get(),
+        }
+    }
+}
+
+#[component]
+fn ClusterOptions(
+    agent: RwSignal<Agent>,
+    options: RwSignal<RunOptions>,
+    roles: RwSignal<Vec<RoleDraft>>,
+    creating: bool,
+) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let change = move |target| {
+        if agent.get_untracked() != target {
+            options.set(RunOptions::default());
+            roles.with_untracked(|roles| {
+                for role in roles {
+                    role.options.set(RunOptions::default());
+                }
+            });
+            agent.set(target);
+        }
+    };
+    let owner = Owner::current().expect("cluster dialog owner");
+    let add = move |_| {
+        roles.update(|roles| {
+            roles.push(owner.with(|| RoleDraft::new(BrainRole::default())));
+        });
+    };
+    let lead = move || agent.get_untracked();
+    view! {
+        <div class="cluster-section">
+            <div class="cluster-heading">
+                <h3>"Main agent"</h3>
+                <Show when=move ||creating && cockpit.has_codex() fallback=move||view!{
+                    <b><AgentMark agent=lead()/>{agent_name(lead())}</b>
+                }>
+                    <div class="cluster-provider" role="group" aria-label="Main agent">
+                        {[Agent::Claude,Agent::Codex].into_iter().map(move |target|view!{
+                            <button type="button" aria-pressed=move ||(target==agent.get()).to_string()
+                                on:click=move |_|change(target)>
+                                <AgentMark agent=target/>{agent_name(target)}
+                            </button>
+                        }).collect_view()}
+                    </div>
+                </Show>
+            </div>
+            <AgentOptions agent=agent options=options />
+        </div>
+        <div class="cluster-section">
+            <div class="cluster-heading">
+                <h3>"Subagent roles"</h3>
+                <button type="button" class="button" disabled=move||roles.with(|r| r.len()>=8) on:click=add>
+                    <Icon glyph=Glyph::Plus/>"Add role"
+                </button>
+            </div>
+            <p class="muted">{move ||match agent.get(){
+                Agent::Claude=>"Claude decides when to delegate. Roles use the selected model and suggest an effort level.",
+                Agent::Codex=>"Codex decides when to delegate. Model and effort are suggestions for each role.",
+            }}</p>
+            <For each=move ||roles.get() key=|role| role.name let:role>
+                <RoleForm role=role agent=agent roles=roles />
+            </For>
+        </div>
+    }
+}
+
+#[component]
+fn RoleForm(
+    role: RoleDraft,
+    agent: RwSignal<Agent>,
+    roles: RwSignal<Vec<RoleDraft>>,
+) -> impl IntoView {
+    let RoleDraft {
+        name,
+        instructions,
+        options,
+    } = role;
+    let field = NodeRef::<html::Input>::new();
+    let new = name.with_untracked(String::is_empty);
+    if new {
+        Effect::new(move || {
+            if let Some(node) = field.get() {
+                let _ = node.focus();
+            }
+        });
+    }
+    view! {
+        <details class="cluster-role" open=new>
+            <summary>
+                <Icon glyph=Glyph::Chevron/>
+                <b>{move ||name.with(|s| if s.trim().is_empty(){"New role".into()}else{s.clone()})}</b>
+                <small>{move ||options.with(|o|o.model.as_deref().map(crate::format::model_label).unwrap_or_else(||"Default".into()))}</small>
+            </summary>
+            <div>
+                <label>"Role name"<input required maxlength="60" placeholder="e.g. Code reviewer" bind:value=name node_ref=field /></label>
+                <AgentOptions agent=agent options=options/>
+                <label>"Instructions"<textarea rows="2" maxlength="1000" placeholder="What should this subagent handle?" bind:value=instructions></textarea></label>
+                <button type="button" class="button is-quiet" on:click=move |_|roles.update(|r|r.retain(|row|row.name!=name))>
+                    <Icon glyph=Glyph::Trash/>"Remove role"
+                </button>
+            </div>
+        </details>
+    }
+}
+
 #[component]
 fn AgentOptions(agent: RwSignal<Agent>, options: RwSignal<RunOptions>) -> impl IntoView {
     let cockpit = use_cockpit();
     let codex = Signal::derive(move || agent.get() == Agent::Codex);
     let setup = Setup::for_choice(cockpit, codex, options);
-    let change = move |ev| {
-        options.set(RunOptions::default());
-        agent.set(if event_target_value(&ev) == "codex" {
-            Agent::Codex
-        } else {
-            Agent::Claude
-        });
-    };
     let field = move |label: &'static str,
                       offers: Memo<Vec<(Option<String>, String)>>,
                       model: bool| {
@@ -494,12 +707,6 @@ fn AgentOptions(agent: RwSignal<Agent>, options: RwSignal<RunOptions>) -> impl I
         }
     };
     view! {
-        <Show when=move ||cockpit.has_codex()>
-            <label>"Agent"<select on:change=change>
-                <option value="claude" selected=move|| !codex.get()>"Claude"</option>
-                <option value="codex" selected=codex>"Codex"</option>
-            </select></label>
-        </Show>
         <div class="brain-options">{field("Model",setup.models,true)}{field("Effort",setup.efforts,false)}</div>
     }
 }

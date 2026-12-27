@@ -75,37 +75,27 @@ fn detail(
 }
 
 #[component]
-pub fn AgentTree(task: BrainTask, remove: Callback<BrainMember>) -> impl IntoView {
+pub fn AgentTree(task: BrainTask, configure: Callback<BrainMember>) -> impl IntoView {
     let cockpit = use_cockpit();
-    let ids = task
-        .members
-        .iter()
-        .map(|m| m.session_id.clone())
-        .collect::<HashSet<_>>();
-    let count = plural(ids.len() as u32, "agent");
-    let children = move || {
-        cockpit.brain.agents.with(|data| {
-            data.value
-                .iter()
-                .flatten()
-                .filter(|s| ids.contains(&s.session_id))
-                .map(|s| s.children.len() as u32)
-                .sum::<u32>()
-        })
-    };
+    let count = task.members.len();
     view! {
-        <div class="brain-counts">{count}" · "{move||plural(children(),"subagent")}</div>
+        <div class="brain-counts"><h3>"Clusters"</h3><span>{count}</span></div>
         {move||cockpit.brain.agents.with(|a|a.error.clone()).map(|error|view!{<p class="error-box" role="alert">{error}</p>})}
         <ul class="brain-tree">
-            {task.members.into_iter().map(|member|{
-                view!{<Member member=member folder=task.folder.clone() remove=remove/>}
+            {task.members.into_iter().enumerate().map(|(index,member)|{
+                view!{<Member member=member folder=task.folder.clone() configure=configure editor={index==0}/>}
             }).collect_view()}
         </ul>
     }
 }
 
 #[component]
-fn Member(member: BrainMember, folder: String, remove: Callback<BrainMember>) -> impl IntoView {
+fn Member(
+    member: BrainMember,
+    folder: String,
+    editor: bool,
+    configure: Callback<BrainMember>,
+) -> impl IntoView {
     let cockpit = use_cockpit();
     let id = StoredValue::new(member.session_id.clone());
     let folder = StoredValue::new(folder);
@@ -119,11 +109,13 @@ fn Member(member: BrainMember, folder: String, remove: Callback<BrainMember>) ->
         })
     });
     let current = move || {
-        cockpit
-            .route
-            .with(|r| r.session.as_ref() == Some(&id.get_value()))
+        !cockpit.brain.planning.get()
+            && cockpit
+                .route
+                .with(|r| r.session.as_ref() == Some(&id.get_value()))
     };
     let open = move |stack: Vec<TaskInfo>| {
+        cockpit.brain.planning.set(false);
         cockpit.sidebar_open.set(false);
         cockpit.changes.close();
         cockpit.navigate(folder.get_value(), Some(id.get_value()), false);
@@ -168,29 +160,38 @@ fn Member(member: BrainMember, folder: String, remove: Callback<BrainMember>) ->
         }).collect_view().into_any()
     })
     };
-    let nested = move || snapshot.with(|row| row.as_ref().is_some_and(|s| !s.children.is_empty()));
-    let label = format!("Remove {name} from task");
-    let toggle = format!("Subagents of {name}");
+    let label = format!("Configure {name}");
+    let toggle = format!("Toggle {name}");
+    let direct = format!("Open {name} chat");
+    let lead = member.agent;
+    let subagents = move || snapshot.with(|row| row.as_ref().map_or(0, |s| s.children.len()));
+    let role_count = member.roles.len();
     view! {
-        <li>
-            <div class="brain-member" class:is-current=current>
-                <button type="button" class="brain-node" on:click=move |_|open(vec![]) title=name.clone()>
-                    <span class="tree-name"><AgentMark agent=member.agent/>
-                        <span class="visually-hidden">{agent_name(member.agent)}" "</span>{name.clone()}
-                    </span>
-                    {info}
+        <li class="brain-cluster">
+            <div class="cluster-title">
+                <button type="button" class="brain-toggle" aria-expanded=move ||show.get().to_string()
+                    aria-label=toggle.clone() title=name.clone() on:click=move |_|show.update(|open|*open = !*open)>
+                    <Icon glyph=Glyph::Chevron/><b>{name.clone()}</b>
                 </button>
                 <button class="icon-button" type="button" title=label.clone() aria-label=label.clone()
-                    on:click=move |_|remove.run(member.clone())><Icon glyph=Glyph::Minus/></button>
+                    on:click=move |_|configure.run(member.clone())><Icon glyph=Glyph::Settings/></button>
             </div>
-            <Show when=nested>
-                <button type="button" class="brain-toggle" aria-expanded=move ||show.get().to_string()
-                    title=toggle.clone() on:click=move |_|show.update(|open|*open = !*open)>
-                    <Icon glyph=Glyph::Chevron/>
-                    {move||snapshot.with(|a|plural(a.as_ref().map_or(0,|s|s.children.len()) as u32,"subagent"))}
+            <div hidden=move || !show.get()>
+                <button type="button" class="brain-node brain-lead" class:is-current=current
+                    aria-label=direct.clone() title=direct.clone() on:click=move |_|open(vec![])>
+                    <span class="tree-name"><AgentMark agent=lead/>{agent_name(lead)}</span>
+                    {info}
                 </button>
-                <Show when=move||show.get()><ul>{child_rows}</ul></Show>
-            </Show>
+                <div class="cluster-stats">
+                    <span>{if editor {"Can edit"}else{"Plan only"}}</span>
+                    {move ||match subagents(){
+                        0 if role_count>0=>Some(plural(role_count as u32,"role")),
+                        0=>None,
+                        count=>Some(plural(count as u32,"subagent"))
+                    }.map(|text|view!{<span>{text}</span>})}
+                </div>
+                <ul>{child_rows}</ul>
+            </div>
         </li>
     }
 }

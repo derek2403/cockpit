@@ -73,7 +73,7 @@ impl Side {
     }
 
     pub fn is_open(self) -> bool {
-        self.cockpit.panel_open.get() && !self.btw.is_open()
+        !self.cockpit.planning() && self.cockpit.panel_open.get() && !self.btw.is_open()
     }
 
     /// Whether it or the side questions lie over the page, which then cannot be used.
