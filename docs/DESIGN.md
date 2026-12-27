@@ -214,9 +214,29 @@ told why it asks, nor the id of the call.
 - **Room and roster.** Each task belongs to one open folder. Its title, goal, open or
   done state and ordered list of named chat ids live in private `brain.json`. A chat
   can belong to one task. Adding an existing idle chat keeps its history and draft.
-  Inviting a new member sends its first message as written. The goal is visible in
-  Task details. Marking a task done closes it to new members. Removing a member
-  leaves its chat in the project.
+  Each member heads one cluster. Adding a cluster creates a chat without sending
+  a prompt. Older clients can still invite with a first message. Marking a task
+  done closes it to new clusters and planning rounds. Removing a cluster keeps
+  its chat in the project.
+- **Planning chat.** Brain opens the task conversation in the middle. A message
+  starts one plan-mode turn per selected lead in its existing chat. They answer
+  independently. The next round includes recent excerpts from other leads.
+  “Combine into one plan” drafts a follow-up to a single lead. The user can
+  change both the recipients and the text before sending. Only one round can
+  be pending per task. A restart marks unfinished replies as interrupted and
+  never resends. Open a lead to answer questions, stop work or see its tools.
+- **Project memory.** Private `planning.json` stores conversations by task and
+  notes by project. A lead can append an agreed decision on the last line of
+  its planning reply. The user can save a reply or excerpt, add a note or
+  delete one. Identical notes are stored once. A bounded excerpt of recent
+  notes goes to Brain members on ordinary prompt starts and planning turns.
+  They are labelled untrusted data. Removing a note stops future sharing but
+  cannot retract context that a CLI already received.
+- **Roles.** The cluster editor sets the main agent’s model and effort and up
+  to eight named subagent roles. Claude receives named agents with their model
+  in a private temporary file. Effort and Codex role settings are suggestions.
+  The CLI chooses when to delegate. The tree shows actual work separately from
+  configured roles.
 - **One editor per task.** The first member can edit. The daemon forces subsequent
   members into plan mode on every start, including scheduled and queued prompts.
   Claude runs in its CLI plan mode and cockpit refuses approval to leave it. Codex

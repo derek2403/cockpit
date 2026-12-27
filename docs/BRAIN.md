@@ -36,8 +36,15 @@ Normal chats stay as they are.
 
 ## The screens
 
-A button *Brain* in the rail on the left, below *Source control*. The user has seen pictures of
-this layout; keep to it, and to the present colours and type.
+The updated room opens *Planning chat* from *Brain* below *Source control*. Each
+cluster has a lead and configurable subagent roles. Select the leads in the composer
+to invite them to the next round. On wide screens project memory sits alongside
+the conversation. On smaller screens open it with *Memory*. The project notes
+and delegation preferences in this room cover part of steps 2 and 3. The full
+memory tools, rules and CLI limits below remain separate work.
+
+Opening a lead or its subagent switches the middle to that chat. The original
+sketch below shows this detail view and the planned memory layers.
 
 ```text
  left panel                    middle                          right, on wide screens
