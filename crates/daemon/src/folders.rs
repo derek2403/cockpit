@@ -9,7 +9,7 @@ use std::{
     time::SystemTime,
 };
 
-use protocol::FolderInfo;
+use protocol::{Agent, FolderInfo};
 use uuid::Uuid;
 
 use crate::{
@@ -210,8 +210,10 @@ pub fn describe(state: &AppState, name: &str) -> Option<FolderInfo> {
 struct Snapshot {
     folders: Vec<Folder>,
     live: Vec<LiveSession>,
-    /// Whether one of the folder's runs waits for the user.
-    active: HashMap<String, bool>,
+    /// Our own runs: the folder, the agent, and whether it waits for the user.
+    active: Vec<(String, Agent, bool)>,
+    /// Where Codex works in a chat that is open elsewhere.
+    codex: Vec<PathBuf>,
     /// Folders with a session elsewhere that waits for the user.
     asking: HashSet<String>,
 }
@@ -221,7 +223,16 @@ impl Snapshot {
         Self {
             folders: state.opened.all(),
             live: live::list(&state.config.live_sessions_dir(), &state.process_groups()),
-            active: state.runner.active_folders(),
+            active: state
+                .runner
+                .active()
+                .into_iter()
+                .map(|(id, folder, waiting)| {
+                    let agent = state.chats.get(id).map(|chat| chat.agent);
+                    (folder, agent.unwrap_or_default(), waiting)
+                })
+                .collect(),
+            codex: crate::codex::writers::working(state),
             asking: state.outside.folders(),
         }
     }
@@ -235,6 +246,16 @@ impl Snapshot {
         } = folder;
         let sessions = session_files(state, path);
         let codex = state.codex_index.rows(name);
+        let runs = || self.active.iter().filter(|run| run.0 == *name);
+        let is_working = |agent: &Agent| {
+            runs().any(|run| run.1 == *agent)
+                || match agent {
+                    Agent::Claude => self.is_busy(path),
+                    Agent::Codex => self.codex.iter().any(|cwd| self.is_innermost(path, cwd)),
+                }
+        };
+        let mut working = vec![Agent::Claude, Agent::Codex];
+        working.retain(is_working);
         FolderInfo {
             session_count: (sessions.len() + codex.len()) as u32,
             last_activity_ms: sessions
@@ -242,8 +263,9 @@ impl Snapshot {
                 .map(|s| millis(s.modified))
                 .chain(codex.iter().map(|s| s.updated_at_ms))
                 .max(),
-            running: self.active.contains_key(name) || self.is_busy(path),
-            waiting: self.active.get(name).copied().unwrap_or(false) || self.asking.contains(name),
+            running: !working.is_empty(),
+            working,
+            waiting: runs().any(|run| run.2) || self.asking.contains(name),
             git_branch: git_branch(path),
             trusted: state.trust.is_trusted(path),
             missing: !state.opened.is_there(folder),
@@ -264,11 +286,14 @@ impl Snapshot {
 
     /// Work in a folder inside another one counts for the inner one if both are open.
     fn is_busy(&self, path: &Path) -> bool {
-        self.live.iter().filter(|s| s.is_busy()).any(|session| {
-            let around = self.folders.iter().filter(|f| session.is_in(&f.path));
-            let innermost = around.max_by_key(|f| f.path.as_os_str().len());
-            innermost.is_some_and(|f| f.path == path)
-        })
+        let mut busy = self.live.iter().filter(|s| s.is_busy());
+        busy.any(|session| self.is_innermost(path, Path::new(&session.cwd)))
+    }
+
+    fn is_innermost(&self, path: &Path, cwd: &Path) -> bool {
+        let around = self.folders.iter().filter(|f| cwd.starts_with(&f.path));
+        let innermost = around.max_by_key(|f| f.path.as_os_str().len());
+        innermost.is_some_and(|f| f.path == path)
     }
 }
 

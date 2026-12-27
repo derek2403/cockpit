@@ -5261,6 +5261,47 @@ async fn codex_chats_open_elsewhere_take_no_prompts_until_closed_there() {
 }
 
 #[tokio::test]
+async fn codex_at_work_elsewhere_shows_beside_claude() {
+    let cockpit = Cockpit::with_codex();
+    let day = cockpit.path("fake/sessions/2026/01/02");
+    let locks = cockpit.path("fake/thread-writer-locks");
+    fs::create_dir_all(&day).unwrap();
+    fs::create_dir_all(&locks).unwrap();
+    let theirs = fs::File::create(locks.join("outside.lock")).unwrap();
+    theirs.lock().unwrap();
+    cockpit.external_chat().await;
+    let event = |kind: &str| {
+        json!({"timestamp":"t","type":"event_msg","payload":{"type":kind}}).to_string() + "\n"
+    };
+    let cwd = cockpit.path("Developer/app");
+    let mut log = json!({"type":"session_meta","payload":{"cwd":cwd}}).to_string() + "\n";
+    log += &event("task_started");
+    let path = day.join("rollout-1-outside.jsonl");
+    fs::write(&path, &log).unwrap();
+    let working = async || {
+        let folders: Vec<FolderInfo> = cockpit.json("/api/folders").await;
+        folders
+            .into_iter()
+            .find(|f| f.name == "app")
+            .unwrap()
+            .working
+    };
+    use protocol::Agent::{Claude, Codex};
+    assert_eq!(working().await, [Codex]);
+    assert!(cockpit.external_chat().await.running);
+
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await;
+    assert_eq!(working().await, [Claude, Codex]);
+
+    fs::write(&path, log + &event("task_complete")).unwrap();
+    assert_eq!(working().await, [Claude]);
+    assert!(!cockpit.external_chat().await.running);
+}
+
+#[tokio::test]
 async fn codex_rollouts_refresh_the_list_without_a_reload() {
     let cockpit = Cockpit::with_codex();
     let mut events = cockpit.ws("/ws/events").await;

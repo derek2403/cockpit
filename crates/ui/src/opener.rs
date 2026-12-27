@@ -641,6 +641,7 @@ mod tests {
             session_count: 0,
             last_activity_ms: None,
             running: false,
+            working: Vec::new(),
             waiting: false,
             git_branch: None,
             trusted: true,

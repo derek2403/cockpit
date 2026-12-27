@@ -1,11 +1,15 @@
-//! What a folder or a chat is up to: a small creature runs while Claude works, and a flag
+//! What a folder or a chat is up to: a small creature runs while its agent works, and a flag
 //! stands there from the end of the run until somebody has seen it.
 
 use leptos::prelude::*;
-use protocol::RunFlag;
+use protocol::{Agent, RunFlag};
+
+use crate::agent::agent_name;
 
 /// On a grid of 16 by 16 pixels, with holes for the eyes.
 const BODY: &str = "M4 5V3h2v2h4V3h2v2h1v7H3V5zM5 7v2h2V7zM9 7v2h2V7z";
+/// Codex has a robot, with an antenna and eyes behind a visor.
+const ROBOT: &str = "M7 2h2v1h4v9H3V3h4zM5 5v4h6V5zM6 6h1v2H6zM9 6h1v2H9z";
 /// How far it is off the ground, and its feet. The first one is the pose at rest.
 const POSES: [(u32, &str); 4] = [
     (0, "M4 12h2v2H4zM10 12h2v2h-2z"),
@@ -17,13 +21,17 @@ const POSES: [(u32, &str); 4] = [
 /// All poses side by side. The stylesheet moves them past a window of one pose, which the
 /// browser can do without painting anything again.
 #[component]
-pub fn Mascot() -> impl IntoView {
+pub fn Mascot(#[prop(into)] agent: Signal<Agent>) -> impl IntoView {
+    let body = move || match agent.get() {
+        Agent::Claude => BODY,
+        Agent::Codex => ROBOT,
+    };
     let poses = POSES.iter().zip(0..).map(|((height, feet), nth)| {
         let place = format!("translate({} {})", nth * 16, 1 - *height as i32);
-        view! { <path transform=place d=format!("{BODY}{feet}") /> }
+        view! { <path transform=place d=move || format!("{}{feet}", body()) /> }
     });
     view! {
-        <span class="mascot" aria-hidden="true">
+        <span class="mascot" class:is-codex=move || agent.get() == Agent::Codex aria-hidden="true">
             <svg viewBox="0 0 64 16" width="64" height="16" focusable="false">{poses.collect_view()}</svg>
         </span>
     }
@@ -53,20 +61,27 @@ pub fn flag_word(flag: RunFlag) -> &'static str {
 
 #[component]
 pub fn RunMark(
-    #[prop(into)] running: Signal<bool>,
+    /// One creature for each agent at work.
+    #[prop(into)]
+    working: Signal<Vec<Agent>>,
     #[prop(into)] flag: Signal<Option<RunFlag>>,
 ) -> impl IntoView {
+    let is_at_work = move |agent| working.with(|working| working.contains(&agent));
     // While Claude works again, an earlier end is no news.
-    let flag = Memo::new(move |_| flag.get().filter(|_| !running.get()));
+    let flag = Memo::new(move |_| flag.get().filter(|_| working.with(Vec::is_empty)));
     view! {
-        <Show when=move || running.get()>
-            <span class="mark" title="Claude is working here">
-                <Mascot /><span class="visually-hidden">"working"</span>
-            </span>
-        </Show>
+        <span class="marks">
+            {[Agent::Claude, Agent::Codex].map(|agent| view! {
+                <Show when=move || is_at_work(agent)>
+                    <span class="mark" title=format!("{} is working here", agent_name(agent))>
+                        <Mascot agent=agent /><span class="visually-hidden">{agent_name(agent)}" is working"</span>
+                    </span>
+                </Show>
+            })}
+        </span>
         {move || flag.get().map(|flag| {
             let title = match flag {
-                RunFlag::Finished => "Claude has finished here",
+                RunFlag::Finished => "A run has finished here",
                 RunFlag::Failed => "A run ended here with an error",
             };
             view! {

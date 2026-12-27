@@ -8,7 +8,7 @@ use std::{
 };
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use protocol::DashboardEvent;
+use protocol::{Agent, DashboardEvent};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -133,7 +133,7 @@ impl Places {
 /// Everything `FoldersChanged` speaks for.
 #[derive(PartialEq)]
 struct Overview {
-    folders: Vec<(String, u32, [bool; 3], Option<String>)>,
+    folders: Vec<(String, u32, [bool; 4], Option<String>)>,
     live: Vec<(i32, String, bool)>,
 }
 
@@ -143,7 +143,9 @@ impl Overview {
             folders: folders::list(state)
                 .into_iter()
                 .map(|f| {
-                    let marks = [f.running, f.trusted, f.missing];
+                    let at_work = |agent| f.working.contains(&agent);
+                    let (claude, codex) = (at_work(Agent::Claude), at_work(Agent::Codex));
+                    let marks = [claude, codex, f.trusted, f.missing];
                     (f.name, f.session_count, marks, f.git_branch)
                 })
                 .collect(),

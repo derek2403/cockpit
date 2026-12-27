@@ -167,7 +167,8 @@ told why it asks, nor the id of the call.
     can report a refusal. Neither the draft nor earlier messages go to the reviewer.
   - *Open elsewhere.* Codex locks `~/.codex/thread-writer-locks/<thread>.lock` while a chat
     is open. `F_GETLK` tells that without taking the lock. Our own server locks its chats too,
-    so the ones it has loaded are left out. The page then blocks the prompt box and follows
+    so the ones it has loaded are left out. Whether Codex works there is in the log of
+    the chat: `task_started` without a `task_complete` or `turn_aborted` after it. The page then blocks the prompt box and follows
     the chat, as with Claude.
   - *Deleting* uses `thread/archive` after confirmation. Codex can undo it.
 
@@ -396,8 +397,7 @@ told why it asks, nor the id of the call.
   - *A click sends it at once*, or queues it during a run, and leaves what is in the box alone.
     If nothing can be sent now, or only its start is known, it goes into the box instead.
 - **Two agents** (`agent.rs`, `agents.css`): each has a mark in its own colour, shown wherever a chat is.
-  The folder on screen lists its chats below it, with a button per agent for a new one; phones keep the
-  list in the top bar. The prompt box names the agent, model and effort of the next prompt, from the same
+  The folder on screen lists its chats below it; phones keep the list in the top bar. The prompt box names the agent, model and effort of the next prompt, from the same
   `Setup` as the panel. The panel shows the limits of the agent of the chat first, and leaves out what is
   empty or not known.
 - **Scheduled prompts** (`schedule.rs`, `cron.rs`, `jobs.json`, 0600) are sent by the daemon, so

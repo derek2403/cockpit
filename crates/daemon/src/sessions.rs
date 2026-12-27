@@ -202,6 +202,7 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
 
 /// What Codex itself does not say of its chats. Blocking.
 fn with_state(state: &Shared, mut rows: Vec<SessionSummary>) -> Vec<SessionSummary> {
+    let working = crate::codex::writers::threads(state);
     for row in &mut rows {
         let Some(id) = folders::parse_session_id(&row.session_id) else {
             continue;
@@ -211,7 +212,10 @@ fn with_state(state: &Shared, mut rows: Vec<SessionSummary>) -> Vec<SessionSumma
             .chats
             .get(id)
             .and_then(|chat| chat.thread)
-            .is_some_and(|thread| state.codex.is_elsewhere(state, &thread));
+            .is_some_and(|thread| {
+                row.running = working.contains(&thread);
+                state.codex.is_elsewhere(state, &thread)
+            });
     }
     rows
 }

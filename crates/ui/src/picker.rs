@@ -282,7 +282,7 @@ pub fn ChatBar() -> impl IntoView {
                                 <span class="needs-answer">"Waits for your answer"</span>
                             })}
                             {(session.running && !session.waiting).then(|| view! {
-                                <span class="tag is-marked"><Mascot />"Working"</span>
+                                <span class="tag is-marked"><Mascot agent=session.agent />"Working"</span>
                             })}
                             {session.flag.filter(|_| !session.running).map(|flag| view! {
                                 <span class="tag is-marked"><Flag flag=flag />{if flag == RunFlag::Finished { "Finished" } else { "Failed" }}</span>

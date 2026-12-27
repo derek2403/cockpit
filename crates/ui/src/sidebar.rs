@@ -1,7 +1,7 @@
 //! The page of the left panel with the open folders and their chats.
 
 use leptos::prelude::*;
-use protocol::{Agent, FolderInfo, SessionSummary};
+use protocol::{FolderInfo, SessionSummary};
 
 use crate::agent::{AgentMark, agent_name};
 use crate::format::{age, age_words, plural};
@@ -134,7 +134,12 @@ fn FolderRow(name: String) -> impl IntoView {
         move |_| opener::pin(cockpit, name.clone(), !pinned.get_untracked())
     };
     let waiting = move || info.with(|f| f.as_ref().is_some_and(|f| f.waiting));
-    let running = move || info.with(|f| f.as_ref().is_some_and(|f| f.running && !f.waiting));
+    let working = move || {
+        info.with(|f| {
+            let f = f.as_ref().filter(|f| !f.waiting);
+            f.map(|f| f.working.clone()).unwrap_or_default()
+        })
+    };
     let branch = move || info.with(|f| f.as_ref()?.git_branch.clone());
     let count = move || info.with(|f| f.as_ref().map_or(0, |f| f.session_count));
     let last = move || info.with(|f| f.as_ref()?.last_activity_ms);
@@ -148,9 +153,9 @@ fn FolderRow(name: String) -> impl IntoView {
             <button type="button" class="folder" title=move || info.with(|f| f.as_ref().map(|f| f.path.clone())) aria-current=move || selected.get().then_some("true") on:click=open>
                 <span class="folder-name">{shown}</span>
                 <Show when=waiting>
-                    <span class="needs-answer" title="Claude waits for your answer here">"Answer"</span>
+                    <span class="needs-answer" title="A chat waits for your answer here">"Answer"</span>
                 </Show>
-                <RunMark running=Signal::derive(running) flag=Signal::derive(flag) />
+                <RunMark working=Signal::derive(working) flag=Signal::derive(flag) />
                 <span class="folder-age" title=move || last().map(|at| format!("Last used {}", age_words(cockpit.now.get(), at)))>
                     {move || pinned.get().then(|| view! { <Icon glyph=Glyph::Pin /> })}
                     {move || last().map(|at| age(cockpit.now.get(), at))}
@@ -227,29 +232,8 @@ fn Chats() -> impl IntoView {
                     .is_some_and(|current| ids.with(|ids| !ids.contains(current)))
             })
     });
-    let start = move |agent: Agent| {
-        view! {
-            <button
-                type="button"
-                title=format!("New chat with {}", agent_name(agent))
-                aria-label=format!("New chat with {}", agent_name(agent))
-                on:click=move |_| {
-                    cockpit.sidebar_open.set(false);
-                    cockpit.new_chat(agent);
-                }
-            >
-                <Icon glyph=Glyph::Plus />
-                <AgentMark agent=agent />
-                <span>{agent_name(agent)}</span>
-            </button>
-        }
-    };
     view! {
         <div class="chats">
-            <div class="chat-new" role="group" aria-label="New chat">
-                {start(Agent::Claude)}
-                <Show when=move || cockpit.has_codex()>{start(Agent::Codex)}</Show>
-            </div>
             <ul>
                 <Show when=move || is_new.get()>
                     <li>
@@ -304,7 +288,10 @@ fn ChatRow(id: String, current: Memo<Option<String>>) -> impl IntoView {
                     <span class="needs-answer" title="Waits for your answer">"Answer"</span>
                 </Show>
                 <RunMark
-                    running=Signal::derive(move || get(|chat| chat.running && !chat.waiting))
+                    working=Signal::derive(move || {
+                        let at_work = get(|chat| chat.running && !chat.waiting);
+                        agent.get().filter(|_| at_work).into_iter().collect()
+                    })
                     flag=Signal::derive(move || chat.with(|chat| chat.as_ref().filter(|chat| !chat.waiting)?.flag))
                 />
                 <span class="chat-row-end">
@@ -322,6 +309,7 @@ fn ChatRow(id: String, current: Memo<Option<String>>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use protocol::Agent;
 
     #[test]
     fn the_chat_on_screen_is_always_listed() {

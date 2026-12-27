@@ -44,10 +44,6 @@ impl LiveSession {
         self.status.as_deref() == Some("waiting")
     }
 
-    pub fn is_in(&self, folder: &Path) -> bool {
-        Path::new(&self.cwd).starts_with(folder)
-    }
-
     /// Zero if the CLI has not said.
     pub fn started_ms(&self) -> u64 {
         self.started_at.unwrap_or(0)

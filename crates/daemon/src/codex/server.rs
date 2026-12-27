@@ -31,6 +31,7 @@ pub struct Server {
     slot: Mutex<Option<Client>>,
     /// The chats that each running server has open. One may still be closing as the next starts.
     open: Lock<Vec<Threads>>,
+    pub(super) logs: Lock<HashMap<String, super::writers::Log>>,
 }
 type Threads = Arc<Lock<HashSet<String>>>;
 #[derive(Clone)]

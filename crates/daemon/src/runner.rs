@@ -332,15 +332,9 @@ impl Runner {
             .collect()
     }
 
-    /// The folders with a run, and whether one of them waits for the user.
-    pub fn active_folders(&self) -> HashMap<String, bool> {
-        let mut folders = HashMap::new();
-        for (folder, waiting) in
-            self.collect_active(|_, run| Some((run.folder.clone(), run.questions > 0)))
-        {
-            *folders.entry(folder).or_default() |= waiting;
-        }
-        folders
+    /// The chats with a run, their folders, and whether they wait for the user.
+    pub fn active(&self) -> Vec<(Uuid, String, bool)> {
+        self.collect_active(|id, run| Some((id, run.folder.clone(), run.questions > 0)))
     }
 
     pub fn active_in(&self, folder: &str) -> Vec<ActiveSession> {

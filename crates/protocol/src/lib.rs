@@ -48,6 +48,9 @@ pub struct FolderInfo {
     pub last_activity_ms: Option<u64>,
     /// A daemon run is active, or another live Claude process is busy here.
     pub running: bool,
+    /// Which agents that are.
+    #[serde(default)]
+    pub working: Vec<Agent>,
     /// A chat in here waits for the answer to a [`Question`].
     #[serde(default)]
     pub waiting: bool,
