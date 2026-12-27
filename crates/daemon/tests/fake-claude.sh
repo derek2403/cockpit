@@ -116,7 +116,8 @@ further_turns() {
     done
     exit 0
 }
-wait_for() { while [ ! -e "$HOME/$1" ]; do sleep 0.02; done; }
+# A run that its test left behind must not go on for days.
+wait_for() { while [ ! -e "$HOME/$1" ]; do [ -d "$HOME" ] || exit 1; sleep 0.02; done; }
 
 if [ "$2" = --resume ] && [ ! -e "$log" ]; then
     echo '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found"]}'
@@ -130,7 +131,7 @@ crash)
 stubborn)
     trap '' INT
     touch "$HOME/started"
-    while :; do sleep 0.1; done
+    while [ -d "$HOME" ]; do sleep 0.1; done
     ;;
 esac
 
