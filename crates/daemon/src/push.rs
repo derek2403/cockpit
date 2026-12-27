@@ -221,6 +221,22 @@ pub fn run_finished(
     announce(state, folder, id, prompt, is_error, None);
 }
 
+/// The second failed verification requires a decision on the board.
+pub(crate) fn card_failed(state: &Shared, folder: &str, id: Uuid, card: &str) {
+    let notice = json!({
+        "title":"Brain checks failed twice. Review this card.",
+        "body":format!("{folder} · {card}"),
+        "folder":folder, "session_id":id.to_string(),
+    });
+    let shared = state.clone();
+    state.tasks.spawn(async move {
+        let copy = shared.clone();
+        if let Ok(devices) = tokio::task::spawn_blocking(move || copy.push.devices()).await {
+            deliver_to(&shared, notice, devices);
+        }
+    });
+}
+
 pub fn question(state: &Shared, folder: &str, id: Uuid, question: &str, title: Option<String>) {
     announce(state, folder, id, title, false, Some(question.to_owned()));
 }
@@ -267,16 +283,20 @@ fn announce(
             message["title"] = json!(format!("{agent} needs an answer"));
             message["question"] = json!(true);
         }
-        for device in devices {
-            let (shared, message) = (Arc::clone(&state), message.clone());
-            state.tasks.spawn(async move {
-                if let Err(e) = send(&shared, &device, &message).await {
-                    let host = device.endpoint.parse::<Uri>().unwrap_or_default();
-                    tracing::warn!("no notification through {:?}: {e:?}", host.host());
-                }
-            });
-        }
+        deliver_to(&state, message, devices);
     });
+}
+
+fn deliver_to(state: &Shared, message: Value, devices: Vec<PushDevice>) {
+    for device in devices {
+        let (shared, message) = (Arc::clone(state), message.clone());
+        state.tasks.spawn(async move {
+            if let Err(e) = send(&shared, &device, &message).await {
+                let host = device.endpoint.parse::<Uri>().unwrap_or_default();
+                tracing::warn!("no notification through {:?}: {e:?}", host.host());
+            }
+        });
+    }
 }
 
 fn title(state: &AppState, id: Uuid) -> Option<String> {

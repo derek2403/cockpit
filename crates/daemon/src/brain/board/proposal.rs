@@ -49,7 +49,16 @@ pub(super) fn parse(task: &BrainTask, reply: &PlanMessage) -> Result<Vec<BoardCa
             }
             if !matches!(*deps, "" | "-" | "—" | "none") {
                 for dep in deps.split(',') {
-                    let id = dep.trim().parse::<usize>().ok().and_then(|num|numbers.get(&num)).ok_or_else(||bad_request("The proposal has an unknown prerequisite. Ask for a numbered plan with earlier dependencies only."))?;
+                    let id = dep
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|num| numbers.get(&num))
+                        .ok_or_else(|| {
+                            bad_request(
+                                "Use earlier card numbers for prerequisites in the proposal",
+                            )
+                        })?;
                     if !card.draft.depends_on.contains(id) {
                         card.draft.depends_on.push(id.clone())
                     }

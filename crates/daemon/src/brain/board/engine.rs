@@ -389,11 +389,22 @@ impl Job {
             change(c)
         }
         let checking = c.state == Checking;
+        let needs_review = c.state == Failed;
         let result = publish(state, &self.task.folder, project).await;
         if !checking || result.is_err() {
             lock(&state.brain.board.stops).remove(&self.card.id);
         }
         result?;
+        if needs_review && self.member.helper.is_none() {
+            crate::flags::raise(state, self.session, true);
+            state.notify(DashboardEvent::FoldersChanged);
+            crate::push::card_failed(
+                state,
+                folder(&self.task, &self.member),
+                self.session,
+                &self.card.draft.title,
+            );
+        }
         Ok(checking)
     }
 
@@ -447,7 +458,7 @@ impl Job {
                 } else {
                     c.state = Failed;
                     c.error =
-                        "Checks failed twice. Review the output and decide how to proceed.".into();
+                        "Checks failed twice. Would you like to revise this card or change the project checks?".into();
                 }
             }
         })

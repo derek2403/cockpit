@@ -80,8 +80,10 @@ impl Rooms {
 impl Store {
     pub(super) fn load(dir: &Path) -> Self {
         let mut projects: Projects = read_private(&dir.join(FILE));
+        let mut interrupted = false;
         for project in projects.values_mut() {
             if project.active() {
+                interrupted = true;
                 project.revision += 1;
                 for card in project.tasks.values_mut().flatten().filter(|c| reserved(c)) {
                     card.state = Interrupted;
@@ -90,6 +92,12 @@ impl Store {
                             .into();
                 }
             }
+        }
+        if interrupted
+            && let Ok(bytes) = serde_json::to_vec(&projects)
+            && let Err(e) = write_private(&dir.join(FILE), &bytes)
+        {
+            tracing::warn!("Could not persist interrupted cards: {e}");
         }
         Self {
             projects: Mutex::new(projects),
