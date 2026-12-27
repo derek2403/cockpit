@@ -257,7 +257,7 @@ pub fn StatusLine(chat: Chat) -> impl IntoView {
     view! {
         <div class="status-line">
             <Show when=move || is_shown.get()>
-                <p class="doing" class:is-still=is_still aria-hidden="true">
+                <p class="doing" class:is-still=is_still class:is-codex=chat.codex aria-hidden="true">
                     <span class="doing-dots"><i></i><i></i><i></i></span>
                     <span class="doing-text">{text}</span>
                     <span class="time">{time}</span>
