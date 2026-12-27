@@ -59,9 +59,14 @@ fn receivers(item: &Value) -> impl Iterator<Item = &str> {
 }
 
 #[derive(Default)]
-pub(super) struct Agents(BTreeMap<String, TaskInfo>);
+pub(super) struct Agents(BTreeMap<String, TaskInfo>, HashMap<String, String>);
 
 impl Agents {
+    pub fn turn(&self, child: &str) -> Option<&str> {
+        self.0.get(child)?;
+        self.1.get(child).map(String::as_str)
+    }
+
     fn agent(&mut self, id: &str) -> &mut TaskInfo {
         self.0.entry(id.into()).or_insert_with(|| TaskInfo {
             key: id.into(),
@@ -93,7 +98,11 @@ impl Agents {
         } else if let Some(id) = p["threadId"].as_str() {
             if method == "turn/started" || p["status"]["type"] == "active" {
                 self.agent(id);
+                if let Some(turn) = p["turn"]["id"].as_str() {
+                    self.1.insert(id.into(), turn.into());
+                }
             } else {
+                self.1.remove(id);
                 self.0.remove(id);
             }
         }
@@ -129,6 +138,7 @@ impl Agents {
                 None => continue,
             };
             if !running {
+                self.1.remove(id);
                 self.0.remove(id);
                 continue;
             }
@@ -154,8 +164,8 @@ impl Agents {
             .values()
             .cloned()
             .map(|info| OpenTask {
+                id: self.1.get(&info.key).cloned(),
                 info,
-                id: None,
                 run_id: None,
             })
             .collect();

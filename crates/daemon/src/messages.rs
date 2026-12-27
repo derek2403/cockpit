@@ -39,6 +39,11 @@ pub fn background_line(tool_use_id: &str) -> String {
     request_line(&Uuid::new_v4().to_string(), request)
 }
 
+/// Stop just this task. The CLI expects its own task id, not the tool use id.
+pub fn stop_line(request: &str, id: &str) -> String {
+    request_line(request, json!({"subtype":"stop_task", "task_id":id}))
+}
+
 const TAKE_BACK: &str = "take-back-";
 
 /// Asks for a message that has not been read. [`TakenBack`] is the answer.

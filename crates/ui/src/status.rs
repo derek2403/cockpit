@@ -344,6 +344,7 @@ mod tests {
             ended_at_ms: None,
         };
         WorkingTask {
+            can_stop: false,
             task,
             agents: Vec::new(),
         }

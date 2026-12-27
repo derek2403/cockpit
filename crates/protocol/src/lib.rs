@@ -391,6 +391,9 @@ pub struct TaskInfo {
 /// Something that is at work right now, see [`ChatEvent::Working`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkingTask {
+    /// Only an active run of this daemon can stop an identified task.
+    #[serde(default)]
+    pub can_stop: bool,
     #[serde(flatten)]
     pub task: TaskInfo,
     /// The agents of a workflow that are at work. Their `agent_type` is the phase, if there

@@ -69,11 +69,13 @@ fn working(state: &Shared, id: Uuid, open: Option<Vec<OpenTask>>) -> Vec<Working
             .unwrap_or_default()
             .into_iter()
             .map(|task| WorkingTask {
+                can_stop: task.id.is_some(),
                 task: task.info,
                 agents: Vec::new(),
             })
             .collect();
     }
+    let own = open.is_some();
     let config = &state.config;
     let find = || folders::find_transcript(&config.projects_dir(), id);
     let (open, transcript) = match open {
@@ -102,7 +104,14 @@ fn working(state: &Shared, id: Uuid, open: Option<Vec<OpenTask>>) -> Vec<Working
         dir: transcript.unwrap_or_default().with_extension(""),
     };
     open.into_iter()
-        .filter_map(|task| files.describe(task))
+        .filter_map(|task| {
+            let can_stop = own
+                && task.id.is_some()
+                && matches!(task.info.kind, TaskKind::Agent | TaskKind::Command);
+            let mut task = files.describe(task)?;
+            task.can_stop = can_stop;
+            Some(task)
+        })
         .collect()
 }
 
@@ -147,7 +156,11 @@ impl Files<'_> {
                 info.activity = step.unwrap_or_default().activity;
             }
         }
-        Some(WorkingTask { task: info, agents })
+        Some(WorkingTask {
+            task: info,
+            agents,
+            can_stop: false,
+        })
     }
 
     /// Written when a workflow ends. A resumed one still has the file of its earlier end.

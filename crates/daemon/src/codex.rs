@@ -239,6 +239,14 @@ pub async fn turn(
             Some(word) = inbox.recv(), if !stopping => {
                 if abort.is_cancelled() { continue }
                 match word {
+                    Word::StopTask {key, result} => {
+                        let stopped = match agents.turn(&key) {
+                            Some(child_turn) if key != thread => client.call("turn/interrupt",
+                                json!({"threadId":key,"turnId":child_turn})).await.map(|_| ()),
+                            _ => Err("No running turn for this subagent".into()),
+                        };
+                        let _ = result.send(stopped);
+                    }
                     Word::Said(said) => run.queue(said),
                     Word::Changed {message, change, result} => {
                         let _ = result.send(steer(run,&client,&thread,turn,&message,change).await);

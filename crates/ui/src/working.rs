@@ -93,7 +93,7 @@ fn Rows(#[prop(into)] tasks: Signal<Vec<WorkingTask>>) -> impl IntoView {
                         if is_workflow {
                             view! { <Workflow task=task agents=Signal::derive(move || at_work.with(agents_of)) /> }.into_any()
                         } else {
-                            view! { <TaskRow task=task /> }.into_any()
+                            view! { <TaskRow task=task can_stop=Signal::derive(move || at_work.with(|work| work.can_stop)) /> }.into_any()
                         }
                     })
                 }
@@ -105,6 +105,7 @@ fn Rows(#[prop(into)] tasks: Signal<Vec<WorkingTask>>) -> impl IntoView {
 fn agents_of(workflow: &WorkingTask) -> Vec<WorkingTask> {
     let agents = workflow.agents.iter().cloned();
     let alone = |task| WorkingTask {
+        can_stop: false,
         task,
         agents: Vec::new(),
     };
@@ -147,6 +148,7 @@ mod tests {
             ended_at_ms: None,
         };
         WorkingTask {
+            can_stop: false,
             task: info(kind),
             agents: (0..agents).map(|_| info(TaskKind::Other)).collect(),
         }

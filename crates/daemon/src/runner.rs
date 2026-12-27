@@ -112,6 +112,10 @@ struct ActiveRun {
 /// still gets there, and nothing gets there twice.
 pub(crate) enum Word {
     Said(Said),
+    StopTask {
+        key: String,
+        result: oneshot::Sender<Result<(), String>>,
+    },
     Changed {
         message: String,
         change: Change,
@@ -680,6 +684,21 @@ pub async fn change(session: &Session, id: &str, change: Change) -> Result<(), S
     settled.await.map_err(|_| OVER)?
 }
 
+/// The run rechecks the task before acting. A stale button must never stop the run.
+pub async fn stop_task(session: &Session, key: String) -> Result<(), String> {
+    const OVER: &str = "The run has finished";
+    let inbox = session.inbox().ok_or(OVER)?;
+    let (result, settled) = oneshot::channel();
+    inbox
+        .send(Word::StopTask { key, result })
+        .await
+        .map_err(|_| OVER)?;
+    timeout(Duration::from_secs(10), settled)
+        .await
+        .map_err(|_| "The agent did not confirm stopping this task")?
+        .map_err(|_| OVER)?
+}
+
 /// Hands the answer to a question to the active run, or says why it does not count.
 pub async fn answer(session: &Session, question: String, answer: Answer) -> Result<(), String> {
     let inbox = session.inbox().ok_or(NOT_OPEN)?;
@@ -984,6 +1003,7 @@ impl Run {
         let (sender, mut lines) = mpsc::channel(16);
         let reader = tokio::spawn(read_lines(stdout, sender));
 
+        let mut stops = HashMap::new();
         let mut reading = true;
         let mut status = None;
         let mut deadline: Option<Instant> = None;
@@ -1015,6 +1035,21 @@ impl Run {
                 () = self.flush_due() => self.flush(),
                 () = at(close_at) => self.close_input(),
                 Some(word) = inbox.recv() => match word {
+                    Word::StopTask { key, result } => {
+                        let id = self.session.open_tasks.borrow().as_ref().and_then(|open| {
+                            open.iter().find(|t| t.info.key == key && matches!(t.info.kind,
+                                protocol::TaskKind::Agent | protocol::TaskKind::Command))
+                                .and_then(|t| t.id.clone())
+                        });
+                        let request = Uuid::new_v4().to_string();
+                        if let (Some(id), Some(input)) = (id, &self.input)
+                            && input.send(messages::stop_line(&request, &id)).is_ok()
+                        {
+                            stops.insert(request, result);
+                        } else {
+                            let _ = result.send(Err("This task is no longer running".into()));
+                        }
+                    }
                     Word::Said(said) => {
                         let _ = said.answer.send(self.pass_on(said.message, said.text));
                     }
@@ -1037,6 +1072,17 @@ impl Run {
                 }
                 line = lines.recv(), if reading => match line {
                     Some(line) => {
+                        if !stops.is_empty()
+                            && let Ok(reply) = serde_json::from_slice::<serde_json::Value>(&line)
+                            && reply["type"] == "control_response"
+                            && let Some(id) = reply["response"]["request_id"].as_str()
+                            && let Some(result) = stops.remove(id)
+                        {
+                            let reply = &reply["response"];
+                            let _ = result.send(if reply["subtype"] == "success" { Ok(()) } else {
+                                Err(reply["error"].as_str().unwrap_or("Claude could not stop this task").to_owned())
+                            });
+                        }
                         self.read(&line);
                         if let Some(open) = self.translator.changed_tasks() {
                             self.session.open_tasks.send_replace(Some(open));

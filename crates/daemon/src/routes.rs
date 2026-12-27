@@ -84,6 +84,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/sessions/{id}/history", get(history))
         .route("/api/sessions/{id}/markdown", get(crate::markdown::export))
         .route("/api/sessions/{id}/btw", post(btw::ask))
+        .route("/api/sessions/{id}/tasks/stop", post(stop_task))
         .route(
             "/api/prompts",
             get(prompts)
@@ -688,6 +689,18 @@ pub fn not_saved(file: &str, e: &std::io::Error) -> ApiFailure {
         StatusCode::INTERNAL_SERVER_ERROR,
         "the decision cannot be saved".into(),
     )
+}
+
+async fn stop_task(
+    State(state): State<Shared>,
+    Path(id): Path<String>,
+    Json(key): Json<String>,
+) -> Reply<()> {
+    let session = state.runner.session(session_id(&id)?);
+    crate::runner::stop_task(&session, key)
+        .await
+        .map(Json)
+        .map_err(|error| bad_request(&error))
 }
 
 pub fn session_id(raw: &str) -> Result<Uuid, ApiFailure> {

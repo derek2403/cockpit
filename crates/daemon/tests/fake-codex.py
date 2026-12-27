@@ -241,6 +241,7 @@ for line in sys.stdin:
                    tool="spawnAgent", receiverThreadIds=["child", "second"], status="completed",
                    agentsStates={"child": dict(status="running"),"second": dict(status="pendingInit")},
                    prompt="Look around", model="small"))
+            send(method="turn/started", params=dict(threadId="child", turn=dict(id="child-turn")))
             send(method="item/agentMessage/delta", params=dict(threadId="child", delta="private"))
             continue
         if text == "die":
@@ -280,6 +281,11 @@ for line in sys.stdin:
                    agentsStates={"second":dict(status="completed")}))
             continue
         finish("completed")
+    elif method == "turn/interrupt" and p["threadId"] == "child":
+        assert p["turnId"] == "child-turn"
+        send(id=key, result={})
+        send(method="turn/completed", params=dict(threadId="child",
+             turn=dict(id="child-turn", status="interrupted")))
     elif method == "turn/interrupt" and p["threadId"] in forks:
         (home / "side-stopped").touch()
         send(id=key, result={})

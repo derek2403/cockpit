@@ -99,9 +99,53 @@ pub fn MessageButton(#[prop(into)] task: Signal<TaskInfo>) -> impl IntoView {
     }
 }
 
+/// A refusal belongs beside the button that was pressed.
+#[component]
+pub fn StopTask(task: Signal<TaskInfo>) -> impl IntoView {
+    use crate::api;
+    use wasm_bindgen_futures::spawn_local;
+    let cockpit = use_cockpit();
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let stop = move |_| {
+        let Some(session) = cockpit.route.get_untracked().session else {
+            return;
+        };
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        let path = format!("/api/sessions/{session}/tasks/stop");
+        let key = task.with_untracked(|t| t.key.clone());
+        let settings = cockpit.settings.get_value();
+        spawn_local(async move {
+            let result = api::exchange::<()>(
+                &settings,
+                "POST",
+                &path,
+                serde_json::to_string(&key).ok(),
+                api::REQUEST_TIMEOUT_MS,
+            )
+            .await;
+            busy.try_set(false);
+            if let Err(failure) = result {
+                error.try_set(Some(failure.message()));
+            }
+        });
+    };
+    view! {
+        <button type="button" class="more task-stop" disabled=busy on:click=stop>
+            {move || if busy.get() { "Stopping…" } else { "Stop" }}
+            <span class="visually-hidden">" " {move || task.with(|task| task.title.clone())}</span>
+        </button>
+        {move || error.get().map(|message| view! { <span role="alert">{message}</span> })}
+    }
+}
+
 /// One task in the panel.
 #[component]
-pub fn TaskRow(#[prop(into)] task: Signal<TaskInfo>) -> impl IntoView {
+pub fn TaskRow(#[prop(into)] task: Signal<TaskInfo>, can_stop: Signal<bool>) -> impl IntoView {
     let state = move || mark(task.with(|task| task.state));
     let activity = move || {
         task.with(|task| {
@@ -119,7 +163,12 @@ pub fn TaskRow(#[prop(into)] task: Signal<TaskInfo>) -> impl IntoView {
             <span class="visually-hidden">{move || state().1}</span>
             <span class="task-facts">{move || task.with(facts)}</span>
             {move || activity().map(|text| view! { <span class="task-now" title=text.clone()>{text.clone()}</span> })}
-            <MessageButton task=task />
+            <div class="task-actions">
+                <MessageButton task=task />
+                <Show when=move || can_stop.get()>
+                    <StopTask task=task />
+                </Show>
+            </div>
         </li>
     }
 }

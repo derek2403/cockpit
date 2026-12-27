@@ -1195,14 +1195,22 @@ button:disabled {
   white-space: nowrap;
 }
 
-.task > .message {
-  grid-row: 2 / span 2;
-  grid-column: 3;
-  align-self: center;
+.task-actions {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  gap: 0 16px;
+  flex-wrap: wrap;
 }
 
-.task:has(> .message) > :is(.task-facts, .task-now) {
-  grid-column: 2;
+.task-actions .more {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.task-actions [role="alert"] {
+  width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .message .icon {

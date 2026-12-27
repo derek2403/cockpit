@@ -109,6 +109,23 @@ esac
 
 record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
 init
+if [ "$prompt" = separate ]; then
+    task started a1 '"tool_use_id":"t1","description":"Inspect","is_backgrounded":true,"task_type":"local_agent"'
+    task started b1 '"tool_use_id":"t2","description":"Serve","is_backgrounded":true,"task_type":"local_bash"'
+    while IFS= read -r line; do
+        case $line in
+        *'"stop_task"'*)
+            request=$(printf '%s' "$line" | sed 's/.*"request_id":"\([^"]*\)".*/\1/')
+            target=$(printf '%s' "$line" | sed 's/.*"task_id":"\([^"]*\)".*/\1/')
+            task updated "$target" '"patch":{"status":"stopped"}'
+            printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success"}}\n' "$request"
+            [ "$target" = b1 ] && break
+            ;;
+        esac
+    done
+    result "Finished."
+    exit 0
+fi
 if [ "$prompt" = talk ]; then
     # The chat was cut off before; this is not yet the answer.
     note
