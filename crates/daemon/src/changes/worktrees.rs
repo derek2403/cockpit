@@ -223,7 +223,11 @@ pub(super) async fn act(
         {
             return Err(stale());
         }
+        let merging = matches!(&wanted.action, WorktreeAction::Merge { .. });
         let result = apply(&shared, &repo, name, wanted).await;
+        if merging && result.is_ok() {
+            crate::brain::board::wake(&shared);
+        }
         shared.notify(DashboardEvent::FoldersChanged);
         result
     })
@@ -313,6 +317,13 @@ async fn apply(
             }
             if !current.clean {
                 return Err(failure("Commit or move the changes in this worktree first"));
+            }
+            if state.brain.checkout_in_use(&current.folder)
+                || (merge && state.brain.checkout_in_use(&owner))
+            {
+                return Err(failure(
+                    "Wait for this checkout’s Brain card and checks to finish",
+                ));
             }
             if !state.runner.active_in(&current.folder).is_empty()
                 || state

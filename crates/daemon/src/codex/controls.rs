@@ -117,6 +117,7 @@ pub async fn usage(State(state): State<Shared>) -> Reply<UsageSnapshot> {
         .brain
         .usage
         .report_limits(protocol::UsageProvider::Codex, &snapshot);
+    crate::brain::board::wake(&state);
     Ok(Json(snapshot))
 }
 

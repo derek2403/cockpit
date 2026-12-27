@@ -46,6 +46,7 @@ impl Rooms {
             }
             _ => return,
         };
+        super::board::wake(state);
         let members = lock(&self.current)
             .iter()
             .find(|t| t.id == task)
