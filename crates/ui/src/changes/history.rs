@@ -8,12 +8,16 @@ use wasm_bindgen_futures::spawn_local;
 
 use super::files::Row as FileRow;
 use super::graph::{Graph, Row, rows};
+use super::section::Section;
 use super::{Opened, Review, folder_on_screen, url};
 use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
-use crate::dom::local_time;
-use crate::format::age_words;
+use crate::dom::{local_time, media};
+use crate::format::{age, age_words};
 use crate::state::{Cockpit, Remote, use_cockpit};
 use crate::tools::spelled_out;
+
+/// Rows for fingers. As in changes.css.
+const LARGE: &str = "(max-width: 800px), (pointer: coarse)";
 
 /// What the list depends on: the last commit, the branch, where all branches are, the upstream,
 /// and how far apart they are.
@@ -211,6 +215,7 @@ pub fn Commits(review: Review) -> impl IntoView {
             .with(|list| list.value.as_ref().is_some_and(|list| list.more))
     });
     let error = Memo::new(move |_| past.list.with(|list| list.error.clone()));
+    let height = if media(LARGE) { 34 } else { 24 };
     let is_there = Memo::new(move |_| {
         let has_some = |list: &History| !list.commits.is_empty();
         let has_head = review.read(|changes| changes.head.is_some());
@@ -221,8 +226,8 @@ pub fn Commits(review: Review) -> impl IntoView {
     });
     view! {
         <Show when=move || is_there.get()>
-            <section class="past" aria-labelledby="past-title">
-                <h3 id="past-title">"Commits"</h3>
+            <Section review=review id="commits" title="Commits">
+                <div class="past-scroll">
                 <ul class="past-list">
                     // The labels move from one commit to another, and so do the lines.
                     <For
@@ -230,7 +235,7 @@ pub fn Commits(review: Review) -> impl IntoView {
                         key=|(commit, row)| (commit.id.clone(), commit.refs.clone(), row.clone())
                         let((commit, row))
                     >
-                        <CommitRow review=review commit=commit row=row />
+                        <CommitRow review=review commit=commit row=row height=height />
                     </For>
                 </ul>
                 {move || error.get().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
@@ -244,13 +249,14 @@ pub fn Commits(review: Review) -> impl IntoView {
                         {move || if past.is_loading.get() { "Loading\u{2026}" } else { "Show older commits" }}
                     </button>
                 </Show>
-            </section>
+                </div>
+            </Section>
         </Show>
     }
 }
 
 #[component]
-fn CommitRow(review: Review, commit: PastCommit, row: Row) -> impl IntoView {
+fn CommitRow(review: Review, commit: PastCommit, row: Row, height: usize) -> impl IntoView {
     let cockpit = use_cockpit();
     let past = review.past;
     let PastCommit {
@@ -286,47 +292,73 @@ fn CommitRow(review: Review, commit: PastCommit, row: Row) -> impl IntoView {
             format!("{about}{state}")
         }
     };
-    let labels = refs.into_iter().map(|name| {
-        let (name, is_tag) = match name.strip_prefix("tag: ") {
-            Some(tag) => (spelled_out(tag), true),
-            None => (spelled_out(&name), false),
-        };
-        let title = format!("{} {name}", if is_tag { "Tag" } else { "Branch" });
-        let is_here = {
-            let name = name.clone();
-            move || !is_tag && review.read(|changes| changes.branch.as_ref() == Some(&name))
-        };
-        view! { <span class="past-label" class:is-tag=is_tag class:is-here=is_here title=title>{name}</span> }
-    });
-    let labels = labels.collect_view();
+    let refs = StoredValue::new(refs);
+    let author = StoredValue::new(author);
+    let short = StoredValue::new(short);
+    let here = Memo::new(move |_| review.read(|changes| changes.branch.clone()));
+    // One line has room for one of them, and the others are there once it is unfolded.
+    let label = move || {
+        let (first, more) = refs.with_value(|refs| foremost(refs, here.get().as_deref()))?;
+        Some(view! {
+            <Label name=first />
+            {(more > 0).then(|| view! { <span class="past-more-labels">{format!("+{more}")}</span> })}
+        })
+    };
     let place = format!(
-        "--graph:{}px;--lane:var(--lane-{})",
+        "--graph:{}px;--height:{height}px;--lane:var(--lane-{})",
         row.width(),
         row.colour()
     );
     view! {
         <li style=place>
-            <Graph row=row is_local=is_local />
+            <Graph row=row height=height is_local=is_local />
             <button
                 type="button"
                 class="past-commit"
+                class:is-local=is_local
                 title=title
                 aria-expanded=move || is_open.get().to_string()
                 on:click=move |_| id.with_value(|id| past.toggle(cockpit, id))
             >
                 <span class="past-subject">{subject}</span>
-                <span class="past-about">
-                    <span class="past-author">{author}</span>
-                    <span>{move || format!("\u{b7} {}", age_words(cockpit.now.get(), time_ms))}</span>
-                    {labels}
-                    {move || is_local.get().then(|| view! { <span class="visually-hidden">"Not pushed yet"</span> })}
-                </span>
+                {label}
+                <span class="past-age">{move || age(cockpit.now.get(), time_ms)}</span>
+                {move || is_local.get().then(|| view! { <span class="visually-hidden">"Not pushed yet"</span> })}
             </button>
             <Show when=move || is_open.get()>
+                <p class="past-about">
+                    {author.get_value()}" \u{b7} "{move || age_words(cockpit.now.get(), time_ms)}" \u{b7} "
+                    <code>{short.get_value()}</code>
+                    {refs.get_value().into_iter().map(|name| view! { " "<Label name=name /> }).collect_view()}
+                </p>
                 <CommitFiles review=review id=id />
             </Show>
         </li>
     }
+}
+
+/// The name that says most about a commit, and how many others it has. A branch of the remote
+/// that is where its own is here says nothing new.
+fn foremost(refs: &[String], here: Option<&str>) -> Option<(String, usize)> {
+    let is_same = |name: &str| {
+        let name = name.split_once('/').map(|(_, name)| name);
+        name.is_some_and(|name| refs.iter().any(|other| other == name))
+    };
+    let mut names: Vec<&String> = refs.iter().filter(|name| !is_same(name)).collect();
+    names.sort_by_key(|name| Some(name.as_str()) != here);
+    let first = names.first()?;
+    Some(((*first).clone(), names.len() - 1))
+}
+
+/// A branch or a tag.
+#[component]
+fn Label(name: String) -> impl IntoView {
+    let (name, is_tag) = match name.strip_prefix("tag: ") {
+        Some(tag) => (spelled_out(tag), true),
+        None => (spelled_out(&name), false),
+    };
+    let title = format!("{} {name}", if is_tag { "Tag" } else { "Branch" });
+    view! { <span class="past-label" class:is-tag=is_tag title=title>{name}</span> }
 }
 
 /// The rest of the message, and the files.
@@ -368,6 +400,19 @@ fn CommitFiles(review: Review, id: StoredValue<String>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_label_for_a_line() {
+        let of = |refs: &[&str]| {
+            let refs: Vec<_> = refs.iter().map(|name| (*name).to_owned()).collect();
+            foremost(&refs, Some("main"))
+        };
+        assert_eq!(of(&["main", "origin/main"]), Some(("main".into(), 0)));
+        assert_eq!(of(&["origin/main"]), Some(("origin/main".into(), 0)));
+        assert_eq!(of(&["fix/a", "tag: v1", "main"]), Some(("main".into(), 2)));
+        assert_eq!(of(&["fix/a", "origin/fix/a"]), Some(("fix/a".into(), 0)));
+        assert_eq!(of(&[]), None);
+    }
 
     #[test]
     fn pages_that_overlap() {

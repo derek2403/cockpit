@@ -41,6 +41,10 @@
   flex: none;
 }
 
+.git-head .git-menu .icon {
+  stroke-width: 2;
+}
+
 .git-veil {
   position: fixed;
   z-index: 4;
@@ -222,7 +226,7 @@
 .changes-body {
   flex: 1;
   min-height: 0;
-  padding: 8px 0 calc(16px + var(--bottom));
+  padding: 0 0 8px;
   overflow: hidden auto;
   overscroll-behavior: contain;
 }
@@ -486,18 +490,27 @@
   text-align: center;
 }
 
-/* The commits, beside the lines of their branches. */
+/* The commits, beside the lines of their branches: a part of its own at the bottom. */
 
-.past {
-  margin-top: 8px;
+.git-section.is-commits {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 45%;
   border-top: 1px solid var(--line);
 }
 
-.past h3 {
-  padding: 10px 12px 4px;
-  color: var(--strong);
-  font-size: var(--size-ui);
-  font-weight: 600;
+.git-section.is-commits:not(.is-open) {
+  flex: none;
+  padding-bottom: var(--bottom);
+}
+
+.past-scroll {
+  min-height: 0;
+  padding-bottom: calc(8px + var(--bottom));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
 }
 
 .past-list > li {
@@ -515,13 +528,13 @@
 
 .past-graph :is(path, line) {
   fill: none;
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
 
 .past-dot {
   fill: var(--lane);
   stroke: var(--lane);
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
 
 /* Not pushed yet. */
@@ -532,17 +545,18 @@
 .past-head {
   fill: var(--side);
   stroke: var(--lane);
-  stroke-width: 1.5;
+  stroke-width: 1.2;
 }
 
 .past-commit {
-  display: block;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
   width: 100%;
-  min-height: 28px;
-  padding: 5px 12px 5px var(--graph);
+  min-height: var(--height);
+  padding: calc((var(--height) - 18px) / 2) 10px calc((var(--height) - 18px) / 2) var(--graph);
   border: 0;
   background: none;
-  font-size: var(--size-meta);
   line-height: 18px;
   text-align: left;
 }
@@ -557,55 +571,72 @@
 }
 
 .past-subject {
-  display: block;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
-  color: var(--strong);
+  color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* Not pushed yet. */
+.past-commit.is-local .past-subject {
+  color: var(--strong);
+  font-weight: 600;
+}
+
 .past-commit[aria-expanded="true"] .past-subject {
-  font-weight: 500;
+  color: var(--strong);
   overflow-wrap: anywhere;
   white-space: normal;
 }
 
-.past-about {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 4px;
+.past-age,
+.past-more-labels {
+  flex: none;
   color: var(--muted);
+  font-size: var(--size-label);
 }
 
-.past-about > span {
-  max-width: 100%;
+.past-age {
+  min-width: 22px;
+  text-align: right;
+}
+
+.past-about {
+  padding: 0 12px 4px var(--graph);
+  color: var(--muted);
+  font-size: var(--size-meta);
+  overflow-wrap: anywhere;
+}
+
+.past-about code {
+  font-family: var(--mono);
+}
+
+.past-label {
+  display: inline-block;
+  flex: none;
+  max-width: 96px;
+  margin-top: 1px;
+  padding: 0 7px;
   overflow: hidden;
+  border-radius: 8px;
+  background: var(--lane);
+  color: var(--bg);
+  font-size: var(--size-label);
+  font-weight: 600;
+  line-height: 16px;
   text-overflow: ellipsis;
+  vertical-align: middle;
   white-space: nowrap;
 }
 
-.past-about > .past-author {
-  max-width: 60%;
+.past-about .past-label {
+  max-width: 100%;
 }
 
-.past-about > .past-label {
-  max-width: 160px;
-  padding: 0 5px;
-  border: 1px solid var(--lane);
-  border-radius: 4px;
-  color: var(--lane);
-  font-size: var(--size-label);
-  line-height: 16px;
-}
-
-.past-about > .past-label.is-here {
-  background: var(--lane);
-  color: var(--bg);
-  font-weight: 600;
-}
-
-.past-about > .past-label.is-tag {
-  border-color: transparent;
+.past-label.is-tag {
   background: var(--selected);
   color: var(--text);
 }
@@ -631,14 +662,14 @@
   white-space: pre-wrap;
 }
 
-.past > .error-box {
+.past-scroll > .error-box {
   margin: 8px 12px;
 }
 
 .past-more {
   width: 100%;
   min-height: 28px;
-  padding: 0 12px 0 32px;
+  padding: 0 12px 0 27px;
   border: 0;
   background: none;
   color: var(--muted);
@@ -657,7 +688,7 @@
 
 .changes-outcome > * {
   max-height: 180px;
-  margin: 8px 12px 0;
+  margin: 4px 12px 8px;
   overflow: hidden auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -745,7 +776,6 @@
 
 @media (max-width: 800px), (pointer: coarse) {
   .changes-warning:has(input),
-  .past-commit,
   .past-more,
   .branch-button,
   .branch-list li > button,
@@ -798,6 +828,7 @@
 }
 
 .git-tools :is(input, textarea, select) {
+  font-size: 16px;
   padding: 6px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius);

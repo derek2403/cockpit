@@ -9,12 +9,9 @@ use protocol::PastCommit;
 /// As many as `--lane-…` in app.css. The first is for the branch that is checked out.
 const COLOURS: usize = 7;
 /// What does not fit is drawn on the last one.
-const MAX_LANES: usize = 9;
-const STEP: usize = 12;
-const LEFT: usize = 17;
-/// Where the dot is, and where the lines to its parents have reached their places.
-const DOT: usize = 14;
-const TURN: usize = 28;
+const MAX_LANES: usize = 6;
+const STEP: usize = 11;
+const LEFT: usize = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Line {
@@ -134,33 +131,36 @@ impl Row {
     pub fn width(&self) -> usize {
         let lines = self.into.iter().chain(&self.past).chain(&self.out);
         let last = lines.map(|line| line.lane).max().unwrap_or(0);
-        x(last.max(self.lane)) + 15
+        x(last.max(self.lane)) + 13
     }
 }
 
+/// `height` is that of a row that is not unfolded.
 #[component]
-pub fn Graph(row: Row, #[prop(into)] is_local: Signal<bool>) -> impl IntoView {
+pub fn Graph(row: Row, height: usize, #[prop(into)] is_local: Signal<bool>) -> impl IntoView {
     let own = x(row.lane);
+    // Where the dot is, and where the lines to its parents have reached their places.
+    let (dot, turn) = (height / 2, height);
     let line = |line: &Line, d: String| view! { <path d=d style=paint(line.colour) /> };
-    let half = (DOT / 2, DOT + (TURN - DOT) / 2);
+    let half = (dot / 2, dot + (turn - dot) / 2);
     let into = row.into.iter().map(|at| {
         let from = x(at.lane);
-        let way = format!("M{from} 0C{from} {0} {own} {0} {own} {DOT}", half.0);
+        let way = format!("M{from} 0C{from} {0} {own} {0} {own} {dot}", half.0);
         line(at, way)
     });
     let out = row.out.iter().map(|at| {
         let to = x(at.lane);
-        let way = format!("M{own} {DOT}C{own} {0} {to} {0} {to} {TURN}", half.1);
+        let way = format!("M{own} {dot}C{own} {0} {to} {0} {to} {turn}", half.1);
         line(at, way)
     });
     let past = row
         .past
         .iter()
-        .map(|at| line(at, format!("M{0} 0V{TURN}", x(at.lane))));
+        .map(|at| line(at, format!("M{0} 0V{turn}", x(at.lane))));
     // As far as the row is high, which only the browser knows.
     let down = row.past.iter().chain(&row.out).map(|at| {
         let at_x = x(at.lane);
-        view! { <line x1=at_x x2=at_x y1=TURN y2="100%" style=paint(at.colour) /> }
+        view! { <line x1=at_x x2=at_x y1=turn y2="100%" style=paint(at.colour) /> }
     });
     let fill = format!("--lane:var(--lane-{})", row.colour);
     view! {
@@ -169,8 +169,8 @@ pub fn Graph(row: Row, #[prop(into)] is_local: Signal<bool>) -> impl IntoView {
             {into.collect_view()}
             {out.collect_view()}
             {down.collect_view()}
-            {row.is_head.then(|| view! { <circle class="past-head" cx=own cy=DOT r="7" style=fill.clone() /> })}
-            <circle class="past-dot" class:is-local=is_local cx=own cy=DOT r="4" style=fill />
+            {row.is_head.then(|| view! { <circle class="past-head" cx=own cy=dot r="6" style=fill.clone() /> })}
+            <circle class="past-dot" class:is-local=is_local cx=own cy=dot r="3.5" style=fill />
         </svg>
     }
 }

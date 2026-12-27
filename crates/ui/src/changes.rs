@@ -538,6 +538,8 @@ fn ReviewDialog(chat: Chat, door: Door) -> impl IntoView {
     let starting = RwSignal::new(false);
     let available = move || {
         chat.phase.try_get() == Some(Phase::Ready)
+            // A new chat has nothing to hand over yet.
+            && chat.entries.try_with(|all| !all.is_empty()) == Some(true)
             && is_trusted(cockpit)
             && review.shown.with(|shown| {
                 shown.error.is_none()
@@ -835,8 +837,8 @@ pub fn GitPage() -> impl IntoView {
                     <ChangedFiles review=review />
                     {move || left_out().map(|note| view! { <p class="changes-note">{note}</p> })}
                 </Show>
-                <Commits review=review />
             </div>
+            <Commits review=review />
         </section>
     }
 }
