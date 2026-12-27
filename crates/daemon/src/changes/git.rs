@@ -112,6 +112,7 @@ pub fn redact(text: &str) -> String {
 /// git in one directory, for reading or for work on an index of our own.
 #[derive(Clone)]
 pub struct Git {
+    pub(super) confirm_push: bool,
     bin: PathBuf,
     path: OsString,
     dir: PathBuf,
@@ -139,6 +140,7 @@ impl Git {
             .ok_or_else(|| failure("git is not installed on this Mac"))?;
         Ok(Self {
             bin,
+            confirm_push: false,
             path: std::env::join_paths(&dirs).unwrap_or(inherited),
             dir: dir.to_path_buf(),
         })

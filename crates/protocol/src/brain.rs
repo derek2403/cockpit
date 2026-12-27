@@ -104,7 +104,20 @@ pub struct AgentChild {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Planning {
     pub messages: Vec<PlanMessage>,
+    /// Notes shared by tasks in this project (legacy `memory` field).
     pub memory: Vec<PlanNote>,
+    #[serde(default)]
+    pub task_memory: Vec<PlanNote>,
+    #[serde(default)]
+    pub rules: Vec<PlanNote>,
+    #[serde(default)]
+    pub deleted_memory: Vec<PlanNote>,
+    #[serde(default)]
+    pub deleted_task_memory: Vec<PlanNote>,
+    #[serde(default)]
+    pub deleted_rules: Vec<PlanNote>,
+    #[serde(default)]
+    pub push_blocked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132,9 +145,45 @@ pub enum PlanState {
 pub struct PlanNote {
     pub id: String,
     pub author: String,
+    #[serde(default)]
+    pub author_session: Option<String>,
     pub task: String,
     pub text: String,
     pub at_ms: i64,
+    #[serde(default)]
+    pub kind: PlanNoteKind,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub unread: bool,
+    #[serde(default)]
+    pub history: Vec<PlanRevision>,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanNoteKind {
+    #[default]
+    Decision,
+    Contract,
+    Problem,
+    Preference,
+    Unfinished,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanRevision {
+    pub text: String,
+    pub at_ms: i64,
+    pub author: String,
+    #[serde(default)]
+    pub kind: PlanNoteKind,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub author_session: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,8 +199,59 @@ pub enum PlanAction {
         text: String,
         message_id: Option<String>,
     },
+    Add {
+        id: String,
+        scope: String,
+        text: String,
+        #[serde(default)]
+        source: String,
+        #[serde(default)]
+        kind: PlanNoteKind,
+    },
     Forget {
+        id: String,
+        #[serde(default = "default_project_scope")]
+        scope: String,
+        note_id: String,
+        #[serde(default = "yes")]
+        deleted: bool,
+    },
+    Edit {
+        id: String,
+        #[serde(default = "default_project_scope")]
+        scope: String,
+        note_id: String,
+        text: String,
+        #[serde(default)]
+        kind: PlanNoteKind,
+    },
+    Revert {
+        id: String,
+        #[serde(default = "default_project_scope")]
+        scope: String,
+        note_id: String,
+        revision: usize,
+    },
+    Seen {
         id: String,
         note_id: String,
     },
+    Rule {
+        id: String,
+        text: String,
+        #[serde(default)]
+        kind: PlanNoteKind,
+    },
+    PushBlocked {
+        id: String,
+        blocked: bool,
+    },
+}
+
+fn default_project_scope() -> String {
+    "project".into()
+}
+
+fn yes() -> bool {
+    true
 }

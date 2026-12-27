@@ -660,6 +660,12 @@ pub async fn start(
         return Ok(());
     }
     let mut command = command(state, session.id, &cwd, transcript.is_some(), &options);
+    if state.brain.push_blocked() {
+        command.args([
+            "--disallowedTools",
+            "Bash(git push:*),Bash(git -C * push:*)",
+        ]);
+    }
     uploads::allow(&mut command, &state.config.state_dir);
     let text = uploads::prompt(text, &files);
     if let Some(file) = &roles {

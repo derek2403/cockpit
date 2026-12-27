@@ -12,7 +12,7 @@ mod history;
 mod pulls;
 mod rewind;
 mod snapshot;
-mod worktrees;
+pub(crate) mod worktrees;
 
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt, time::Duration};
 
@@ -99,7 +99,9 @@ async fn git_in(state: &Shared, name: String) -> Result<Git, ApiFailure> {
                     .into(),
             ));
         }
-        Git::find(&state.config, &folder)
+        let mut git = Git::find(&state.config, &folder)?;
+        git.confirm_push = state.brain.push_blocked();
+        Ok(git)
     })
     .await?
 }
@@ -457,7 +459,10 @@ async fn push_state(
             known.find(|name| *name == "origin").map(str::to_owned)
         }
     };
-    let mut state = PushState::default();
+    let mut state = PushState {
+        needs_confirmation: repo.git.confirm_push,
+        ..Default::default()
+    };
     let known = upstream.as_ref().and_then(|u| u.known.clone());
     let range = match (known, &remote) {
         (Some(there), _) => {
@@ -509,6 +514,11 @@ async fn push(
     let git = git_in(&state, name).await?;
     let work = async move {
         let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
+        if repo.git.confirm_push && !wanted.confirmed {
+            return Err(bad_request(
+                "Confirm this push first. Refresh Source control to see the rule.",
+            ));
+        }
         make_push(&repo, wanted).await
     };
     finish(&state, work).await.map(Json)

@@ -254,6 +254,9 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
     let name = message.author;
     let failed = message.state == PlanState::Failed;
     let save = move |_| {
+        room.scope.set("project".into());
+        room.note_id.set(None);
+        room.kind.set(protocol::PlanNoteKind::Decision);
         room.note.set(text.get_value());
         room.source.set(Some(message.id.clone()));
         room.editing.set(true);

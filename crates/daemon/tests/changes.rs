@@ -210,6 +210,7 @@ impl Cockpit {
         set_upstream: bool,
     ) -> Result<Changes, (StatusCode, String)> {
         let wanted = PushRequest {
+            confirmed: false,
             branch: shown.branch.clone().unwrap(),
             head: shown.head.clone().unwrap(),
             set_upstream,
@@ -1148,4 +1149,42 @@ async fn gets_what_the_remote_has() {
     let refused = cockpit.post::<Changes>(pull, &at(&shown, "", None)).await;
     assert!(refused.unwrap_err().1.contains("Ask Claude to merge"));
     assert_eq!(cockpit.changes().await.head, shown.head);
+}
+
+#[tokio::test]
+async fn global_push_rule_is_checked_even_for_old_clients() {
+    let (cockpit, app) = Cockpit::with_commit();
+    app.add_remote();
+    let task: protocol::BrainTask = cockpit
+        .post(
+            "../brain",
+            &json!({"type":"create","folder":"app","title":"Release","goal":"Check push"}),
+        )
+        .await
+        .unwrap();
+    let _: protocol::Planning = cockpit
+        .post(
+            "../brain/plan",
+            &json!({"type":"push_blocked","id":task.id,"blocked":true}),
+        )
+        .await
+        .unwrap();
+    let shown = cockpit.changes().await;
+    assert!(shown.push.needs_confirmation);
+    assert!(
+        cockpit
+            .push(&shown, true)
+            .await
+            .unwrap_err()
+            .1
+            .contains("Confirm")
+    );
+    let pushed: Changes = cockpit
+        .post(
+            "app/changes/push",
+            &json!({"branch":shown.branch,"head":shown.head,"set_upstream":true,"confirmed":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pushed.push.ahead, 0);
 }

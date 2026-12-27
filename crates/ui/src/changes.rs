@@ -416,7 +416,24 @@ impl Review {
         if !untrack(|| self.is_ready(cockpit)) {
             return;
         }
+        let confirmed = shown.push.needs_confirmation;
+        if confirmed {
+            let target = shown
+                .push
+                .upstream
+                .clone()
+                .unwrap_or_else(|| format!("origin/{branch}"));
+            let question = format!(
+                "Push {branch} at {} to {target}?\n{}",
+                head.chars().take(8).collect::<String>(),
+                shown.push.url.as_deref().unwrap_or_default()
+            );
+            if !window().confirm_with_message(&question).unwrap_or(false) {
+                return;
+            }
+        }
         let wanted = PushRequest {
+            confirmed,
             branch,
             head,
             set_upstream: shown.push.upstream.is_none(),

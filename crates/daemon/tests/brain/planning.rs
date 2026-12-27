@@ -68,6 +68,16 @@ async fn selected_leads_plan_in_parallel_and_receive_the_previous_round() {
     let plan = settled(&cockpit, &id).await;
     assert_eq!(plan.memory.len(), 2, "{plan:?}");
     assert!(
+        plan.memory
+            .iter()
+            .all(|note| note.unread && note.author_session.is_some())
+    );
+    assert!(
+        plan.memory
+            .iter()
+            .all(|note| note.source.contains("session "))
+    );
+    assert!(
         plan.messages
             .iter()
             .all(|m| m.state == PlanState::Done && !m.text.contains("PROJECT MEMORY:"))
@@ -150,7 +160,15 @@ async fn project_notes_follow_the_folder_and_only_reach_member_chats() {
         json!({"type":"forget","id":other,"note_id":note.id}),
     )
     .await;
-    assert!(view(&cockpit, &id).await.memory.is_empty());
+    let deleted = view(&cockpit, &id).await;
+    assert!(deleted.memory.is_empty());
+    assert_eq!(deleted.deleted_memory.len(), 1);
+    submit(
+        &cockpit,
+        json!({"type":"forget","id":id,"scope":"project","note_id":note.id,"deleted":false}),
+    )
+    .await;
+    assert_eq!(view(&cockpit, &id).await.memory.len(), 1);
 }
 
 #[tokio::test]
@@ -171,6 +189,109 @@ async fn no_turn_on_a_failed_save_and_no_notes_from_a_failed_turn() {
     let plan = settled(&cockpit, &id).await;
     assert_eq!(plan.messages[1].state, PlanState::Failed);
     assert!(plan.memory.is_empty());
+}
+
+#[tokio::test]
+async fn task_rules_and_notes_keep_history_and_scope() {
+    let cockpit = Cockpit::start();
+    let id = create(&cockpit).await;
+    let added = submit(
+        &cockpit,
+        json!({"type":"add","id":id,"scope":"task","kind":"contract","text":"Task contract v1"}),
+    )
+    .await;
+    let note = added.task_memory[0].clone();
+    assert_eq!(note.kind, protocol::PlanNoteKind::Contract);
+    assert!(!note.unread);
+    let edited = submit(&cockpit, json!({"type":"edit","id":id,"scope":"task","note_id":note.id,"kind":"problem","text":"Task contract v2"})).await;
+    assert_eq!(edited.task_memory[0].history.len(), 1);
+    assert_eq!(edited.task_memory[0].history[0].text, "Task contract v1");
+    let reverted = submit(
+        &cockpit,
+        json!({"type":"revert","id":id,"scope":"task","note_id":note.id,"revision":0}),
+    )
+    .await;
+    assert_eq!(reverted.task_memory[0].text, "Task contract v1");
+    let rules = submit(
+        &cockpit,
+        json!({"type":"rule","id":id,"text":"Ask before publishing."}),
+    )
+    .await;
+    assert_eq!(rules.rules.len(), 1);
+    let pushed = submit(
+        &cockpit,
+        json!({"type":"push_blocked","id":id,"blocked":true}),
+    )
+    .await;
+    assert!(pushed.push_blocked);
+    assert_eq!(view(&cockpit, &id).await, pushed);
+}
+
+#[tokio::test]
+async fn claude_project_notes_are_previewed_then_approved_one_at_a_time() {
+    let cockpit = Cockpit::start();
+    let id = create(&cockpit).await;
+    let project = cockpit.path("Developer/app");
+    fs::create_dir_all(&project).unwrap();
+    let encoded: String = project
+        .to_string_lossy()
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect();
+    let memory = cockpit.path(&format!("cc/projects/{encoded}/memory"));
+    fs::create_dir_all(&memory).unwrap();
+    fs::write(
+        memory.join("MEMORY.md"),
+        "Keep API changes backward compatible.",
+    )
+    .unwrap();
+    fs::write(memory.join("secret.txt"), "skip this").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(memory.join("MEMORY.md"), memory.join("linked.md")).unwrap();
+
+    let candidates: Vec<serde_json::Value> = cockpit
+        .json(&format!("/api/brain/claude-notes?id={id}"))
+        .await;
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["name"], "MEMORY.md");
+    assert_eq!(
+        candidates[0]["text"],
+        "Keep API changes backward compatible."
+    );
+    let imported = submit(&cockpit, json!({"type":"add","id":id,"scope":"project","text":candidates[0]["text"],"source":"Claude Code · MEMORY.md"})).await;
+    assert_eq!(imported.memory.len(), 1);
+    assert_eq!(imported.memory[0].source, "Claude Code · MEMORY.md");
+    assert_eq!(imported.memory[0].author, "You");
+}
+
+#[tokio::test]
+async fn restoring_global_rules_still_obeys_the_size_limit() {
+    let cockpit = Cockpit::start();
+    let id = create(&cockpit).await;
+    let first = "a".repeat(500);
+    let second = "b".repeat(300);
+    submit(&cockpit, json!({"type":"rule","id":id,"text":first})).await;
+    let plan = submit(&cockpit, json!({"type":"rule","id":id,"text":second})).await;
+    let first_id = plan.rules[0].id.clone();
+    submit(
+        &cockpit,
+        json!({"type":"forget","id":id,"scope":"rules","note_id":first_id,"deleted":true}),
+    )
+    .await;
+    submit(
+        &cockpit,
+        json!({"type":"rule","id":id,"text":"c".repeat(500)}),
+    )
+    .await;
+    assert_eq!(
+        change(
+            &cockpit,
+            json!({"type":"forget","id":id,"scope":"rules","note_id":first_id,"deleted":false})
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST,
+    );
 }
 
 #[tokio::test]

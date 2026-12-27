@@ -28,6 +28,9 @@ struct Room {
     memory: RwSignal<bool>,
     note: RwSignal<String>,
     source: RwSignal<Option<String>>,
+    note_id: RwSignal<Option<String>>,
+    kind: RwSignal<protocol::PlanNoteKind>,
+    scope: RwSignal<String>,
     editing: RwSignal<bool>,
     revision: StoredValue<u64>,
 }
@@ -146,6 +149,9 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
         memory: RwSignal::default(),
         note: RwSignal::default(),
         source: RwSignal::default(),
+        note_id: RwSignal::default(),
+        kind: RwSignal::new(protocol::PlanNoteKind::Decision),
+        scope: RwSignal::new("project".into()),
         editing: RwSignal::default(),
         revision: StoredValue::default(),
     };
@@ -153,7 +159,12 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
         cockpit.brain.plan_changes.track();
         room.load();
     });
-    let notes = move || room.plan.with(|p| p.as_ref().map_or(0, |p| p.memory.len()));
+    let notes = move || {
+        room.plan.with(|p| {
+            p.as_ref()
+                .map_or(0, |p| p.memory.len() + p.task_memory.len())
+        })
+    };
     view! {
         <div class="planning" class:show-notes=room.memory>
             <section class="plan-main" aria-label="Planning chat">
