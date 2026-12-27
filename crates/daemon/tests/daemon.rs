@@ -2150,7 +2150,7 @@ async fn no_message_gets_lost_at_the_end() {
     let cockpit = Cockpit::start();
     let mut ws = cockpit.chat(ID).await;
     idle_hello(&mut ws).await;
-    let (mut read, mut later) = (0, 0);
+    let (mut read, mut late) = (0, 0);
     for round in 0..12 {
         let _ = fs::remove_file(cockpit.path("go"));
         prompt(&mut ws, "app", "hold").await;
@@ -2191,9 +2191,10 @@ async fn no_message_gets_lost_at_the_end() {
         let all = settled(&frames);
         assert_eq!(sum(all), 4);
         read += all.0;
-        later += all.1;
+        // Which of the two happens to a late one is up to the timing.
+        late += all.1 + all.2;
     }
-    assert!(read > 0 && later > 0, "{read} read, {later} later");
+    assert!(read > 0 && late > 0, "{read} read, {late} late");
 }
 
 /// The next question on this socket.
