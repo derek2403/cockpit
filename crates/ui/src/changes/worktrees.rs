@@ -1,4 +1,5 @@
 //! Worktrees live in a dialog so a branch and its confirmation fit even on a phone.
+use super::menu::Door;
 use super::{LONG_TIMEOUT_MS, Review, api, folder_on_screen, is_running, url, use_cockpit};
 use crate::{
     agent::agent_name,
@@ -61,7 +62,7 @@ fn TreeRow(
 }
 
 #[component]
-pub(super) fn Worktrees(review: Review) -> impl IntoView {
+pub(super) fn Worktrees(review: Review, door: Door) -> impl IntoView {
     let cockpit = use_cockpit();
     let side = crate::panel::use_side();
     let dialog = NodeRef::<html::Dialog>::new();
@@ -201,7 +202,7 @@ pub(super) fn Worktrees(review: Review) -> impl IntoView {
         }
         folder
     });
-    let open = move |_| {
+    let open = Callback::new(move |()| {
         reset();
         data.set(None);
         agent.set(untrack(|| side.agent()).unwrap_or_else(|| cockpit.last_agent()));
@@ -209,7 +210,8 @@ pub(super) fn Worktrees(review: Review) -> impl IntoView {
             let _ = d.show_modal();
             run(None)
         }
-    };
+    });
+    door.leads_to(move || here.with(Option::is_some) && !disabled(), open);
     let choose = Callback::new(move |action: Action| {
         if untrack(disabled) {
             return;
@@ -232,11 +234,6 @@ pub(super) fn Worktrees(review: Review) -> impl IntoView {
     };
     let listing = move || !creating.get() && confirm.with(Option::is_none);
     view! {
-        <Show when=move || here.with(Option::is_some)>
-            <button type="button" class="worktree-button" aria-haspopup="dialog" on:click=open disabled=disabled>
-                <Icon glyph=Glyph::Branch /> "Worktrees" <Icon glyph=Glyph::Chevron />
-            </button>
-        </Show>
         <dialog class="dialog worktree-dialog" node_ref=dialog aria-label="Worktrees"
             on:close=move |_| {request.update_value(|n|*n+=1);busy.set(false);reset();data.set(None)}>
             <div class="dialog-head">

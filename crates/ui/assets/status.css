@@ -35,6 +35,10 @@
   animation: doing 1.2s ease-in-out infinite;
 }
 
+.doing.is-codex .doing-dots i {
+  background: var(--codex);
+}
+
 .doing-dots i:nth-child(2) {
   animation-delay: 0.15s;
 }

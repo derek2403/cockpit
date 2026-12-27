@@ -9,23 +9,92 @@
 }
 
 .changes {
+  --row: 24px;
+
   display: flex;
   flex-direction: column;
   height: 100%;
 }
 
-.changes-branch {
-  display: flex;
+.git-head {
+  gap: 2px;
+  padding-left: 6px;
+}
+
+.git-title {
+  flex: 1;
+  padding-left: 6px;
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.git-distance {
   flex: none;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 0 12px 8px 6px;
+  margin-right: 6px;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+.git-menu {
+  position: relative;
+  flex: none;
+}
+
+.git-head .git-menu .icon {
+  stroke-width: 2;
+}
+
+.git-veil {
+  position: fixed;
+  z-index: 4;
+  inset: 0;
+}
+
+.git-choices {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  right: 0;
+  width: max-content;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-block);
+  outline: 0;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+
+.git-choices > * + * {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.git-choices button {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  outline: 0;
+  background: none;
+  text-align: left;
+}
+
+.git-choices button:enabled:is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+
+.git-choices button:disabled {
+  color: var(--quiet);
 }
 
 .branch-button {
   display: flex;
-  flex: 1;
+  flex: 0 1 auto;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -34,7 +103,13 @@
   border: 0;
   border-radius: var(--radius);
   background: none;
+  color: var(--strong);
+  font-weight: 600;
   text-align: left;
+}
+
+.git-head > .icon-button:not(:first-child) {
+  margin-left: auto;
 }
 
 .branch-button:hover {
@@ -151,7 +226,7 @@
 .changes-body {
   flex: 1;
   min-height: 0;
-  padding: 8px 0 calc(16px + var(--bottom));
+  padding: 0 0 8px;
   overflow: hidden auto;
   overscroll-behavior: contain;
 }
@@ -174,143 +249,207 @@
   accent-color: var(--text);
 }
 
-.changes-push {
-  display: grid;
-  gap: 8px;
-  margin: 0 12px 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-block);
-}
+/* A part of the page, under a line that folds it up. */
 
-.changes-push-line {
+.git-line {
   display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.changes-push-line > p {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.changes-push-line .changes-value {
-  display: block;
-  white-space: nowrap;
-}
-
-.changes-question {
-  display: grid;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius);
-  background: var(--surface);
-  overflow-wrap: anywhere;
-}
-
-.changes-question > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.changes-commits {
-  max-height: 160px;
-  overflow: hidden auto;
-  font-size: var(--size-meta);
-}
-
-.changes-commits li {
-  display: flex;
-  gap: 8px;
-}
-
-.changes-commits code {
   flex: none;
-  color: var(--muted);
-  font-family: var(--mono);
-}
-
-.changes-commits span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.changes-all {
-  display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: var(--control);
-  padding-left: 12px;
-  color: var(--muted);
-}
-
-.changes-file {
-  display: flex;
-  align-items: center;
-}
-
-.changes-file:hover {
-  background: var(--hover);
-}
-
-.changes-file.is-shown {
-  background: var(--selected);
-}
-
-.changes-file > label {
-  display: grid;
-  flex: none;
-  align-self: stretch;
-  place-items: center;
-  width: 40px;
-}
-
-.changes-file > button {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+  gap: 4px;
   min-height: 28px;
-  padding: 0 12px 0 0;
+  padding-right: 10px;
+}
+
+.git-line h3 {
+  flex: 1;
+  align-self: stretch;
+  min-width: 0;
+}
+
+.git-line h3 button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  padding: 0 0 0 6px;
   border: 0;
   background: none;
+  color: var(--strong);
   font-size: var(--size-meta);
+  font-weight: 600;
   text-align: left;
 }
 
-.changes-file > button:focus-visible {
+.git-line h3 button:focus-visible {
   outline-offset: -2px;
 }
 
-.changes-path {
+.git-line h3 .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.git-section.is-open > .git-line h3 .icon {
+  transform: rotate(90deg);
+}
+
+.git-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--selected);
+  font-size: var(--size-label);
+  font-variant-numeric: tabular-nums;
+  line-height: 17px;
+  text-align: center;
+}
+
+/* One changed file. */
+
+.git-file {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--row);
+  padding: 0 12px 0 var(--graph, 22px);
+}
+
+.git-file:hover {
+  background: var(--hover);
+}
+
+.git-file.is-shown {
+  background: var(--selected);
+}
+
+.git-open {
+  display: flex;
   flex: 1;
+  align-items: baseline;
+  gap: 7px;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  text-align: left;
+}
+
+/* The whole row opens the diff, except for the buttons on it. */
+.git-open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.git-open:focus-visible::after {
+  outline: 2px solid var(--edge);
+  outline-offset: -2px;
+}
+
+.git-open :is(b, span) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.changes-path b {
-  margin-right: 6px;
-  color: var(--strong);
-  font-weight: 500;
+.git-open b {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 400;
 }
 
-.changes-file .diff-size,
-.changes-file .tag {
-  flex: none;
-}
-
-.changes-file .tag {
+/* The folder gives way first. */
+.git-open span {
+  flex: 0 1000 auto;
+  min-width: 0;
   color: var(--muted);
-  font-size: var(--size-meta);
+  font-size: var(--size-label);
 }
 
-.changes-file .tag.is-secret {
+.git-file.is-deleted b {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.git-file.is-blocked b {
+  color: var(--muted);
+}
+
+.git-file .icon-button {
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+}
+
+.git-file .icon-button:hover {
+  background: var(--line-strong);
+}
+
+.git-file .icon,
+.git-line .icon-button .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.git-line .icon-button {
+  width: 22px;
+  height: 22px;
+}
+
+.git-secret {
+  display: grid;
+  flex: none;
   color: var(--high);
+}
+
+.git-mark {
+  flex: none;
+  width: 18px;
+  margin-right: -3px;
+  color: var(--high-fill);
+  font-size: var(--size-meta);
+  font-weight: 600;
+  text-align: center;
+}
+
+.git-mark:is(.is-U, .is-A, .is-R) {
+  color: var(--ok);
+}
+
+.git-mark.is-D {
+  color: var(--error);
+}
+
+/* With a mouse the buttons wait for the pointer. */
+@media (min-width: 801px) and (pointer: fine) {
+  :is(.git-file, .git-line):not(:hover, :focus-within) .icon-button {
+    display: none;
+  }
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .changes {
+    --row: 40px;
+  }
+
+  .git-line {
+    min-height: 40px;
+  }
+
+  .git-line .icon-button,
+  .git-file .icon-button {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* The diff leads to the file as well as its row does. */
+  .git-file .is-extra {
+    display: none;
+  }
 }
 
 .diff-tags {
@@ -351,18 +490,27 @@
   text-align: center;
 }
 
-/* The commits, beside the lines of their branches. */
+/* The commits, beside the lines of their branches: a part of its own at the bottom. */
 
-.past {
-  margin-top: 8px;
+.git-section.is-commits {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 45%;
   border-top: 1px solid var(--line);
 }
 
-.past h3 {
-  padding: 10px 12px 4px;
-  color: var(--strong);
-  font-size: var(--size-ui);
-  font-weight: 600;
+.git-section.is-commits:not(.is-open) {
+  flex: none;
+  padding-bottom: var(--bottom);
+}
+
+.past-scroll {
+  min-height: 0;
+  padding-bottom: calc(8px + var(--bottom));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
 }
 
 .past-list > li {
@@ -380,13 +528,13 @@
 
 .past-graph :is(path, line) {
   fill: none;
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
 
 .past-dot {
   fill: var(--lane);
   stroke: var(--lane);
-  stroke-width: 2;
+  stroke-width: 1.5;
 }
 
 /* Not pushed yet. */
@@ -397,17 +545,18 @@
 .past-head {
   fill: var(--side);
   stroke: var(--lane);
-  stroke-width: 1.5;
+  stroke-width: 1.2;
 }
 
 .past-commit {
-  display: block;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
   width: 100%;
-  min-height: 28px;
-  padding: 5px 12px 5px var(--graph);
+  min-height: var(--height);
+  padding: calc((var(--height) - 18px) / 2) 10px calc((var(--height) - 18px) / 2) var(--graph);
   border: 0;
   background: none;
-  font-size: var(--size-meta);
   line-height: 18px;
   text-align: left;
 }
@@ -422,65 +571,78 @@
 }
 
 .past-subject {
-  display: block;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
-  color: var(--strong);
+  color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* Not pushed yet. */
+.past-commit.is-local .past-subject {
+  color: var(--strong);
+  font-weight: 600;
+}
+
 .past-commit[aria-expanded="true"] .past-subject {
-  font-weight: 500;
+  color: var(--strong);
   overflow-wrap: anywhere;
   white-space: normal;
 }
 
-.past-about {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 4px;
+.past-age,
+.past-more-labels {
+  flex: none;
   color: var(--muted);
+  font-size: var(--size-label);
 }
 
-.past-about > span {
-  max-width: 100%;
+.past-age {
+  min-width: 22px;
+  text-align: right;
+}
+
+.past-about {
+  padding: 0 12px 4px var(--graph);
+  color: var(--muted);
+  font-size: var(--size-meta);
+  overflow-wrap: anywhere;
+}
+
+.past-about code {
+  font-family: var(--mono);
+}
+
+.past-label {
+  display: inline-block;
+  flex: none;
+  max-width: 96px;
+  margin-top: 1px;
+  padding: 0 7px;
   overflow: hidden;
+  border-radius: 8px;
+  background: var(--lane);
+  color: var(--bg);
+  font-size: var(--size-label);
+  font-weight: 600;
+  line-height: 16px;
   text-overflow: ellipsis;
+  vertical-align: middle;
   white-space: nowrap;
 }
 
-.past-about > .past-author {
-  max-width: 60%;
+.past-about .past-label {
+  max-width: 100%;
 }
 
-.past-about > .past-label {
-  max-width: 160px;
-  padding: 0 5px;
-  border: 1px solid var(--lane);
-  border-radius: 4px;
-  color: var(--lane);
-  font-size: var(--size-label);
-  line-height: 16px;
-}
-
-.past-about > .past-label.is-here {
-  background: var(--lane);
-  color: var(--bg);
-  font-weight: 600;
-}
-
-.past-about > .past-label.is-tag {
-  border-color: transparent;
+.past-label.is-tag {
   background: var(--selected);
   color: var(--text);
 }
 
 .past-files {
   padding: 2px 0 8px;
-}
-
-.past-files .changes-file > button {
-  padding-left: var(--graph);
 }
 
 .past-files > :is(.past-message, .changes-note, .error-box) {
@@ -500,14 +662,14 @@
   white-space: pre-wrap;
 }
 
-.past > .error-box {
+.past-scroll > .error-box {
   margin: 8px 12px;
 }
 
 .past-more {
   width: 100%;
   min-height: 28px;
-  padding: 0 12px 0 32px;
+  padding: 0 12px 0 27px;
   border: 0;
   background: none;
   color: var(--muted);
@@ -526,7 +688,7 @@
 
 .changes-outcome > * {
   max-height: 180px;
-  margin: 8px 12px 0;
+  margin: 4px 12px 8px;
   overflow: hidden auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -549,9 +711,40 @@
 .changes-foot {
   display: grid;
   flex: none;
-  gap: 8px;
-  padding: 0 12px 10px;
-  border-bottom: 1px solid var(--line);
+  gap: 6px;
+  padding: 2px 10px 10px;
+}
+
+.changes-foot > .button,
+.git-main > .button {
+  min-height: 30px;
+}
+
+/* One button with an arrow for the other ways. */
+.git-main {
+  display: flex;
+}
+
+.git-main > .button {
+  flex: 1;
+}
+
+.git-main > .button:not(:last-child) {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.git-main .git-menu > .button {
+  width: 32px;
+  height: 100%;
+  padding: 0;
+  border-left: 1px solid color-mix(in srgb, var(--bg) 30%, transparent);
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.git-main .git-menu .icon {
+  width: 13px;
+  height: 13px;
+  transform: rotate(90deg);
 }
 
 .changes-warning {
@@ -563,49 +756,31 @@
   overflow-wrap: anywhere;
 }
 
-.changes-message {
-  display: grid;
-  gap: 8px;
-}
-
-.changes-message textarea {
+.changes-foot textarea {
   width: 100%;
-  min-height: 56px;
+  min-height: 32px;
   max-height: min(24dvh, 200px);
-  padding: 8px 12px;
+  padding: 5px 9px;
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-block);
+  border-radius: var(--radius);
   outline: 0;
   background: var(--field);
-  font-size: var(--size-text);
   line-height: 20px;
   resize: none;
   field-sizing: content;
 }
 
-.changes-message textarea:focus {
+.changes-foot textarea:focus {
   border-color: var(--edge);
 }
 
 @media (max-width: 800px), (pointer: coarse) {
-  .changes-all,
   .changes-warning:has(input),
-  .past-commit,
   .past-more,
   .branch-button,
-  .changes-branch > .button,
   .branch-list li > button,
-  .branch-new,
-  .changes-file > button {
+  .branch-new {
     min-height: 44px;
-  }
-
-  .changes-file > label {
-    width: 44px;
-  }
-
-  .changes-all {
-    padding-left: 14px;
   }
 
   .changes input[type="checkbox"] {
@@ -613,27 +788,37 @@
     height: 18px;
   }
 
+  .git-choices button,
+  .changes-foot > .button,
+  .git-main > .button {
+    min-height: 44px;
+  }
+
+  .git-head .icon-button,
+  .git-main .git-menu > .button {
+    width: 44px;
+  }
+
+  .git-head .icon-button {
+    height: 44px;
+  }
+
+  .changes-foot textarea {
+    min-height: 44px;
+    padding: 11px;
+  }
+
   /* iOS zooms into any field with smaller text. */
-  .changes-message textarea,
+  .changes-foot textarea,
   .branches input {
     font-size: 1rem;
   }
 }
 
-.git-tools,
-.git-actions {
-  display: flex;
-  gap: 6px;
-}
-
-.git-actions {
-  align-items: center;
-  flex-wrap: wrap;
-}
-
 .git-tools {
+  display: flex;
   flex-direction: column;
-  margin: 0 12px 10px;
+  gap: 8px;
   overflow-wrap: anywhere;
 }
 
@@ -643,6 +828,7 @@
 }
 
 .git-tools :is(input, textarea, select) {
+  font-size: 16px;
   padding: 6px 8px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -664,32 +850,6 @@
 }
 .review-menu button { min-height: 40px; }
 .review-menu .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
-
-.changes .review-button {
-  min-height: 40px;
-  padding: 0 8px;
-  margin-left: 4px;
-  border-color: transparent;
-  font-size: var(--size-ui);
-}
-
-.worktree-button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: calc(100% - 16px);
-  min-height: 40px;
-  margin: 0 8px 8px;
-  padding: 0 6px;
-  border: none;
-  border-radius: var(--radius);
-  background: none;
-  text-align: left;
-}
-
-.worktree-button:hover { background: var(--hover); }
-.worktree-button .icon { color: var(--muted); }
-.worktree-button .icon:last-child { margin-left: auto; }
 
 .dialog.worktree-dialog {
   width: min(540px, calc(100vw - 24px));

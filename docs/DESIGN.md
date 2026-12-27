@@ -714,7 +714,14 @@ told why it asks, nor the id of the call.
     The icons (`filetypes.rs`) are chosen by name alone, and are data URIs in
     `assets/filetypes.css`, taken once from Material Icon Theme (MIT). A test finds an icon
     without a picture and a picture without a use.
-  - *Source control* is the list of the changes with Commit and Push. A diff opens over the chat.
+  - *Source control* follows VS Code: the branch, the message, one main button, the files, and the
+    commits in a part of their own at the bottom. A diff opens over the chat. The button is Commit
+    while there are changes, then Pull, Push or Publish branch (`changes/sync.rs`). What is needed
+    now and then is in the menu at the top, whose dialogs are on the page all the time
+    (`changes/menu.rs`, `Door`). GitHub is only asked when *Pull request* opens.
+  - *Staged* is a choice of the page, by folder, and git's own index stays as it is. Without any,
+    a commit takes all files but those that may hold secrets. It takes them as they are by then,
+    not as they were when they were staged.
   - *Fast enough*: with 50,000 files, 300 of them changed, a page opens in about 60 ms, a
     folder of 5,000 in 40 ms and a diff in 170 ms. The changes are read in 270 ms.
 - **Changes** (`changes.rs`, in the UI too): what differs from the last commit, Commit and
@@ -724,20 +731,21 @@ told why it asks, nor the id of the call.
     neither locked nor changed. The diffs are against that index, without naming the commit: with
     it git takes a second for one file in the first folders of a repository with 50,000 files. Reading runs without hooks, `fsmonitor`, external diffs and
     text converters. In a part of a larger repository only that part is listed.
-  - *A commit* is made from such an index too, with just the ticked files, by a normal
+  - *A commit* is made from such an index too, with just the chosen files, by a normal
     `git commit` with its hooks. Then only these files are entered into the user's index, so
     what is staged of others stays. Each file is sent with a fingerprint (its entry in the last
     commit, and inode, size and times on the disk), which is compared before and after staging.
     During a merge, rebase and the like nothing is committed, as it would lose the merge.
   - *A push* names one branch and its upstream, whatever `push.default` says, and only if the
     last commit is the one that was shown. ahead and behind are as of the last fetch. Without
-    an upstream it asks first, and the daemon insists on `set_upstream`.
+    an upstream the button says *Publish branch*, and the daemon insists on `set_upstream`.
+    *Commit and push* does not push if git had something to say about the commit.
   - *No questions*: `BatchMode` for ssh, and no prompt or askpass for git. The key agent works,
     as launchd passes `SSH_AUTH_SOCK` on, and so does the keychain helper. Credentials in
     addresses are removed from all that git says.
   - *The commits* are below the changes, 50 at a time, and read only while the page is on screen:
     again when the last commit, a branch, the upstream or the distance to it is another one. A commit
-    unfolds to its message and files, compared with its first parent, and a file opens as a
+    has one line, with one of its labels, and unfolds to its message and files, compared with its first parent, and a file opens as a
     diff like any other. Its id must be hexadecimal, so it can be neither an option nor a name.
     A hollow dot is a commit that is not pushed, which is known of the first 50.
   - *The tree* (`graph.rs`) shows all branches, here and of remotes, by date but never a parent
