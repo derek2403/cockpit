@@ -181,25 +181,16 @@
 }
 
 /* The folder on screen is the one with its chats; one of those is marked instead. */
-@media (min-width: 601px) {
-  .folder-row:has(.chats) .folder[aria-current] {
-    background: none;
-  }
-
-  .folder-row:has(.chats) .folder[aria-current]:hover {
-    background: var(--hover);
-  }
-
-  .folder-row:has(.chats) .folder-count {
-    display: none;
-  }
+.folder-row:has(.chats) .folder[aria-current] {
+  background: none;
 }
 
-/* Phones have the list of chats in the top bar. */
-@media (max-width: 600px) {
-  .chats {
-    display: none;
-  }
+.folder-row:has(.chats) .folder[aria-current]:hover {
+  background: var(--hover);
+}
+
+.folder-row:has(.chats) .folder-count {
+  display: none;
 }
 
 /* In the prompt box: which agent answers, and how */
@@ -346,7 +337,7 @@
 }
 
 /* Beside the name of the folder, not in the middle of its chats. */
-@media (min-width: 601px) and (max-width: 800px), (min-width: 601px) and (pointer: coarse) {
+@media (max-width: 800px), (pointer: coarse) {
   .folder-row:has(.chats) :is(.folder-pin, .folder-close) {
     top: 2px;
   }

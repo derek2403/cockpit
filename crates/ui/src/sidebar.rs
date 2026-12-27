@@ -151,7 +151,16 @@ fn FolderRow(name: String) -> impl IntoView {
     let last = move || info.with(|f| f.as_ref()?.last_activity_ms);
     let open = {
         let name = name.clone();
-        move |_| cockpit.open_folder(name.clone())
+        move |_| {
+            // In a drawer, the first tap lists the chats and the next one goes on to the page.
+            let lists = cockpit.sidebar_open.get_untracked()
+                && !selected.get_untracked()
+                && untrack(count) > 0;
+            cockpit.open_folder(name.clone());
+            if lists {
+                cockpit.sidebar_open.set(true);
+            }
+        }
     };
 
     view! {
