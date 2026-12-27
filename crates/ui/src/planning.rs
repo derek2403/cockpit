@@ -2,6 +2,7 @@
 //! belongs to the task, while notes are shared across the whole project.
 mod chat;
 mod memory;
+mod usage;
 
 use leptos::{html, prelude::*};
 use protocol::{BrainTask, PlanAction, PlanState, Planning};
@@ -173,6 +174,7 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
                         <h2>{move ||task.with(|t|t.as_ref().map(|t|t.title.clone()))}</h2>
                         <span>"Planning chat"</span>
                     </div>
+                    <usage::Usage room=room />
                     <button type="button" class="button plan-open-notes" on:click=move |_|room.memory.set(true)>
                         <Icon glyph=Glyph::Pin />"Memory" <span>{notes}</span>
                     </button>
