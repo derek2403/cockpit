@@ -3164,6 +3164,7 @@ kbd {
 
 /* Icons alone, so that all of it fits beside Send and Stop. */
 @media (max-width: 440px) {
+  .composer-foot > .tag,
   .run-label {
     display: none;
   }
