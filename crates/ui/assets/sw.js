@@ -19,7 +19,7 @@ async function show(data) {
   }
   const { title = "A chat has finished", body = "", folder, session_id } = message;
   const watching =
-    session_id &&
+    !message.question && session_id &&
     (await windows()).some((page) => page.focused && page.visibilityState === "visible");
   // The page in front of the user has rung already.
   if (watching && !(await isApple())) return;

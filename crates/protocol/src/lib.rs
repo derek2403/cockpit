@@ -1107,6 +1107,8 @@ pub enum DashboardCommand {
     /// The user has opened this chat, or uses it. Takes its flag down. None says nothing;
     /// older pages send it.
     Viewing { session_id: Option<String> },
+    /// Visible on this connection. Independent of the unread flag.
+    Watching { session_id: Option<String> },
 }
 
 /// Dashboard-wide pushes. After `Lagged` or a reconnect the client refetches.

@@ -188,6 +188,7 @@ impl Cockpit {
                 "WATCH_ROOT" => at("Developer"),
                 "CLAUDE_DIR" => at("cc"),
                 "CLAUDE_BIN" => at("claude.sh"),
+                "CODEX_BIN" if home.join("codex.sh").exists() => at("codex.sh"),
                 "COCKPIT_STATE_DIR" => at("state"),
                 "UI_DIR" => at("ui"),
                 "BIND_ADDR" => "127.0.0.1:0".into(),
@@ -444,4 +445,60 @@ async fn strange_subscriptions_are_refused() {
     assert!(!home.path().join("state/push.json").exists());
     cockpit.subscribe(browser.subscription(known)).await;
     cockpit.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn unanswered_questions_push_once_for_either_agent() {
+    for (agent, prompt) in [("Claude", "ask"), ("Codex", "approve")] {
+        let home = prepare();
+        if agent == "Codex" {
+            let cli = home.path().join("codex.sh");
+            let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py");
+            fs::write(&cli,format!("#!/bin/sh\nexport HOME='{}'\nexport CODEX_HOME=\"$HOME/fake\"\nexec '{fake}' \"$@\"\n",home.path().display())).unwrap();
+            fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(
+                home.path().join("state/chats.json"),
+                json!({(ID):{"folder":"app","agent":"codex"}}).to_string(),
+            )
+            .unwrap();
+        }
+        let (service, mut pushes) = service().await;
+        let cockpit = Cockpit::start(home.path(), TOKEN, true).await;
+        let browser = Browser::new();
+        cockpit
+            .subscribe(browser.subscription(&format!("{service}/answer")))
+            .await;
+        let mut request = format!("ws://{}/ws/chat/{ID}", cockpit.address)
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            "sec-websocket-protocol",
+            format!("{WS_PROTOCOL}, bearer.{TOKEN}").parse().unwrap(),
+        );
+        let (mut ws, _) = connect_async(request).await.unwrap();
+        ws.send(Message::text(
+            json!({"type":"prompt","folder":"app","text":prompt}).to_string(),
+        ))
+        .await
+        .unwrap();
+        assert!(
+            timeout(Duration::from_secs(2), pushes.recv())
+                .await
+                .is_err()
+        );
+        let (_, _, body) = timeout(PATIENCE, pushes.recv()).await.unwrap().unwrap();
+        let note = browser.open(&body);
+        assert_eq!(note["title"], format!("{agent} needs an answer"));
+        assert_eq!(note["session_id"], ID);
+        assert_eq!(note["folder"], "app");
+        ws.send(Message::text(json!({"type":"abort"}).to_string()))
+            .await
+            .unwrap();
+        assert!(
+            timeout(Duration::from_millis(200), pushes.recv())
+                .await
+                .is_err()
+        );
+        cockpit.daemon.shutdown().await;
+    }
 }

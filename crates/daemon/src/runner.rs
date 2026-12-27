@@ -102,8 +102,8 @@ struct ActiveRun {
     process_group: Option<i32>,
     abort: CancellationToken,
     inbox: mpsc::Sender<Word>,
-    /// How many questions wait for an answer.
-    questions: usize,
+    /// Questions still waiting for an answer.
+    questions: Vec<String>,
     last_seq: u64,
     replay: Replay,
 }
@@ -334,7 +334,7 @@ impl Runner {
 
     /// The chats with a run, their folders, and whether they wait for the user.
     pub fn active(&self) -> Vec<(Uuid, String, bool)> {
-        self.collect_active(|id, run| Some((id, run.folder.clone(), run.questions > 0)))
+        self.collect_active(|id, run| Some((id, run.folder.clone(), !run.questions.is_empty())))
     }
 
     pub fn active_in(&self, folder: &str) -> Vec<ActiveSession> {
@@ -343,7 +343,7 @@ impl Runner {
                 id,
                 title: run.title.clone(),
                 started_ms: run.started_ms,
-                waiting: run.questions > 0,
+                waiting: !run.questions.is_empty(),
             })
         })
     }
@@ -441,6 +441,13 @@ impl Session {
         }
     }
 
+    pub fn waiting_for(&self, question: &str) -> bool {
+        lock(&self.state)
+            .active
+            .as_ref()
+            .is_some_and(|run| run.questions.iter().any(|q| q == question))
+    }
+
     pub fn is_active(&self) -> bool {
         lock(&self.state).active.is_some()
     }
@@ -526,7 +533,7 @@ pub async fn start(
             process_group: None,
             abort: abort.clone(),
             inbox: sender,
-            questions: 0,
+            questions: Vec::new(),
             last_seq: 0,
             replay: Replay::default(),
         });
@@ -1166,10 +1173,17 @@ impl Run {
             let mut state = lock(&self.session.state);
             state.publish(ChatEvent::Question { question });
             state.active.as_mut().and_then(|run| {
-                run.questions += 1;
+                run.questions.push(id.clone());
                 run.title.clone()
             })
         };
+        push::question(
+            &self.state,
+            &self.folder,
+            self.session.id,
+            &id,
+            title.clone(),
+        );
         self.state.notify(DashboardEvent::QuestionAsked {
             folder: self.folder.clone(),
             session_id: self.session.id.to_string(),
@@ -1191,7 +1205,7 @@ impl Run {
                 outcome,
             });
             if let Some(run) = &mut state.active {
-                run.questions = run.questions.saturating_sub(1);
+                run.questions.retain(|open| *open != id);
             }
         }
         self.state.notify(DashboardEvent::QuestionClosed {
@@ -1683,7 +1697,7 @@ mod tests {
                 process_group: None,
                 abort: CancellationToken::new(),
                 inbox: mpsc::channel(1).0,
-                questions: 0,
+                questions: Vec::new(),
                 last_seq: 0,
                 replay: Replay::default(),
             }),

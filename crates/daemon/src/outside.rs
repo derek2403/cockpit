@@ -237,6 +237,7 @@ async fn hold(state: Shared, session: Uuid, event: Event, terms: Elsewhere) -> O
     let folder = question.folder.clone();
     let shared_session = state.runner.session(session);
     shared_session.tell(ChatEvent::Question { question });
+    crate::push::question(&state, &folder, session, &question_id, title.clone());
     state.notify(DashboardEvent::QuestionAsked {
         folder,
         session_id: session.to_string(),

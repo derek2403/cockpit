@@ -132,6 +132,7 @@ async fn finish_chat(
 pub async fn serve_events(state: Shared, socket: WebSocket) {
     let mut socket = Socket::new(socket);
     let mut events = state.events.subscribe();
+    let mut visible = state.push.view();
     let hello = DashboardEvent::Hello {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         usage: state.usage.snapshot(),
@@ -146,10 +147,15 @@ pub async fn serve_events(state: Shared, socket: WebSocket) {
             }
             message = socket.recv() => match message {
                 Some(Message::Text(text)) => {
-                    if let Ok(DashboardCommand::Viewing { session_id }) = serde_json::from_str(&text)
-                        && let Some(id) = session_id.and_then(|id| folders::parse_session_id(&id))
-                    {
-                        flags::seen(&state, id);
+                    match serde_json::from_str(&text) {
+                        Ok(DashboardCommand::Viewing { session_id }) => {
+                            if let Some(id) = session_id.and_then(|id| folders::parse_session_id(&id)) {
+                                flags::seen(&state, id);
+                            }
+                        }
+                        Ok(DashboardCommand::Watching { session_id }) =>
+                            visible.set(session_id.and_then(|id| folders::parse_session_id(&id))),
+                        Err(_) => {}
                     }
                     continue;
                 }

@@ -49,6 +49,7 @@ pub struct PushStore {
     /// heard from last comes last.
     devices: Mutex<Vec<PushDevice>>,
     key: Mutex<Option<Arc<VapidKey>>>,
+    views: Mutex<Vec<Uuid>>,
     /// Follows no redirects.
     client: Client<HttpsConnector<HttpConnector>, Body>,
 }
@@ -68,7 +69,33 @@ enum Undelivered {
     Failed(String),
 }
 
+/// One entry per visible page. Dropping the socket withdraws its claim.
+pub struct View<'a>(&'a Mutex<Vec<Uuid>>, Option<Uuid>);
+
+impl View<'_> {
+    pub fn set(&mut self, next: Option<Uuid>) {
+        let mut pages = lock(self.0);
+        if let Some(id) = self.1
+            && let Some(index) = pages.iter().position(|p| *p == id)
+        {
+            pages.swap_remove(index);
+        }
+        pages.extend(next);
+        self.1 = next;
+    }
+}
+
+impl Drop for View<'_> {
+    fn drop(&mut self) {
+        self.set(None);
+    }
+}
+
 impl PushStore {
+    pub fn view(&self) -> View<'_> {
+        View(&self.views, None)
+    }
+
     pub fn load(config: &Config) -> Self {
         let path = config.state_dir.join("push.json");
         let stored: Stored = match fs::read(&path) {
@@ -88,6 +115,7 @@ impl PushStore {
             token,
             devices: Mutex::new(devices),
             key: Mutex::default(),
+            views: Mutex::default(),
             client: Client::builder(TokioExecutor::new())
                 .pool_max_idle_per_host(0)
                 .build(HttpsConnector::new()),
@@ -190,9 +218,30 @@ pub fn run_finished(
     prompt: Option<String>,
     is_error: bool,
 ) {
+    announce(state, folder, id, prompt, is_error, None);
+}
+
+pub fn question(state: &Shared, folder: &str, id: Uuid, question: &str, title: Option<String>) {
+    announce(state, folder, id, title, false, Some(question.to_owned()));
+}
+
+fn announce(
+    state: &Shared,
+    folder: &str,
+    id: Uuid,
+    prompt: Option<String>,
+    is_error: bool,
+    question: Option<String>,
+) {
     let (state, folder) = (Arc::clone(state), folder.to_owned());
     let tasks = state.tasks.clone();
     tasks.spawn(async move {
+        if question.is_some() {
+            tokio::select! {
+                () = state.shutdown.cancelled() => return,
+                () = tokio::time::sleep(Duration::from_secs(4)) => {}
+            }
+        }
         let shared = Arc::clone(&state);
         let found = tokio::task::spawn_blocking(move || {
             let devices = shared.push.devices();
@@ -207,7 +256,17 @@ pub fn run_finished(
         } else {
             "Claude"
         };
-        let message = message(agent, &folder, id, title.or(prompt).as_deref(), is_error);
+        let mut message = message(agent, &folder, id, title.or(prompt).as_deref(), is_error);
+        if let Some(key) = question {
+            if lock(&state.push.views).contains(&id)
+                || !(state.runner.session(id).waiting_for(&key)
+                    || state.outside.of(id).iter().any(|q| q.id == key))
+            {
+                return;
+            }
+            message["title"] = json!(format!("{agent} needs an answer"));
+            message["question"] = json!(true);
+        }
         for device in devices {
             let (shared, message) = (Arc::clone(&state), message.clone());
             state.tasks.spawn(async move {
@@ -408,6 +467,20 @@ async fn blocking<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_chats_follow_each_socket() {
+        let pages = Mutex::default();
+        let mut one = View(&pages, None);
+        let mut two = View(&pages, None);
+        let id = Uuid::new_v4();
+        one.set(Some(id));
+        two.set(Some(id));
+        one.set(None);
+        assert_eq!(*lock(&pages), [id]);
+        drop(two);
+        assert!(lock(&pages).is_empty());
+    }
 
     #[test]
     fn the_message_names_who_finished() {

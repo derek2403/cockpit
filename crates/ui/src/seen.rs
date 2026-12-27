@@ -52,7 +52,19 @@ pub fn report(cockpit: Cockpit, events: StoredValue<Link, LocalStorage>) {
         }
     });
 
+    let visible = RwSignal::new(!document().hidden());
+    listen(&document(), "visibilitychange", move |_| {
+        visible.set(!document().hidden())
+    });
     let online = Memo::new(move |_| cockpit.connection.get() == Connection::Online);
+    Effect::new(move || {
+        if online.get() {
+            let session_id = chat.get().filter(|_| visible.get());
+            if let Ok(json) = serde_json::to_string(&DashboardCommand::Watching { session_id }) {
+                events.with_value(|link| link.send_text(&json));
+            }
+        }
+    });
     Effect::new(move || {
         let Some(chat) = cockpit.looked_at.get() else {
             return;
