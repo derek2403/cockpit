@@ -233,16 +233,16 @@ fn jump_to_prompt(event: &web_sys::KeyboardEvent, tabbed: bool) -> bool {
 /// Command with a digit leads to the folder at that place of the list, and with W closes what
 /// is in front: a dialog, the Finder, a file or a diff, else the folder on screen. Tells
 /// whether the key is ours, even if there is nothing to do: the browser would close the page.
+/// Control with a digit does the same, as in a tab the browser keeps Command for its tabs.
 fn command_key(cockpit: Cockpit, files: Files, event: &web_sys::KeyboardEvent) -> bool {
-    let is_plain = !event.ctrl_key() && !event.alt_key() && !event.shift_key();
+    let is_plain = event.ctrl_key() != event.meta_key() && !event.alt_key() && !event.shift_key();
     let find = |selector| document().query_selector(selector).ok().flatten();
-    if !event.meta_key() || !is_plain || event.default_prevented() || find(".mac-screen").is_some()
-    {
+    if !is_plain || event.default_prevented() || find(".mac-screen").is_some() {
         return false;
     }
     let code = event.code();
     let place = code.strip_prefix("Digit").and_then(|n| n.parse().ok());
-    let is_close = event.key().eq_ignore_ascii_case("w");
+    let is_close = event.meta_key() && event.key().eq_ignore_ascii_case("w");
     if !is_close && !matches!(place, Some(1..=9)) {
         return false;
     }
