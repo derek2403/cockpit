@@ -233,16 +233,26 @@ fn jump_to_prompt(event: &web_sys::KeyboardEvent, tabbed: bool) -> bool {
 /// Command with a digit leads to the folder at that place of the list, and with W closes what
 /// is in front: a dialog, the Finder, a file or a diff, else the folder on screen. Tells
 /// whether the key is ours, even if there is nothing to do: the browser would close the page.
-/// Control with a digit does the same, as in a tab the browser keeps Command for its tabs.
+/// Control or Option with a digit does the same, as a browser or an iPad may keep Command for
+/// itself. In a terminal, Option belongs to the program that runs there.
 fn command_key(cockpit: Cockpit, files: Files, event: &web_sys::KeyboardEvent) -> bool {
-    let is_plain = event.ctrl_key() != event.meta_key() && !event.alt_key() && !event.shift_key();
+    let held = [event.meta_key(), event.ctrl_key(), event.alt_key()];
+    let is_plain = held.iter().filter(|held| **held).count() == 1 && !event.shift_key();
     let find = |selector| document().query_selector(selector).ok().flatten();
+    if event.alt_key() && find(".xterm :focus").is_some() {
+        return false;
+    }
     if !is_plain || event.default_prevented() || find(".mac-screen").is_some() {
         return false;
     }
     let code = event.code();
-    let place = code.strip_prefix("Digit").and_then(|n| n.parse().ok());
-    let is_close = event.meta_key() && event.key().eq_ignore_ascii_case("w");
+    let key = event.key();
+    // Some keyboards of tablets send no code.
+    let digit = code
+        .strip_prefix("Digit")
+        .or(code.is_empty().then_some(&*key));
+    let place = digit.and_then(|n| n.parse().ok());
+    let is_close = event.meta_key() && key.eq_ignore_ascii_case("w");
     if !is_close && !matches!(place, Some(1..=9)) {
         return false;
     }

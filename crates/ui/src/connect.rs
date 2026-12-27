@@ -221,12 +221,55 @@ pub fn SettingsDialog(
                 <SoundChoice />
                 <ThemeChoice />
                 <PushChoice />
+                <KeyTest />
                 <ConnectForm on_change=on_change />
             </Show>
             <button type="button" class="button is-quiet" on:click=disconnect>
                 "Disconnect and forget the token"
             </button>
         </dialog>
+    }
+}
+
+/// Shows which keys reach the page: browsers and tablets keep some for themselves.
+#[component]
+fn KeyTest() -> impl IntoView {
+    let seen = RwSignal::new(Vec::<String>::new());
+    let note = move |event: &web_sys::KeyboardEvent, way: &str| {
+        // Nothing that is typed into a field, such as the token.
+        let field = document().active_element();
+        if event.repeat() || field.is_some_and(|f| f.matches("input").unwrap_or(true)) {
+            return;
+        }
+        let held = [
+            (event.meta_key(), "Cmd"),
+            (event.ctrl_key(), "Ctrl"),
+            (event.alt_key(), "Option"),
+            (event.shift_key(), "Shift"),
+        ];
+        let mut parts: Vec<_> = held
+            .iter()
+            .filter(|h| h.0)
+            .map(|h| h.1.to_owned())
+            .collect();
+        parts.push(format!("{} [{}] {way}", event.key(), event.code()));
+        seen.update(|seen| {
+            seen.push(parts.join(" + "));
+            let extra = seen.len().saturating_sub(4);
+            seen.drain(..extra);
+        });
+    };
+    let down = window_event_listener(leptos::ev::keydown, move |event| note(&event, "down"));
+    let up = window_event_listener(leptos::ev::keyup, move |event| note(&event, "up"));
+    on_cleanup(move || {
+        down.remove();
+        up.remove();
+    });
+    view! {
+        <div class="connect-form key-test">
+            <span>"Key test: press a shortcut, such as Cmd and 1"</span>
+            <output>{move || seen.with(|seen| if seen.is_empty() { "No key has arrived yet".to_owned() } else { seen.join("\n") })}</output>
+        </div>
     }
 }
 

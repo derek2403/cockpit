@@ -3385,3 +3385,11 @@ kbd {
   font-size: 16px;
 }
 .inventory-editor span { margin-left: 8px; }
+
+.key-test output {
+  display: block;
+  min-height: 72px;
+  color: var(--muted);
+  font: var(--size-label) / 18px var(--mono);
+  white-space: pre-line;
+}
