@@ -1,5 +1,6 @@
 //! cockpit web UI.
 
+mod agent;
 mod api;
 mod app;
 mod ask;

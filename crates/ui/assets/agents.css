@@ -1,0 +1,285 @@
+/* The mark of an agent, and the chats below their folder */
+
+:root {
+  --claude: #c2562a;
+  --codex: #4a55c8;
+}
+
+:root[data-theme="dark"] {
+  --claude: #e2835c;
+  --codex: #9aa3ff;
+}
+
+.agent-mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+}
+
+.agent-mark.is-claude {
+  color: var(--claude);
+}
+
+.agent-mark.is-codex {
+  color: var(--codex);
+}
+
+.chats {
+  margin: 2px 0 8px 14px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line);
+}
+
+.chat-new {
+  display: flex;
+  gap: 4px;
+  padding: 2px 0 4px;
+}
+
+.chat-new button {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--control);
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  font-size: var(--size-meta);
+}
+
+.chat-new button:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--strong);
+}
+
+.chat-new .icon {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+}
+
+.chat-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--control);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  font-size: var(--size-meta);
+  text-align: left;
+}
+
+.chat-row:hover {
+  background: var(--hover);
+}
+
+.chat-row[aria-current] {
+  background: var(--selected);
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.chat-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.chat-row-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-row-end {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--size-label);
+  font-weight: 400;
+}
+
+.chat-row.is-more {
+  color: var(--muted);
+}
+
+/* The folder on screen is the one with its chats; one of those is marked instead. */
+@media (min-width: 601px) {
+  .folder-row:has(.chats) .folder[aria-current] {
+    background: none;
+  }
+
+  .folder-row:has(.chats) .folder[aria-current]:hover {
+    background: var(--hover);
+  }
+
+  .folder-row:has(.chats) .folder-count {
+    display: none;
+  }
+}
+
+/* Phones have the list of chats in the top bar. */
+@media (max-width: 600px) {
+  .chats {
+    display: none;
+  }
+}
+
+/* In the prompt box: which agent answers, and how */
+
+.run-options .agent-mark {
+  width: 15px;
+  height: 15px;
+}
+
+.run-options .run-chevron,
+.run-options .run-icon {
+  display: contents;
+}
+
+.run-options .run-icon .icon {
+  display: none;
+}
+
+.run-options .run-chevron .icon {
+  width: 11px;
+  height: 11px;
+  transform: rotate(90deg);
+}
+
+.run-label {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.run-label b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.run-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.run-effort::before {
+  content: "\b7";
+  margin-right: 6px;
+}
+
+@media (max-width: 440px) {
+  .run-options .agent-mark,
+  .run-options .run-chevron .icon {
+    display: none;
+  }
+
+  .run-options .run-icon .icon {
+    display: block;
+  }
+}
+
+/* The panel */
+
+.side-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.side-head .agent-mark {
+  width: 16px;
+  height: 16px;
+}
+
+.choices.is-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  margin: 0 -8px;
+  padding: 0;
+  background: none;
+}
+
+.is-list .choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  text-align: left;
+}
+
+.is-list .choice > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.is-list .choice .icon {
+  visibility: hidden;
+  width: 14px;
+  height: 14px;
+}
+
+.is-list .choice:hover {
+  background: var(--hover);
+}
+
+.is-list .choice[aria-checked="true"] {
+  border-color: transparent;
+  background: var(--selected);
+}
+
+.is-list .choice[aria-checked="true"] .icon {
+  visibility: visible;
+}
+
+.limits-of {
+  display: grid;
+  gap: 8px;
+}
+
+.limits-of:has(.limits-agent) {
+  margin-top: 8px;
+}
+
+.limits-agent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: var(--size-meta);
+  font-weight: 600;
+  line-height: 16px;
+}
+
+/* The top bar */
+
+.picker-button .agent-mark {
+  margin-right: 2px;
+}
+
+.session-title .agent-mark {
+  margin: 0 6px -2px 0;
+}
+
+.session-title .agent-hint {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* Beside the name of the folder, not in the middle of its chats. */
+@media (min-width: 601px) and (max-width: 800px), (min-width: 601px) and (pointer: coarse) {
+  .folder-row:has(.chats) :is(.folder-pin, .folder-close) {
+    top: 2px;
+  }
+}

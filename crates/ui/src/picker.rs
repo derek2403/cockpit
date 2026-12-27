@@ -7,6 +7,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlElement, Node};
 
+use crate::agent::{AgentMark, agent_name};
 use crate::composer::drafts;
 use crate::dom::listen;
 use crate::format::{age, plural};
@@ -63,6 +64,13 @@ pub fn ChatBar() -> impl IntoView {
                 .iter()
                 .find(|s| Some(&s.session_id) == session.as_ref());
             current.map_or(UNTITLED.to_owned(), |s| s.title.clone())
+        })
+    });
+    let agent = Memo::new(move |_| {
+        let session = cockpit.route.with(|route| route.session.clone())?;
+        cockpit.sessions.with(|sessions| {
+            let mut list = sessions.value.iter().flatten();
+            list.find(|s| s.session_id == session).map(|s| s.agent)
         })
     });
     Effect::new(move || {
@@ -177,7 +185,13 @@ pub fn ChatBar() -> impl IntoView {
                     aria-current=is_current.then_some("true")
                     on:click=move |_| untrack(|| choose(id.get_value()))
                 >
-                    <span class="session-title">{title}</span>
+                    <span class="session-title">
+                        {is_sent.then(|| {
+                            let agent = if codex { Agent::Codex } else { Agent::Claude };
+                            view! { <AgentMark agent=agent /><span class="visually-hidden">{agent_name(agent)}": "</span> }
+                        })}
+                        {title}
+                    </span>
                     <span class="session-meta">{meta}</span>
                 </button>
                 {is_sent.then(|| view! {
@@ -218,15 +232,15 @@ pub fn ChatBar() -> impl IntoView {
     let list = move || {
         if choosing.get() {
             let last = cockpit.last_agent();
-            let agents = [(Agent::Claude, "Claude"), (Agent::Codex, "Codex")];
-            let buttons = agents.into_iter().map(|(agent, name)| view! {
+            let agents = [Agent::Claude, Agent::Codex];
+            let buttons = agents.into_iter().map(|agent| view! {
                 <li class="session-row">
                     <button type="button" class="session" aria-current=(last == agent).then_some("true")
                         on:click=move |_| {
                             close(false);
                             cockpit.new_chat(agent);
                         }>
-                        <span class="session-title">{name}</span>
+                        <span class="session-title"><AgentMark agent=agent />"New chat with " {agent_name(agent)}</span>
                         {(last == agent).then(|| view! { <span class="session-meta">"Last choice"</span> })}
                     </button>
                 </li>
@@ -264,7 +278,6 @@ pub fn ChatBar() -> impl IntoView {
                 session.open_elsewhere.then_some(elsewhere)
             };
             let meta = view! {
-                            {codex.then(|| view! { <span class="tag">"Codex"</span> })}
                             {session.waiting.then(|| view! {
                                 <span class="needs-answer">"Waits for your answer"</span>
                             })}
@@ -324,6 +337,7 @@ pub fn ChatBar() -> impl IntoView {
                 }
             >
                 <span class="visually-hidden">"Chat: "</span>
+                {move || agent.get().map(|agent| view! { <AgentMark agent=agent /> })}
                 <span class="picker-title">{title}</span>
                 <Show when=others_wait>
                     <span class="visually-hidden">"Another chat here waits for your answer"</span>
