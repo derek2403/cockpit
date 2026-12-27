@@ -96,3 +96,21 @@ async fn review_choices_are_checked_and_sent_to_both_agents(){
         }
     }
 }
+
+#[tokio::test]
+async fn collected_comments_remain_a_single_prompt_for_each_agent(){
+    let cockpit=Cockpit::with_codex();
+    let mut claude=cockpit.chat(ID).await;
+    idle_hello(&mut claude).await;
+    let codex=cockpit.codex_chat().await;
+    let notes="Please address these review comments:\n\n- dir/a:8 — one\n\n- dir/a:3 (removed) at abc123 — two";
+    for (id,mut ws) in [(ID.to_string(),claude),codex]{
+        prompt(&mut ws,"app",notes).await;
+        assert_eq!(done(&whole_run(&mut ws).await),(false,false));
+        let page=cockpit.history(&id).await;
+        let prompts:Vec<_>=page.items.iter().filter_map(|row|match &row.body{
+            HistoryBody::User{text,..}=>Some(text.as_str()),_=>None
+        }).collect();
+        assert_eq!(prompts,[notes]);
+    }
+}

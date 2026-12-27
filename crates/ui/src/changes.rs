@@ -2,6 +2,7 @@
 //! The list is a page of the panel on the left, and one file's diff lies over the chat.
 
 mod branches;
+mod comments;
 mod graph;
 mod pulls;
 mod worktrees;
@@ -59,6 +60,7 @@ struct Opened {
 pub struct Review {
     open: RwSignal<Option<Opened>>,
     shown: RwSignal<Remote<Changes>>,
+    comments: RwSignal<Vec<String>>,
     past: Past,
     is_loading: RwSignal<bool>,
     /// Counts requests, so that a late answer cannot replace a newer one.
@@ -78,6 +80,7 @@ impl Review {
         Self {
             open: RwSignal::new(None),
             shown: RwSignal::default(),
+            comments: RwSignal::default(),
             past: Past::new(),
             is_loading: RwSignal::new(false),
             asked: StoredValue::new(0),
@@ -138,6 +141,7 @@ impl Review {
         Effect::new(move |before: Option<Route>| {
             let route = cockpit.route.get();
             if before.is_some_and(|before| before != route) {
+                self.comments.update(Vec::clear);
                 self.open.set(None);
             }
             route
@@ -967,6 +971,7 @@ pub fn DiffSection(covered: Signal<bool>) -> impl IntoView {
 #[component]
 fn DiffView(review: Review, opened: Opened) -> impl IntoView {
     let cockpit = use_cockpit();
+    let selection = RwSignal::new(None::<String>);
     let commit = opened.commit.clone();
     let is_past = commit.is_some();
     let short = commit
@@ -1097,7 +1102,8 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
                     <Icon glyph=Glyph::Close />
                 </button>
             </div>
-            <div class="file-body is-diff">{body}</div>
+            <div class="file-body is-diff" on:click=move |e|comments::select(e,opened,selection)>{body}</div>
+            <comments::Notes review=review selection=selection />
         </div>
     }
 }
