@@ -27,6 +27,9 @@ pub struct Chat {
     pub folder: String,
     pub agent: Agent,
     pub thread: Option<String>,
+    /// Missing in older records. Never replace a thread of unknown history.
+    #[serde(default)]
+    pub unconfirmed: bool,
 }
 
 /// A Claude transcript also identifies its agent. An empty chat has only this record.

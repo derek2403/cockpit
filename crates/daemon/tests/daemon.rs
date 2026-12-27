@@ -5138,3 +5138,28 @@ async fn codex_permissions_follow_settings_unless_overridden() {
         assert_eq!(done(&whole_run(&mut ws).await), (false, false));
     }
 }
+
+#[tokio::test]
+async fn codex_only_replaces_an_empty_thread() {
+    let cockpit = Cockpit::with_codex();
+    let (id, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "refuse").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (true, false));
+    let mapping = || {
+        serde_json::from_slice::<Value>(&fs::read(cockpit.path("state/chats.json")).unwrap())
+            .unwrap()[&id]["thread"]
+            .clone()
+    };
+    assert!(mapping().is_null());
+    prompt(&mut ws, "app", "fail").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (true, false));
+    let failed = mapping();
+    fs::write(cockpit.path("fake/missing"), "").unwrap();
+    prompt(&mut ws, "app", "retry").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    let good = mapping();
+    assert_ne!(failed, good);
+    prompt(&mut ws, "app", "another").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (true, false));
+    assert_eq!(good, mapping());
+}

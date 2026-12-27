@@ -57,6 +57,9 @@ for line in sys.stdin:
             assert (p["approvalPolicy"], p["sandbox"]) == ("never", "danger-full-access")
         thread = p.get("threadId", str(key))
         if method == "thread/resume":
+            if (home / "missing").exists():
+                send(id=key, error=dict(code=-32600, message="no rollout found"))
+                continue
             assert p["excludeTurns"]
             (home / "resumed").touch()
         send(id=key, result=dict(thread=dict(id=thread)))
@@ -64,6 +67,9 @@ for line in sys.stdin:
         thread = p["threadId"]
         turn = str(key)
         text = p["input"][0]["text"]
+        if text == "refuse":
+            send(id=key, error=dict(code=-32600, message="turn refused"))
+            continue
         if text == "limited":
             assert p["approvalPolicy"] == "on-request"
             assert p["sandboxPolicy"]["type"] == "workspaceWrite"

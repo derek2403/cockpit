@@ -214,6 +214,7 @@ async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<
                     folder,
                     agent: protocol::Agent::Claude,
                     thread: None,
+                    unconfirmed: false,
                 },
             )
         })

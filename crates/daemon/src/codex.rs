@@ -67,18 +67,26 @@ pub async fn turn(
     } else {
         ("on-request", "workspace-write", "workspaceWrite")
     };
-    let mut params = json!({
+    let params = json!({
         "cwd":cwd, "approvalPolicy":approval, "sandbox":sandbox,
         "approvalsReviewer":"user"
     });
-    let method = if let Some(thread) = &chat.thread {
-        params["threadId"] = json!(thread);
-        params["excludeTurns"] = json!(true);
-        "thread/resume"
+    let result = if let Some(thread) = &chat.thread {
+        let mut resume = params.clone();
+        resume["threadId"] = json!(thread);
+        resume["excludeTurns"] = json!(true);
+        match client.call("thread/resume", resume).await {
+            Err(reason)
+                if chat.unconfirmed && reason.to_ascii_lowercase().contains("no rollout found") =>
+            {
+                chat.thread = None;
+                client.call("thread/start", params).await?
+            }
+            other => other?,
+        }
     } else {
-        "thread/start"
+        client.call("thread/start", params).await?
     };
-    let result = client.call(method, params).await?;
     let thread = result["thread"]["id"]
         .as_str()
         .ok_or("Codex returned no thread")?
@@ -99,14 +107,6 @@ pub async fn turn(
             .into_iter()
             .map(|path| json!({"type":"localImage","path":path})),
     );
-    if chat.thread.is_none() {
-        chat.thread = Some(thread.clone());
-        let shared = state.clone();
-        tokio::task::spawn_blocking(move || shared.chats.save(id, chat))
-            .await
-            .map_err(|_| "Cannot save this chat")?
-            .map_err(|_| "Cannot save this chat")?;
-    }
     let params = json!({
         "threadId":thread,
         "input":input,
@@ -117,6 +117,12 @@ pub async fn turn(
     let turn = result["turn"]["id"]
         .as_str()
         .ok_or("Codex returned no turn")?;
+    // A refused turn/start has no rollout. Leave the original mapping alone.
+    if chat.thread.is_none() {
+        chat.thread = Some(thread.clone());
+        chat.unconfirmed = true;
+        save(&state, id, &chat).await?;
+    }
     let mut events = events::Events::default();
     let mut stopping = false;
     let mut error = None;
@@ -151,7 +157,13 @@ pub async fn turn(
             "turn/completed" if p["turn"]["id"] == turn => {
                 return match p["turn"]["status"].as_str() {
                     Some("interrupted") => Ok(true),
-                    Some("completed") if error.is_none() => Ok(false),
+                    Some("completed") if error.is_none() => {
+                        if chat.unconfirmed {
+                            chat.unconfirmed = false;
+                            save(&state, id, &chat).await?;
+                        }
+                        Ok(false)
+                    }
                     _ => Err(error.unwrap_or_else(|| failure(&p["turn"]["error"]))),
                 };
             }
@@ -166,4 +178,17 @@ pub async fn turn(
             }
         }
     }
+}
+
+async fn save(
+    state: &crate::state::Shared,
+    id: uuid::Uuid,
+    chat: &crate::sessions::Chat,
+) -> Result<(), String> {
+    let state = state.clone();
+    let chat = chat.clone();
+    tokio::task::spawn_blocking(move || state.chats.save(id, chat))
+        .await
+        .map_err(|_| "Cannot save this chat")?
+        .map_err(|_| "Cannot save this chat".into())
 }

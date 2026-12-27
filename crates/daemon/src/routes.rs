@@ -349,6 +349,7 @@ async fn new_session(
                 folder,
                 agent,
                 thread: None,
+                unconfirmed: false,
             },
         )
     })
