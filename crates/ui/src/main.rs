@@ -11,6 +11,7 @@ mod changes;
 mod chat;
 mod chime;
 mod chunks;
+mod commands;
 mod composer;
 mod connect;
 mod copy;

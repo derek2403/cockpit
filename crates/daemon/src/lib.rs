@@ -8,6 +8,7 @@ pub mod btw;
 pub mod changes;
 pub mod chat;
 mod codex;
+mod commands;
 pub mod config;
 pub mod cron;
 pub mod files;

@@ -174,10 +174,11 @@ pub fn Composer(
         place.with_value(|(folder, session)| drafts::set(folder, session, &text));
         draft.set(text);
     };
+    let menu=crate::commands::Menu::new(chat,name.get_value(),draft,Callback::new(write));
     let mentions =
         place.with_value(|(folder, _)| Mentions::new(field, Callback::new(write), folder));
     // What is on its way is a quick prompt, so what is in the box stays there.
-    let is_quick = StoredValue::new(false);
+    let is_quick = chat.keep_draft;
     let last_quick = StoredValue::new((String::new(), 0_u64));
     // The text stays in the box until the daemon confirms the prompt, so a rejection
     // or a lost connection cannot lose it.
@@ -262,6 +263,11 @@ pub fn Composer(
     let can_send = move || is_free() && images.can_send(draft.with(|text| !text.trim().is_empty()));
     let deliver = move |text: String, images: Vec<String>, quick: bool| {
         is_quick.set_value(quick);
+        if text.trim()=="/clear" && images.is_empty() {
+            if !quick {write(String::new())}
+            cockpit.new_chat(if chat.codex.get_untracked(){Agent::Codex}else{Agent::Claude});
+            return
+        }
         if chat.running.get_untracked() {
             let to = chat.aim.get_untracked().map(|aim| aim.key);
             chat.message(text, images, to);
@@ -315,7 +321,7 @@ pub fn Composer(
     let on_keydown = move |event: ev::KeyboardEvent| {
         // 229 is how Safari reports the Enter that ends an IME composition.
         let composing = event.is_composing() || event.key_code() == 229;
-        if !composing && mentions.on_key(&event) {
+        if !composing && (menu.key(&event) || mentions.on_key(&event)) {
             return;
         }
         if event.key() == "Enter" && !event.shift_key() && !composing {
@@ -431,6 +437,7 @@ pub fn Composer(
                 <Questions chat=chat />
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=plans>
                     <MentionList mentions=mentions />
+                    <crate::commands::CommandList menu=menu />
                     <div class="aim" role="status">
                         {move || {
                             let to = chat.aim.get().filter(|_| !asks.get()).map(|aim| view! {
@@ -480,16 +487,17 @@ pub fn Composer(
                         disabled=blocked
                         readonly=move || chat.sending.get()
                         aria-autocomplete="list"
-                        aria-controls=move || mentions.list_id()
-                        aria-activedescendant=move || mentions.active_id()
+                        aria-controls=move || menu.id().or_else(||mentions.list_id())
+                        aria-activedescendant=move || menu.active().or_else(||mentions.active_id())
                         on:input=move |event| {
                             write(event_target_value(&event));
+                            menu.reset();
                             mentions.on_input(&event);
                         }
                         on:keydown=on_keydown
                         on:keyup=move |_| mentions.moved()
                         on:click=move |_| mentions.moved()
-                        on:blur=move |_| mentions.close()
+                        on:blur=move |_| { mentions.close(); menu.close(); }
                     ></textarea>
                     <div class="composer-foot">
                         <AttachButton images=images disabled=no_images />

@@ -1493,6 +1493,7 @@ impl Run {
                 self.flush();
                 self.publish(event);
             }
+            Output::Commands(names,terminal)=>self.state.commands.remember(&self.folder,names,terminal),
             Output::Limits(info) => {
                 if let Some(usage) = self.state.update_usage(&info) {
                     self.flush();

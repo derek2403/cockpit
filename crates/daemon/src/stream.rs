@@ -30,6 +30,7 @@ pub enum Output {
     Dropped(String),
     /// What became of the request to give a message back.
     TakenBack(TakenBack),
+    Commands(Vec<String>, Vec<String>),
     Limits(RateLimitInfo),
     /// Claude waits for an answer to this.
     Ask(Request),
@@ -66,6 +67,8 @@ struct Line {
     model_usage: Option<HashMap<String, ModelUsage>>,
     tool_use_result: Option<ToolUseResult>,
     thinking_duration_ms: Option<u64>,
+    slash_commands: Option<Vec<String>>,
+    terminal_slash_commands: Option<Vec<String>>,
     // `system` lines
     model: Option<String>,
     compact_metadata: Option<CompactMetadata>,
@@ -530,7 +533,13 @@ impl Translator {
         }
         if subtype == "init" {
             self.idle = false;
-            return self.answered_by(line.model).into_iter().collect();
+            let commands = line.slash_commands.map(|names| {
+                Output::Commands(names, line.terminal_slash_commands.unwrap_or_default())
+            });
+            return commands
+                .into_iter()
+                .chain(self.answered_by(line.model))
+                .collect();
         }
         let compacted = line.compact_metadata.as_ref().and_then(|c| c.post_tokens);
         let notice = system_notice(line).map(|text| Output::Event(ChatEvent::Notice { text }));
@@ -604,6 +613,7 @@ mod tests {
                     Output::TakenBack(TakenBack { id, done }) => {
                         out += &format!("<taken back {id} {done:?}>");
                     }
+                    Output::Commands(..) => {}
                     Output::Limits(_) => out += "<L>",
                     Output::Ask(request) => out += &format!("<ask {}>", request.request_id),
                     Output::Withdrawn(id) => out += &format!("<withdrawn {id}>"),

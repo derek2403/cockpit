@@ -101,6 +101,19 @@ for line in sys.stdin:
         assert p["threadId"] == "outside"
         (home / "archived").touch()
         send(id=key, result={})
+    elif method == "skills/list":
+        assert len(p["cwds"]) == 1
+        skills = [dict(name=name, path="/fake/skill", enabled=active, description="Check the tree")
+                  for name, active in [("audit", True), ("off", False)]]
+        send(id=key, result=dict(data=[dict(skills=skills)]))
+    elif method == "thread/compact/start":
+        thread = p["threadId"]
+        assert thread in saved
+        turn = str(key)
+        send(id=key, result={})
+        notify("turn/started", turn=dict(id=turn))
+        notify("thread/tokenUsage/updated", tokenUsage=dict(last=dict(totalTokens=345), modelContextWindow=2000))
+        finish("completed")
     elif method == "model/list":
         second = p.get("cursor") == "next"
         efforts = ["low", "xhigh"] if second else ["medium"]
@@ -180,6 +193,10 @@ for line in sys.stdin:
         if text == "refuse":
             send(id=key, error=dict(code=-32600, message="turn refused"))
             continue
+        if text == "/audit folder":
+            assert p["input"][1] == dict(type="skill", name="audit", path="/fake/skill")
+        if text == "/not-here":
+            assert len(p["input"]) == 1
         if text == "fast turn":
             assert p["model"] == "large" and p["serviceTierForTurn"] == "fast"
         elif text == "standard turn":

@@ -67,7 +67,7 @@ delta() {
 }
 # A system line about task $2.
 task() { printf '{"type":"system","subtype":"task_%s","task_id":"%s",%s}\n' "$1" "$2" "$3"; }
-init() { echo '{"type":"system","subtype":"init","model":"claude-test-1"}'; }
+init() { echo '{"type":"system","subtype":"init","model":"claude-test-1","slash_commands":["init","__internal","shell","my-skill"],"terminal_slash_commands":["shell"]}'; }
 result() { printf '{"type":"result","subtype":"success","is_error":false,"result":"%s"}\n' "$1"; }
 lifecycle() { printf '{"type":"command_lifecycle","command_uuid":"%s","state":"%s"}\n' "$uuid" "$1"; }
 replay() { printf '{"type":"user","isReplay":true,"uuid":"%s","message":{"role":"user","content":[{"type":"text","text":"%s"}]}}\n' "$uuid" "$quoted"; }
@@ -109,6 +109,15 @@ esac
 
 record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
 init
+case "$prompt" in
+    "/compact keep tests")
+        echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"post_tokens":333}}'
+        result "Summary"
+        exit 0 ;;
+    "/context")
+        result "Files 200 tokens"
+        exit 0 ;;
+esac
 if [ "$prompt" = separate ]; then
     task started a1 '"tool_use_id":"t1","description":"Inspect","is_backgrounded":true,"task_type":"local_agent"'
     task started b1 '"tool_use_id":"t2","description":"Serve","is_backgrounded":true,"task_type":"local_bash"'

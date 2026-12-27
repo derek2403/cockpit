@@ -668,8 +668,53 @@ fn Context() -> impl IntoView {
                     </div>
                 }.into_any(),
             }}
+            {move ||side.chat.get().map(|chat|view!{<ContextActions chat=chat />})}
         </Fold>
         </Show>
+    }
+}
+
+#[component]
+fn ContextActions(chat: Chat) -> impl IntoView {
+    let keep = RwSignal::new(String::new());
+    let action = RwSignal::new(None::<&'static str>);
+    let disabled = move || {
+        chat.running.get() || chat.sending.get() || !chat.connected.get() || chat.elsewhere.get()
+    };
+    let start = move |cmd: &'static str| {
+        if untrack(disabled) {
+            return;
+        }
+        let mut text = cmd.to_string();
+        if cmd == "/compact" && !chat.codex.get_untracked() {
+            let detail = keep.get_untracked();
+            if !detail.trim().is_empty() {
+                text.push(' ');
+                text.push_str(detail.trim())
+            }
+        }
+        action.set(Some(cmd));
+        chat.keep_draft.set_value(true);
+        chat.send(text, vec![]);
+    };
+    Effect::new(move |before: Option<bool>| {
+        let active = chat.running.get();
+        if !active && before == Some(true) {
+            action.set(None)
+        }
+        active
+    });
+    view! {
+        <div class="chat-export">
+            <Show when=move || !chat.codex.get()>
+                <input class="field" type="text" aria-label="What to keep" placeholder="What to keep (optional)"
+                    prop:value=keep on:input=move |e|keep.set(event_target_value(&e)) />
+                <button type="button" class="button" disabled=disabled on:click=move |_|start("/context")>"Show breakdown in chat"</button>
+            </Show>
+            <button type="button" class="button" disabled=disabled on:click=move |_|start("/compact")>
+                {move || if action.get()==Some("/compact") && (chat.running.get() || chat.sending.get()) {"Compacting…"} else {"Compact"}}
+            </button>
+        </div>
     }
 }
 

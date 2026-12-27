@@ -1356,6 +1356,7 @@ async fn tasks_are_followed_live_and_in_history() {
     assert_eq!(contexts(&frames), [(3910, Some(200_000))]);
 }
 
+mod command_menu;
 mod single_task;
 
 /// Waits until this is at work: tasks, each with its agents, as `w(One,Two) a`.

@@ -129,6 +129,7 @@ pub struct Chat {
     pub rejected: RwSignal<Option<String>>,
     /// Counts accepted prompts; the composer clears itself when it changes.
     pub accepted: RwSignal<u32>,
+    pub keep_draft: StoredValue<bool>,
     /// The same for messages sent while Claude works.
     pub delivered: RwSignal<u32>,
     /// Messages that Claude has not read yet.
@@ -215,6 +216,7 @@ impl Chat {
             sending: RwSignal::new(false),
             rejected: RwSignal::new(None),
             accepted: RwSignal::new(0),
+            keep_draft: StoredValue::new(false),
             delivered: RwSignal::new(0),
             waiting: RwSignal::default(),
             can_change: RwSignal::new(false),
