@@ -180,15 +180,19 @@ impl Btw {
 
     /// Focuses `back`, unless the focus is somewhere else already.
     pub fn close(self, back: Option<HtmlElement>) {
-        let focused = document().active_element();
-        let is_ours = focused.is_none_or(|focused| {
-            focused.matches("body") == Ok(true) || matches!(focused.closest(".btw"), Ok(Some(_)))
-        });
         self.open.set(None);
-        if is_ours && let Some(back) = back {
-            // The page behind can be used again only once the effects have run.
+        if let Some(back) = back {
+            // Check at the time of the focus change. The user may already have
+            // started typing in the composer, where a blur closes the slash menu.
             request_animation_frame(move || {
-                let _ = back.focus();
+                if self.open.try_get_untracked() == Some(None)
+                    && document().active_element().is_none_or(|focused| {
+                        focused.matches("body") == Ok(true)
+                            || matches!(focused.closest(".btw"), Ok(Some(_)))
+                    })
+                {
+                    let _ = back.focus();
+                }
             });
         }
     }
