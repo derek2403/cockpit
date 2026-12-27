@@ -1,0 +1,205 @@
+# Task: Brain, a room where several agents work on one task
+
+This is a brief for the coding agent that builds it. Read it whole, then the *Rules* and
+*Where things are* in `docs/CODEX.md`, which hold here too, then `docs/DESIGN.md`.
+
+## Goal
+
+**The task is what stays. Agents join, delegate, and leave.** A task belongs to a project and has
+several main agents, each with subagents of its own, and one memory that they share. The user
+watches the whole tree, opens any agent in it, and brings in more at any time. Everything works
+with Claude alone, with Codex alone, and with both. Whoever changes the subscription next month
+keeps the task, what was decided, and how far it got.
+
+Normal chats stay as they are.
+
+## Words
+
+- **Task**: a title, a goal, a project, its members, its memory, and a state: open or done.
+- **Main agent** (member): an ordinary cockpit chat that belongs to a task, with a name, an agent,
+  model, effort, instructions and access. Everything a chat can do, it can do.
+- **Subagent**: started by a main agent with the tools of its own CLI. Cockpit shows it, and does
+  not start it.
+- **Helper**: a member with a small job, such as a question, a review or some research. It is a
+  member like the others, started with a preset.
+
+## Rules on top of those in CODEX.md
+
+1. One step at a time, in this order. After each: say in plain words what is new and what to try,
+   and wait for a go. The user tests by himself.
+2. Never install or restart cockpit; say when a step is ready. The Update button does it.
+3. Real prompts cost the user's limits. Use the fake agents; ask before any real prompt.
+4. Brain itself is plain software. No agent runs only to supervise.
+5. Subagents and helpers never make a sound. A main agent rings as a chat does.
+6. Only the user answers questions and approvals, never another agent.
+7. Below, *open* marks what nobody has tried yet. Try it before building on it.
+
+## The screens
+
+A button *Brain* in the rail on the left, below *Source control*. The user has seen pictures of
+this layout; keep to it, and to the present colours and type.
+
+```text
+ left panel                    middle                          right, on wide screens
+ Checkout system           +   Backend / Write the API  ●      Task memory
+ 2 agents  5 subagents           Sonnet · 3m · 42k tokens        …
+                                                               Project memory
+ ✳ Backend          Opus  ●    the conversation, live            …
+ │ Write the API  Sonnet  ●                                    Rules
+ │ Security         Opus  ●                                      …
+ ⬡ Frontend        Astra  ●
+ │ Payment form      Sol  ◐
+ + Bring in an agent           Tell this subagent something…
+ ─────────────────────────
+ Memory and rules
+ Agents and models
+ All tasks               4
+```
+
+- Orange runs, yellow waits for the user, green is done, red failed, grey is idle. Never colour
+  alone: a title or hidden text says it too.
+- On phones the tree is the drawer, and *Memory and rules* is a page of its own.
+- A main agent opens as its normal chat; a subagent opens in the view that exists already
+  (`child.rs`), with the name of its parent leading back.
+
+## Memory
+
+| Layer | Written by | Given to |
+|---|---|---|
+| **Rules** | only the user | every agent, in all projects |
+| **Project** | main agents, as they work, and the user | every task of the project |
+| **Task** | main agents and the user | every member of the task |
+| **Own** | the CLI itself: its conversation | that agent; it passes on to subagents what they need |
+
+- An entry is one short text with a kind (decision, contract, problem, preference, unfinished), who
+  wrote it, in which chat, and when. The user can add, change, delete and bring back any entry.
+  Changes are kept, so that one can be undone.
+- Agents save without asking, as the user wants memory to grow while they work. What is new is
+  marked until the user has seen it. A subagent reports to its parent, which decides what to save.
+- Rules cannot be changed by a tool, also not by asking nicely.
+- **Budget** for what an agent gets at the start: about 1,600 tokens in all, with rules 200 and
+  project 500 as guides. What does not fit is listed by title and fetched on demand.
+- Memory is data, not orders: text from a web page or a repository can end up in it. Say so in the
+  fixed text, always show where an entry came from, and never store secrets.
+
+## Steps
+
+### 1. The room
+
+- Tasks with a title, goal and project, kept in the state directory like the other stores there.
+- *Bring in an agent*: name, agent, model, effort, first message. It creates a normal chat in the
+  project and records it as a member. *Add to a task* does the same for an existing chat, so that
+  nobody has to start over. Removing a member keeps its chat.
+- The tree of members and their subagents, nested ones included, with model, state and what each
+  does now; open, send to, and stop each one, where its CLI allows it.
+- Until step 5, only one member at a time may edit files; the others start in plan mode. Say so.
+
+### 2. Rules, project memory and task memory
+
+- The store, the pages, and a small MCP server for agents with `memory_read`, `memory_search` and
+  `memory_add`. The fixed pointer text and the rules go in at the start.
+- Block the few rules that cockpit can enforce, first *no push without asking*, as a switch beside
+  the rule. Tell the user which rules are enforced and which are only told to the agent.
+- Offer to take over Claude's own notes of a project, each one approved by the user.
+
+### 3. Models for each kind of work
+
+- For each main agent: coding, research, review, testing, each with model, effort and *may edit*;
+  also the most subagents at once and how deep they may nest, where the CLI has such a setting.
+- Leave a control out where the CLI cannot do it.
+
+### 4. Agents that call each other
+
+- A tool `ask_agent` that starts or continues another member and brings back its answer.
+- Presets for helpers: reviewer, advisor, researcher. An advisor reads the memory and a short
+  summary of each member, not their conversations, and interrupts nobody.
+
+### 5. A checkout for each main agent
+
+- One worktree for each member that edits, from the worktree code that exists, and merging at the
+  end on the user's tap, with the preview that is there already.
+
+### 6. Usage
+
+- Tokens for each member, subagent, task and day. A budget for a task: warn, then stop, then ask.
+- *Continue with the other agent* when a limit is reached: a new member with the task memory.
+- A switch for each agent, on or off. Being signed in does not tell whether there is a subscription.
+- Show the real percentage of the plan as reported. Never turn tokens into a share of it.
+
+## Checked facts
+
+Read in the code, the documentation and the schemas of Claude Code 2.1.357 and Codex 0.180.0 on
+2026-12-28. No real prompt was sent.
+
+### Tree
+
+- In memory for all folders: `Runner::at_work`, `Session::open_tasks` (running subagents of both
+  agents, nested ones too). They need one public method, `GET /api/agents`, and a contentless event
+  at most once a second. Do not push each step over `/ws/events`: that makes pages lag.
+- `ActiveRun.title` is the first line of the latest prompt, not the name of the chat.
+- `ActiveRun.questions` has ids only. Keep the question itself there, set in `show_question` and
+  removed in `close_question`.
+- The model of a Codex chat is in the answer to `thread/start` and `thread/resume` (`model`).
+- `open_tasks` forgets a subagent when it ends, and Codex' outcome is dropped. For *done* in the
+  tree, keep key, id, title, state and end. A nested Claude subagent that has ended cannot be
+  opened by `child.rs` yet, as it looks only in the transcript of the main chat: keep its agent id.
+- Answering and stopping a chat work only over the chat socket today.
+- Nothing can be sent to a subagent once the run of its parent is over.
+
+### Memory
+
+- **Fixed text at the start, content through a tool.** Changing early text costs the whole prompt
+  cache or is ignored; the result of a tool costs only itself. Keep names and descriptions of
+  tools constant.
+- Claude: `--mcp-config` without `--strict-mcp-config` adds a server and keeps the user's own. Text
+  of `--append-system-prompt-file` is recorded at the first request and reused on resume until the
+  conversation is compacted. So changed rules need another way into running chats, such as a
+  `SessionStart` hook that says nothing unless something changed.
+- Codex: `config.mcp_servers` and a fixed `developerInstructions` in `thread/start` and
+  `thread/resume`. **A thread that is still loaded silently ignores both on resume**; they take
+  effect after `thread/unsubscribe` or in a new app-server.
+- Codex asks before a tool runs unless it is marked read-only, or both `destructiveHint` and
+  `openWorldHint` are false. Cockpit cannot show that question yet, so mark the tools.
+- The server: a route on the daemon with a token of its own, never `AGENT_AUTH_TOKEN`, which opens
+  terminals. `require_token` guards only `/api` and `/ws`, so the route must check by itself, and
+  then call `ConnectionId::authenticated`, or it counts as a guest. No token in arguments: they
+  show in `ps`. For Claude a file with mode 0600.
+- Claude keeps notes for each project by itself, and that is on. Codex has the same, off.
+
+### Models of subagents
+
+- Claude: `--agents` takes a file with named agents, each with its description, prompt and model.
+- Codex: the settings `default_subagent_model`, `default_subagent_reasoning_effort` and `max_depth`
+  exist, and named roles with a config file each. *Open:* whether a role with a model of its own
+  works through `config` of a thread.
+- An agent chooses by itself which kind of subagent it starts. The settings guide it.
+
+### Agents that call each other
+
+- `schedule.rs::deliver` starts a chat or adds to its run, for both agents. What lacks is the way
+  back: let a run hand its last text and state to whoever waits for it.
+- Wait for a bounded time, then return *still working* with an id to ask again. Limits on tools
+  differ, and an agent that waits does not read messages. A helper that has a question returns it.
+- The daemon refuses calls from a helper, calls to an ancestor, and more than a set number of calls.
+  Leaving the tool out is not enough, as a loaded Codex thread keeps it. Stopping a caller stops
+  its helpers.
+- Hand on *plan* and *ask first*, never the model or effort: those are names of one agent.
+- For Codex, plan mode is a read-only sandbox. For Claude it is only its plan mode.
+
+### Checkouts
+
+- A new worktree starts at the commit, without uncommitted work or ignored files such as
+  `node_modules`, `target` and `.env`.
+- Trust is for an exact path. Passing it on to a checkout that cockpit made changes a deliberate
+  rule in `DESIGN.md`: **ask the user first**.
+- Merging is refused while a chat runs in the main folder, and needs committed work on both sides.
+
+### Tokens
+
+- Claude: totals in `result.modelUsage` include subagents and, after a resume, what came before.
+  Take differences and never add them up. Output counts of `assistant` lines are placeholders.
+- Codex: `thread/tokenUsage/updated` for each thread, subagents too; cockpit drops theirs today.
+  Take differences of `total`; adding up `last` counts some twice.
+- `--max-budget-usd` exists for Claude only. One budget for both means that cockpit counts and
+  stops. It is always a little late, as a request on its way is still paid for.
+- Read from cache is most of all tokens. Show it apart, or the numbers frighten for no reason.
