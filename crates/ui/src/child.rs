@@ -79,6 +79,49 @@ fn merge(items: &mut Vec<HistoryItem>, mut newer: Vec<HistoryItem>, older: bool)
     }
 }
 
+/// Keep every message until a new user entry in this child's own transcript confirms it.
+/// Replaying the same page, including after closing the dialog, cannot confirm a repeat.
+#[derive(Default)]
+pub struct Pending {
+    after: Option<String>,
+    texts: Vec<String>,
+}
+
+impl Pending {
+    fn push(&mut self, rows: &[HistoryItem], text: String) {
+        if self.texts.is_empty() {
+            self.after = rows
+                .iter()
+                .rev()
+                .find(|row| matches!(row.body, HistoryBody::User { .. }))
+                .map(|row| row.id.clone());
+        }
+        self.texts.push(text);
+    }
+
+    fn observe(&mut self, rows: &[HistoryItem], codex: bool) {
+        let start = self
+            .after
+            .as_ref()
+            .and_then(|id| rows.iter().position(|row| row.id == *id))
+            .map_or(0, |i| i + 1);
+        for row in &rows[start..] {
+            let HistoryBody::User { text, .. } = &row.body else {
+                continue;
+            };
+            self.after = Some(row.id.clone());
+            // Claude may wrap the original text when forwarding it.
+            if let Some(at) = self
+                .texts
+                .iter()
+                .position(|s| text == s || (!codex && text.contains(s)))
+            {
+                self.texts.remove(at);
+            }
+        }
+    }
+}
+
 #[component]
 pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
     let cockpit = use_cockpit();
@@ -108,7 +151,7 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
     let before = RwSignal::new(None::<String>);
     let load_more = RwSignal::new(false);
     let scroller = NodeRef::<html::Div>::new();
-    let pending = RwSignal::new(None::<String>);
+    let pending = chat.child_messages;
     let draft = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let live = Memo::new(move |_| {
@@ -169,8 +212,18 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
                         let changed =
                             earlier || !items.with_untracked(|rows| rows.ends_with(&page.items));
                         if changed {
-                            if let Some(text)=pending.get_untracked() && page.items.iter().any(|i|matches!(&i.body,HistoryBody::User{text:seen,..} if seen==&text || seen.contains(&text))){
-                                pending.set(None);
+                            if !earlier
+                                && pending.with_untracked(|all| all.contains_key(&key.get_value()))
+                            {
+                                pending.update(|all| {
+                                    let id = key.get_value();
+                                    if let Some(queue) = all.get_mut(&id) {
+                                        queue.observe(&page.items, codex);
+                                        if queue.texts.is_empty() {
+                                            all.remove(&id);
+                                        }
+                                    }
+                                });
                             }
                             let old = scroller
                                 .get_untracked()
@@ -227,7 +280,19 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
         let data = serde_json::json!({"key":key.get_value(),"text":text});
         let url = path.get_value();
         busy.set(true);
-        pending.set(Some(text.clone()));
+        let target = key.get_value();
+        pending.update(|all| {
+            items.with_untracked(|rows| {
+                all.entry(target.clone())
+                    .or_default()
+                    .push(rows, text.clone());
+            })
+        });
+        request_animation_frame(move || {
+            if let Some(Some(n)) = scroller.try_get_untracked() {
+                n.set_scroll_top(n.scroll_height());
+            }
+        });
         draft.set(String::new());
         error.set(None);
         spawn_local(async move {
@@ -239,16 +304,20 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
                 api::REQUEST_TIMEOUT_MS,
             )
             .await;
-            if busy.try_set(false).is_some() {
-                return;
-            }
             if let Err(e) = response {
-                draft.set(text);
-                error.set(Some(e.message()));
-                pending.set(None);
+                pending.try_update(|all| {
+                    if let Some(queue) = all.get_mut(&target)
+                        && let Some(at) = queue.texts.iter().rposition(|message| message == &text)
+                    {
+                        queue.texts.remove(at);
+                    }
+                });
+                draft.try_set(text);
+                error.try_set(Some(e.message()));
             } else {
-                epoch.update(|n| *n += 1);
+                epoch.try_update(|n| *n += 1);
             }
+            busy.try_set(false);
         });
     };
     let typing = move |event: ev::KeyboardEvent| {
@@ -261,12 +330,19 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
             submit()
         }
     };
+    let messages = move || {
+        pending.with(|all| {
+            all.get(&key.get_value())
+                .map(|q| q.texts.clone())
+                .unwrap_or_default()
+        })
+    };
     let waiting = move || {
-        busy.get()
-            || chat.unread.with(|all| {
-                all.iter()
-                    .any(|m| m.to.as_deref() == Some(&key.get_value()))
-            })
+        if chat.running.get() {
+            "Waiting…"
+        } else {
+            "Delivery unconfirmed"
+        }
     };
     let can_send = move || chat.running.get() && ready.get();
     view! {
@@ -283,7 +359,7 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
                     </Show>
                     <div class="entries" on:click=on_copy_click>{entries}</div>
                     {move||failed.get().map(|s|view!{<p role="alert">{s}</p>})}
-                    {move||pending.get().map(|s|view!{<article class="entry is-user"><div class="prompt">{s}</div><small>{move||if waiting(){"Waiting…"}else if codex{"Sent to Codex"}else{"Sent to Claude to pass on"}}</small></article>})}
+                    {move||messages().into_iter().map(|s|view!{<article class="entry is-user"><div class="prompt">{s}</div><small>{waiting}</small></article>}).collect_view()}
                 </div>
             </div>
             <div class="composer">
@@ -301,5 +377,56 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
                 </Show>
             </div>
         </dialog>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn user(id: &str, text: &str) -> HistoryItem {
+        HistoryItem {
+            id: id.into(),
+            timestamp_ms: None,
+            body: HistoryBody::User {
+                text: text.into(),
+                image_count: 0,
+                images: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn codex_confirms_each_identical_message_only_once() {
+        let mut queue = Pending::default();
+        let mut history = vec![user("1", "continue")];
+        queue.push(&history, "continue".into());
+        queue.push(&history, "continue".into());
+        history.push(user("2", "continue"));
+        queue.observe(&history, true);
+        queue.observe(&history, true);
+        assert_eq!(queue.texts, ["continue"]);
+        history.push(user("3", "continue"));
+        queue.observe(&history, true);
+        assert!(queue.texts.is_empty());
+    }
+
+    #[test]
+    fn claude_must_include_the_original_text_to_confirm_each_relay() {
+        let mut queue = Pending::default();
+        queue.push(&[], "line 1\nline 2".into());
+        queue.push(&[], "next".into());
+        queue.observe(
+            &[user("1", "line 1 line 2"), user("2", "message: next")],
+            false,
+        );
+        assert_eq!(queue.texts, ["line 1\nline 2"]);
+        queue.observe(
+            &[
+                user("2", "message: next"),
+                user("3", "message: line 1\nline 2"),
+            ],
+            false,
+        );
+        assert!(queue.texts.is_empty());
     }
 }

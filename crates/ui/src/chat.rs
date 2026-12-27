@@ -148,6 +148,7 @@ pub struct Chat {
     pub refused: RwSignal<Option<(String, String)>>,
     pub aim: RwSignal<Option<Aim>>,
     pub child: RwSignal<Option<TaskInfo>>,
+    pub child_messages: RwSignal<HashMap<String, crate::child::Pending>>,
     /// Something that happened to the text in the prompt box.
     pub note: RwSignal<Option<String>>,
     /// Another Claude process has the session open.
@@ -228,6 +229,7 @@ impl Chat {
             refused: RwSignal::new(None),
             aim: RwSignal::new(None),
             child: RwSignal::new(None),
+            child_messages: RwSignal::default(),
             note: RwSignal::new(None),
             elsewhere,
             field: NodeRef::new(),
