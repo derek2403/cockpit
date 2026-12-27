@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub struct Board {
     pub revision: u64,
     pub cards: Vec<BoardCard>,
+    pub commands: Vec<String>,
+    pub max_parallel: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +23,8 @@ pub struct BoardCard {
     pub check_result: String,
     #[serde(default)]
     pub error: String,
+    pub attempts: u8,
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,8 +36,6 @@ pub struct CardDraft {
     pub session_id: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
-    #[serde(default)]
-    pub check: BoardCheck,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,40 +47,8 @@ pub enum CardState {
     Checking,
     Review,
     Failed,
+    Interrupted,
     Done,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BoardCheck {
-    #[default]
-    Manual,
-    CargoTest,
-    CargoCheck,
-    NpmTest,
-    NpmBuild,
-    Pytest,
-}
-
-impl BoardCheck {
-    pub const ALL: [Self; 6] = [
-        Self::Manual,
-        Self::CargoTest,
-        Self::CargoCheck,
-        Self::NpmTest,
-        Self::NpmBuild,
-        Self::Pytest,
-    ];
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Manual => "Manual review",
-            Self::CargoTest => "cargo test",
-            Self::CargoCheck => "cargo check",
-            Self::NpmTest => "npm test",
-            Self::NpmBuild => "npm run build",
-            Self::Pytest => "python3 -m pytest",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,7 +85,9 @@ pub enum BoardAction {
         card: String,
         feedback: String,
     },
-    Recheck {
-        card: String,
+    Settings {
+        commands: Vec<String>,
+        max_parallel: u8,
     },
+    Refresh,
 }
