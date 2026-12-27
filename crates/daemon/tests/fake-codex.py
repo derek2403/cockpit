@@ -141,7 +141,8 @@ for line in sys.stdin:
         notify("turn/started", turn=dict(id=turn))
         notify("item/completed", item=enter)
         notify("item/completed", item=leave)
-        finish("completed")
+        if not (home / "hold-review").exists():
+            finish("completed")
     elif method == "thread/fork":
         assert p["threadId"] in saved and p["ephemeral"] and p["excludeTurns"]
         assert p["approvalPolicy"] == "never" and p["sandbox"] == "read-only"

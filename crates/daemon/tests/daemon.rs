@@ -5755,3 +5755,38 @@ async fn codex_review_checks_the_source_and_changes_before_starting() {
             .contains("Review unavailable")
     );
 }
+
+#[tokio::test]
+async fn codex_review_replays_and_can_be_stopped() {
+    let cockpit = Cockpit::with_codex();
+    cockpit.git_in_app(&["init", "-q"]);
+    fs::write(cockpit.path("Developer/app/new"), "new").unwrap();
+    fs::create_dir_all(cockpit.path("fake")).unwrap();
+    fs::write(cockpit.path("fake/hold-review"), "").unwrap();
+    let new: NewSession = cockpit
+        .review(ID)
+        .await
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut ws = cockpit.chat(&new.session_id).await;
+    let frames = until(&mut ws, |e| matches!(e, ChatEvent::TextDelta { .. })).await;
+    assert_eq!(text_of(&frames), "Review finding");
+    assert!(cockpit.history(&new.session_id).await.items.is_empty());
+    let mut late = cockpit.chat(&new.session_id).await;
+    send(&mut ws, json!({"type":"abort"})).await;
+    let replay = whole_run(&mut late).await;
+    assert_eq!(text_of(&replay), "Review finding");
+    assert_eq!(done(&replay), (false, true));
+}
+
+#[tokio::test]
+async fn codex_review_is_unavailable_without_codex() {
+    let cockpit = Cockpit::start();
+    cockpit.git_in_app(&["init", "-q"]);
+    fs::write(cockpit.path("Developer/app/new"), "new").unwrap();
+    assert_eq!(cockpit.review(ID).await.status(), StatusCode::BAD_REQUEST);
+    assert!(!cockpit.path("args").exists());
+}
