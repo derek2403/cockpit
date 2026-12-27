@@ -849,7 +849,7 @@ impl Chat {
                 Wanted::Edit(message) => {
                     self.to_edit.update(|all| all.push(message));
                     self.note
-                        .set(Some("Claude may have read this already".into()));
+                        .set(Some("This may already have been read".into()));
                 }
                 _ => {}
             }
@@ -873,7 +873,7 @@ impl Chat {
         }
         for id in &changes.read {
             if let Some(Some(Wanted::Edit(_) | Wanted::Remove)) = take(id) {
-                self.tell("Claude has read this already".into());
+                self.tell("This has already been read".into());
             }
         }
         for (id, reason) in &changes.unchanged {

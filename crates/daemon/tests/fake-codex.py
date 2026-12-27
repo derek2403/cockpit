@@ -203,6 +203,16 @@ for line in sys.stdin:
         if text != "hold":
             notify("item/completed", item=dict(type="agentMessage", id="m", text="reply"))
             finish("completed")
+    elif method == "turn/steer":
+        assert p["threadId"] == thread and p["expectedTurnId"] == turn
+        if p["input"][0]["text"] == "later":
+            send(id=key, error=dict(code=-32600, message="activeTurnNotSteerable"))
+            continue
+        if p["input"][0]["text"] == "image":
+            assert p["input"][1]["type"] == "localImage"
+        saved[thread][0]["items"].append(dict(type="userMessage", id="steered", content=p["input"]))
+        send(id=key, result=dict(turnId=turn))
+        finish("completed")
     elif method == "turn/interrupt":
         thread, turn = p["threadId"], p["turnId"]
         send(id=key, result={})

@@ -110,7 +110,7 @@ struct ActiveRun {
 
 /// From the user, for the task of a run. As it alone writes to the CLI, it decides what
 /// still gets there, and nothing gets there twice.
-enum Word {
+pub(crate) enum Word {
     Said(Said),
     Changed {
         message: String,
@@ -124,28 +124,7 @@ enum Word {
     },
 }
 
-/// Only answers are accepted during a Codex turn.
-pub(crate) struct Answers(mpsc::Receiver<Word>);
-
-impl Answers {
-    pub(crate) async fn next(
-        &mut self,
-    ) -> Option<(String, Answer, oneshot::Sender<Result<(), String>>)> {
-        while let Some(word) = self.0.recv().await {
-            if let Word::Answered {
-                question,
-                answer,
-                result,
-            } = word
-            {
-                return Some((question, answer, result));
-            }
-        }
-        None
-    }
-}
-
-struct Said {
+pub(crate) struct Said {
     message: LiveMessage,
     /// As Claude is to read it, with the paths of the images.
     text: String,
@@ -583,7 +562,7 @@ pub async fn start(
     if state.chats.is_codex(session.id) {
         state.tasks.spawn(async move {
             let mut run = run;
-            match crate::codex::turn(&mut run, cwd, text, files, abort, Answers(inbox)).await {
+            match crate::codex::turn(&mut run, cwd, text, files, abort, inbox).await {
                 Ok(aborted) => {
                     run.outcome = Outcome {
                         is_error: false,
@@ -598,6 +577,7 @@ pub async fn start(
                 }
                 Err(message) => run.event(ChatEvent::Error { message }),
             }
+            run.finish().await;
         });
         return Ok(());
     }
@@ -633,10 +613,10 @@ pub async fn say(
     images: Vec<String>,
     to: Option<String>,
 ) -> Result<(), String> {
-    const OVER: &str = "Claude has finished meanwhile; send this as a new prompt";
+    const OVER: &str = "The run has finished. Send this as a new prompt";
     check_text(&text, &images)?;
-    if state.chats.is_codex(session.id) {
-        return Err("Wait for Codex to finish first".into());
+    if state.chats.is_codex(session.id) && to.is_some() {
+        return Err("Send messages to the main Codex chat".into());
     }
     let inbox = session.inbox().ok_or(OVER)?;
     let files = {
@@ -665,7 +645,7 @@ pub async fn say(
 /// Asks for a change of a message that has not been read, or says why it cannot be had. What
 /// becomes of it is told to all clients, as the CLI may have read the message meanwhile.
 pub async fn change(session: &Session, id: &str, change: Change) -> Result<(), String> {
-    const OVER: &str = "Claude has finished meanwhile";
+    const OVER: &str = "The run has finished meanwhile";
     let inbox = session.inbox().ok_or(OVER)?;
     let (result, settled) = oneshot::channel();
     let word = Word::Changed {
@@ -914,6 +894,10 @@ impl Run {
             seconds = self.started.elapsed().as_secs(),
             "run ended"
         );
+        self.finish().await;
+    }
+
+    async fn finish(mut self) {
         let next = self.follow_up();
         let (state, session) = (Arc::clone(&self.state), Arc::clone(&self.session));
         let (folder, options) = (self.folder.clone(), self.options.clone());
@@ -1192,6 +1176,40 @@ impl Run {
         self.state.notify(DashboardEvent::FoldersChanged);
     }
 
+    pub(crate) fn queue(&mut self, said: Said) {
+        // The next prompt must fit even when several messages are combined.
+        let mut bytes = said.message.text.len();
+        let mut images = said.message.images.len();
+        for held in &self.held {
+            bytes += held.message.text.len() + 2;
+            images += held.message.images.len();
+        }
+        let result = if bytes > MAX_PROMPT_BYTES || images > protocol::MAX_PROMPT_IMAGES {
+            Err("The waiting messages are too large for one prompt".into())
+        } else if self.held.len() >= MAX_UNREAD {
+            Err(format!("Already waiting for {MAX_UNREAD} messages"))
+        } else {
+            self.pass_on(said.message, said.text)
+        };
+        let _ = said.answer.send(result);
+    }
+
+    pub(crate) fn waiting(&self, id: &str) -> Option<&LiveMessage> {
+        self.held
+            .iter()
+            .find(|m| m.message.id == id)
+            .map(|m| &m.message)
+    }
+
+    pub(crate) fn steered(&mut self, id: &str) {
+        if let Some(at) = self.held.iter().position(|m| m.message.id == id) {
+            let message = self.held.remove(at).message;
+            self.flush();
+            self.publish(ChatEvent::LiveMessage { message });
+            self.publish_unread();
+        }
+    }
+
     /// Everything up to the write happens here, in the task that also closes the input. So a
     /// message is either written before that or refused.
     fn pass_on(&mut self, mut message: LiveMessage, text: String) -> Result<(), String> {
@@ -1242,7 +1260,7 @@ impl Run {
 
     /// Whatever is wanted, the message first has to come back from the CLI: until that has
     /// confirmed it, Claude may read it any time.
-    fn change(&mut self, id: &str, change: Change) -> Result<(), String> {
+    pub(crate) fn change(&mut self, id: &str, change: Change) -> Result<(), String> {
         let is_it = |unread: &Unread| unread.message.id == id;
         if let Some(at) = self.held.iter().position(is_it) {
             // The CLI does not know of it.

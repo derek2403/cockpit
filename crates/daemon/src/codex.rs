@@ -9,7 +9,10 @@ pub use list::Index;
 mod requests;
 pub(crate) use requests::Requests;
 mod server;
-use crate::{runner::Run, transcript::trim_output};
+use crate::{
+    runner::{Change, Run, Word},
+    transcript::trim_output,
+};
 use protocol::ChatEvent;
 use serde_json::{Value, json};
 pub use server::Server;
@@ -49,13 +52,53 @@ fn failure(error: &Value) -> String {
     trim_output(message.to_owned()).0
 }
 
+fn user_input(text: String, files: Vec<PathBuf>) -> Value {
+    let mut input = Vec::new();
+    if !text.is_empty() {
+        input.push(json!({"type":"text","text":text}))
+    }
+    input.extend(
+        files
+            .into_iter()
+            .map(|path| json!({"type":"localImage","path":path})),
+    );
+    Value::Array(input)
+}
+
+async fn steer(
+    run: &mut Run,
+    client: &server::Client,
+    thread: &str,
+    turn: &str,
+    id: &str,
+    change: Change,
+) -> Result<(), String> {
+    let message = run.waiting(id).ok_or("That message is no longer waiting")?;
+    if change == Change::Withdraw {
+        return run.change(id, change);
+    }
+    let images = message.images.clone();
+    let text = message.text.clone();
+    let dir = run.state.config.state_dir.clone();
+    let files = tokio::task::spawn_blocking(move || crate::uploads::resolve(&dir, &images))
+        .await
+        .map_err(|_| "Cannot read attachments")??;
+    let params = json!({"threadId":thread,"expectedTurnId":turn,"input":user_input(text,files)});
+    let result = client.call("turn/steer", params).await?;
+    if result["turnId"] != turn {
+        return Err("Codex did not confirm the active turn".into());
+    }
+    run.steered(id);
+    Ok(())
+}
+
 pub async fn turn(
     run: &mut Run,
     cwd: PathBuf,
     text: String,
     files: Vec<PathBuf>,
     abort: CancellationToken,
-    mut answers: crate::runner::Answers,
+    mut inbox: tokio::sync::mpsc::Receiver<Word>,
 ) -> Result<bool, String> {
     let state = run.state.clone();
     let id = run.session.id;
@@ -127,18 +170,9 @@ pub async fn turn(
         return Ok(true);
     }
     let mut stream = client.listen(thread.clone()).await?;
-    let mut input = Vec::new();
-    if !text.is_empty() {
-        input.push(json!({"type":"text","text":text}))
-    }
-    input.extend(
-        files
-            .into_iter()
-            .map(|path| json!({"type":"localImage","path":path})),
-    );
     let mut params = settings;
     params["threadId"] = json!(thread);
-    params["input"] = Value::Array(input);
+    params["input"] = user_input(text, files);
     params["approvalPolicy"] = json!(approval);
     params["sandboxPolicy"] = json!({"type":policy});
     let reservation = chat
@@ -174,13 +208,17 @@ pub async fn turn(
                 }
                 continue;
             }
-            Some((question, answer, result)) = answers.next() => {
-                let reply = if stopping || abort.is_cancelled() {
-                    Err(crate::questions::NOT_OPEN.into())
-                } else {
-                    run.requests.answer(&client, &question, answer).await
-                };
-                let _ = result.send(reply);
+            Some(word) = inbox.recv(), if !stopping => {
+                if abort.is_cancelled() { continue }
+                match word {
+                    Word::Said(said) => run.queue(said),
+                    Word::Changed {message, change, result} => {
+                        let _ = result.send(steer(run,&client,&thread,turn,&message,change).await);
+                    }
+                    Word::Answered {question,answer,result} => {
+                        let _ = result.send(run.requests.answer(&client,&question,answer).await);
+                    }
+                }
                 continue;
             }
             _ = run.flush_due() => {

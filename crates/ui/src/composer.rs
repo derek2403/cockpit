@@ -136,7 +136,7 @@ fn Waiting(chat: Chat) -> impl IntoView {
     };
     view! {
         <Show when=move || messages.with(|messages| !messages.is_empty())>
-            <ul class="waiting" aria-label="Not read by Claude yet">
+            <ul class="waiting" aria-label="Waiting messages">
                 <For each=move || messages.get() key=|message| message.id.clone() children=row />
             </ul>
         </Show>
@@ -195,7 +195,7 @@ pub fn Composer(
             write(put_back(&unread, &draft.get_untracked()));
             images.put_back(unread.into_iter().flat_map(|m| m.images).collect());
             chat.note
-                .set(Some("Claude ended before reading this".into()));
+                .set(Some("The run ended before this was read".into()));
         }
         sent
     });
@@ -253,7 +253,6 @@ pub fn Composer(
         connected()
             && !blocked()
             && !chat.sending.get()
-            && !(chat.codex.get() && chat.running.get())
             && !chat.stopping.get()
             && !chat.is_fetching()
             && aimed_well()
@@ -459,7 +458,7 @@ pub fn Composer(
                         } else {
                             match (blocked(), chat.running.get(), plans.get()) {
                                 (true, ..) => "Open elsewhere",
-                                (_, true, _) if chat.codex.get() => "Codex is working…",
+                                (_, true, _) if chat.codex.get() => "Message Codex while it works…",
                                 (_, true, _) => "Message Claude while it works\u{2026}",
                                 (.., true) => "Describe what to plan\u{2026}",
                                 _ if chat.codex.get() => "Ask Codex…",
@@ -508,7 +507,7 @@ pub fn Composer(
                         <LimitRings />
                         <ShowQuickPrompts />
                         // Before the other one, so that Stop stays where it is.
-                        <Show when=move || !chat.codex.get() && chat.running.get() && has_draft()>
+                        <Show when=move || chat.running.get() && has_draft()>
                             <button type="button" class="send is-message" aria-label="Send" title="Send" disabled=move || !can_submit() on:click=move |_| submit()>
                                 <Icon glyph=Glyph::Send />
                             </button>

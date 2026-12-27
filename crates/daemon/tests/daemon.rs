@@ -5404,3 +5404,68 @@ async fn codex_withdraws_unanswered_questions() {
         );
     }
 }
+
+#[tokio::test]
+async fn codex_waiting_messages_can_be_taken_back_or_sent_now() {
+    let cockpit = Cockpit::with_codex();
+    let (id, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "hold").await;
+    say(&mut ws, "edit", None).await;
+    let first = next_list(&mut ws).await.0.remove(0);
+    change(&mut ws, "withdraw", &first.id).await;
+    let (empty, withdrawn) = next_list(&mut ws).await;
+    assert!(empty.is_empty() && matches!(withdrawn,Some(ChatEvent::Withdrawn{id}) if id==first.id));
+    say(&mut ws, "later", None).await;
+    let later = next_list(&mut ws).await.0.remove(0);
+    change(&mut ws, "send_now", &later.id).await;
+    assert_eq!(change_refusal(&mut ws).await.0, later.id);
+    drop(ws);
+    let mut ws = cockpit.chat(&id).await;
+    assert_eq!(next_list(&mut ws).await.0, [later]);
+    let image = cockpit.upload(PNG).await;
+    send(
+        &mut ws,
+        json!({"type":"message","text":"image","images":[image]}),
+    )
+    .await;
+    let now = next_list(&mut ws).await.0.pop().unwrap();
+    change(&mut ws, "send_now", &now.id).await;
+    let frames = whole_run(&mut ws).await;
+    assert_eq!(heard(&frames), [&now]);
+    assert_eq!(done(&frames), (false, false));
+    let next = whole_run(&mut ws).await;
+    assert!(
+        next.iter()
+            .any(|f| matches!(&f.event,ChatEvent::UserMessage{text,..} if text=="later"))
+    );
+    assert_eq!(done(&next), (false, false));
+}
+
+#[tokio::test]
+async fn codex_keeps_the_queue_without_a_device_and_returns_it_on_stop() {
+    let cockpit = Cockpit::with_codex();
+    let (id, mut ws) = cockpit.codex_chat().await;
+    prompt(&mut ws, "app", "approve").await;
+    let q = question(&mut ws).await;
+    for text in ["one", "two"] {
+        say(&mut ws, text, None).await;
+        next_list(&mut ws).await;
+    }
+    drop(ws);
+    let mut ws = cockpit.chat(&id).await;
+    answer(&mut ws, &q.id, json!({"decision":"allow"})).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    let frames = whole_run(&mut ws).await;
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(&f.event,ChatEvent::UserMessage{text,..} if text=="one\n\ntwo"))
+    );
+    prompt(&mut ws, "app", "hold").await;
+    say(&mut ws, "unsent", None).await;
+    assert_eq!(next_list(&mut ws).await.0[0].text, "unsent");
+    send(&mut ws, json!({"type":"abort"})).await;
+    let frames = whole_run(&mut ws).await;
+    assert!(waiting(&frames).is_empty());
+    assert_eq!(done(&frames), (false, true));
+}
