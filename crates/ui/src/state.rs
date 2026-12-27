@@ -379,6 +379,7 @@ impl Cockpit {
                     self.mac.refresh(self);
                     self.update.connected(self);
                 }
+                Ok(DashboardEvent::BrainChanged) => self.refresh_sessions(),
                 Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
                 Ok(DashboardEvent::JobsChanged) => self.schedule.refresh(self),
                 Ok(DashboardEvent::AwakeChanged) => self.mac.refresh(self),

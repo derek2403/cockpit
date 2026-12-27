@@ -1192,6 +1192,7 @@ pub enum DashboardCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DashboardEvent {
+    BrainChanged,
     /// Sent on connect.
     Hello {
         version: String,

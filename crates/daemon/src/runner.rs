@@ -493,7 +493,7 @@ pub async fn start(
     session: &Arc<Session>,
     folder: String,
     prompt: Prompt,
-    options: RunOptions,
+    mut options: RunOptions,
     images: Vec<String>,
 ) -> Result<(), String> {
     let (text, review) = match prompt {
@@ -531,6 +531,10 @@ pub async fn start(
     if session.is_active() {
         return Err("This session is already answering a prompt".into());
     }
+    // Membership edits also take session.starting. A stale client, scheduled
+    // prompt or queued follow-up cannot opt another member out of plan mode.
+    let plan_only = state.brain.plan_only(session.id);
+    options.plan |= plan_only;
     let (cwd, transcript, files) = {
         let (state, folder, id) = (Arc::clone(state), folder.clone(), session.id);
         let images = images.clone();
@@ -591,7 +595,7 @@ pub async fn start(
         translator: Translator::default(),
         context: None,
         input: None,
-        questions: Questions::default(),
+        questions: Questions::new(plan_only),
         requests: Default::default(),
         unread: Vec::new(),
         dropped: Vec::new(),
@@ -738,7 +742,11 @@ pub async fn answer(session: &Session, question: String, answer: Answer) -> Resu
 }
 
 /// Resolves the folder and makes sure the session may run there. Blocking.
-fn check(state: &AppState, folder: &str, id: Uuid) -> Result<(PathBuf, Option<PathBuf>), String> {
+pub(crate) fn check(
+    state: &AppState,
+    folder: &str,
+    id: Uuid,
+) -> Result<(PathBuf, Option<PathBuf>), String> {
     let (cwd, transcript) = locate(state, folder, id)?;
     if transcript.is_none() || state.chats.is_codex(id) {
         let chat = state.chats.get(id).ok_or(

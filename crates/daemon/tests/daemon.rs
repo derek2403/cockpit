@@ -840,6 +840,7 @@ async fn a_run_streams_and_lands_in_history() {
             DashboardEvent::RunFinished { .. }
             | DashboardEvent::CodexUsageUpdate { .. }
             | DashboardEvent::PromptsChanged
+            | DashboardEvent::BrainChanged
             | DashboardEvent::TerminalsChanged
             | DashboardEvent::QuestionAsked { .. }
             | DashboardEvent::QuestionClosed { .. }
@@ -1357,6 +1358,7 @@ async fn tasks_are_followed_live_and_in_history() {
     assert_eq!(contexts(&frames), [(3910, Some(200_000))]);
 }
 
+mod brain;
 mod command_menu;
 mod single_task;
 

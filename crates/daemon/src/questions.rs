@@ -181,11 +181,19 @@ pub struct Settled {
 /// The questions of one run.
 #[derive(Default)]
 pub struct Questions {
+    plan_only: bool,
     open: Vec<Open>,
     closed: HashMap<String, QuestionOutcome>,
 }
 
 impl Questions {
+    pub(crate) fn new(plan_only: bool) -> Self {
+        Self {
+            plan_only,
+            ..Self::default()
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.open.is_empty()
     }
@@ -296,6 +304,16 @@ impl Questions {
         let Some(at) = open.position(|open| open.asked.question.id == id) else {
             return Err(self.closed.get(id).map_or(NOT_OPEN, too_late).into());
         };
+        if self.plan_only
+            && !matches!(answer, Answer::Deny { .. })
+            && match &self.open[at].asked.question.about {
+                About::Plan { .. } => true,
+                About::Tool { name, .. } => name == "ExitPlanMode",
+                _ => false,
+            }
+        {
+            return Err("Only the first member of a Brain task can leave plan mode".into());
+        }
         let settled = settle(&self.open[at], answer)?;
         self.open.remove(at);
         self.closed.insert(id.to_owned(), settled.outcome);

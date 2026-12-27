@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod auth;
+mod brain;
 pub mod browse;
 pub mod btw;
 pub mod changes;

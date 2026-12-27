@@ -281,6 +281,9 @@ for line in sys.stdin:
             assert (p["model"], p["effort"]) == ("large", "xhigh")
             window = dict(usedPercent=32, resetsAt=4102444800, windowDurationMins=300)
             send(method="account/rateLimits/updated", params=dict(rateLimits=dict(primary=window)))
+        if text == "brain review":
+            assert read_only and p["sandboxPolicy"]["type"] == "readOnly"
+            assert (p["model"], p["effort"]) == ("large", "xhigh")
         if text == "limited":
             assert p["approvalPolicy"] == "on-request"
             assert p["sandboxPolicy"]["type"] == "workspaceWrite"

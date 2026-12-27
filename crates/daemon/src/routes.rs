@@ -72,6 +72,12 @@ pub fn router(state: Shared) -> Router {
                 .put(crate::inventory::save)
                 .post(crate::inventory::switch),
         )
+        .route(
+            "/api/brain",
+            get(crate::brain::list)
+                .post(crate::brain::change)
+                .layer(DefaultBodyLimit::max(MAX_JOB_BODY)),
+        )
         .route("/api/health", get(health))
         .route("/api/codex/models", get(crate::codex::models))
         .route("/api/codex/usage", get(crate::codex::usage))
