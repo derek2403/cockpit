@@ -631,8 +631,9 @@ told why it asks, nor the id of the call.
 - **Messages during a run** go to the CLI's input, which stays open while Claude works or a
   subagent or workflow runs. The task of the run both writes and closes it, so a message is
   either written before or refused, and then the UI keeps the text. Commands in the
-  background do not keep it open, as they may never end; until they do, only stopping helps.
-  After 15 min of silence between turns it is closed in any case.
+  background keep it open too: without it the CLI stops them after a while, and *Send now*
+  would end them with the run. As they may never end, it is closed after 15 min of silence
+  between turns.
   - *For a subagent*: Claude passes them on with `SendMessage`. The template around the text
     (`messages.rs`) has a tag with a random id, and the history removes exactly that.
   - *Unread* ones are listed in `Waiting`. What is still there when the run ends was not

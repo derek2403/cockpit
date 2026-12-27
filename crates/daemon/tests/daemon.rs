@@ -1798,9 +1798,7 @@ async fn a_run_tells_what_claude_is_doing() {
     // The message, and then what the subagent has reported.
     assert_eq!(
         states,
-        [
-            Working, Background, Working, Background, Working, Background
-        ]
+        [Working, Background, Working, Background, Working, Idle]
     );
     // The note about the subagent of before has not started the clock anew.
     let since = activities[0].since_ms.unwrap();
@@ -2005,6 +2003,26 @@ async fn messages_too_late_for_a_run_start_the_next() {
     let frames = whole_run(&mut ws).await;
     assert_eq!(done(&frames), (false, true));
     assert!(waiting(&frames).is_empty());
+}
+
+#[tokio::test]
+async fn a_message_leaves_a_command_in_the_background_alone() {
+    let cockpit = Cockpit::start();
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "build").await;
+    let is_running =
+        |state| move |e: &ChatEvent| matches!(e, ChatEvent::Task { task } if task.state == state);
+    let run = until(&mut ws, is_running(TaskState::Running)).await[0].run_id;
+    // Longer than Claude may take to begin a turn about a task that has ended.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    say(&mut ws, "how far?", None).await;
+    until(&mut ws, |e| matches!(e, ChatEvent::LiveMessage { .. })).await;
+    fs::write(cockpit.path("built"), "").unwrap();
+    // The command has ended by itself, and still in the same run.
+    let ended = until(&mut ws, is_running(TaskState::Completed)).await;
+    assert_eq!(ended.last().unwrap().run_id, run);
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
 }
 
 async fn change(ws: &mut Ws, how: &str, id: &str) {

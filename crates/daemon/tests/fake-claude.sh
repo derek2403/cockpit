@@ -119,6 +119,8 @@ further_turns() {
         record "{\"type\":\"user\",\"uuid\":\"$uuid\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$quoted\"}]}}"
         result "Answer."
         if [ "$quoted" = "agent done" ]; then
+            # Either would keep the run going.
+            task updated b1 '"patch":{"status":"completed"}'
             task updated a1 '"patch":{"status":"completed"}'
             task notification a1 '"tool_use_id":"t1","status":"completed","summary":"x"'
             init
@@ -247,6 +249,24 @@ if [ "$prompt" = talk ]; then
     task updated a2 '"patch":{"status":"completed"}'
     result "First."
     further_turns
+fi
+if [ "$prompt" = build ]; then
+    # Has answered, while a command goes on in the background.
+    task started b1 '"tool_use_id":"t1","description":"Build","is_backgrounded":true,"task_type":"local_bash"'
+    result "Building."
+    next_message || exit 1
+    lifecycle queued
+    replay
+    lifecycle started
+    init
+    result "Heard."
+    wait_for built
+    task updated b1 '"patch":{"status":"completed"}'
+    task notification b1 '"tool_use_id":"t1","status":"completed","summary":"x"'
+    init
+    result "Built."
+    while read -r line; do :; done
+    exit 0
 fi
 if [ "$prompt" = late ]; then
     # Has answered and reads no more, but takes its time to end.

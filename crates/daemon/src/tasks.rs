@@ -240,12 +240,14 @@ impl Tasks {
         self.tasks.iter_mut().rfind(|t| t.info.key == tool_use_id)
     }
 
-    /// Whether something runs that Claude hears from by itself once it is done. Commands do
-    /// not count, as they may never end.
-    pub fn has_agents(&self) -> bool {
-        self.tasks
-            .iter()
-            .any(|t| t.is_running() && (t.is_local_agent || t.info.kind == TaskKind::Workflow))
+    /// Whether something runs that Claude hears from by itself once it is done: subagents,
+    /// workflows, and commands in the background.
+    pub fn may_wake(&self) -> bool {
+        self.tasks.iter().any(|t| {
+            let is_command = t.info.kind == TaskKind::Command && t.info.background;
+            let is_agent = t.is_local_agent || t.info.kind == TaskKind::Workflow;
+            t.is_running() && (is_agent || is_command)
+        })
     }
 
     /// Whether one of these tool calls still runs.

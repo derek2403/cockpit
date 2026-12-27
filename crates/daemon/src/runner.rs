@@ -43,10 +43,10 @@ use crate::{
 
 /// How many messages may wait for Claude to read them.
 const MAX_UNREAD: usize = 20;
-/// How long after the end of a subagent Claude may take to begin the turn about it.
+/// How long after the end of a task Claude may take to begin the turn about it.
 const SETTLE: Duration = Duration::from_secs(1);
 /// How long the CLI may be silent between turns before it gets no more input, and so ends by
-/// itself. Only in case it never reports the end of a subagent.
+/// itself. In case it never reports the end of a task, or a command has none.
 const SILENCE: Duration = Duration::from_secs(15 * 60);
 /// How long an aborted CLI may take to wind down.
 const ABORT_GRACE: Duration = Duration::from_secs(5);
@@ -1280,11 +1280,11 @@ impl Run {
             return;
         }
         self.heard = Instant::now();
-        let had_agents = self.translator.tasks().has_agents();
+        let had_tasks = self.translator.tasks().may_wake();
         for output in self.translator.line(line) {
             self.emit(output);
         }
-        if had_agents || self.translator.tasks().has_agents() {
+        if had_tasks || self.translator.tasks().may_wake() {
             self.settled = self.heard + SETTLE;
         }
         // Commands are reported only some time after they have started.
@@ -1305,10 +1305,9 @@ impl Run {
         }
     }
 
-    /// When to close the input. While Claude works or a subagent runs, it stays open, so that
-    /// both can still be told something. Commands in the background do not keep it open: the
-    /// CLI then waits a while for them and stops them, as it does for a plain prompt. Those
-    /// that only a message has moved there do.
+    /// When to close the input. While Claude works or a task runs, it stays open, so that
+    /// Claude can still be told something. Without it a message could only end the run, and
+    /// the CLI stops commands in the background a while after it is closed.
     fn input_ends(&self) -> Option<Instant> {
         // A question has no time limit, and its answer needs the input.
         if self.input.is_none() || !self.translator.is_idle() || !self.questions.is_empty() {
@@ -1316,7 +1315,7 @@ impl Run {
         }
         let is_done = self.translator.has_answered() && self.unread.is_empty();
         let tasks = self.translator.tasks();
-        if is_done && !tasks.has_agents() && !tasks.runs_any(&self.let_go) {
+        if is_done && !tasks.may_wake() && !tasks.runs_any(&self.let_go) {
             return Some(self.settled);
         }
         Some(self.heard + SILENCE)
