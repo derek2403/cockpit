@@ -225,24 +225,48 @@ told why it asks, nor the id of the call.
   change both the recipients and the text before sending. Only one round can
   be pending per task. A restart marks unfinished replies as interrupted and
   never resends. Open a lead to answer questions, stop work or see its tools.
-- **Project memory.** Private `planning.json` stores conversations by task and
-  notes by project. A lead can append an agreed decision on the last line of
-  its planning reply. The user can save a reply or excerpt, add a note or
-  delete one. Identical notes are stored once. A bounded excerpt of recent
-  notes goes to Brain members on ordinary prompt starts and planning turns.
-  They are labelled untrusted data. Removing a note stops future sharing but
-  cannot retract context that a CLI already received.
-- **Roles.** The cluster editor sets the main agent’s model and effort and up
-  to eight named subagent roles. Claude receives named agents with their model
-  in a private temporary file. Effort and Codex role settings are suggestions.
-  The CLI chooses when to delegate. The tree shows actual work separately from
-  configured roles.
-- **One editor per task.** The first member can edit. The daemon forces subsequent
-  members into plan mode on every start, including scheduled and queued prompts.
-  Claude runs in its CLI plan mode and cockpit refuses approval to leave it. Codex
-  uses a read-only sandbox. The restriction applies to chats run through cockpit.
-  Removing the first member lets the next member edit on its next run. A membership
-  change holds the chat's start lock and refuses a running chat.
+- **Memory and rules.** Private `planning.json` stores conversations and task
+  notes by task, project notes by the original folder and user rules globally.
+  Leads can append one durable decision to a planning reply or add a note
+  through a tool. The user can save excerpts, review Claude project notes
+  individually, edit entries, restore revisions or recover deleted entries.
+  Notes retain the author, source, time and kind. Only the user can write rules.
+  Ordinary prompts include the current rules (800 characters total). Member
+  prompts also get short, explicitly untrusted excerpts. Native slash commands
+  retain their syntax. Removing a note cannot recall text already sent to a CLI.
+- **Tools.** A member receives a fresh per-run credential for the loopback-only
+  `/brain/mcp` endpoint. It has no dashboard privileges. Claude reads a private
+  temporary config. Codex receives thread configuration after unsubscribing
+  any loaded copy. The daemon infers the caller, project and task.
+  `memory_read`, `memory_search` and `memory_add` cannot edit rules. The Push
+  switch requires confirmation on the cockpit Git endpoint. Arbitrary terminal
+  commands remain outside this check.
+- **Delegation.** A lead can use `ask_agent` for up to four requests in a run,
+  each to another idle member of the task. A delegated turn inherits plan
+  and ask-first restrictions and uses the target's model and effort. The tool
+  waits up to 15 seconds, then gives a call id for polling. Only the user can
+  resolve a pending question. Stopping the caller cancels its delegated work.
+  Delegated runs and the reviewer, researcher and advisor presets stay quiet
+  and cannot call another member. Advisors get roster status and memory.
+- **Roles.** Each cluster has a lead and up to eight roles with work type,
+  model, effort, instructions and file access. Claude gets named agents in a
+  private file. Claude effort is guidance. Codex receives role TOML files and
+  optional thread and depth limits. The CLI chooses when and how to delegate.
+- **Checkouts.** The first lead may edit the original project. Additional leads
+  there use plan mode. Dedicated checkouts use the existing managed worktree
+  registry. Assignment requires the exact registered folder and chat, explicit
+  trust and an idle member. Its former chat stays available. Planning and helper
+  turns stay in plan mode in every folder. The existing Worktrees preview owns
+  the user-confirmed merge.
+- **Usage.** Private `brain-usage.json` tracks cumulative counters, daily UTC
+  differences, reported plan windows, provider switches and per-task limits.
+  The first report for an existing chat can include earlier work. Claude's
+  aggregate includes its children. Separately reported Claude child totals are
+  informational. Codex reports each thread. Cached input is shown separately.
+  On crossing the stop threshold cockpit interrupts running work as reports
+  arrive and requires user confirmation for one further prompt. Work already
+  billed can exceed the threshold. Continuing with another provider starts
+  a fresh member with the task goal and shared memory.
 - **Live tree.** `GET /api/agents` returns recent session snapshots for open folders.
   An empty `AgentsChanged` event wakes a visible Brain page at most once per second.
   Children link to their parent by tool call key for Claude and thread id for Codex.

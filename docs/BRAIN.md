@@ -39,9 +39,33 @@ Normal chats stay as they are.
 The updated room opens *Planning chat* from *Brain* below *Source control*. Each
 cluster has a lead and configurable subagent roles. Select the leads in the composer
 to invite them to the next round. On wide screens project memory sits alongside
-the conversation. On smaller screens open it with *Memory*. The project notes
-and delegation preferences in this room cover part of steps 2 and 3. The full
-memory tools, rules and CLI limits below remain separate work.
+the conversation. On smaller screens open it with *Memory*. Use *Project* for
+decisions that other tasks need, *Task* for work in progress and *Rules* for
+instructions that follow you across projects. *Usage* opens the provider switches,
+limits, task budget and handoff controls.
+
+**Who decides what.** Only you set global rules, grant trust, answer questions,
+approve actions, extend a budget or choose to merge. Leads can add shared notes.
+Subagents report findings to their lead. Prefer a lower-cost coding role for routine
+implementation. The lead plans, reviews changes and checks the tests. Every invited
+lead and every new request to a helper can spend a turn. Opening the room, editing
+memory and setting up a cluster spend no turns.
+
+**What the push switch covers.** Cockpit requires an explicit confirmation on its
+own Push action, including on branches that already track a remote. A shell command
+can use another route to publish. Other written rules are instructions for the agent.
+
+**Using separate checkouts.** Choose the branch icon beside a lead. Review the
+branch name, create the checkout, then trust the new folder and assign it. The lead
+keeps its settings and shared memory. Its previous conversation remains available
+in Chats. Commit the work, then open the project's Source control → Worktrees to
+preview and confirm the merge. No merge runs automatically.
+
+**Usage.** Counts start with the first cumulative report observed for each chat.
+An existing chat's first report may include earlier work. Later reports add only
+the difference. Days use UTC. Claude reports aggregate usage with its result, so
+a budget can be exceeded before cockpit learns about it. Child usage is shown
+only when reported. A provider's plan percentage comes directly from that provider.
 
 Opening a lead or its subagent switches the middle to that chat. The original
 sketch below shows this detail view and the planned memory layers.
@@ -177,8 +201,10 @@ Read in the code, the documentation and the schemas of Claude Code 2.1.357 and C
 
 - Claude: `--agents` takes a file with named agents, each with its description, prompt and model.
 - Codex: the settings `default_subagent_model`, `default_subagent_reasoning_effort` and `max_depth`
-  exist, and named roles with a config file each. *Open:* whether a role with a model of its own
-  works through `config` of a thread.
+  exist, and named roles with a config file each. An isolated Codex 0.180.0 app-server
+  accepted `config.agents` with `max_threads`, `max_depth` and a named role referencing
+  a private TOML file on `thread/start`. This checked configuration without sending a
+  turn. Which role and model a real delegation uses still depends on the CLI.
 - An agent chooses by itself which kind of subagent it starts. The settings guide it.
 
 ### Agents that call each other
