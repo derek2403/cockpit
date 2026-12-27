@@ -10,7 +10,7 @@ use super::{Doing, Review, folder_on_screen, is_running, url};
 use crate::api::{self, REQUEST_TIMEOUT_MS};
 use crate::format::age_words;
 use crate::icons::{Glyph, Icon};
-use crate::state::{Remote, use_cockpit};
+use crate::state::{Cockpit, Remote, use_cockpit};
 use crate::tools::spelled_out;
 
 /// What a branch may be called: git takes no spaces.
@@ -37,10 +37,14 @@ fn request(review: Review, name: String, remote: Option<String>) -> BranchReques
     }
 }
 
+/// The branch, which opens the [`Chooser`], and how far it is from its upstream.
 #[component]
-pub fn BranchBar(review: Review, #[prop(into)] place: Signal<String>) -> impl IntoView {
+pub fn BranchButton(
+    review: Review,
+    #[prop(into)] place: Signal<String>,
+    is_open: RwSignal<bool>,
+) -> impl IntoView {
     let cockpit = use_cockpit();
-    let is_open = RwSignal::new(false);
     let branch = Memo::new(move |_| review.read(|changes| changes.branch.clone()));
     // It was switched, here or elsewhere, or this is another folder.
     let folder = Memo::new(move |_| folder_on_screen(cockpit));
@@ -50,67 +54,71 @@ pub fn BranchBar(review: Review, #[prop(into)] place: Signal<String>) -> impl In
         folder.with(|_| ());
         is_open.set(false);
     });
-    let push = Memo::new(move |_| {
+    let distance = Memo::new(move |_| {
         review.read(|changes| {
             let push = &changes.push;
-            (push.remote.is_some(), push.upstream.clone(), push.behind)
+            let there = push.upstream.clone()?;
+            let part = |count: u32, sign: &str| match count {
+                0 => String::new(),
+                _ => format!("{sign}{count}"),
+            };
+            let words = [part(push.ahead, "\u{2191}"), part(push.behind, "\u{2193}")];
+            let title = format!(
+                "{} to push to {there}, {} to pull, as of the last fetch",
+                push.ahead, push.behind
+            );
+            (push.ahead + push.behind > 0).then(|| (words.join(" ").trim().to_owned(), title))
         })
     });
-    let is_getting = move || matches!(review.doing.get(), Some(Doing::Pull | Doing::Fetch));
-    let get = move |_| {
-        let (_, upstream, _) = push.get_untracked();
-        let wanted = request(review, String::new(), None);
-        let Some(there) = upstream else {
-            fetch(review, cockpit, wanted);
-            return;
-        };
-        let before = untrack(|| review.read(|changes| changes.head.clone()));
-        review.act(cockpit, Doing::Pull, wanted, move |_, changes: Changes| {
-            let words = if changes.head == before {
-                format!("Nothing new in {there}")
-            } else {
-                format!("Pulled from {there}")
-            };
-            (words, changes)
-        });
-    };
-    let label = move || match push.get() {
-        _ if is_getting() => "Looking\u{2026}".to_owned(),
-        (_, None, _) => "Fetch".to_owned(),
-        (_, Some(_), 0) => "Pull".to_owned(),
-        (_, Some(_), behind) => format!("Pull {behind}"),
-    };
     view! {
-        <div class="changes-branch">
-            <button
-                type="button"
-                class="branch-button"
-                title=place
-                aria-expanded=move || is_open.get().to_string()
-                on:click=move |_| is_open.update(|open| *open = !*open)
-            >
-                <Icon glyph=Glyph::Branch />
-                <span>{place}</span>
-                <Icon glyph=Glyph::Chevron />
-            </button>
-            <Show when=move || push.with(|push| push.0)>
-                <button type="button" class="button" disabled=move || !review.is_ready(cockpit) on:click=get>{label}</button>
-            </Show>
-        </div>
-        <Show when=move || is_open.get()>
-            <Chooser review=review is_open=is_open />
-        </Show>
+        <button
+            type="button"
+            class="branch-button"
+            title=place
+            aria-expanded=move || is_open.get().to_string()
+            on:click=move |_| is_open.update(|open| *open = !*open)
+        >
+            <Icon glyph=Glyph::Branch />
+            <span>{place}</span>
+            <Icon glyph=Glyph::Chevron />
+        </button>
+        {move || distance.get().map(|(words, title)| view! {
+            <span class="git-distance" role="img" title=title.clone() aria-label=title>{words}</span>
+        })}
     }
 }
 
-fn fetch(review: Review, cockpit: crate::state::Cockpit, wanted: BranchRequest) {
+/// The new commits of the upstream.
+pub fn pull(review: Review, cockpit: Cockpit) {
+    if !untrack(|| review.is_ready(cockpit)) {
+        return;
+    }
+    let (there, before) =
+        untrack(|| review.read(|changes| (changes.push.upstream.clone(), changes.head.clone())));
+    let there = there.unwrap_or_else(|| "the remote".into());
+    let wanted = request(review, String::new(), None);
+    review.act(cockpit, Doing::Pull, wanted, move |_, changes: Changes| {
+        let words = if changes.head == before {
+            format!("Nothing new in {there}")
+        } else {
+            format!("Pulled from {there}")
+        };
+        (words, changes)
+    });
+}
+
+pub fn fetch(review: Review, cockpit: Cockpit) {
+    if !untrack(|| review.is_ready(cockpit)) {
+        return;
+    }
+    let wanted = request(review, String::new(), None);
     review.act(cockpit, Doing::Fetch, wanted, |_, changes: Changes| {
         ("Fetched what the remote has".into(), changes)
     });
 }
 
 #[component]
-fn Chooser(review: Review, is_open: RwSignal<bool>) -> impl IntoView {
+pub fn Chooser(review: Review, is_open: RwSignal<bool>) -> impl IntoView {
     let cockpit = use_cockpit();
     let list = RwSignal::new(Remote::<Branches>::default());
     let text = RwSignal::new(String::new());
@@ -276,7 +284,7 @@ fn Chooser(review: Review, is_open: RwSignal<bool>) -> impl IntoView {
                             aria-label="Look for new branches"
                             title="Look for new branches"
                             disabled=move || !review.is_ready(cockpit)
-                            on:click=move |_| fetch(review, cockpit, request(review, String::new(), None))
+                            on:click=move |_| fetch(review, cockpit)
                         >
                             <Icon glyph=Glyph::Restart />
                         </button>

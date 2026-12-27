@@ -6,17 +6,20 @@ mod comments;
 mod files;
 mod graph;
 mod history;
+mod menu;
 mod pulls;
 mod section;
+mod sync;
 mod worktrees;
 
 use std::collections::{HashMap, HashSet};
 
 use leptos::ev;
+use leptos::html;
 use leptos::prelude::*;
 use protocol::{
     ChangeKind, ChangedFile, Changes, CommitRequest, Committed, DiffRequest, FileDiff, PickedFile,
-    PushRequest, PushState,
+    PushRequest,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -32,9 +35,11 @@ use crate::opener::{Standing, standing};
 use crate::route::{Route, encode};
 use crate::state::{Cockpit, Connection, Drawer, Remote, use_cockpit};
 use crate::tools::spelled_out;
-use branches::BranchBar;
+use branches::{BranchButton, Chooser};
 use files::ChangedFiles;
 use history::{Commits, Past};
+use menu::{Choice, Door, Menu};
+use sync::{NextStep, Step};
 
 /// The daemon gives up earlier and says so.
 const LONG_TIMEOUT_MS: u32 = 330_000;
@@ -48,6 +53,19 @@ enum Doing {
     Fetch,
     Switch,
     Create,
+}
+
+impl Doing {
+    fn words(self) -> &'static str {
+        match self {
+            Doing::Commit => "Committing\u{2026}",
+            Doing::Push => "Pushing\u{2026}",
+            Doing::Pull => "Pulling\u{2026}",
+            Doing::Fetch => "Fetching\u{2026}",
+            Doing::Switch => "Switching\u{2026}",
+            Doing::Create => "Creating\u{2026}",
+        }
+    }
 }
 
 /// The file whose diff is on screen.
@@ -322,12 +340,16 @@ impl Review {
             .unwrap_or_default()
     }
 
+    fn has_message(self, cockpit: Cockpit) -> bool {
+        !self.message(cockpit).trim().is_empty()
+    }
+
+    /// Whether only the message may be missing.
     fn can_commit(self, cockpit: Cockpit) -> bool {
         let picked = self.picked(cockpit);
         self.is_ready(cockpit)
             && !self.is_resting.get()
             && !picked.is_empty()
-            && !self.message(cockpit).trim().is_empty()
             && (self.allow_secrets.get() || !picked.iter().any(|file| file.secret))
             && self.read(|changes| changes.blocked.is_none())
     }
@@ -336,8 +358,9 @@ impl Review {
         self.doing.get().is_none() && cockpit.connection.get() == Connection::Online
     }
 
-    fn commit(self, cockpit: Cockpit) {
-        if !untrack(|| self.can_commit(cockpit)) {
+    /// `then_push` is for a commit that went without a word from git.
+    fn commit(self, cockpit: Cockpit, then_push: bool) {
+        if !untrack(|| self.can_commit(cockpit) && self.has_message(cockpit)) {
             return;
         }
         let picked = untrack(|| self.picked(cockpit));
@@ -366,6 +389,15 @@ impl Review {
                 });
                 let commit = done.commit;
                 let mut words = format!("Committed {}: {}", commit.id, commit.subject);
+                if then_push && done.warning.is_none() {
+                    let folder = folder.to_owned();
+                    // Once this commit is on screen, as a push is of what is shown there.
+                    spawn_local(async move {
+                        if untrack(|| folder_on_screen(cockpit)).as_ref() == Some(&folder) {
+                            self.push(cockpit);
+                        }
+                    });
+                }
                 if let Some(warning) = done.warning {
                     words += &format!("\n{warning}");
                 }
@@ -374,7 +406,7 @@ impl Review {
         );
     }
 
-    fn push(self, cockpit: Cockpit, set_upstream: bool) {
+    fn push(self, cockpit: Cockpit) {
         let Some(shown) = self.shown.with_untracked(|shown| shown.value.clone()) else {
             return;
         };
@@ -387,7 +419,7 @@ impl Review {
         let wanted = PushRequest {
             branch,
             head,
-            set_upstream,
+            set_upstream: shown.push.upstream.is_none(),
         };
         self.act(cockpit, Doing::Push, wanted, |_, changes: Changes| {
             let there = changes.push.upstream.clone();
@@ -500,7 +532,7 @@ pub fn is_running(cockpit: Cockpit) -> bool {
 /// Handover belongs to the open chat. Its draft and the default for New chat
 /// both stay as they were.
 #[component]
-fn ReviewButton(chat: Chat) -> impl IntoView {
+fn ReviewDialog(chat: Chat, door: Door) -> impl IntoView {
     let cockpit = use_cockpit();
     let review = cockpit.changes;
     let starting = RwSignal::new(false);
@@ -527,7 +559,7 @@ fn ReviewButton(chat: Chat) -> impl IntoView {
     let reference = RwSignal::new(String::new());
     let focus = RwSignal::new(String::new());
     let choices = RwSignal::new(Vec::<(String, String)>::new());
-    let open = move |_| {
+    let open = Callback::new(move |()| {
         codex.set(untrack(|| cockpit.has_codex() && !chat.codex.get()));
         reference.set(String::new());
         focus.set(String::new());
@@ -542,7 +574,8 @@ fn ReviewButton(chat: Chat) -> impl IntoView {
         if let Some(d) = dialog.get_untracked() {
             let _ = d.show_modal();
         }
-    };
+    });
+    door.leads_to(move || available() && !disabled(), open);
     Effect::new(move || {
         let kind = target.get();
         choices.set(vec![]);
@@ -659,10 +692,6 @@ fn ReviewButton(chat: Chat) -> impl IntoView {
     };
     view! {
         <Show when=available>
-            <button type="button" class="button review-button" disabled=disabled on:click=open
-                aria-haspopup="dialog" title="Choose a reviewer and changes to review">
-                {move || if starting.get() {"Starting…"} else {"Review"}}
-            </button>
             <dialog class="dialog review-menu" node_ref=dialog aria-label="Review changes"
                 on:keydown=move |e| {
                     use wasm_bindgen::JsCast;
@@ -736,6 +765,19 @@ pub fn GitPage() -> impl IntoView {
         })
     };
 
+    let is_choosing = RwSignal::new(false);
+    let (to_review, to_pulls, to_worktrees) = (Door::default(), Door::default(), Door::default());
+    let choices = Callback::new(move |()| {
+        vec![
+            sync::choices(review, cockpit),
+            vec![
+                to_review.choice("Review changes\u{2026}"),
+                to_pulls.choice("Pull request\u{2026}"),
+                to_worktrees.choice("Worktrees\u{2026}"),
+            ],
+        ]
+    });
+
     let nothing = move || match (is_loaded(), is_there.get()) {
         _ if untrack(|| folder_on_screen(cockpit)).is_none() => {
             "Open a folder under Chats to see its changes here."
@@ -749,9 +791,11 @@ pub fn GitPage() -> impl IntoView {
 
     view! {
         <section class="changes" aria-labelledby="changes-title">
-            <div class="left-head">
-                <h2 id="changes-title">"Source control"</h2>
-                {move || side.chat.get().map(|chat| view! { <ReviewButton chat=chat /> })}
+            <h2 id="changes-title" class="visually-hidden">"Source control"</h2>
+            <div class="left-head git-head">
+                <Show when=move || is_there.get() fallback=|| view! { <p class="git-title">"Source control"</p> }>
+                    <BranchButton review=review place=Signal::derive(place) is_open=is_choosing />
+                </Show>
                 <button
                     type="button"
                     class="icon-button"
@@ -762,11 +806,19 @@ pub fn GitPage() -> impl IntoView {
                 >
                     <Icon glyph=Glyph::Restart />
                 </button>
+                <Show when=move || is_there.get()>
+                    <Menu title="More" glyph=Glyph::More class="icon-button" choices=choices />
+                </Show>
             </div>
+            {move || side.chat.get().map(|chat| view! { <ReviewDialog chat=chat door=to_review /> })}
             <Show when=move || is_there.get()>
-                <BranchBar review=review place=Signal::derive(place) />
+                <Show when=move || is_choosing.get()>
+                    <Chooser review=review is_open=is_choosing />
+                </Show>
+                <worktrees::Worktrees review=review door=to_worktrees />
+                <pulls::PullRequests review=review door=to_pulls />
             </Show>
-            <Show when=move || has_files.get()>
+            <Show when=move || has_files.get() fallback=move || view! { <NextStep review=review /> }>
                 <CommitForm review=review />
             </Show>
             <div class="changes-outcome" role="status">
@@ -779,11 +831,6 @@ pub fn GitPage() -> impl IntoView {
             </div>
             <div class="changes-body">
                 {move || error().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
-                <Show when=move || is_there.get()>
-                    <worktrees::Worktrees review=review />
-                    <pulls::PullRequests review=review />
-                </Show>
-                <Push review=review />
                 <Show when=move || has_files.get() fallback=move || view! { <p class="left-note">{nothing}</p> }>
                     <ChangedFiles review=review />
                     {move || left_out().map(|note| view! { <p class="changes-note">{note}</p> })}
@@ -791,99 +838,6 @@ pub fn GitPage() -> impl IntoView {
                 <Commits review=review />
             </div>
         </section>
-    }
-}
-
-/// What a push would do, and the button for it.
-#[component]
-fn Push(review: Review) -> impl IntoView {
-    let cockpit = use_cockpit();
-    let is_asking = RwSignal::new(false);
-    let state = Memo::new(move |_| {
-        review.read(|changes| {
-            let push = changes.push.clone();
-            let is_news = push.ahead > 0 || push.behind > 0 || push.upstream.is_none();
-            let branch = changes.branch.clone()?;
-            changes.head.as_ref()?;
-            is_news.then_some((branch, push))
-        })
-    });
-    // The question was about another state.
-    Effect::new(move || {
-        state.track();
-        is_asking.set(false);
-    });
-    let is_pushing = move || review.doing.get() == Some(Doing::Push);
-    let content = move |branch: String, push: PushState| {
-        let PushState {
-            upstream,
-            remote,
-            url,
-            ahead,
-            behind,
-            commits,
-        } = push;
-        let Some(remote) = remote else {
-            return view! { <p class="changes-note">"This repository has no remote named origin to push to."</p> }.into_any();
-        };
-        let is_new = upstream.is_none();
-        let there = upstream.unwrap_or_else(|| format!("{remote}, as a new branch"));
-        let more = ahead.saturating_sub(commits.len() as u32);
-        let list = commits
-            .into_iter()
-            .map(|commit| {
-                view! { <li><code>{commit.id}</code><span>{spelled_out(&commit.subject)}</span></li> }
-            })
-            .collect_view();
-        let question = format!(
-            "{branch} has no upstream yet. Push it to {remote} as {branch}, and follow it there \
-             from now on?"
-        );
-        let target = url.clone().unwrap_or_default();
-        view! {
-            <div class="changes-push-line">
-                <p title=url>
-                    <b>{branch}</b>" \u{2192} "{there}
-                    <span class="changes-value">
-                        {format!("{ahead} to push")}
-                        {(behind > 0).then(|| format!(" \u{b7} {behind} behind"))}
-                    </span>
-                </p>
-                <button
-                    type="button"
-                    class="button"
-                    disabled=move || !review.is_ready(cockpit) || is_asking.get() || (ahead == 0 && !is_new)
-                    on:click=move |_| if is_new { is_asking.set(true) } else { review.push(cockpit, false) }
-                >
-                    {move || if is_pushing() { "Pushing\u{2026}" } else if is_new { "Push\u{2026}" } else { "Push" }}
-                </button>
-            </div>
-            {(behind > 0).then(|| view! {
-                <p class="changes-note">"The remote had commits that are not here when git last looked, so it would reject a push. Pull first."</p>
-            })}
-            <Show when=move || is_asking.get()>
-                <div class="changes-question" role="group" aria-label="Confirm the push">
-                    <p>{question.clone()}</p>
-                    <p class="changes-note">{target.clone()}</p>
-                    <div>
-                        <button type="button" class="button is-primary" on:click=move |_| review.push(cockpit, true)>"Push and follow"</button>
-                        <button type="button" class="button" on:click=move |_| is_asking.set(false)>"Cancel"</button>
-                    </div>
-                </div>
-            </Show>
-            {(ahead > 0).then(|| view! {
-                <ul class="changes-commits" aria-label="Commits to push">
-                    {list}
-                    {(more > 0).then(|| view! { <li class="changes-note">{format!("and {more} older ones")}</li> })}
-                </ul>
-            })}
-        }
-        .into_any()
-    };
-    view! {
-        {move || state.get().map(|(branch, push)| view! {
-            <section class="changes-push" aria-label="Push">{content(branch, push)}</section>
-        })}
     }
 }
 
@@ -1143,7 +1097,6 @@ fn to_html(path: &str, diff: &FileDiff) -> String {
 fn CommitForm(review: Review) -> impl IntoView {
     let cockpit = use_cockpit();
     let message = Memo::new(move |_| review.message(cockpit));
-    let picked = Memo::new(move |_| review.picked(cockpit).len() as u32);
     let secrets = Memo::new(move |_| {
         let picked = review.picked(cockpit);
         let names = picked.into_iter().filter(|file| file.secret);
@@ -1155,11 +1108,39 @@ fn CommitForm(review: Review) -> impl IntoView {
     let is_detached = Memo::new(move |_| {
         review.read(|changes| changes.branch.is_none() && changes.head.is_some())
     });
-    let label = move || match (review.doing.get(), picked.get()) {
-        (Some(Doing::Commit), _) => "Committing\u{2026}".to_owned(),
-        (_, 0) => "Commit".to_owned(),
-        (_, count) => format!("Commit {}", plural(count, "file")),
+    let field = NodeRef::<html::Textarea>::new();
+    let commit = move |then_push: bool| {
+        if untrack(|| review.has_message(cockpit)) {
+            review.commit(cockpit, then_push);
+        } else if let Some(field) = field.get_untracked() {
+            let _ = field.focus();
+        }
     };
+    let label = move || match review.doing.get() {
+        Some(doing) => doing.words(),
+        None => "Commit",
+    };
+    let hint = move || match (
+        review.divided(cockpit).0.len(),
+        review.picked(cockpit).len(),
+    ) {
+        (0, all) => format!("Commit {}, as none is staged", plural(all as u32, "file")),
+        (staged, _) => format!("Commit {}", plural(staged as u32, "staged file")),
+    };
+    let has_remote = Memo::new(move |_| Step::push(review).is_some());
+    let more = Callback::new(move |()| {
+        let is_possible = review.can_commit(cockpit);
+        let choice = |name: &str, then_push| Choice {
+            name: name.to_owned(),
+            is_possible,
+            act: Callback::new(move |()| commit(then_push)),
+        };
+        let and_push = match Step::push(review) {
+            Some(Step::Publish) => "Commit and publish branch",
+            _ => "Commit and push",
+        };
+        vec![vec![choice("Commit", false), choice(and_push, true)]]
+    });
     let on_input = move |event| {
         let text = event_target_value(&event);
         if let Some(folder) = untrack(|| folder_on_screen(cockpit)) {
@@ -1171,11 +1152,11 @@ fn CommitForm(review: Review) -> impl IntoView {
     let on_key = move |event: ev::KeyboardEvent| {
         if event.key() == "Enter" && (event.meta_key() || event.ctrl_key()) {
             event.prevent_default();
-            review.commit(cockpit);
+            commit(false);
         }
     };
     view! {
-        <form class="changes-foot" aria-label="Commit" on:submit=move |event| { event.prevent_default(); review.commit(cockpit) }>
+        <form class="changes-foot" aria-label="Commit" on:submit=move |event| { event.prevent_default(); commit(false) }>
             {move || blocked.get().map(|reason| view! { <p class="changes-warning"><Icon glyph=Glyph::Alert />{reason}</p> })}
             <Show when=move || is_running.get()>
                 <p class="changes-warning"><Icon glyph=Glyph::Alert />"Claude is at work in this folder, so files may still change."</p>
@@ -1189,16 +1170,20 @@ fn CommitForm(review: Review) -> impl IntoView {
                     <span>{move || format!("Commit {} too, though it may hold secrets", secrets.get())}</span>
                 </label>
             </Show>
-            <div class="changes-message">
-                <textarea
-                    rows="2"
-                    aria-label="Commit message"
-                    placeholder="Commit message"
-                    prop:value=message
-                    on:input=on_input
-                    on:keydown=on_key
-                ></textarea>
-                <button type="submit" class="button is-primary" disabled=move || !review.can_commit(cockpit)>{label}</button>
+            <textarea
+                rows="1"
+                aria-label="Commit message"
+                placeholder="Message"
+                node_ref=field
+                prop:value=message
+                on:input=on_input
+                on:keydown=on_key
+            ></textarea>
+            <div class="git-main">
+                <button type="submit" class="button is-primary" title=hint disabled=move || !review.can_commit(cockpit)>{label}</button>
+                <Show when=move || has_remote.get()>
+                    <Menu title="More ways to commit" glyph=Glyph::Chevron class="button is-primary" disabled=Signal::derive(move || !review.can_commit(cockpit)) choices=more />
+                </Show>
             </div>
         </form>
     }
