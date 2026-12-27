@@ -18,7 +18,7 @@ impl Events {
                 self.text_seen = true;
                 Some(Event::TextDelta { text })
             }
-            "item/started" | "item/completed" => self.item(p, method == "item/started"),
+            "item/started" | "item/completed" => self.item(&p["item"], p, method == "item/started"),
             "thread/tokenUsage/updated" => {
                 let usage = &p["tokenUsage"];
                 Some(Event::Context {
@@ -51,8 +51,11 @@ impl Events {
             _ => None,
         }
     }
-    fn item(&mut self, p: &Value, start: bool) -> Option<Event> {
-        let item = &p["item"];
+    /// Saved items contain both timestamps, live notifications carry one each.
+    pub fn saved(&mut self, item: &Value, end: bool) -> Option<Event> {
+        self.item(item, item, !end)
+    }
+    fn item(&mut self, item: &Value, p: &Value, start: bool) -> Option<Event> {
         let id = item["id"].as_str()?.to_owned();
         let kind = item["type"].as_str()?;
         match kind {

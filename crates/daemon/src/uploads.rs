@@ -191,6 +191,14 @@ fn parse_name(name: &str) -> Option<(Uuid, &str)> {
     known_id(id).filter(|_| known).map(|id| (id, extension))
 }
 
+/// A local image in an outside chat need not be an upload.
+pub(crate) fn image_id(dir: &Path, path: &Path) -> Option<String> {
+    if path.parent()? != folder(dir) {
+        return None;
+    }
+    Some(parse_name(path.file_name()?.to_str()?)?.0.to_string())
+}
+
 fn find(folder: &Path, id: Uuid) -> Option<PathBuf> {
     ImageKind::ALL
         .iter()

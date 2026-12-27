@@ -642,14 +642,24 @@ fn Details() -> impl IntoView {
     let path = move || folder.with(|f| f.as_ref().map(|f| f.path.clone()));
     let branch = move || folder.with(|f| f.as_ref()?.git_branch.clone());
     let messages = move || summary.with(|s| s.as_ref().map_or(0, |s| s.message_count));
-    let value = Signal::derive(move || format::plural(messages(), "message"));
+    let side = use_side();
+    let codex = move || side.read(|c| c.codex.try_get()) == Some(true);
+    let value = Signal::derive(move || {
+        if codex() {
+            "Codex".into()
+        } else {
+            format::plural(messages(), "message")
+        }
+    });
     view! {
         <Fold id="chat" title="This chat" value=value>
             <dl class="facts">
                 {move || path().map(|path| view! { <dt>"Folder"</dt><dd title=path.clone()>{tidy_path(&path)}</dd> })}
                 {move || branch().map(|branch| view! { <dt>"Branch"</dt><dd title=branch.clone()>{branch.clone()}</dd> })}
-                <dt>"Messages"</dt>
-                <dd>{messages}</dd>
+                <Show when=move || !codex()>
+                    <dt>"Messages"</dt>
+                    <dd>{messages}</dd>
+                </Show>
             </dl>
             <CopyCommand />
         </Fold>

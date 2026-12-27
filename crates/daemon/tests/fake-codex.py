@@ -14,6 +14,20 @@ with (home / "starts").open("a") as log:
     print("start", file=log)
 
 
+saved = {}
+older = dict(id="old", status="completed", items=[
+    dict(id="first", type="userMessage", content=[dict(type="text", text="Earlier")])])
+recent = dict(id="recent", status="completed", items=[
+    dict(id="ask", type="userMessage", content=[dict(type="text", text="Later"),
+                                                dict(type="localImage", path="other.png")]),
+    dict(id="think", type="reasoning", startedAtMs=1000, completedAtMs=2400),
+    dict(id="read", type="commandExecution", command="pwd", aggregatedOutput="folder",
+         status="failed", exitCode=1),
+    dict(id="edit", type="fileChange", changes=[dict(path="x", kind=dict(type="add"), diff="one")]),
+    dict(id="answer", type="agentMessage", text="Done")])
+saved["outside"] = [recent, older]
+
+
 def send(**message):
     print(json.dumps(message), flush=True)
 
@@ -23,11 +37,13 @@ def notify(method, **fields):
 
 
 def finish(status):
+    saved[thread][0]["status"] = status
     notify("turn/completed", turn=dict(id=turn, status=status))
 
 
 def item(kind, **fields):
     info = dict(type=kind, id=kind, **fields)
+    saved[thread][0]["items"].append(dict(info, status="completed", exitCode=0))
     notify("item/started", item=dict(info, status="inProgress"))
     notify("item/completed", item=dict(info, status="completed", exitCode=0))
 
@@ -58,6 +74,13 @@ for line in sys.stdin:
             rows = [row, dict(row, id="child", parentThreadId="outside"),
                     dict(row, id="wrong", cwd="elsewhere")]
         send(id=key, result=dict(data=rows, nextCursor=None))
+    elif method == "thread/turns/list":
+        assert p["itemsView"] == "full" and p["sortDirection"] == "desc"
+        turns = saved.get(p["threadId"], [])
+        start = 0 if not p["cursor"] else int(p["cursor"].split(":")[1])
+        end = start + p["limit"]
+        cursor = f"page:{end}" if end < len(turns) else None
+        send(id=key, result=dict(data=turns[start:end], nextCursor=cursor))
     elif method == "thread/name/set":
         assert p["threadId"] == "outside"
         (home / "name").write_text(p["name"])
@@ -101,6 +124,8 @@ for line in sys.stdin:
             image = p["input"][1]
             assert image["type"] == "localImage" and Path(image["path"]).is_file()
             assert p["sandboxPolicy"]["type"] == "readOnly"
+        user = dict(id="prompt", type="userMessage", content=p["input"])
+        saved.setdefault(thread, []).insert(0, dict(id=turn, status="inProgress", items=[user]))
         send(id=key, result=dict(turn=dict(id=turn)))
         notify("turn/started", turn=dict(id=turn))
         if text == "die":
@@ -113,12 +138,14 @@ for line in sys.stdin:
         send(id="ask", method="unknown/request", params={})
         notify("unknown/notice")
         thought = dict(type="reasoning", id="thinking")
+        saved[thread][0]["items"].append(dict(thought, startedAtMs=120, completedAtMs=1520))
         notify("item/started", item=thought, startedAtMs=120)
         notify("item/completed", item=thought, completedAtMs=1520)
         item("commandExecution", command="pwd", aggregatedOutput="folder")
         item("fileChange", changes=[dict(path="x", kind=dict(type="add"), diff="one")])
         notify("item/started", item=dict(type="agentMessage", id="m"))
         notify("item/agentMessage/delta", delta="reply")
+        saved[thread][0]["items"].append(dict(type="agentMessage", id="m", text="reply"))
         if text != "hold":
             notify("item/completed", item=dict(type="agentMessage", id="m", text="reply"))
             finish("completed")

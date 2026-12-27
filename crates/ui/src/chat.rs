@@ -421,12 +421,7 @@ impl Chat {
         };
         self.keep_position();
         self.codex.set(page.agent == protocol::Agent::Codex);
-        if page.agent == protocol::Agent::Codex {
-            // No transcript pages yet. Keep every live turn on this page.
-            self.feed(Timeline::release);
-        } else {
-            self.feed(|timeline| timeline.merge_tail(page));
-        }
+        self.feed(|timeline| timeline.merge_tail(page));
         if self.phase.get_untracked() != Phase::Ready && self.entries.with_untracked(Vec::is_empty)
         {
             self.start_from_last_choice();

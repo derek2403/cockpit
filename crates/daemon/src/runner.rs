@@ -82,6 +82,7 @@ pub struct Session {
     /// Marked as changed whenever the CLI has written files of this session.
     pub files: watch::Sender<()>,
     state: Mutex<SessionState>,
+    codex_turn: Mutex<(u64, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -289,6 +290,7 @@ impl Runner {
                 open_tasks: Default::default(),
                 files: Default::default(),
                 state: Default::default(),
+                codex_turn: Default::default(),
             })
         }))
     }
@@ -389,6 +391,20 @@ fn file_len(path: &Path) -> u64 {
 }
 
 impl Session {
+    pub(crate) fn codex_started(&self, turn: &str) {
+        lock(&self.codex_turn).1 = Some(turn.into());
+    }
+    /// The active turn belongs to socket replay. Keep the last run number
+    /// even after it ends so a concurrent history request notices the change.
+    pub(crate) fn codex_boundary(&self) -> (u64, Option<String>) {
+        let state = lock(&self.state);
+        let (last, turn) = &*lock(&self.codex_turn);
+        match &state.active {
+            Some(run) => (run.run_id - 1, turn.clone()),
+            None => (*last, None),
+        }
+    }
+
     /// Frames to catch up on and the live feed after them, without gap or overlap.
     pub fn subscribe(&self) -> (Vec<Frame>, broadcast::Receiver<Frame>) {
         let mut state = lock(&self.state);
@@ -486,8 +502,10 @@ pub async fn start(
     let (sender, inbox) = mpsc::channel(1);
     {
         let mut session_state = lock(&session.state);
+        let run_id = state.runner.next_run_id();
+        *lock(&session.codex_turn) = (run_id, None);
         session_state.active = Some(ActiveRun {
-            run_id: state.runner.next_run_id(),
+            run_id,
             folder: folder.clone(),
             title: title_from_prompt(&text).or((!images.is_empty()).then(|| IMAGE_TITLE.into())),
             started_ms,

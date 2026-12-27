@@ -455,6 +455,9 @@ async fn history(
     let query = parsed(query)?;
     let id = session_id(&id)?;
     let limit = query.limit.unwrap_or(DEFAULT_PAGE).clamp(1, MAX_PAGE);
+    if state.chats.is_codex(id) {
+        return crate::codex::page(&state, id, query.before, limit).await;
+    }
     let slots = Arc::clone(&state);
     let _slot = slots.scan_slots.acquire().await.map_err(|_| internal())?;
     blocking(move || {

@@ -124,6 +124,26 @@ told why it asks, nor the id of the call.
 
 ## Decisions
 
+- **Codex chats** share one app-server. The daemon starts it on demand and closes its
+  input after a minute without requests or turns. Claude uses its own processes as before.
+  - *Identity.* Private `chats.json` ties each new chat to its folder and agent. The Codex
+    thread id is saved after `turn/start` succeeds. A missing rollout allows a fresh
+    thread only until the first completed turn. Imported threads and older mappings
+    without that information keep their id. An unknown id with no Claude transcript
+    cannot start either agent.
+  - *Lists.* The daemon returns the Claude list with the last Codex rows it has, then
+    refreshes those rows in the background. A change tells the page to ask again.
+    Codex supplies the name or preview, the exact working folder and the update time.
+    Its list gives no message count. File events in the sessions and archive directories
+    and on the session index also refresh the list. Only the mapping is saved by cockpit.
+  - *History.* Read up to 25 complete turns per request, newest first, and show them
+    oldest first. A number scoped to the chat stands for each opaque cursor. These
+    numbers expire on restart or eviction. The current turn belongs to socket replay.
+    If the boundary changes during a read, the daemon reads again. Saved items and
+    live notifications use the same translation. Live reasoning timestamps are on the
+    two notifications, saved timestamps on the item.
+  - *Deleting* uses `thread/archive` after confirmation. Codex can undo it.
+
 - **Auth**: a bearer token is required everywhere except `/api/health`, the static UI and
   files with a ticket (see *Files*), on loopback too (any local web page can reach
   loopback). The daemon refuses to start with a missing, placeholder or under-32-character

@@ -1,5 +1,7 @@
 //! Runs over the shared Codex app-server. Each turn listens only to its own thread.
 mod events;
+mod history;
+pub use history::{Cursors, page};
 mod list;
 pub use list::Index;
 mod server;
@@ -11,6 +13,10 @@ use std::{path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const LOGIN: &str = "Run `codex login` on the Mac";
+fn missing(reason: &str) -> bool {
+    reason.to_ascii_lowercase().contains("no rollout found")
+}
+
 fn failure(error: &Value) -> String {
     let message = error["message"]
         .as_str()
@@ -78,9 +84,7 @@ pub async fn turn(
         resume["threadId"] = json!(thread);
         resume["excludeTurns"] = json!(true);
         match client.call("thread/resume", resume).await {
-            Err(reason)
-                if chat.unconfirmed && reason.to_ascii_lowercase().contains("no rollout found") =>
-            {
+            Err(reason) if chat.unconfirmed && missing(&reason) => {
                 chat.thread = None;
                 client.call("thread/start", params).await?
             }
@@ -119,6 +123,7 @@ pub async fn turn(
     let turn = result["turn"]["id"]
         .as_str()
         .ok_or("Codex returned no turn")?;
+    run.session.codex_started(turn);
     // A refused turn/start has no rollout. Leave the original mapping alone.
     if chat.thread.is_none() {
         chat.thread = Some(thread.clone());

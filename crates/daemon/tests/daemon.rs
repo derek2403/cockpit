@@ -5249,3 +5249,47 @@ async fn codex_rollouts_refresh_the_list_without_a_reload() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn codex_history_pages_and_replay_meet_at_the_start_of_a_turn() {
+    let cockpit = Cockpit::with_codex();
+    let id = cockpit.external_chat().await.session_id;
+    let url = format!("/api/sessions/{id}/history?limit=1");
+    let page: HistoryPage = cockpit.json(&url).await;
+    assert_eq!(page.items.len(), 7);
+    assert!(
+        matches!(&page.items[0].body,HistoryBody::User{text,image_count:1,images} if text=="Later" && images.is_empty())
+    );
+    assert_eq!(
+        page.items[1].body,
+        HistoryBody::Thought { duration_ms: 1400 }
+    );
+    assert!(matches!(&page.items[2].body,HistoryBody::ToolUse{name,..} if name=="Bash"));
+    assert!(
+        matches!(&page.items[3].body,HistoryBody::ToolResult{is_error:true,content,..} if content=="folder")
+    );
+    assert!(matches!(&page.items[4].body,HistoryBody::ToolUse{name,..} if name=="FileChange"));
+    let before = page.prev_cursor.unwrap();
+    let older: HistoryPage = cockpit.json(&format!("{url}&before={before}")).await;
+    assert!(older.prev_cursor.is_none());
+    assert!(matches!(&older.items[0].body,HistoryBody::User{text,..} if text=="Earlier"));
+    let mut ws = cockpit.chat(&id).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    let run = loop {
+        let next = frame(&mut ws).await;
+        if matches!(next.event, ChatEvent::TextDelta { .. }) {
+            break next.run_id;
+        }
+    };
+    assert!(cockpit.path("fake/resumed").exists());
+    let during = cockpit.history(&id).await;
+    assert_eq!(during.completed_run_id, Some(run - 1));
+    assert_eq!(during.items.len(), 8);
+    assert_eq!(during.items[1..], page.items);
+    send(&mut ws, json!({"type":"abort"})).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+    let after = cockpit.history(&id).await;
+    assert_eq!(after.completed_run_id, Some(run));
+    assert!(after.items.len() > 8);
+}
