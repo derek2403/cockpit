@@ -140,7 +140,10 @@ told why it asks, nor the id of the call.
   supported commands only. Unknown names pass through. `/clear` opens a fresh chat.
   Claude can report a breakdown with `/context` and take compaction instructions.
   Codex exposes token counts and accepts only the thread id for explicit compaction.
-  Its Fast control depends on the model's advertised tiers and sets the tier per turn.
+  Fast mode appears below Effort for supported Codex models. Recheck the model at
+  turn start and send its tier id in `serviceTierForTurn`. Codex 0.180.0 calls Fast
+  `priority` in `serviceTiers` and `fast` in the older `additionalSpeedTiers` list.
+  Prefer the current list and leave the thread's default unchanged.
   A limit error and an upcoming reset offer an ordinary one-time job in this same chat,
   one minute after reset. Only a tap schedules it and it can be cancelled.
 - **Files and comments.** Non-image attachments use private uploads and paths in the

@@ -175,7 +175,8 @@ for line in sys.stdin:
         efforts = ["low", "xhigh"] if second else ["medium"]
         model = dict(id="b" if second else "a", displayName="Large" if second else "Small",
                      model="large" if second else "small", isDefault=not second,
-                     serviceTiers=[dict(id="fast", name="Fast")] if second else [],
+                     serviceTiers=[dict(id="priority", name="Fast", description="Faster replies")] if second else [],
+                     additionalSpeedTiers=["fast"] if second else [],
                      defaultReasoningEffort=efforts[0],
                      supportedReasoningEfforts=[dict(reasoningEffort=e) for e in efforts])
         send(id=key, result=dict(data=[model], nextCursor=None if second else "next"))
@@ -269,7 +270,8 @@ for line in sys.stdin:
         if text == "/not-here":
             assert len(p["input"]) == 1
         if text == "fast turn":
-            assert p["model"] == "large" and p["serviceTierForTurn"] == "fast"
+            assert p["model"] == "large" and p["serviceTierForTurn"] == "priority"
+            assert "serviceTier" not in p
         elif text == "standard turn":
             assert "serviceTierForTurn" not in p
         if text == "selection":

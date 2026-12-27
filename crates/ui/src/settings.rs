@@ -387,6 +387,34 @@ mod tests {
 }
 
 #[test]
+fn fast_follows_the_default_and_selected_codex_model() {
+    use protocol::{CodexModel, RunOptions};
+    let default = CodexModel {
+        value: "large".into(),
+        label: "Large".into(),
+        efforts: vec![],
+        default_effort: None,
+        is_default: true,
+        fast: true,
+    };
+    let other = CodexModel {
+        value: "small".into(),
+        label: "Small".into(),
+        is_default: false,
+        fast: false,
+        ..default.clone()
+    };
+    let models = [other, default];
+    let mut choice = RunOptions {
+        fast: true,
+        ..Default::default()
+    };
+    assert!(choices::codex(choice.clone(), &models).fast);
+    choice.model = Some("small".into());
+    assert!(!choices::codex(choice, &models).fast);
+}
+
+#[test]
 fn changing_codex_model_keeps_only_supported_efforts() {
     use protocol::{CodexModel, RunOptions};
     let model = CodexModel {

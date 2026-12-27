@@ -6,6 +6,7 @@ use crate::{
 use axum::{Json, extract::State};
 use protocol::{CodexModel, UsageSnapshot, UsageWindow};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 pub async fn models(State(state): State<Shared>) -> Reply<Vec<CodexModel>> {
     let client = state
@@ -13,11 +14,35 @@ pub async fn models(State(state): State<Shared>) -> Reply<Vec<CodexModel>> {
         .connect(&state)
         .await
         .map_err(|e| bad_request(&e))?;
-    list(&client).await.map(Json).map_err(|e| bad_request(&e))
+    list(&client)
+        .await
+        .map(|catalog| Json(catalog.models))
+        .map_err(|e| bad_request(&e))
 }
 
-pub(super) async fn list(client: &Client) -> Result<Vec<CodexModel>, String> {
-    let mut models = Vec::new();
+#[derive(Default)]
+pub(super) struct Catalog {
+    pub models: Vec<CodexModel>,
+    // Only expose the switch to the page. Resolve its wire id again at turn start.
+    pub fast_tiers: HashMap<String, &'static str>,
+}
+
+fn fast_tier(model: &Value) -> Option<&'static str> {
+    // Codex 0.180.0 lists Fast as "priority" even when the legacy list says "fast".
+    if let Some(tiers) = model["serviceTiers"].as_array().filter(|t| !t.is_empty()) {
+        return ["priority", "fast"]
+            .into_iter()
+            .find(|id| tiers.iter().any(|tier| tier["id"] == *id));
+    }
+    model["additionalSpeedTiers"]
+        .as_array()?
+        .iter()
+        .any(|id| id == "fast")
+        .then_some("fast")
+}
+
+pub(super) async fn list(client: &Client) -> Result<Catalog, String> {
+    let mut catalog = Catalog::default();
     let mut cursor = Value::Null;
     loop {
         let page = client
@@ -36,22 +61,45 @@ pub(super) async fn list(client: &Client) -> Result<Vec<CodexModel>, String> {
                 .flatten()
                 .filter_map(|e| e["reasoningEffort"].as_str().map(str::to_owned))
                 .collect();
-            models.push(CodexModel {
+            let tier = fast_tier(model);
+            if let Some(id) = tier {
+                catalog.fast_tiers.insert(value.into(), id);
+            }
+            catalog.models.push(CodexModel {
                 value: value.into(),
                 label: model["displayName"].as_str().unwrap_or(value).into(),
                 efforts,
                 default_effort: model["defaultReasoningEffort"].as_str().map(str::to_owned),
-                fast: model["serviceTiers"]
-                    .as_array()
-                    .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "fast")),
+                fast: tier.is_some(),
                 is_default: model["isDefault"] == true,
             });
         }
         if !page["nextCursor"].is_string() || page["nextCursor"] == cursor {
-            return Ok(models);
+            return Ok(catalog);
         }
         cursor = page["nextCursor"].clone();
     }
+}
+
+#[test]
+fn fast_uses_the_advertised_tier_and_excludes_ultrafast() {
+    assert_eq!(
+        fast_tier(&json!({"serviceTiers":[{"id":"priority","name":"Fast"}]})),
+        Some("priority")
+    );
+    assert_eq!(
+        fast_tier(&json!({"serviceTiers":[{"id":"fast"}]})),
+        Some("fast")
+    );
+    assert_eq!(
+        fast_tier(&json!({"additionalSpeedTiers":["fast"]})),
+        Some("fast")
+    );
+    assert_eq!(
+        fast_tier(&json!({"serviceTiers":[{"id":"ultrafast"}], "additionalSpeedTiers":["fast"]})),
+        None
+    );
+    assert_eq!(fast_tier(&json!({})), None);
 }
 
 pub async fn usage(State(state): State<Shared>) -> Reply<UsageSnapshot> {

@@ -6199,6 +6199,9 @@ async fn codex_markdown_follows_the_cursor_and_respects_the_folder() {
 #[tokio::test]
 async fn codex_fast_is_checked_against_the_selected_model() {
     let cockpit = Cockpit::with_codex();
+    let models: Vec<protocol::CodexModel> = cockpit.json("/api/codex/models").await;
+    assert!(!models[0].fast);
+    assert!(models[1].fast);
     let (_, mut ws) = cockpit.codex_chat().await;
     for (model, fast, error) in [
         ("small", true, true),

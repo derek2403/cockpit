@@ -479,7 +479,7 @@ fn RunSettings() -> impl IntoView {
                     <button type="button" class="switch-row" role="switch"
                         aria-checked=move || choice.with(|o| o.fast.to_string())
                         on:click=move |_| choice.update(|o| o.fast = !o.fast)>
-                        <span class="switch-text"><b>"Fast"</b><span>"Uses your limit faster"</span></span>
+                        <span class="switch-text"><b>"Fast mode"</b><span>"Faster replies use more of your limit"</span></span>
                         <i class="switch" aria-hidden="true"></i>
                     </button>
                 </section>
