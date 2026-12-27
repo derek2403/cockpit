@@ -102,16 +102,17 @@ pub async fn list(
 }
 
 pub fn skills(data: &Value) -> impl Iterator<Item = &Value> {
+    all_skills(data).filter(|skill| skill["enabled"] == true)
+}
+
+/// Also those that are switched off.
+pub fn all_skills(data: &Value) -> impl Iterator<Item = &Value> {
     data["data"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|row| row["skills"].as_array().into_iter().flatten())
-        .filter(|skill| {
-            skill["enabled"] == true
-                && skill["name"].as_str().is_some_and(valid)
-                && skill["path"].is_string()
-        })
+        .filter(|skill| skill["name"].as_str().is_some_and(valid) && skill["path"].is_string())
 }
 
 #[cfg(test)]

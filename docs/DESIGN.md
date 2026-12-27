@@ -176,12 +176,18 @@ told why it asks, nor the id of the call.
   changed files and binds confirmation to the observed state. Save a private undo
   copy before overwriting. Undo checks for further edits. No files are created or
   deleted in the project. The undo control lasts for this page session.
-- **Agent settings.** The trusted project's page uses Claude's most recent init and
-  Codex's capability calls. Missing runtime data leaves server status unknown.
-  Plugins and hooks are informational. Only the two project guidance files are
-  editable, with stale-write and link checks. MCP requests share the question UI.
-  Structured fields are validated on the Mac. URL-only, secret and unsupported
-  schemas are declined.
+- **Agent settings.** One agent at a time, in four tabs. A tap on a skill puts its command
+  before the text in the prompt box. Codex skills and the plugins of both agents have
+  switches. `claude plugin` and Codex's config calls do the switching. The daemon only
+  accepts what the agent lists, then asks again and reports a switch that did not hold.
+  Claude's skills and servers come from its last init, kept in `claude-inventory.json`.
+  Only the two project guidance files are editable, with stale-write and link checks.
+  MCP requests share the question UI. Structured fields are validated on the Mac.
+  URL-only, secret and unsupported schemas are declined.
+- **Pictures that an agent names.** They open over the chat. Agents save most of them in a
+  temporary folder or name them without a folder. The daemon tries the path, then full
+  paths ending with that name in this chat, the last one first, then the project. Outside
+  the home folder it reads only the temporary folders. Content decides what a picture is.
 
 ### Agent sessions
 

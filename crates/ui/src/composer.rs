@@ -221,6 +221,16 @@ pub fn Composer(
             let _ = field.focus();
         }
     });
+    Effect::new(move || {
+        let Some(command) = chat.insert.get() else {
+            return;
+        };
+        chat.insert.set(None);
+        write(format!("{command} {}", draft.get_untracked().trim_start()));
+        if let Some(field) = field.get_untracked() {
+            let _ = field.focus();
+        }
+    });
     let aimed_well = move || {
         chat.aim
             .with(|aim| aim.as_ref().is_none_or(|aim| chat.reaches(&aim.key)))

@@ -15,6 +15,7 @@ with (home / "starts").open("a") as log:
 
 
 saved = {}
+off = set()
 pending = {}
 forks = set()
 older = dict(id="old", status="completed", items=[
@@ -143,7 +144,7 @@ for line in sys.stdin:
         else:
             send(id=key, result=dict(data=[dict(name="notes", authStatus="notLoggedIn", httpUrl="private")], nextCursor="page"))
     elif method == "plugin/installed":
-        plugin = dict(name="labels", installed=True, enabled=True, source="private")
+        plugin = dict(id="labels@shop", name="labels", installed=True, enabled="labels" not in off, source="private")
         send(id=key, result=dict(marketplaces=[dict(plugins=[plugin])]))
     elif method == "hooks/list":
         hook = dict(eventName="sessionStart", enabled=True, source="user", sourcePath="private")
@@ -151,8 +152,16 @@ for line in sys.stdin:
     elif method == "skills/list":
         assert len(p["cwds"]) == 1
         skills = [dict(name=name, path="/fake/skill", enabled=active, description="Check the tree")
-                  for name, active in [("audit", True), ("off", False)]]
+                  for name, active in [("audit", "audit" not in off), ("off", False)]]
         send(id=key, result=dict(data=[dict(skills=skills)]))
+    elif method == "skills/config/write":
+        assert p["path"] == "/fake/skill"
+        off.discard("audit") if p["enabled"] else off.add("audit")
+        send(id=key, result=dict(effectiveEnabled=p["enabled"]))
+    elif method == "config/value/write":
+        assert p["keyPath"] == 'plugins."labels@shop"' and p["mergeStrategy"] == "upsert"
+        off.discard("labels") if p["value"]["enabled"] else off.add("labels")
+        send(id=key, result=dict(status="ok"))
     elif method == "thread/compact/start":
         thread = p["threadId"]
         assert thread in saved

@@ -98,7 +98,7 @@ impl AppState {
             flags: FlagStore::load(&config.state_dir),
             mentions: Mentions::default(),
             commands: Default::default(),
-            inventory: Default::default(),
+            inventory: crate::inventory::Claude::load(&config.state_dir),
             prompts: PromptStore::load(&config.state_dir),
             jobs: JobStore::load(&config.state_dir),
             previews: PreviewStore::load(&config),

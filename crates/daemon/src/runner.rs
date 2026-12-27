@@ -802,11 +802,17 @@ pub fn locate(
 
 /// `claude -p` in its own process group, with pipes and without this daemon's own settings.
 pub fn claude(config: &Config, cwd: &Path) -> Command {
+    let mut command = claude_cli(config, cwd);
+    command.arg("-p");
+    command
+}
+
+/// For a subcommand such as `claude plugin`, which asks no model.
+pub(crate) fn claude_cli(config: &Config, cwd: &Path) -> Command {
     let mut command = agent_command(&config.claude_bin, cwd);
     if config.claude_dir_is_custom {
         command.env("CLAUDE_CONFIG_DIR", &config.claude_dir);
     }
-    command.arg("-p");
     command
 }
 

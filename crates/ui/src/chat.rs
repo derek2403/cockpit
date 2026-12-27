@@ -142,6 +142,8 @@ pub struct Chat {
     pub to_edit: RwSignal<Vec<LiveMessage>>,
     /// Sent from here but never read; the composer takes them back.
     pub unread: RwSignal<Vec<LiveMessage>>,
+    /// A command that the composer puts before the text in the prompt box.
+    pub insert: RwSignal<Option<String>>,
     /// What Claude waits for, the oldest first.
     pub questions: RwSignal<Vec<Question>>,
     /// The last answer that did not count: the id of the question and why.
@@ -225,6 +227,7 @@ impl Chat {
             wanted: RwSignal::default(),
             to_edit: RwSignal::default(),
             unread: RwSignal::default(),
+            insert: RwSignal::new(None),
             questions: RwSignal::default(),
             refused: RwSignal::new(None),
             aim: RwSignal::new(None),

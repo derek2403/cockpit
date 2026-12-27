@@ -1671,12 +1671,39 @@ pub struct ChatHits {
     pub before: Option<u64>,
 }
 
+/// A skill or plugin.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentItem {
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    /// None if it cannot be switched from here.
+    pub on: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentItemKind {
+    Skill,
+    Plugin,
+}
+
+/// POST /api/folders/{name}/agents
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SwitchAgentItem {
+    pub agent: Agent,
+    pub kind: AgentItemKind,
+    pub id: String,
+    pub on: bool,
+}
+
 /// Project capabilities, without command bodies, server URLs or credentials.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AgentInventory {
-    pub skills: Vec<String>,
+    pub skills: Vec<AgentItem>,
     pub servers: BTreeMap<String, String>,
-    pub plugins: Vec<String>,
+    pub plugins: Vec<AgentItem>,
     pub hooks: Vec<String>,
     pub notes: Vec<String>,
     /// None for a file that cannot be safely edited. Empty for a new file.

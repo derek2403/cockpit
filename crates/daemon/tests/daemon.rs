@@ -2328,12 +2328,46 @@ async fn mcp_forms_and_agent_settings_for_both_agents() {
     .unwrap();
     let listed: Value = cockpit.json(path).await;
     assert!(!listed.to_string().contains("private"));
-    assert_eq!(listed["claude"]["skills"], json!(["summarize"]));
+    let ids = |agent: &str, kind: &str| {
+        let items = listed[agent][kind].as_array().unwrap().iter();
+        json!(items.map(|i| json!([i["id"], i["on"]])).collect::<Vec<_>>())
+    };
+    assert_eq!(ids("claude", "skills"), json!([["summarize", null]]));
     assert_eq!(listed["claude"]["servers"]["docs"], "Sign in required");
-    assert_eq!(listed["claude"]["plugins"], json!(["files"]));
+    assert_eq!(
+        ids("claude", "plugins"),
+        json!([["files@shop", true], ["fixed@org", null]])
+    );
     assert_eq!(listed["claude"]["hooks"], json!(["PreToolUse · project"]));
-    assert_eq!(listed["codex"]["skills"], json!(["audit"]));
-    assert_eq!(listed["codex"]["plugins"], json!(["labels"]));
+    assert_eq!(
+        ids("codex", "skills"),
+        json!([["audit", true], ["off", false]])
+    );
+    assert_eq!(ids("codex", "plugins"), json!([["labels@shop", true]]));
+    for (agent, kind, id) in [
+        ("claude", "plugin", "files@shop"),
+        ("codex", "plugin", "labels@shop"),
+        ("codex", "skill", "audit"),
+    ] {
+        for on in [false, true] {
+            let body = json!({"agent":agent,"kind":kind,"id":id,"on":on});
+            let reply = cockpit.job_request(Method::POST, path, body).await;
+            assert_eq!(reply.0, StatusCode::OK, "{reply:?}");
+            let now: Value = cockpit.json(path).await;
+            let mut items = now[agent][format!("{kind}s")].as_array().unwrap().iter();
+            assert_eq!(items.find(|i| i["id"] == id).unwrap()["on"], on);
+        }
+    }
+    for (agent, kind, id) in [
+        ("claude", "plugin", "fixed@org"),
+        ("claude", "plugin", "unknown@shop"),
+        ("claude", "skill", "summarize"),
+        ("codex", "plugin", "unknown"),
+    ] {
+        let body = json!({"agent":agent,"kind":kind,"id":id,"on":false});
+        let reply = cockpit.job_request(Method::POST, path, body).await;
+        assert_eq!(reply.0, StatusCode::BAD_REQUEST, "{id}");
+    }
     assert_eq!(listed["codex"]["hooks"], json!(["sessionStart · user"]));
     assert_eq!(listed["codex"]["servers"]["source"], "Failed");
     assert_eq!(listed["codex"]["servers"]["notes"], "Sign in required");

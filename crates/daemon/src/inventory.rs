@@ -3,13 +3,17 @@
 use crate::{
     commands, files,
     routes::{ApiFailure, Reply, bad_request, resolve},
-    state::{Shared, lock},
+    runner,
+    state::{Shared, lock, read_private, write_private},
 };
 use axum::{
     Json,
     extract::{Path, Query, State},
 };
-use protocol::{Agent, AgentInventory, EditInstructions, ProjectAgents};
+use protocol::{
+    Agent, AgentInventory, AgentItem, AgentItemKind, EditInstructions, ProjectAgents,
+    SwitchAgentItem,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -18,15 +22,76 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path as FsPath, PathBuf},
-    sync::Mutex,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 use uuid::Uuid;
 
-#[derive(Default)]
-pub struct Claude(Mutex<HashMap<String, AgentInventory>>);
+type Known = HashMap<String, AgentInventory>;
+
+/// What Claude reported at the start of its last run in each folder. It is kept on
+/// disk, so that a restart of the daemon does not empty the page.
+pub struct Claude(Arc<Store>);
+
+struct Store {
+    path: PathBuf,
+    known: Mutex<Known>,
+    writer: Mutex<()>,
+}
+
 impl Claude {
+    pub fn load(dir: &FsPath) -> Self {
+        let path = dir.join("claude-inventory.json");
+        Self(Arc::new(Store {
+            known: Mutex::new(read_private(&path)),
+            path,
+            writer: Mutex::new(()),
+        }))
+    }
+
     pub fn remember(&self, folder: &str, info: AgentInventory) {
-        lock(&self.0).insert(folder.to_owned(), info);
+        let old = lock(&self.0.known).insert(folder.to_owned(), info.clone());
+        if old.as_ref() == Some(&info) {
+            return;
+        }
+        let store = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let _writer = lock(&store.writer);
+            let known = serde_json::to_vec(&*lock(&store.known));
+            if let Ok(bytes) = known
+                && let Err(e) = write_private(&store.path, &bytes)
+            {
+                tracing::warn!("could not save claude-inventory.json: {e}");
+            }
+        });
+    }
+}
+
+/// Text from an agent or a plugin, for one line of the page.
+fn brief(text: &Value) -> String {
+    let line = text.as_str().unwrap_or_default();
+    line.lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(240)
+        .collect()
+}
+
+fn first(texts: [&Value; 3]) -> String {
+    let texts = texts.into_iter().map(brief);
+    texts
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .unwrap_or_default()
+}
+
+fn plain(name: &str) -> AgentItem {
+    AgentItem {
+        id: name.into(),
+        name: name.into(),
+        ..Default::default()
     }
 }
 
@@ -45,25 +110,24 @@ pub fn init(raw: &[u8]) -> Option<AgentInventory> {
     let mut info = AgentInventory::default();
     for item in entries(&line["skills"]) {
         if let Some(name) = item.as_str().or_else(|| item["name"].as_str()) {
-            info.skills.push(name.into())
+            info.skills.push(plain(name))
         }
     }
     for item in entries(&line["plugins"]) {
         if let Some(name) = item["name"].as_str() {
-            info.plugins.push(name.into())
+            info.plugins.push(plain(name))
         }
     }
     for item in entries(&line["mcp_servers"]) {
         if let Some(name) = item["name"].as_str() {
-            info.servers.insert(
-                name.into(),
-                status(&item["status"], &Value::Null, false).into(),
-            );
+            let state = match status(&item["status"], &Value::Null, false) {
+                // They go on connecting after this report.
+                "Starting" => "Connects with a chat",
+                state => state,
+            };
+            info.servers.insert(name.into(), state.into());
         }
     }
-    info.notes.push(
-        "Claude reports skills, plugins and servers at the start of its last run here.".into(),
-    );
     Some(info)
 }
 
@@ -83,6 +147,65 @@ fn status(runtime: &Value, auth: &Value, error: bool) -> &'static str {
     }
 }
 
+fn codex_plugins(data: &Value) -> impl Iterator<Item = AgentItem> {
+    entries(&data["marketplaces"])
+        .flat_map(|market| entries(&market["plugins"]))
+        .filter(|plugin| plugin["installed"] == true)
+        .filter_map(|plugin| {
+            let name = plugin["name"].as_str()?;
+            let about = &plugin["interface"];
+            Some(AgentItem {
+                id: plugin["id"].as_str().unwrap_or(name).into(),
+                name: first([&about["displayName"], &plugin["name"], &Value::Null]),
+                about: first([&about["shortDescription"], &Value::Null, &Value::Null]),
+                on: plugin["id"].as_str().and(plugin["enabled"].as_bool()),
+            })
+        })
+}
+
+/// The answer of a subcommand of the CLI. It asks no model.
+async fn claude_plugin(state: &Shared, cwd: &FsPath, args: &[&str]) -> Option<Value> {
+    let mut command = runner::claude_cli(&state.config, cwd);
+    command
+        .arg("plugin")
+        .args(args)
+        .arg("--json")
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let done = tokio::time::timeout(Duration::from_secs(15), command.output());
+    let done = done.await.ok()?.ok()?;
+    if !done.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&done.stdout).ok()
+}
+
+/// Each plugin, and the settings it is switched in.
+fn claude_plugins(data: &Value) -> Vec<(AgentItem, &str)> {
+    let mut found: Vec<(AgentItem, &str)> = Vec::new();
+    for plugin in entries(data) {
+        let Some(id) = plugin["id"].as_str() else {
+            continue;
+        };
+        if found.iter().any(|(item, _)| item.id == id) {
+            continue;
+        }
+        let scope = plugin["scope"].as_str().unwrap_or_default();
+        let can_switch = matches!(scope, "user" | "project" | "local");
+        let name = Value::from(id.split('@').next().unwrap_or(id));
+        let item = AgentItem {
+            id: id.into(),
+            name: first([&plugin["displayName"], &name, &Value::Null]),
+            about: first([&plugin["summary"], &plugin["description"], &Value::Null]),
+            on: plugin["enabled"].as_bool().filter(|_| can_switch),
+        };
+        found.push((item, scope));
+    }
+    found
+}
+
 async fn codex(state: &Shared, cwd: &FsPath, thread: Option<String>) -> AgentInventory {
     let mut info = AgentInventory::default();
     let Ok(client) = state.codex.connect(state).await else {
@@ -97,23 +220,20 @@ async fn codex(state: &Shared, cwd: &FsPath, thread: Option<String>) -> AgentInv
     );
     if let Ok(data) = skills {
         info.skills
-            .extend(commands::skills(&data).filter_map(|s| s["name"].as_str().map(String::from)));
+            .extend(commands::all_skills(&data).map(|s| AgentItem {
+                about: first([
+                    &s["interface"]["shortDescription"],
+                    &s["shortDescription"],
+                    &s["description"],
+                ]),
+                on: s["enabled"].as_bool(),
+                ..plain(s["name"].as_str().unwrap_or_default())
+            }));
     } else {
         info.notes.push("Could not list Codex skills.".into())
     }
     if let Ok(data) = plugins {
-        for plugin in entries(&data["marketplaces"]).flat_map(|market| entries(&market["plugins"]))
-        {
-            if plugin["installed"] == true
-                && let Some(name) = plugin["name"].as_str()
-            {
-                info.plugins.push(if plugin["enabled"] == false {
-                    format!("{name} (disabled)")
-                } else {
-                    name.into()
-                });
-            }
-        }
+        info.plugins.extend(codex_plugins(&data));
     } else {
         info.notes.push("Could not list Codex plugins.".into())
     }
@@ -225,13 +345,10 @@ pub async fn get(
     Query(current): Query<Current>,
 ) -> Reply<ProjectAgents> {
     let cwd = trusted(&state, &folder).await?;
-    let mut claude = lock(&state.inventory.0)
+    let mut claude = lock(&state.inventory.0.known)
         .get(&folder)
         .cloned()
-        .unwrap_or_else(|| AgentInventory {
-            notes: vec!["Run Claude in this project to see skills, plugins and servers.".into()],
-            ..Default::default()
-        });
+        .unwrap_or_default();
     hooks(
         &mut claude,
         &state.config.claude_dir,
@@ -251,20 +368,83 @@ pub async fn get(
         "settings.local.json",
     );
     instructions(&mut claude, &cwd.join("CLAUDE.md"));
-    let codex = if state.config.codex_bin.is_some() {
-        let thread = current
-            .session
-            .and_then(|id| Uuid::parse_str(&id).ok())
-            .and_then(|id| state.chats.get(id))
-            .filter(|chat| chat.agent == Agent::Codex && chat.folder == folder)
-            .and_then(|chat| chat.thread);
+    let thread = current
+        .session
+        .and_then(|id| Uuid::parse_str(&id).ok())
+        .and_then(|id| state.chats.get(id))
+        .filter(|chat| chat.agent == Agent::Codex && chat.folder == folder)
+        .and_then(|chat| chat.thread);
+    let of_codex = async {
+        state.config.codex_bin.as_ref()?;
         let mut info = codex(&state, &cwd, thread).await;
         instructions(&mut info, &cwd.join("AGENTS.md"));
         Some(info)
-    } else {
-        None
     };
+    let (plugins, codex) = tokio::join!(claude_plugin(&state, &cwd, &["list"]), of_codex);
+    if let Some(plugins) = plugins {
+        let plugins = claude_plugins(&plugins).into_iter();
+        claude.plugins = plugins.map(|(item, _)| item).collect();
+    }
     Ok(Json(ProjectAgents { claude, codex }))
+}
+
+/// Switches one thing that the agent itself lists, and asks the agent again: only
+/// what it then says counts.
+async fn switched(state: &Shared, cwd: &FsPath, wanted: &SwitchAgentItem) -> Option<bool> {
+    let on = wanted.on;
+    if wanted.agent == Agent::Claude {
+        if wanted.kind != AgentItemKind::Plugin {
+            return None;
+        }
+        let find = |data: &Value| {
+            let mut list = claude_plugins(data).into_iter();
+            let (item, scope) = list.find(|(item, _)| item.id == wanted.id)?;
+            Some((item.on?, scope.to_owned()))
+        };
+        let (_, scope) = find(&claude_plugin(state, cwd, &["list"]).await?)?;
+        let verb = if on { "enable" } else { "disable" };
+        claude_plugin(state, cwd, &[verb, &wanted.id, "--scope", &scope]).await?;
+        return Some(find(&claude_plugin(state, cwd, &["list"]).await?)?.0 == on);
+    }
+    let client = state.codex.connect(state).await.ok()?;
+    let cwds = json!({"cwds":[cwd]});
+    if wanted.kind == AgentItemKind::Skill {
+        let listed = client.call("skills/list", cwds).await.ok()?;
+        let skill = commands::all_skills(&listed).find(|s| s["name"] == wanted.id.as_str())?;
+        let change = json!({"path":skill["path"],"enabled":on});
+        let now = client.call("skills/config/write", change).await.ok()?;
+        return Some(now["effectiveEnabled"] == on);
+    }
+    let find = |data: &Value| {
+        let mut list = codex_plugins(data);
+        list.find(|item| item.id == wanted.id)?.on
+    };
+    find(&client.call("plugin/installed", cwds.clone()).await.ok()?)?;
+    if wanted.id.contains(['"', '\\']) {
+        return None;
+    }
+    let change = json!({
+        "keyPath": format!("plugins.\"{}\"", wanted.id),
+        "value": {"enabled":on},
+        "mergeStrategy": "upsert",
+    });
+    client.call("config/value/write", change).await.ok()?;
+    Some(find(&client.call("plugin/installed", cwds).await.ok()?)? == on)
+}
+
+pub async fn switch(
+    State(state): State<Shared>,
+    Path(folder): Path<String>,
+    Json(wanted): Json<SwitchAgentItem>,
+) -> Reply<()> {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let cwd = trusted(&state, &folder).await?;
+    let _one = ONE.lock().await;
+    match switched(&state, &cwd, &wanted).await {
+        Some(true) => Ok(Json(())),
+        Some(false) => Err(bad_request("Other settings on the Mac keep this as it is")),
+        None => Err(bad_request("This could not be switched")),
+    }
 }
 
 // Serialize saves from multiple devices and catch stale edits before replacing the file.

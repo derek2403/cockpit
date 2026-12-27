@@ -2,6 +2,16 @@
 # Stands in for the real CLI: same arguments, stream and transcript shapes. The prompt
 # picks the behaviour. Files in $HOME let a test look inside and hold a run open.
 note() { echo '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","origin":{"kind":"task-notification"}}'; }
+if [ "$1" = plugin ]; then
+    off="$HOME/plugin-off"
+    case "$2" in
+        disable) [ "$3 $4 $5" = "files@shop --scope user" ] && : > "$off" ;;
+        enable) rm -f "$off" ;;
+    esac
+    [ -e "$off" ] && on=false || on=true
+    printf '[{"id":"files@shop","displayName":"Files","summary":"Finds files","scope":"user","enabled":%s,"installPath":"private"},{"id":"fixed@org","scope":"managed","enabled":true}]' "$on"
+    exit 0
+fi
 case " $* " in *" --fork-session --session-id "*)
     [ "$(cat)" = "/context" ] || exit 1
     dir="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')"

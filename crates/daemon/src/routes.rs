@@ -68,7 +68,9 @@ pub fn router(state: Shared) -> Router {
         )
         .route(
             "/api/folders/{name}/agents",
-            get(crate::inventory::get).put(crate::inventory::save),
+            get(crate::inventory::get)
+                .put(crate::inventory::save)
+                .post(crate::inventory::switch),
         )
         .route("/api/health", get(health))
         .route("/api/codex/models", get(crate::codex::models))
