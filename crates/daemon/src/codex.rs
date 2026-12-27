@@ -4,6 +4,7 @@ mod controls;
 pub use controls::{models, usage};
 mod events;
 mod history;
+pub(crate) use history::export;
 pub use history::{Cursors, page};
 mod list;
 pub use list::Index;

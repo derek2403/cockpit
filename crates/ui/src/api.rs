@@ -82,6 +82,40 @@ async fn exchange_until<T: DeserializeOwned>(
     json: Option<String>,
     signal: &AbortSignal,
 ) -> Result<T, Failure> {
+    let body = fetch_text(settings, method, path, json, signal).await?;
+    serde_json::from_str(&body).map_err(|_| {
+        Failure::Refused("The Mac sent an answer this page does not understand.".into())
+    })
+}
+
+pub async fn chat_markdown(
+    settings: &Settings,
+    folder: &str,
+    id: &str,
+    commands: bool,
+) -> Result<String, Failure> {
+    let path = format!(
+        "/api/sessions/{}/markdown?folder={}&commands={commands}",
+        encode(id),
+        encode(folder)
+    );
+    fetch_text(
+        settings,
+        "GET",
+        &path,
+        None,
+        &AbortSignal::timeout_with_u32(120_000),
+    )
+    .await
+}
+
+async fn fetch_text(
+    settings: &Settings,
+    method: &str,
+    path: &str,
+    json: Option<String>,
+    signal: &AbortSignal,
+) -> Result<String, Failure> {
     let unreachable = |_: JsValue| Failure::Unreachable;
     let headers = Headers::new().map_err(unreachable)?;
     headers
@@ -110,10 +144,8 @@ async fn exchange_until<T: DeserializeOwned>(
         .map_err(unreachable)?;
     let body = body.as_string().unwrap_or_default();
     match status {
-        204 => serde_json::from_str("null").map_err(|_| Failure::NotFound),
-        200..=299 => serde_json::from_str(&body).map_err(|_| {
-            Failure::Refused("The Mac sent an answer this page does not understand.".into())
-        }),
+        204 => Ok("null".into()),
+        200..=299 => Ok(body),
         401 => Err(Failure::Unauthorized),
         404 => Err(Failure::NotFound),
         409 => Err(Failure::Conflict),

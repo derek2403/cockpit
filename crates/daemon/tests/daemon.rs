@@ -5880,3 +5880,62 @@ async fn codex_review_is_unavailable_without_codex() {
     assert_eq!(cockpit.review(ID).await.status(), StatusCode::BAD_REQUEST);
     assert!(!cockpit.path("args").exists());
 }
+
+impl Cockpit {
+    async fn markdown(&self, id: &str, options: &str) -> String {
+        let res = self
+            .get(&format!("/api/sessions/{id}/markdown?folder=app{options}"))
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(
+            res.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/markdown")
+        );
+        res.text().await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn claude_markdown_includes_older_pages_and_fences_output() {
+    let cockpit = Cockpit::start();
+    let mut lines: Vec<_> = (0..140)
+        .map(|i| cockpit.user("app", &format!("Prompt {i}.")))
+        .collect();
+    lines.extend([
+        json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","name":"Bash","id":"b","input":{"command":"echo sample"}}]}}),
+        json!({"type":"user","message":{"content":[
+            {"type":"tool_result","tool_use_id":"b","content":"sample\n````\nend"}]}}),
+    ]);
+    cockpit.write_transcript("app", ID, &lines);
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "What **next**?").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    let plain = cockpit.markdown(ID, "").await;
+    assert_eq!(plain.matches("Prompt ").count(), 140);
+    assert!(plain.find("Prompt 0.").unwrap() < plain.find("Prompt 139.").unwrap());
+    assert!(plain.contains("What **next**?") && plain.contains("Hello there"));
+    assert!(!plain.contains("sample"));
+    let full = cockpit.markdown(ID, "&commands=true").await;
+    assert!(full.contains("```sh\necho sample\n```"));
+    assert!(full.contains("`````text\nsample\n````\nend\n`````"));
+}
+
+#[tokio::test]
+async fn codex_markdown_follows_the_cursor_and_respects_the_folder() {
+    let cockpit = Cockpit::with_codex();
+    let id = cockpit.external_chat().await.session_id;
+    let plain = cockpit.markdown(&id, "&commands=false").await;
+    assert!(plain.find("Earlier").unwrap() < plain.find("Later").unwrap());
+    assert_eq!(plain.matches("Done").count(), 1);
+    assert!(!plain.contains("pwd") && !plain.contains("folder"));
+    let full = cockpit.markdown(&id, "&commands=true").await;
+    assert!(full.contains("```sh\npwd\n```"));
+    assert!(full.contains("```text\nfolder\n```"));
+    assert!(full.find("pwd").unwrap() < full.find("Done").unwrap());
+    let path = format!("/api/sessions/{id}/markdown?folder=my_app");
+    assert!(cockpit.get(&path).await.status().is_client_error());
+}

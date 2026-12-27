@@ -209,14 +209,18 @@ impl Record {
 
     /// The items this record contributes to a conversation. `offset` is where its line
     /// starts, which makes ids unique and stable in an append-only file.
-    pub fn into_items(mut self, offset: u64) -> Vec<HistoryItem> {
+    pub fn into_items(self, offset: u64) -> Vec<HistoryItem> {
+        self.items(offset, true)
+    }
+
+    pub(super) fn items(mut self, offset: u64, trim: bool) -> Vec<HistoryItem> {
         let timestamp_ms = self.timestamp.as_deref().and_then(parse_timestamp);
         let bodies = if !self.is_visible() {
             Vec::new()
         } else {
             match self.kind.as_str() {
-                "user" => self.user_bodies(timestamp_ms),
-                "assistant" => self.assistant_bodies(timestamp_ms),
+                "user" => self.user_bodies(timestamp_ms, trim),
+                "assistant" => self.assistant_bodies(timestamp_ms, trim),
                 "system" => self.system_notice().into_iter().collect(),
                 "attachment" => self.queued_bodies(offset, timestamp_ms),
                 _ => Vec::new(),
@@ -233,7 +237,7 @@ impl Record {
             .collect()
     }
 
-    fn assistant_bodies(&mut self, at: Option<u64>) -> Vec<HistoryBody> {
+    fn assistant_bodies(&mut self, at: Option<u64>, trim: bool) -> Vec<HistoryBody> {
         let thought = self
             .thinking_duration_ms
             .filter(|&ms| ms >= MIN_THOUGHT_MS)
@@ -264,7 +268,7 @@ impl Record {
                             bodies.push(HistoryBody::ToolUse {
                                 tool_use_id: id,
                                 name,
-                                input: trim_input(input),
+                                input: if trim { trim_input(input) } else { input },
                             });
                             bodies.extend(task.map(|task| HistoryBody::Task { task }));
                         }
@@ -302,7 +306,7 @@ impl Record {
             .unwrap_or_default()
     }
 
-    fn user_bodies(&mut self, at: Option<u64>) -> Vec<HistoryBody> {
+    fn user_bodies(&mut self, at: Option<u64>, trim: bool) -> Vec<HistoryBody> {
         let origin = self.origin.take().and_then(|o| o.kind);
         let mut bodies = Vec::new();
         let mut texts = Vec::new();
@@ -318,9 +322,12 @@ impl Record {
                             let Some(tool_use_id) = block.tool_use_id else {
                                 continue;
                             };
-                            let (content, truncated) = trim_output(
-                                block.content.map(Content::into_text).unwrap_or_default(),
-                            );
+                            let content = block.content.map(Content::into_text).unwrap_or_default();
+                            let (content, truncated) = if trim {
+                                trim_output(content)
+                            } else {
+                                (content, false)
+                            };
                             let task = self
                                 .tool_use_result
                                 .take()

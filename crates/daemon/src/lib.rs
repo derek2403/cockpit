@@ -17,6 +17,7 @@ pub mod hook;
 pub mod hooks;
 pub mod live;
 pub mod mac;
+mod markdown;
 pub mod mentions;
 pub mod messages;
 pub mod opened;

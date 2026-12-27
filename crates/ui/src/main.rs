@@ -17,6 +17,7 @@ mod copy;
 mod dom;
 mod entry;
 mod explorer;
+mod export;
 mod files;
 mod filetypes;
 mod fold;

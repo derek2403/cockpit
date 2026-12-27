@@ -820,6 +820,8 @@ fn Details() -> impl IntoView {
                 </Show>
             </dl>
             <CopyCommand />
+            {move || side.chat.get().map(|chat| view! { <crate::export::Export chat=chat /> })}
+
         </Fold>
     }
 }

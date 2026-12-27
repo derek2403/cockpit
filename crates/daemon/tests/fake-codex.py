@@ -83,10 +83,14 @@ for line in sys.stdin:
                     dict(row, id="wrong", cwd="elsewhere")]
         send(id=key, result=dict(data=rows, nextCursor=None))
     elif method == "thread/turns/list":
-        assert p["itemsView"] == "full" and p["sortDirection"] == "desc"
+        assert p["itemsView"] == "full" and p["sortDirection"] in ("desc", "asc")
         turns = saved.get(p["threadId"], [])
-        start = 0 if not p["cursor"] else int(p["cursor"].split(":")[1])
-        end = start + p["limit"]
+        start = 0 if not p.get("cursor") else int(p["cursor"].split(":")[1])
+        if p["sortDirection"] == "asc":
+            turns = turns[::-1]
+            end = start + 1  # Even a short export needs a second request.
+        else:
+            end = start + p["limit"]
         cursor = f"page:{end}" if end < len(turns) else None
         send(id=key, result=dict(data=turns[start:end], nextCursor=cursor))
     elif method == "thread/name/set":

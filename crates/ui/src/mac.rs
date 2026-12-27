@@ -1,8 +1,5 @@
 //! The Mac itself: keeping it awake, how it is doing, what runs on it, and its clipboard.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use leptos::html;
 use leptos::prelude::*;
 use protocol::{
@@ -11,7 +8,7 @@ use protocol::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::HtmlElement;
 
 use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
@@ -624,25 +621,6 @@ enum ByHand {
     Send,
 }
 
-/// Safari takes a clipboard item only during the tap, so it gets a promise of the text.
-fn write_later(text: &js_sys::Promise) -> Option<js_sys::Promise> {
-    if !window().is_secure_context() {
-        return None;
-    }
-    let content = js_sys::Object::new();
-    js_sys::Reflect::set(&content, &"text/plain".into(), text).ok()?;
-    let item = web_sys::ClipboardItem::new_with_record_from_str_to_blob_promise(&content).ok()?;
-    let items = js_sys::Array::of1(&item);
-    Some(window().navigator().clipboard().write(&items))
-}
-
-fn blob(text: &str) -> Result<JsValue, JsValue> {
-    let options = web_sys::BlobPropertyBag::new();
-    options.set_type("text/plain");
-    let parts = js_sys::Array::of1(&text.into());
-    web_sys::Blob::new_with_str_sequence_and_options(&parts, &options).map(Into::into)
-}
-
 #[component]
 fn Clipboard() -> impl IntoView {
     let cockpit = use_cockpit();
@@ -665,36 +643,22 @@ fn Clipboard() -> impl IntoView {
         said.set(None);
         by_hand.set(ByHand::No);
         busy.set(true);
-        let fetched = Rc::new(RefCell::new(Err(Failure::Unreachable)));
-        let keep = Rc::clone(&fetched);
-        let text = future_to_promise(async move {
-            let answer = ask::<(), ClipboardText>(cockpit, "GET", "/clipboard", None).await;
-            let answer = answer.map(|content| content.text);
-            let result = match &answer {
-                Ok(text) => blob(text),
-                Err(_) => Err(JsValue::NULL),
-            };
-            *keep.borrow_mut() = answer;
-            result
-        });
-        let written = write_later(&text);
-        spawn_local(async move {
-            let is_copied = match written {
-                Some(written) => JsFuture::from(written).await.is_ok(),
-                None => false,
-            };
-            // The browser may refuse before the text is there.
-            let _ = JsFuture::from(text).await;
-            match fetched.replace(Err(Failure::Unreachable)) {
+        crate::dom::copy_later(
+            async move {
+                ask::<(), ClipboardText>(cockpit, "GET", "/clipboard", None)
+                    .await
+                    .map(|answer| answer.text)
+            },
+            move |answer| match answer {
                 Err(failure) => done(Err(message(&failure))),
-                Ok(_) if is_copied => done(Ok("Copied. You can paste it on this device.".into())),
-                Ok(text) => {
+                Ok(None) => done(Ok("Copied. You can paste it on this device.".into())),
+                Ok(Some(text)) => {
                     by_hand.try_set(ByHand::Copy(text));
                     done(Ok("The browser wants a press of its own for this:".into()));
                     focus(root, ".mac-by-hand button");
                 }
-            }
-        });
+            },
+        );
     };
 
     let send = move |text: String| {

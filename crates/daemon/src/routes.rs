@@ -82,6 +82,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/sessions/{id}", delete(delete_session))
         .route("/api/sessions/{id}/title", put(rename_session))
         .route("/api/sessions/{id}/history", get(history))
+        .route("/api/sessions/{id}/markdown", get(crate::markdown::export))
         .route("/api/sessions/{id}/btw", post(btw::ask))
         .route(
             "/api/prompts",

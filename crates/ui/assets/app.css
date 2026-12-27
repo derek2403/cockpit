@@ -1236,6 +1236,15 @@ button:disabled {
   margin-top: 4px;
 }
 
+.chat-export {
+  display: grid;
+  gap: 8px;
+}
+
+.chat-export button {
+  min-height: max(var(--control), 40px);
+}
+
 /* Chat */
 
 .chat {

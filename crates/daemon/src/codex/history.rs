@@ -109,7 +109,7 @@ pub async fn page(
             {
                 continue;
             }
-            append(&mut page.items, turn, &state.config.state_dir);
+            append(&mut page.items, turn, &state.config.state_dir, true);
         }
         let next = result["nextCursor"]
             .as_str()
@@ -154,11 +154,52 @@ fn cut(items: &mut Vec<HistoryItem>, limit: usize) -> Option<String> {
     (start > 0).then(|| items[0].id.clone())
 }
 
-fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path) {
+/// Unlike the screen, export reads forward so each page can be dropped immediately.
+pub(crate) async fn export(
+    state: &Shared,
+    thread: &str,
+    doc: &mut crate::markdown::Markdown,
+) -> Result<(), crate::routes::ApiFailure> {
+    let client = state
+        .codex
+        .connect(state)
+        .await
+        .map_err(|e| bad_request(&e))?;
+    let mut cursor: Option<String> = None;
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let params = json!({"threadId":thread,"itemsView":"full","sortDirection":"asc",
+            "cursor":cursor,"limit":25});
+        let result = client
+            .call("thread/turns/list", params)
+            .await
+            .map_err(|e| bad_request(&e))?;
+        let turns = result["data"]
+            .as_array()
+            .ok_or_else(|| bad_request("Cannot read Codex history"))?;
+        for turn in turns {
+            let mut items = Vec::new();
+            append(&mut items, turn, &state.config.state_dir, false);
+            for item in items {
+                doc.push(item.body);
+            }
+        }
+        let Some(next) = result["nextCursor"].as_str() else {
+            return Ok(());
+        };
+        if !seen.insert(next.to_owned()) {
+            return Err(bad_request("Codex repeated a page of history"));
+        }
+        cursor = Some(next.to_owned());
+    }
+}
+
+fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path, trim: bool) {
     let Some(turn_id) = turn["id"].as_str() else {
         return;
     };
     let mut events = Events::default();
+    events.full_commands = !trim;
     let started = turn["startedAt"].as_u64().map(|s| s.saturating_mul(1000));
     let entries = turn["items"].as_array().into_iter().flatten();
     let has_prompt = entries.clone().any(|item| item["type"] == "userMessage");
@@ -280,6 +321,7 @@ mod tests {
             &mut all,
             &json!({"id":"turn","items":tools}),
             Path::new("."),
+            true,
         );
         assert_eq!(all.len(), 1000);
         let ids = |items: &[HistoryItem]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
@@ -311,6 +353,7 @@ mod tests {
                 &mut items,
                 &json!({"id":"turn","items":entries}),
                 Path::new("."),
+                true,
             );
             assert_eq!(items.len(), 2);
             assert!(matches!(&items[0].body,Body::User{text,..} if text=="Review changes"));

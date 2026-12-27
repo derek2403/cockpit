@@ -185,6 +185,61 @@ pub fn on_wake(wake: impl Fn(bool) + 'static) {
     listen(&window(), "online", move |_| wake(true));
 }
 
+/// Safari takes a clipboard item only during the tap, so it gets a promise of the text.
+fn write_later(text: &js_sys::Promise) -> Option<js_sys::Promise> {
+    if !window().is_secure_context() {
+        return None;
+    }
+    let content = js_sys::Object::new();
+    js_sys::Reflect::set(&content, &"text/plain".into(), text).ok()?;
+    let item = web_sys::ClipboardItem::new_with_record_from_str_to_blob_promise(&content).ok()?;
+    let items = js_sys::Array::of1(&item);
+    let clipboard = window().navigator().clipboard();
+    js_sys::Reflect::get(&clipboard, &"write".into())
+        .ok()?
+        .dyn_into::<Function>()
+        .ok()?;
+    Some(clipboard.write(&items))
+}
+
+fn blob(text: &str) -> Result<JsValue, JsValue> {
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type("text/plain");
+    let parts = js_sys::Array::of1(&text.into());
+    web_sys::Blob::new_with_str_sequence_and_options(&parts, &options).map(Into::into)
+}
+
+/// Start the write during the tap. Return the text for a second tap if the
+/// browser refuses the write, or has no Clipboard API (plain HTTP).
+pub fn copy_later<E: 'static>(
+    fetch: impl Future<Output = Result<String, E>> + 'static,
+    done: impl FnOnce(Result<Option<String>, E>) + 'static,
+) {
+    let fetched = Rc::new(RefCell::new(None));
+    let keep = Rc::clone(&fetched);
+    let text = wasm_bindgen_futures::future_to_promise(async move {
+        let answer = fetch.await;
+        let result = match &answer {
+            Ok(text) => blob(text),
+            Err(_) => Err(JsValue::NULL),
+        };
+        *keep.borrow_mut() = Some(answer);
+        result
+    });
+    let written = write_later(&text);
+    spawn_local(async move {
+        let copied = match written {
+            Some(written) => JsFuture::from(written).await.is_ok(),
+            None => false,
+        };
+        // The browser may refuse before the text is there.
+        let _ = JsFuture::from(text).await;
+        if let Some(answer) = fetched.take() {
+            done(answer.map(|text| (!copied).then_some(text)));
+        }
+    });
+}
+
 /// Copies text, also on plain-http origins where the Clipboard API does not exist.
 pub fn copy_text(text: String, done: impl FnOnce(bool) + 'static) {
     if window().is_secure_context() {

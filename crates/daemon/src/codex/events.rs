@@ -9,6 +9,7 @@ pub struct Events {
     text_seen: bool,
     last_reply: String,
     plan: u64,
+    pub(super) full_commands: bool,
 }
 
 impl Events {
@@ -90,11 +91,17 @@ impl Events {
                 return Some(Event::Thought { duration_ms });
             }
             "commandExecution" if start => {
-                return Some(tool(
+                let input = json!({"command":command(item["command"].as_str()?)});
+                return Some(Event::ToolUse {
                     id,
-                    "Bash",
-                    json!({"command":command(item["command"].as_str()?)}),
-                ));
+                    name: "Bash".into(),
+                    input: if self.full_commands {
+                        input
+                    } else {
+                        trim_input(input)
+                    },
+                    parent_tool_use_id: None,
+                });
             }
             "fileChange" if start => {
                 return Some(tool(id, "FileChange", json!({"changes":item["changes"]})));
@@ -121,12 +128,15 @@ impl Events {
             | "collabAgentToolCall" => {}
             _ => return None,
         }
-        let (content, truncated) = trim_output(
-            item["aggregatedOutput"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-        );
+        let output = item["aggregatedOutput"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let (content, truncated) = if self.full_commands && kind == "commandExecution" {
+            (output, false)
+        } else {
+            trim_output(output)
+        };
         let is_error = matches!(
             item["status"].as_str(),
             Some("failed" | "declined" | "cancelled")
