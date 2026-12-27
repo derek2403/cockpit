@@ -67,6 +67,17 @@ esac
 echo "$@" > "$HOME/args"
 env > "$HOME/env"
 id=$3
+capture_roles() {
+    while [ "$#" -ge 2 ]; do
+        if [ "$1" = --agents ]; then
+            cp -p "$2" "$HOME/roles.json" || exit 1
+            printf '%s' "$2" > "$HOME/role-path"
+            break
+        fi
+        shift
+    done
+}
+capture_roles "$@"
 # The next message on the input: its id and its text, still escaped for JSON.
 next_message() {
     while IFS= read -r line; do
@@ -138,6 +149,14 @@ esac
 record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
 init
 case "$prompt" in
+    "Planning: ask plan"*"<cockpit-brain>"*) prompt="ask plan" ;;
+    *"Brain planning chat."*)
+        case "$prompt" in
+            "Planning: hold planning"*) touch "$HOME/planning"; wait_for release ;;
+            "Planning: failed planning"*) exit 1 ;;
+        esac
+        result 'Define the API contract before connecting the UI.\nPROJECT MEMORY: Test API compatibility before release.'
+        exit 0 ;;
     "usage exhausted")
         echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":4102444800}}}}'
         echo '{"type":"result","is_error":true,"result":"You hit your usage limit"}'

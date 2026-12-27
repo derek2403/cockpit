@@ -9,19 +9,23 @@ use axum::{
     Json,
     extract::{State, rejection::JsonRejection},
 };
-use protocol::{Agent, BrainAction, BrainMember, BrainTask, DashboardEvent, MAX_PROMPT_BYTES};
+use protocol::{BrainAction, BrainMember, BrainTask, DashboardEvent, MAX_PROMPT_BYTES};
 use uuid::Uuid;
 
 use crate::{
-    options,
     routes::{self, ApiFailure, Reply, bad_request, blocking, not_saved, resolve, session_id},
     runner,
     state::{Shared, lock, read_private, write_private},
 };
 
+mod clusters;
+pub(crate) mod planning;
+pub(crate) use clusters::delegation;
+
 pub(crate) struct Rooms {
     path: PathBuf,
     current: Mutex<Vec<BrainTask>>,
+    planning: Mutex<planning::Ledger>,
     /// Serialize roster changes through the first prompt. Runs only read
     /// current, so even a new member sees its role when it starts.
     writer: tokio::sync::Mutex<()>,
@@ -32,16 +36,10 @@ impl Rooms {
         let path = dir.join("brain.json");
         Self {
             current: Mutex::new(read_private(&path)),
+            planning: Mutex::new(planning::Ledger::load(dir)),
             writer: Default::default(),
             path,
         }
-    }
-
-    pub fn plan_only(&self, session: Uuid) -> bool {
-        let id = session.to_string();
-        lock(&self.current)
-            .iter()
-            .any(|t| t.members.iter().skip(1).any(|m| m.session_id == id))
     }
 
     async fn save(&self, next: Vec<BrainTask>) -> Result<(), ApiFailure> {
@@ -120,6 +118,8 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
         }
         BrainAction::SetDone { id, .. }
         | BrainAction::Invite { id, .. }
+        | BrainAction::Cluster { id, .. }
+        | BrainAction::Configure { id, .. }
         | BrainAction::Attach { id, .. }
         | BrainAction::Remove { id, .. } => {
             let index = next
@@ -133,10 +133,13 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     if next[index].done
         && matches!(
             action,
-            BrainAction::Attach { .. } | BrainAction::Invite { .. }
+            BrainAction::Attach { .. }
+                | BrainAction::Invite { .. }
+                | BrainAction::Cluster { .. }
+                | BrainAction::Configure { .. }
         )
     {
-        return Err(bad_request("Reopen the task before adding an agent"));
+        return Err(bad_request("Reopen the task before changing a cluster"));
     }
     // A run and a change to that chat's membership cannot pass each other.
     // Keep the session alive until the new roster is durable.
@@ -153,34 +156,29 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
             message,
             ..
         } => {
-            let name = label(&name)?;
             if message.trim().is_empty() || message.len() > MAX_PROMPT_BYTES {
                 return Err(bad_request("Enter a first message of at most 1 MB"));
             }
-            if agent == Agent::Claude {
-                options::check(&options).map_err(|e| bad_request(&e))?;
-            } else if options
-                .model
-                .iter()
-                .chain(&options.effort)
-                .any(|value| value.len() > 256)
-            {
-                // Codex checks its actual catalog once the turn starts. Bound what
-                // the roster can retain, including after a failed first prompt.
-                return Err(bad_request("Choose a Codex model and effort from the list"));
-            }
-            let shared = state.clone();
-            if !blocking(move || shared.trust.is_trusted(&path)).await? {
-                return Err(bad_request("Trust this folder before starting a chat"));
-            }
-            let id = routes::create_chat(&state, &folder, agent).await?;
-            next[index].members.push(BrainMember {
-                session_id: id.to_string(),
+            let id = clusters::add(
+                &state,
+                &mut next[index],
+                path,
                 name,
                 agent,
-                options: options.clone(),
-            });
+                options.clone(),
+                vec![],
+            )
+            .await?;
             first = Some((id, options, message));
+        }
+        BrainAction::Cluster {
+            name,
+            agent,
+            options,
+            roles,
+            ..
+        } => {
+            clusters::add(&state, &mut next[index], path, name, agent, options, roles).await?;
         }
         BrainAction::Attach {
             name,
@@ -210,12 +208,18 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
                 name,
                 agent: state.chats.get(id).map(|c| c.agent).unwrap_or_default(),
                 options: Default::default(),
+                roles: vec![],
             });
         }
         BrainAction::Remove {
-            session_id: raw, ..
+            session_id: ref raw,
+            ..
+        }
+        | BrainAction::Configure {
+            session_id: ref raw,
+            ..
         } => {
-            let id = session_id(&raw)?;
+            let id = session_id(raw)?;
             let key = id.to_string();
             let members = &mut next[index].members;
             let at = members
@@ -226,10 +230,24 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
             _starting = session.starting.lock().await;
             if session.is_active() {
                 return Err(bad_request(
-                    "Wait for this chat to finish before removing it",
+                    "Wait for this chat to finish before changing its cluster",
                 ));
             }
-            members.remove(at);
+            if let BrainAction::Configure {
+                name,
+                options,
+                mut roles,
+                ..
+            } = action
+            {
+                let member = &mut members[at];
+                clusters::validate(member.agent, &options, &mut roles)?;
+                member.name = label(&name)?;
+                member.options = options;
+                member.roles = roles;
+            } else {
+                members.remove(at);
+            }
         }
     }
     let updated = next[index].clone();

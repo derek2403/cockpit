@@ -99,6 +99,7 @@ struct SessionState {
 
 struct ActiveRun {
     run_id: u64,
+    planning: Option<crate::brain::planning::ReplySlot>,
     folder: String,
     title: Option<String>,
     started_ms: u64,
@@ -474,6 +475,9 @@ impl Session {
 impl SessionState {
     fn publish(&mut self, event: ChatEvent) {
         let Some(run) = &mut self.active else { return };
+        if let Some(slot) = &mut run.planning {
+            slot.observe(&event);
+        }
         run.last_seq += 1;
         let name = supersedes(&event);
         let frame = encode(run.run_id, run.last_seq, event);
@@ -489,6 +493,7 @@ type ReviewStart = (oneshot::Sender<Result<(), String>>, serde_json::Value);
 
 pub enum Prompt {
     Text(String),
+    Planning(String, crate::brain::planning::ReplySlot),
     /// The handover request waits until the new chat can be opened.
     Review(oneshot::Sender<Result<(), String>>, protocol::ReviewRequest),
 }
@@ -502,8 +507,13 @@ pub async fn start(
     mut options: RunOptions,
     images: Vec<String>,
 ) -> Result<(), String> {
+    let mut planning = None;
     let (text, review) = match prompt {
         Prompt::Text(text) => (text, None),
+        Prompt::Planning(text, reply) => {
+            planning = Some(reply);
+            (text, None)
+        }
         Prompt::Review(ready, review) => {
             let scope=match &review.target{
                 protocol::ReviewTarget::UncommittedChanges=>"the uncommitted changes in this folder, including staged, unstaged and untracked files".into(),
@@ -527,9 +537,6 @@ pub async fn start(
         }
     };
     check_text(&text, &images)?;
-    if !state.chats.is_codex(session.id) {
-        options::check(&options)?;
-    }
     if state.shutdown.is_cancelled() {
         return Err("The daemon is shutting down".into());
     }
@@ -539,15 +546,20 @@ pub async fn start(
     }
     // Membership edits also take session.starting. A stale client, scheduled
     // prompt or queued follow-up cannot opt another member out of plan mode.
-    let plan_only = state.brain.plan_only(session.id);
+    let in_planning = planning.is_some();
+    let plan_only = state.brain.configure_turn(session.id, &mut options) || in_planning;
     options.plan |= plan_only;
-    let (cwd, transcript, files) = {
+    if !state.chats.is_codex(session.id) {
+        options::check(&options)?;
+    }
+    let (cwd, transcript, files, roles) = {
         let (state, folder, id) = (Arc::clone(state), folder.clone(), session.id);
         let images = images.clone();
         tokio::task::spawn_blocking(move || {
             let (cwd, transcript) = check(&state, &folder, id)?;
             let files = uploads::resolve(&state.config.state_dir, &images)?;
-            Ok::<_, String>((cwd, transcript, files))
+            let roles = state.brain.claude_roles(id, &state.config.state_dir)?;
+            Ok::<_, String>((cwd, transcript, files, roles))
         })
         .await
         .map_err(|_| "Internal error".to_owned())??
@@ -565,6 +577,7 @@ pub async fn start(
         session.begin_agents(run_id, &folder, options.model.clone(), title.clone());
         session_state.active = Some(ActiveRun {
             run_id,
+            planning,
             folder: folder.clone(),
             title,
             started_ms,
@@ -616,9 +629,11 @@ pub async fn start(
         turns,
     };
     state.notify_session(&run.folder, session.id);
-    if run.review.is_none() {
+    if run.review.is_none() && !in_planning {
         prompts::record(state, &text);
     }
+    // Keep the user's own words in the live chat and prompt history.
+    let text = state.brain.brief(session.id, text, in_planning);
     if state.chats.is_codex(session.id) {
         state.tasks.spawn(async move {
             let mut run = run;
@@ -647,7 +662,13 @@ pub async fn start(
     let mut command = command(state, session.id, &cwd, transcript.is_some(), &options);
     uploads::allow(&mut command, &state.config.state_dir);
     let text = uploads::prompt(text, &files);
-    state.tasks.spawn(run.execute(command, text, inbox, abort));
+    if let Some(file) = &roles {
+        command.arg("--agents").arg(&file.0);
+    }
+    state.tasks.spawn(async move {
+        run.execute(command, text, inbox, abort).await;
+        drop(roles);
+    });
     Ok(())
 }
 
@@ -682,7 +703,14 @@ pub async fn say(
             return Err("Send text to this subagent".into());
         }
     }
-    let inbox = session.inbox().ok_or(OVER)?;
+    let inbox = {
+        let current = lock(&session.state);
+        let active = current.active.as_ref().ok_or(OVER)?;
+        if active.planning.is_some() {
+            return Err("Wait for the planning reply before sending a private message".into());
+        }
+        active.inbox.clone()
+    };
     let files = {
         let (state, images) = (Arc::clone(state), images.clone());
         tokio::task::spawn_blocking(move || uploads::resolve(&state.config.state_dir, &images))
@@ -1635,7 +1663,7 @@ impl Drop for Run {
         // Before the session is free, as the next run sets it again.
         lock(&self.session.children).clear();
         self.session.open_tasks.send_replace(None);
-        let ended = {
+        let mut ended = {
             let mut state = lock(&self.session.state);
             state.publish(ChatEvent::Done {
                 is_error: self.outcome.is_error,
@@ -1651,6 +1679,9 @@ impl Drop for Run {
             state.live.take_if(|live| live.receiver_count() == 0);
             ended
         };
+        if let Some(slot) = ended.as_mut().and_then(|r| r.planning.take()) {
+            slot.finish(&self.state, self.outcome.aborted, self.outcome.is_error);
+        }
         // Nobody asked for the end that a stopping daemon brings about.
         let is_cut_off = self.outcome.aborted && self.state.shutdown.is_cancelled();
         if (!self.outcome.aborted || is_cut_off) && !self.continues {
@@ -1801,6 +1832,7 @@ mod tests {
         let mut state = SessionState {
             active: Some(ActiveRun {
                 run_id: 9,
+                planning: None,
                 folder: String::new(),
                 title: None,
                 started_ms: 0,

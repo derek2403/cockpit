@@ -281,6 +281,10 @@ for line in sys.stdin:
             assert (p["model"], p["effort"]) == ("large", "xhigh")
             window = dict(usedPercent=32, resetsAt=4102444800, windowDurationMins=300)
             send(method="account/rateLimits/updated", params=dict(rateLimits=dict(primary=window)))
+        if "cluster settings test" in text:
+            assert (p["model"], p["effort"]) == ("large", "xhigh")
+            assert "Reviewer, model small, effort medium: Check the tests" in text
+            (home / "roles-seen").touch()
         if text == "brain review":
             assert read_only and p["sandboxPolicy"]["type"] == "readOnly"
             assert (p["model"], p["effort"]) == ("large", "xhigh")
@@ -298,6 +302,12 @@ for line in sys.stdin:
         saved.setdefault(thread, []).insert(0, dict(id=turn, status="inProgress", items=[user]))
         send(id=key, result=dict(turn=dict(id=turn)))
         notify("turn/started", turn=dict(id=turn))
+        if "Brain planning chat." in text:
+            assert p["sandboxPolicy"]["type"] == "readOnly"
+            (home / "plan").write_text(text)
+            item("agentMessage", text="Build the UI against test data first.\nPROJECT MEMORY: Cover empty and error states.")
+            finish("completed")
+            continue
         if text in ("mcp form", "approve", "ask save rule", "deny", "choices", "withdraw", "silent", "skip", "lost"):
             fields = dict(threadId=thread, turnId=turn, itemId="action")
             request = key

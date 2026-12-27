@@ -540,6 +540,7 @@ mod tests {
             name: "Developer".into(),
             agent: Agent::Codex,
             options: RunOptions::default(),
+            roles: vec![],
         });
         let tasks = [task];
         for agent in [Agent::Claude, Agent::Codex] {

@@ -19,6 +19,17 @@ pub struct BrainMember {
     pub name: String,
     pub agent: Agent,
     pub options: RunOptions,
+    #[serde(default)]
+    pub roles: Vec<BrainRole>,
+}
+
+/// Delegation preferences for one cluster, using the lead's provider.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BrainRole {
+    pub name: String,
+    pub instructions: String,
+    #[serde(default)]
+    pub options: RunOptions,
 }
 
 /// POST /api/brain returns the updated task.
@@ -41,6 +52,23 @@ pub enum BrainAction {
         #[serde(default)]
         options: RunOptions,
         message: String,
+    },
+    /// Prepare a lead without spending a turn.
+    Cluster {
+        id: String,
+        name: String,
+        agent: Agent,
+        #[serde(default)]
+        options: RunOptions,
+        #[serde(default)]
+        roles: Vec<BrainRole>,
+    },
+    Configure {
+        id: String,
+        session_id: String,
+        name: String,
+        options: RunOptions,
+        roles: Vec<BrainRole>,
     },
     Attach {
         id: String,
@@ -70,4 +98,60 @@ pub struct AgentChild {
     pub parent: Option<String>,
     pub task: TaskInfo,
     pub waiting: bool,
+}
+
+/// One task conversation and the project notes visible to all tasks in its folder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Planning {
+    pub messages: Vec<PlanMessage>,
+    pub memory: Vec<PlanNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanMessage {
+    pub id: String,
+    pub session_id: Option<String>,
+    pub author: String,
+    pub text: String,
+    pub at_ms: i64,
+    pub state: PlanState,
+    /// Names at the time of sending, even if a cluster is later renamed.
+    #[serde(default)]
+    pub recipients: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanState {
+    Pending,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanNote {
+    pub id: String,
+    pub author: String,
+    pub task: String,
+    pub text: String,
+    pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PlanAction {
+    Send {
+        id: String,
+        text: String,
+        sessions: Vec<String>,
+    },
+    Remember {
+        id: String,
+        text: String,
+        message_id: Option<String>,
+    },
+    Forget {
+        id: String,
+        note_id: String,
+    },
 }

@@ -454,7 +454,7 @@ fn user_text(
         .map(|text| {
             let (own, ids) = uploads::split(text);
             images.extend(ids);
-            own
+            crate::brain::planning::visible(own)
         })
         .collect();
     let text = own.join("\n");
