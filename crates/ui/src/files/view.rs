@@ -10,7 +10,6 @@ use web_sys::HtmlMediaElement;
 use super::items::name_of;
 use super::{ErrorLine, use_files};
 use crate::api;
-use crate::blocks::file_language;
 use crate::chat::on_copy_click;
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::{local_time, page_origin, sleep};
@@ -79,7 +78,7 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
 pub fn Content(path: String, facts: RwSignal<Option<String>>, wait: u32) -> impl IntoView {
     let files = use_files();
     let name = StoredValue::new(name_of(&path).to_owned());
-    let language = StoredValue::new(file_language(name_of(&path)));
+    let language = StoredValue::new(highlight::file_language(name_of(&path)));
     let path = StoredValue::new(path);
     let preview = RwSignal::new(None::<FilePreview>);
     let failed = RwSignal::new(false);
@@ -141,7 +140,7 @@ pub fn Content(path: String, facts: RwSignal<Option<String>>, wait: u32) -> impl
                     view! { <div class="markdown file-page" on:click=on_copy_click inner_html=html></div> }
                         .into_any()
                 } else {
-                    let html = highlight::to_html(&language, &text);
+                    let html = highlight::file_to_html(&language, &text);
                     view! { <pre class="file-text"><code inner_html=html></code></pre> }.into_any()
                 };
                 view! {

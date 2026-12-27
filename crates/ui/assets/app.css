@@ -40,6 +40,7 @@
   --tk-variable: #8f4b00;
   --tk-operator: #a62d68;
   --tk-keyword: #7738b8;
+  --tk-type: #0b6a74;
   --tk-number: #8f4b00;
   --tk-comment: #666666;
   --link: #0a56b5;
@@ -118,6 +119,7 @@
   --tk-variable: #e8b878;
   --tk-operator: #ec9dbd;
   --tk-keyword: #c9a4f3;
+  --tk-type: #7cc9d2;
   --tk-number: #e8b878;
   --tk-comment: #9a9a9a;
   --link: #80b8ff;
@@ -1703,6 +1705,10 @@ pre code {
 
 .tk-keyword {
   color: var(--tk-keyword);
+}
+
+.tk-type {
+  color: var(--tk-type);
 }
 
 .tk-number {

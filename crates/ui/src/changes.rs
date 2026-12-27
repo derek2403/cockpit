@@ -948,10 +948,7 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
 
 /// One element per line, as text for the browser to parse: much faster than a view for each.
 fn to_html(path: &str, diff: &FileDiff) -> String {
-    let lang = match path.rsplit('/').next().and_then(|n| n.rsplit_once('.')) {
-        Some((_, extension)) => extension.to_ascii_lowercase(),
-        None => String::new(),
-    };
+    let lang = highlight::file_language(path);
     let lines = || diff.hunks.iter().flat_map(|hunk| &hunk.lines);
     // Worth a mention only where it is not the same everywhere.
     let is_dos = lines().all(|line| line.ends_with('\r') || line.starts_with('\\'));

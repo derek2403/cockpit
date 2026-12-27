@@ -6,8 +6,10 @@
 
 use crate::markdown::escape;
 
-/// Longer code stays plain: it would take thousands of elements.
+/// Longer code in a chat stays plain: it would take thousands of elements.
 const MAX_BYTES: usize = 50_000;
+/// A file is alone on screen, so it may take more: all that the daemon sends of one.
+const MAX_FILE_BYTES: usize = 512 << 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Token {
@@ -20,6 +22,7 @@ pub enum Token {
     Variable,
     Operator,
     Keyword,
+    Type,
     Number,
     Comment,
 }
@@ -34,6 +37,7 @@ impl Token {
             Token::Variable => "tk-variable",
             Token::Operator => "tk-operator",
             Token::Keyword => "tk-keyword",
+            Token::Type => "tk-type",
             Token::Number => "tk-number",
             Token::Comment => "tk-comment",
         }
@@ -43,7 +47,7 @@ impl Token {
 /// Splits code into tokens whose texts add up to exactly the input. `lang` is the name in
 /// a Markdown fence or a file extension.
 pub fn highlight(lang: &str, code: &str) -> Vec<(Token, String)> {
-    spans(lang, code)
+    spans(lang, code, MAX_BYTES)
         .into_iter()
         .map(|(token, text)| (token, text.to_owned()))
         .collect()
@@ -51,8 +55,38 @@ pub fn highlight(lang: &str, code: &str) -> Vec<(Token, String)> {
 
 /// [`highlight`] as HTML, with all text escaped.
 pub fn to_html(lang: &str, code: &str) -> String {
+    html_of(lang, code, MAX_BYTES)
+}
+
+/// [`to_html`] for a whole file, which may be longer.
+pub fn file_to_html(lang: &str, code: &str) -> String {
+    html_of(lang, code, MAX_FILE_BYTES)
+}
+
+/// What the tokenizers call the language of a file: mostly its extension.
+pub fn file_language(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    // `.env.example` is written like `.env`.
+    let name = [".example", ".sample", ".template"]
+        .iter()
+        .find_map(|end| name.strip_suffix(end))
+        .unwrap_or(&name);
+    match name {
+        "cargo.lock" | "poetry.lock" | "uv.lock" => return "toml".into(),
+        "yarn.lock" => return "yaml".into(),
+        "makefile" | "gnumakefile" | "justfile" => return "makefile".into(),
+        "codeowners" => return "gitignore".into(),
+        _ if name == ".env" || name.starts_with(".env.") => return "env".into(),
+        _ if name == "dockerfile" || name.starts_with("dockerfile.") => return "dockerfile".into(),
+        _ => {}
+    }
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    extension.unwrap_or_default().to_owned()
+}
+
+fn html_of(lang: &str, code: &str, max: usize) -> String {
     let mut html = String::with_capacity(code.len() * 2);
-    for (token, text) in spans(lang, code) {
+    for (token, text) in spans(lang, code, max) {
         let text = escape(text);
         if token == Token::Plain {
             html += &text;
@@ -65,13 +99,13 @@ pub fn to_html(lang: &str, code: &str) -> String {
     html
 }
 
-fn spans<'a>(lang: &str, code: &'a str) -> Vec<(Token, &'a str)> {
+fn spans<'a>(lang: &str, code: &'a str, max: usize) -> Vec<(Token, &'a str)> {
     let mut out = Out {
         code,
         at: 0,
         spans: Vec::new(),
     };
-    if code.len() <= MAX_BYTES {
+    if code.len() <= max {
         tokenize(lang, &mut out);
     }
     out.to(code.len(), Token::Plain);
@@ -81,24 +115,31 @@ fn spans<'a>(lang: &str, code: &'a str) -> Vec<(Token, &'a str)> {
 fn tokenize(lang: &str, out: &mut Out) {
     let end = out.code.len();
     match lang.to_ascii_lowercase().as_str() {
-        "bash" | "sh" | "zsh" | "shell" | "ksh" | "fish" => Shell::new(out, false).run(),
+        "bash" | "sh" | "zsh" | "shell" | "ksh" | "fish" | "command" | "makefile" | "make"
+        | "mk" => Shell::new(out, false).run(),
         "console" | "terminal" | "shell-session" | "shellsession" | "sh-session" => {
             Shell::new(out, true).run()
         }
         "rust" | "rs" => plain_code(out, end, &RUST),
-        "js" | "javascript" | "jsx" | "mjs" | "cjs" | "ts" | "typescript" | "tsx" | "mts" => {
-            plain_code(out, end, &SCRIPT)
-        }
+        "js" | "javascript" | "jsx" | "mjs" | "cjs" | "ts" | "typescript" | "tsx" | "mts"
+        | "cts" => plain_code(out, end, &SCRIPT),
         "python" | "py" | "python3" => plain_code(out, end, &PYTHON),
         "go" | "golang" => plain_code(out, end, &GO),
         "c" | "h" | "cpp" | "c++" | "cc" | "hpp" | "java" | "kotlin" | "kt" | "swift" | "cs"
         | "csharp" => plain_code(out, end, &C_LIKE),
+        "sol" | "solidity" => plain_code(out, end, &SOLIDITY),
+        "glsl" | "frag" | "vert" | "wgsl" => plain_code(out, end, &SHADER),
+        "proto" | "protobuf" => plain_code(out, end, &PROTO),
+        "dockerfile" | "docker" => plain_code(out, end, &DOCKER),
+        "gitignore" | "dockerignore" | "gitattributes" => plain_code(out, end, &PATTERNS),
         "sql" | "sqlite" | "postgres" | "postgresql" | "mysql" => plain_code(out, end, &SQL),
-        "json" | "jsonc" | "json5" | "jsonl" => plain_code(out, end, &JSON),
-        "toml" | "ini" => plain_code(out, end, &TOML),
+        "json" | "jsonc" | "json5" | "jsonl" | "webmanifest" => plain_code(out, end, &JSON),
+        "toml" | "ini" | "env" | "dotenv" | "editorconfig" | "gitmodules" => {
+            plain_code(out, end, &TOML)
+        }
         "yaml" | "yml" => yaml(out, end),
         "css" | "scss" | "less" => css(out, end),
-        "html" | "xml" | "svg" | "vue" | "svelte" => html(out, end),
+        "html" | "xml" | "svg" | "plist" | "vue" | "svelte" => html(out, end),
         "diff" | "patch" => diff(out, end),
         _ => {}
     }
@@ -869,12 +910,16 @@ enum Style {
     Script,
     Json,
     Toml,
+    /// Words are only words: nothing but keywords, strings and comments has a colour.
+    Words,
 }
 
 struct Lang {
     style: Style,
     /// Separated by spaces, with one at either end. Lower case if `any_case`.
     keywords: &'static str,
+    /// Those that do not begin with a capital letter, in the same form.
+    types: &'static str,
     any_case: bool,
     line_comment: &'static [&'static str],
     block_comment: bool,
@@ -885,6 +930,7 @@ struct Lang {
 const RUST: Lang = Lang {
     style: Style::Rust,
     keywords: " as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type union unsafe use where while ",
+    types: " bool char f32 f64 i128 i16 i32 i64 i8 isize str u128 u16 u32 u64 u8 usize ",
     any_case: false,
     line_comment: &["//"],
     block_comment: true,
@@ -893,7 +939,8 @@ const RUST: Lang = Lang {
 
 const SCRIPT: Lang = Lang {
     style: Style::Script,
-    keywords: " abstract any as async await boolean break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in instanceof interface keyof let namespace never new null number of private protected public readonly return satisfies set static string super switch this throw true try type typeof undefined unknown var void while with yield ",
+    keywords: " abstract as async await break case catch class const continue debugger declare default delete do else enum export extends false finally for from function get if implements import in instanceof interface keyof let namespace new null of private protected public readonly return satisfies set static super switch this throw true try type typeof undefined var void while with yield ",
+    types: " any boolean never number object string symbol unknown ",
     any_case: false,
     line_comment: &["//"],
     block_comment: true,
@@ -903,6 +950,7 @@ const SCRIPT: Lang = Lang {
 const PYTHON: Lang = Lang {
     style: Style::Python,
     keywords: " False None True and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return self try while with yield ",
+    types: " bool bytes dict float frozenset int list object set str tuple ",
     any_case: false,
     line_comment: &["#"],
     block_comment: false,
@@ -911,7 +959,8 @@ const PYTHON: Lang = Lang {
 
 const GO: Lang = Lang {
     style: Style::Other,
-    keywords: " any bool break byte case chan const continue default defer else error fallthrough false float64 for func go goto if import int int64 interface iota map nil package range return rune select string struct switch true type uint64 var ",
+    keywords: " break case chan const continue default defer else fallthrough false for func go goto if import interface iota map nil package range return select struct switch true type var ",
+    types: " any bool byte complex128 complex64 error float32 float64 int int16 int32 int64 int8 rune string uint uint16 uint32 uint64 uint8 uintptr ",
     any_case: false,
     line_comment: &["//"],
     block_comment: true,
@@ -920,16 +969,69 @@ const GO: Lang = Lang {
 
 const C_LIKE: Lang = Lang {
     style: Style::Other,
-    keywords: " abstract auto bool boolean break byte case catch char class const constexpr continue data default defer delete do double else enum explicit extends extern false final finally float for fun func guard if implements import in inline int interface internal let long namespace new nil null nullptr object override package private protected public return self short signed sizeof static string struct super switch template this throw throws true try typedef typename union unsigned using val var virtual void volatile when where while ",
+    keywords: " abstract auto break case catch class const constexpr continue data default defer delete do else enum explicit extends extern false final finally for fun func guard if implements import in inline interface internal let namespace new nil null nullptr object override package private protected public return self signed sizeof static string struct super switch template this throw throws true try typedef typename union unsigned using val var virtual volatile when where while ",
+    types: " bool boolean byte char double float int int16_t int32_t int64_t int8_t long short size_t uint16_t uint32_t uint64_t uint8_t void ",
     any_case: false,
     line_comment: &["//"],
     block_comment: true,
     quotes: b"\"'",
 };
 
+const SOLIDITY: Lang = Lang {
+    style: Style::Other,
+    keywords: " abstract anonymous as assembly break calldata case catch constant constructor continue contract default delete do else emit enum error event external fallback false final for from function global if immutable import indexed interface internal is layout leave let library mapping memory modifier new override payable pragma private public pure receive return returns revert solidity storage struct super switch this throw transient true try type unchecked using view virtual while ",
+    types: " address bool byte bytes fixed int string ufixed uint ",
+    any_case: false,
+    line_comment: &["//"],
+    block_comment: true,
+    quotes: b"\"'",
+};
+
+const SHADER: Lang = Lang {
+    style: Style::Other,
+    keywords: " attribute break case const continue default discard do else false flat fn for highp if in inout invariant layout let loop lowp mediump out precision return smooth struct switch true uniform var varying while ",
+    types: " array atomic bool f32 float i32 int ivec2 ivec3 ivec4 mat2 mat2x2 mat3 mat3x3 mat4 mat4x4 sampler sampler2D sampler3D samplerCube u32 uint uvec2 uvec3 uvec4 vec2 vec3 vec4 void ",
+    any_case: false,
+    line_comment: &["//"],
+    block_comment: true,
+    quotes: b"\"",
+};
+
+const PROTO: Lang = Lang {
+    style: Style::Other,
+    keywords: " enum extend extensions false import map max message oneof option optional package public repeated required reserved returns rpc service stream syntax to true weak ",
+    types: " bool bytes double fixed32 fixed64 float int32 int64 sfixed32 sfixed64 sint32 sint64 string uint32 uint64 ",
+    any_case: false,
+    line_comment: &["//"],
+    block_comment: true,
+    quotes: b"\"'",
+};
+
+const DOCKER: Lang = Lang {
+    style: Style::Words,
+    keywords: " ADD ARG AS CMD COPY ENTRYPOINT ENV EXPOSE FROM HEALTHCHECK LABEL MAINTAINER ONBUILD RUN SHELL STOPSIGNAL USER VOLUME WORKDIR ",
+    types: "",
+    any_case: false,
+    line_comment: &["#"],
+    block_comment: false,
+    quotes: b"\"'",
+};
+
+/// Such as `.gitignore`.
+const PATTERNS: Lang = Lang {
+    style: Style::Words,
+    keywords: "",
+    types: "",
+    any_case: false,
+    line_comment: &["#"],
+    block_comment: false,
+    quotes: b"",
+};
+
 const SQL: Lang = Lang {
     style: Style::Other,
     keywords: " add all alter and any as asc begin between bigint boolean by cascade case check column commit constraint create cross database date default delete desc distinct drop else end except exists explain false foreign from full function grant group having if in index inner insert int integer intersect into is join key left like limit not null numeric offset on or order outer over partition primary references replace returning revoke right rollback select serial set table temporary text then timestamp to transaction trigger true truncate union unique update using values varchar view when where with ",
+    types: "",
     any_case: true,
     line_comment: &["--"],
     block_comment: true,
@@ -939,6 +1041,7 @@ const SQL: Lang = Lang {
 const JSON: Lang = Lang {
     style: Style::Json,
     keywords: " true false null ",
+    types: "",
     any_case: false,
     line_comment: &["//"],
     block_comment: true,
@@ -948,6 +1051,7 @@ const JSON: Lang = Lang {
 const TOML: Lang = Lang {
     style: Style::Toml,
     keywords: " true false inf nan ",
+    types: "",
     any_case: false,
     line_comment: &["#", ";"],
     block_comment: false,
@@ -966,6 +1070,20 @@ impl Lang {
             word.to_owned()
         };
         self.keywords.contains(&format!(" {word} "))
+    }
+
+    /// Whether names say what they are by how they are written.
+    fn has_names(&self) -> bool {
+        !self.any_case && !matches!(self.style, Style::Json | Style::Toml | Style::Words)
+    }
+
+    fn is_type(&self, word: &str) -> bool {
+        // `uint256` and `bytes32` of Solidity.
+        let base = word.trim_end_matches(|c: char| c.is_ascii_digit());
+        let is_sized = matches!(base, "uint" | "int" | "bytes");
+        word.len() <= 16
+            && (self.types.contains(&format!(" {word} "))
+                || is_sized && self.types.contains(&format!(" {base} ")))
     }
 }
 
@@ -1016,7 +1134,7 @@ fn plain_code(out: &mut Out, end: usize, lang: &Lang) {
                 _ => {}
             }
             let is_operator = b"+-*/%=<>!&|^~?:".contains(&c);
-            let token = if is_operator && lang.style != Style::Json {
+            let token = if is_operator && !matches!(lang.style, Style::Json | Style::Words) {
                 Token::Operator
             } else {
                 Token::Plain
@@ -1032,19 +1150,60 @@ fn word(out: &mut Out, end: usize, lang: &Lang) {
         is_word(b) || b == b'$' && lang.style == Style::Script
     });
     let stop = boundary(out.code, stop);
-    let next = *out.bytes().get(stop).unwrap_or(&0);
-    let token = if lang.is_keyword(&out.code[at..stop]) {
-        Token::Keyword
-    } else if next == b'(' {
-        Token::Command
-    } else if next == b'!' && lang.style == Style::Rust && out.bytes().get(stop + 1) != Some(&b'=')
-    {
+    let byte = |at: usize| *out.bytes().get(at).unwrap_or(&0);
+    let next = byte(stop);
+    let text = &out.code[at..stop];
+    if next == b'!' && lang.style == Style::Rust && byte(stop + 1) != b'=' {
         out.to(stop + 1, Token::Command);
         return;
+    }
+    let token = if lang.style == Style::Script && is_tag(out, text) {
+        Token::Keyword
+    } else if lang.has_names() && names_a_value(out, stop, lang) {
+        Token::Variable
+    } else if lang.is_keyword(text) {
+        Token::Keyword
+    } else if lang.is_type(text) {
+        Token::Type
+    } else if next == b'(' && lang.style != Style::Words {
+        Token::Command
+    } else if lang.has_names() && text.starts_with(|c: char| c.is_ascii_uppercase()) {
+        // `MAX_FEE`, but not `T` or `IERC20`.
+        let is_constant = text.len() > 1
+            && !text.bytes().any(|b| b.is_ascii_lowercase())
+            && (text.contains('_') || !text.bytes().any(|b| b.is_ascii_digit()));
+        if is_constant {
+            Token::Number
+        } else {
+            Token::Type
+        }
     } else {
         Token::Plain
     };
     out.to(stop, token);
+}
+
+/// The name in `<div` and `</div`, but not in `a < b` or `Array<string>`.
+fn is_tag(out: &Out, name: &str) -> bool {
+    if !name.starts_with(|c: char| c.is_ascii_lowercase()) {
+        return false;
+    }
+    let before = &out.bytes()[..out.at];
+    before.ends_with(b"</")
+        || before
+            .strip_suffix(b"<")
+            .is_some_and(|before| !before.last().is_some_and(|&b| is_word(b)))
+}
+
+/// A field, a parameter or an attribute: `name: x`, `name?: x` or, for a tag, `name="x"`.
+fn names_a_value(out: &Out, stop: usize, lang: &Lang) -> bool {
+    let rest = &out.bytes()[stop..];
+    if lang.style == Style::Script && (rest.starts_with(b"=\"") || rest.starts_with(b"={")) {
+        return true;
+    }
+    let rest = rest.strip_prefix(b"?").unwrap_or(rest);
+    let word = &out.code[out.at..stop];
+    rest.starts_with(b": ") && !matches!(word, "default" | "else" | "try" | "finally" | "lambda")
 }
 
 fn number_end(out: &Out, end: usize) -> usize {
@@ -1118,6 +1277,11 @@ fn string_end(out: &Out, end: usize, lang: &Lang) -> Option<usize> {
         _ => {}
     }
     let quote = *bytes.get(at)?;
+    // Between tags there may be text, such as `don't`.
+    let is_apostrophe = quote == b'\'' && at > 0 && bytes[at - 1].is_ascii_alphanumeric();
+    if is_apostrophe && lang.style == Style::Script {
+        return None;
+    }
     if !lang.quotes.contains(&quote) {
         return None;
     }
@@ -1472,8 +1636,29 @@ mod tests {
     use super::*;
 
     const LANGS: &[&str] = &[
-        "bash", "console", "rust", "ts", "python", "go", "c", "sql", "json", "toml", "yaml", "css",
-        "html", "diff", "unknown", "",
+        "bash",
+        "console",
+        "rust",
+        "ts",
+        "python",
+        "go",
+        "c",
+        "sql",
+        "json",
+        "toml",
+        "yaml",
+        "css",
+        "html",
+        "diff",
+        "sol",
+        "glsl",
+        "proto",
+        "dockerfile",
+        "makefile",
+        "env",
+        "gitignore",
+        "unknown",
+        "",
     ];
 
     /// Marks every token that is not plain with its first letter: `C(ls) F(-l)`.
@@ -1489,6 +1674,7 @@ mod tests {
                     Token::Variable => 'V',
                     Token::Operator => 'O',
                     Token::Keyword => 'K',
+                    Token::Type => 'T',
                     Token::Number => 'N',
                     Token::Comment => 'H',
                 };
@@ -1670,7 +1856,7 @@ mod tests {
             &[
                 (
                     "let a: &'a str = \"x\\\"\"; // c",
-                    "K«let» aO«:» O«&»V«'a» str O«=» S«\"x\\\"\"»; H«// c»",
+                    "K«let» V«a»O«:» O«&»V«'a» T«str» O«=» S«\"x\\\"\"»; H«// c»",
                 ),
                 (
                     "println!(\"{}\", f(1.5e-3))",
@@ -1720,6 +1906,70 @@ mod tests {
                 "K«SELECT» S«'it''s'» K«from» t H«-- c»",
             )],
         );
+    }
+
+    #[test]
+    fn names_say_what_they_are() {
+        check(
+            "sol",
+            &[
+                (
+                    "function f(address to, uint256 n) external returns (bytes32);",
+                    "K«function» C«f»(T«address» to, T«uint256» n) K«external» K«returns» (T«bytes32»);",
+                ),
+                (
+                    "mapping(address => Pool) pools; // x",
+                    "K«mapping»(T«address» O«=>» T«Pool») pools; H«// x»",
+                ),
+                ("MAX_FEE = 1e18", "N«MAX_FEE» O«=» N«1e18»"),
+                ("IERC20 t;", "T«IERC20» t;"),
+            ],
+        );
+        check(
+            "tsx",
+            &[
+                (
+                    "<div className=\"a\">don't</div>",
+                    "O«<»K«div» V«className»O«=»S«\"a\"»O«>»don'tO«</»K«div»O«>»",
+                ),
+                (
+                    "a?: Map<string, X>",
+                    "V«a»O«?:» T«Map»O«<»T«string», T«X»O«>»",
+                ),
+                ("i<n ? a : b", "iO«<»n O«?» a O«:» b"),
+            ],
+        );
+        check("rust", &[("x: Vec<u8>", "V«x»O«:» T«Vec»O«<»T«u8»O«>»")]);
+        check(
+            "python",
+            &[("if x:\n  y: int", "K«if» xO«:»\n  V«y»O«:» T«int»")],
+        );
+        check(
+            "dockerfile",
+            &[(
+                "FROM a:1 AS b\nRUN npm run x",
+                "K«FROM» a:N«1» K«AS» b\nK«RUN» npm run x",
+            )],
+        );
+        check("gitignore", &[("# a\n/b/*.c", "H«# a»\n/b/*.c")]);
+        check("env", &[("A=\"b\" # c", "V«A»O«=»S«\"b\"» H«# c»")]);
+    }
+
+    #[test]
+    fn languages_of_files() {
+        for (path, lang) in [
+            ("src/a.rs", "rs"),
+            ("/x.d/run.test.TSX", "tsx"),
+            ("/x.d/LICENSE", ""),
+            ("/x.d/Makefile", "makefile"),
+            ("Dockerfile.dev", "dockerfile"),
+            (".env.example", "env"),
+            ("config.toml.example", "toml"),
+            ("Cargo.lock", "toml"),
+            (".gitignore", "gitignore"),
+        ] {
+            assert_eq!(file_language(path), lang, "{path}");
+        }
     }
 
     #[test]
@@ -1796,7 +2046,8 @@ mod tests {
     fn strip_spans(html: &str) -> String {
         let mut bare = html.replace("</span>", "");
         for class in [
-            "command", "flag", "string", "variable", "operator", "keyword", "number", "comment",
+            "command", "flag", "string", "variable", "operator", "keyword", "type", "number",
+            "comment",
         ] {
             bare = bare.replace(&format!("<span class=\"tk-{class}\">"), "");
         }
@@ -1984,7 +2235,10 @@ mod tests {
         ] {
             let code = piece.repeat(MAX_BYTES / piece.len());
             for lang in LANGS {
-                let length: usize = spans(lang, &code).iter().map(|(_, text)| text.len()).sum();
+                let length: usize = spans(lang, &code, MAX_BYTES)
+                    .iter()
+                    .map(|(_, text)| text.len())
+                    .sum();
                 assert_eq!(length, code.len());
             }
         }

@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::chat::Chat;
 use crate::copy::CopyButton;
 use crate::format::{elapsed, plural, strip_ansi};
-use crate::highlight::highlight;
+use crate::highlight::{file_language, highlight};
 use crate::icons::{Glyph, Icon};
 use crate::markdown;
 use crate::state::use_cockpit;
@@ -523,13 +523,6 @@ fn StepsView(steps: ArcRwSignal<Vec<Step>>) -> impl IntoView {
     view! { <ul class="steps">{rows}</ul> }
 }
 
-/// What `highlight` calls the language of a file: its extension.
-pub fn file_language(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-    extension.unwrap_or_default().to_ascii_lowercase()
-}
-
 /// Without the indentation that all lines share, which would push the code off a phone.
 fn dedent(mut hunk: Hunk) -> Hunk {
     let blank = |c: char| c == ' ' || c == '\t';
@@ -827,12 +820,5 @@ mod tests {
             dedent(vec![line("\ta"), line("b")]),
             [line("\ta"), line("b")]
         );
-    }
-
-    #[test]
-    fn languages() {
-        assert_eq!(file_language("src/a.rs"), "rs");
-        assert_eq!(file_language("/x.d/run.test.TSX"), "tsx");
-        assert_eq!(file_language("/x.d/Makefile"), "");
     }
 }
