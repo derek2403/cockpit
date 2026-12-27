@@ -1,5 +1,6 @@
 //! Read a page of complete turns. Codex cursors are opaque, whereas the
 //! dashboard uses numbers. Scope each handle to its chat and bound their cost.
+//! One turn can have a thousand items, so that a page may also end within a turn.
 use super::events::Events;
 use crate::{
     routes::{Reply, bad_request, not_open, resolve},
@@ -12,15 +13,22 @@ use serde_json::{Value, json};
 use std::{collections::VecDeque, path::Path, sync::Mutex};
 use uuid::Uuid;
 
+/// Where a page ends: the cursor of Codex, and the item that the page stops before.
+#[derive(Clone, Default, PartialEq)]
+struct Place {
+    cursor: Option<String>,
+    before: Option<String>,
+}
+
 #[derive(Default)]
-pub struct Cursors(Mutex<VecDeque<(Uuid, u64, String)>>);
+pub struct Cursors(Mutex<VecDeque<(Uuid, u64, Place)>>);
 
 impl Cursors {
-    fn keep(&self, id: Uuid, cursor: &str) -> u64 {
+    fn keep(&self, id: Uuid, place: Place) -> u64 {
         let mut saved = lock(&self.0);
         if let Some((_, key, _)) = saved
             .iter()
-            .find(|(chat, _, known)| *chat == id && known == cursor)
+            .find(|(chat, _, known)| *chat == id && *known == place)
         {
             return *key;
         }
@@ -28,10 +36,10 @@ impl Cursors {
             saved.pop_front();
         }
         let key = (Uuid::new_v4().as_u128() as u64) >> 11;
-        saved.push_back((id, key, cursor.into()));
+        saved.push_back((id, key, place));
         key
     }
-    fn get(&self, id: Uuid, key: u64) -> Option<String> {
+    fn get(&self, id: Uuid, key: u64) -> Option<Place> {
         lock(&self.0)
             .iter()
             .find(|(chat, k, _)| *chat == id && *k == key)
@@ -46,17 +54,15 @@ pub async fn page(
     limit: usize,
 ) -> Reply<HistoryPage> {
     let session = state.runner.session(id);
-    let cursor = before
-        .map(|key| {
-            state
-                .codex_cursors
-                .get(id, key)
-                .ok_or_else(|| bad_request("This page has expired. Reload the chat."))
-        })
-        .transpose()?;
+    let expired = || bad_request("This page has expired. Reload the chat.");
+    let mut place = before
+        .map(|key| state.codex_cursors.get(id, key).ok_or_else(expired))
+        .transpose()?
+        .unwrap_or_default();
     // Do not hold a session lock while waiting for the app-server. If a turn
     // started, acquired its id or ended meanwhile, read against the new boundary.
-    for _ in 0..3 {
+    let mut changes = 0;
+    while changes < 3 {
         let boundary = session.codex_boundary();
         let chat = state.chats.get(id).ok_or_else(not_open)?;
         let cwd = resolve(state, &chat.folder).await?;
@@ -81,13 +87,14 @@ pub async fn page(
             .await
             .map_err(|e| bad_request(&e))?;
         let params = json!({"threadId":thread,"itemsView":"full","sortDirection":"desc",
-            "cursor":cursor,"limit":limit.min(25)});
+            "cursor":place.cursor,"limit":limit.min(25)});
         let result = match client.call("thread/turns/list", params).await {
             Ok(result) => result,
             Err(reason) if chat.unconfirmed && super::missing(&reason) => return Ok(Json(page)),
             Err(reason) => return Err(bad_request(&reason)),
         };
         if boundary != session.codex_boundary() {
+            changes += 1;
             continue;
         }
         let turns = result["data"]
@@ -104,15 +111,47 @@ pub async fn page(
             }
             append(&mut page.items, turn, &state.config.state_dir);
         }
-        page.prev_cursor = result["nextCursor"]
+        let next = result["nextCursor"]
             .as_str()
-            .filter(|next| Some(*next) != cursor.as_deref())
-            .map(|next| state.codex_cursors.keep(id, next));
+            .filter(|next| Some(*next) != place.cursor.as_deref())
+            .map(|next| Place {
+                cursor: Some(next.to_owned()),
+                before: None,
+            });
+        if let Some(before) = &place.before {
+            let Some(at) = page.items.iter().position(|item| item.id == *before) else {
+                // Newer turns have moved it to a later page of Codex.
+                place = Place {
+                    before: place.before,
+                    ..next.ok_or_else(expired)?
+                };
+                continue;
+            };
+            page.items.truncate(at);
+        }
+        let earlier = cut(&mut page.items, limit).map(|before| Place {
+            cursor: place.cursor,
+            before: Some(before),
+        });
+        page.prev_cursor = earlier
+            .or(next)
+            .map(|place| state.codex_cursors.keep(id, place));
         return Ok(Json(page));
     }
     Err(bad_request(
         "The chat changed while loading. Reload it to try again.",
     ))
+}
+
+/// Keeps the last `limit` or so items, and returns the first of them if any were cut. A
+/// result stays with its tool.
+fn cut(items: &mut Vec<HistoryItem>, limit: usize) -> Option<String> {
+    let mut start = items.len().saturating_sub(limit.max(1));
+    while start > 0 && matches!(items[start].body, Body::ToolResult { .. }) {
+        start -= 1;
+    }
+    items.drain(..start);
+    (start > 0).then(|| items[0].id.clone())
 }
 
 fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path) {
@@ -230,6 +269,32 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_turns_are_cut_between_tools() {
+        let tools: Vec<_> = (0..500)
+            .map(|n| json!({"id":format!("t{n}"),"type":"commandExecution","command":"ls","status":"completed"}))
+            .collect();
+        let mut all = Vec::new();
+        append(
+            &mut all,
+            &json!({"id":"turn","items":tools}),
+            Path::new("."),
+        );
+        assert_eq!(all.len(), 1000);
+        let ids = |items: &[HistoryItem]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+        let (wanted, mut rest, mut read) = (ids(&all), all, Vec::new());
+        loop {
+            let mut page = rest.clone();
+            let before = cut(&mut page, 99);
+            assert!(page.len() <= 100);
+            assert!(matches!(page[0].body, Body::ToolUse { .. }));
+            read.splice(0..0, ids(&page));
+            let Some(before) = before else { break };
+            rest.truncate(rest.iter().position(|i| i.id == before).unwrap());
+        }
+        assert_eq!(read, wanted);
+    }
 
     #[test]
     fn review_items_supply_the_prompt_and_result_only_once() {
