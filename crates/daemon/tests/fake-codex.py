@@ -85,6 +85,9 @@ for line in sys.stdin:
             continue
         send(id="ask", method="unknown/request", params={})
         notify("unknown/notice")
+        thought = dict(type="reasoning", id="thinking")
+        notify("item/started", item=thought, startedAtMs=120)
+        notify("item/completed", item=thought, completedAtMs=1520)
         item("commandExecution", command="pwd", aggregatedOutput="folder")
         item("fileChange", changes=[dict(path="x", kind=dict(type="add"), diff="one")])
         notify("item/started", item=dict(type="agentMessage", id="m"))

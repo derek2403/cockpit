@@ -5051,6 +5051,11 @@ async fn codex_replays_a_turn_and_stops_only_that_chat() {
     assert_ordered(&frames);
     assert_eq!(text_of(&frames), "reply");
     assert_eq!(done(&frames), (false, true));
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f.event, ChatEvent::Thought { duration_ms: 1400 }))
+    );
     for tool in ["Bash", "FileChange"] {
         assert!(
             frames

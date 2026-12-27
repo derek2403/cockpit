@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub struct Events {
+    started: std::collections::HashMap<String, u64>,
     text_seen: bool,
     plan: u64,
 }
@@ -17,7 +18,7 @@ impl Events {
                 self.text_seen = true;
                 Some(Event::TextDelta { text })
             }
-            "item/started" | "item/completed" => self.item(&p["item"], method == "item/started"),
+            "item/started" | "item/completed" => self.item(p, method == "item/started"),
             "thread/tokenUsage/updated" => {
                 let usage = &p["tokenUsage"];
                 Some(Event::Context {
@@ -50,7 +51,8 @@ impl Events {
             _ => None,
         }
     }
-    fn item(&mut self, item: &Value, start: bool) -> Option<Event> {
+    fn item(&mut self, p: &Value, start: bool) -> Option<Event> {
+        let item = &p["item"];
         let id = item["id"].as_str()?.to_owned();
         let kind = item["type"].as_str()?;
         match kind {
@@ -63,12 +65,14 @@ impl Events {
                     text: item["text"].as_str().unwrap_or_default().into(),
                 });
             }
-            "reasoning" if !start => {
-                return Some(Event::Thought {
-                    duration_ms: item["completedAtMs"]
-                        .as_u64()?
-                        .saturating_sub(item["startedAtMs"].as_u64()?),
-                });
+            "reasoning" if start => {
+                self.started.insert(id, p["startedAtMs"].as_u64()?);
+                return None;
+            }
+            "reasoning" => {
+                let began = self.started.remove(&id)?;
+                let duration_ms = p["completedAtMs"].as_u64()?.saturating_sub(began);
+                return Some(Event::Thought { duration_ms });
             }
             "commandExecution" if start => {
                 return Some(tool(id, "Bash", json!({"command":item["command"]})));
