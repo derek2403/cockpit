@@ -6,14 +6,21 @@ LABEL=local.cockpit
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 PREFIX=$HOME/.cockpit
 LOAD=1
+BUILD=1
+INSTALL=1
 
 usage() {
     cat <<EOF
-Usage: deploy/install.sh [--no-load] [--prefix DIR]
+Usage: deploy/install.sh [--no-load] [--prefix DIR] [--build-only | --built]
 
   --no-load      Install every file, including the LaunchAgent plist, but leave
                  launchd alone. The agent then starts at your next login.
   --prefix DIR   Install under DIR instead of ~/.cockpit.
+  --build-only   Build, and install nothing. The daemon does this while chats still run.
+  --built        Install what --build-only has built from the same commit.
+
+An executable file named after-update in the --prefix directory is run at the end, in
+the directory of the sources.
 
 HOME decides where the LaunchAgent goes and which paths a new env file gets, so
   HOME=/some/scratch/dir deploy/install.sh --no-load
@@ -31,6 +38,8 @@ die() {
 while [ $# -gt 0 ]; do
     case $1 in
         --no-load) LOAD=0 ;;
+        --build-only) INSTALL=0 ;;
+        --built) BUILD=0 ;;
         --prefix)
             [ $# -ge 2 ] || die "--prefix needs a directory"
             PREFIX=$2
@@ -49,6 +58,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+[ "$BUILD$INSTALL" != 00 ] || die "--build-only and --built exclude each other"
 case $PREFIX in
     /*) ;;
     *) die "--prefix must be an absolute path" ;;
@@ -162,11 +172,18 @@ if [ "$HOME" != "$real_home" ]; then
     # A scratch HOME has no Rust toolchain of its own.
     export RUSTUP_HOME=${RUSTUP_HOME:-$real_home/.rustup} CARGO_HOME=${CARGO_HOME:-$real_home/.cargo}
 fi
-if [ "$LOAD" -eq 1 ]; then
+if [ "$LOAD$INSTALL" = 11 ]; then
     [ "$HOME" = "$real_home" ] || die "HOME is not your home directory; use --no-load"
     if inside_daemon; then
         die "this terminal belongs to cockpit and would close half way; use Terminal.app or ssh"
     fi
+fi
+COMMIT=$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null || true)
+# Which commit the build in the target directory is of.
+BUILT=$REPO/target/built-commit
+if [ "$BUILD" -eq 0 ]; then
+    [ -n "$COMMIT" ] && [ "$(cat "$BUILT" 2>/dev/null)" = "$COMMIT" ] ||
+        die "there is no finished build of this commit; run --build-only first"
 fi
 for tool in cargo trunk openssl; do
     command -v "$tool" >/dev/null || die "$tool is not installed (cargo from rustup.rs, trunk from brew)"
@@ -176,25 +193,34 @@ if command -v rustup >/dev/null &&
     die "missing Rust target; run: rustup target add wasm32-unknown-unknown"
 fi
 
-say "Building the daemon and the UI (the first build takes a few minutes)"
 cd "$REPO"
-cargo build --release --locked -p cockpit >"$WORK/daemon.log" 2>&1 &
-DAEMON_BUILD=$!
-CARGO_TARGET_DIR=$REPO/target/ui trunk build --release >"$WORK/ui.log" 2>&1 &
-UI_BUILD=$!
-failed=
-wait "$DAEMON_BUILD" || failed="$failed daemon"
-DAEMON_BUILD=
-wait "$UI_BUILD" || failed="$failed ui"
-UI_BUILD=
-for part in $failed; do
-    printf -- '--- %s build ---\n' "$part" >&2
-    tail -n 40 "$WORK/$part.log" >&2
-done
-[ -z "$failed" ] || die "build failed:$failed (nothing was installed)"
+if [ "$BUILD" -eq 1 ]; then
+    say "Building the daemon and the UI (the first build takes a few minutes)"
+    mkdir -p "$REPO/target"
+    rm -f "$BUILT"
+    cargo build --release --locked -p cockpit >"$WORK/daemon.log" 2>&1 &
+    DAEMON_BUILD=$!
+    CARGO_TARGET_DIR=$REPO/target/ui trunk build --release >"$WORK/ui.log" 2>&1 &
+    UI_BUILD=$!
+    failed=
+    wait "$DAEMON_BUILD" || failed="$failed daemon"
+    DAEMON_BUILD=
+    wait "$UI_BUILD" || failed="$failed ui"
+    UI_BUILD=
+    for part in $failed; do
+        printf -- '--- %s build ---\n' "$part" >&2
+        tail -n 40 "$WORK/$part.log" >&2
+    done
+    [ -z "$failed" ] || die "build failed:$failed (nothing was installed)"
+fi
 BUILT_BIN=${CARGO_TARGET_DIR:-$REPO/target}/release/cockpit
 [ -x "$BUILT_BIN" ] || die "the build did not produce $BUILT_BIN"
 [ -f "$REPO/dist/index.html" ] || die "the build did not produce $REPO/dist/index.html"
+if [ "$BUILD" -eq 1 ] && [ -n "$COMMIT" ]; then printf '%s\n' "$COMMIT" >"$BUILT"; fi
+if [ "$INSTALL" -eq 0 ]; then
+    say "Built. Nothing was installed."
+    exit 0
+fi
 
 say "Installing into $PREFIX"
 mkdir -p "$PREFIX"
@@ -291,6 +317,12 @@ mv -f "$PREFIX/bin/cockpit-login.new" "$PREFIX/bin/cockpit-login"
 if [ -d "$PREFIX/ui" ]; then mv "$PREFIX/ui" "$PREFIX/ui.old"; fi
 mv "$PREFIX/ui.new" "$PREFIX/ui"
 rm -rf "$PREFIX/ui.old"
+# For the Update button: where this came from, and which commit it is.
+if [ -n "$COMMIT" ]; then
+    printf '%s\n' "$REPO" "$COMMIT" "$PREFIX" >"$PREFIX/state/source"
+else
+    rm -f "$PREFIX/state/source"
+fi
 cp "$WORK/agent.plist" "$PLIST"
 chmod 644 "$PLIST"
 
@@ -331,6 +363,10 @@ printf 'header = "Authorization: Bearer %s"\n' "$(env_get AGENT_AUTH_TOKEN)" |
     die "the daemon is up but rejects the token in $ENV_FILE"
 
 say "cockpit is running at http://$bind_addr"
+if [ -x "$PREFIX/after-update" ]; then
+    say "Running $PREFIX/after-update"
+    "$PREFIX/after-update" || warn "$PREFIX/after-update failed"
+fi
 cat <<EOF
 
 To sign in, copy your personal login URL to the clipboard and paste it into the
