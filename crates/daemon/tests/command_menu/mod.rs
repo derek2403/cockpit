@@ -1,6 +1,31 @@
 use super::*;
 
 #[tokio::test]
+async fn a_limit_needs_an_explicit_cancellable_job_in_the_same_chat(){
+    let cockpit=Cockpit::with_codex();
+    for agent in ["claude","codex"]{
+        let (id,mut ws)=if agent=="codex"{cockpit.codex_chat().await}else{
+            let mut ws=cockpit.chat(ID).await;
+            idle_hello(&mut ws).await;
+            (ID.to_owned(),ws)
+        };
+        prompt(&mut ws,"app",if agent=="codex"{"fail"}else{"usage exhausted"}).await;
+        let frames=whole_run(&mut ws).await;
+        assert_eq!(done(&frames),(true,false));
+        assert!(frames.iter().any(|f|matches!(&f.event,ChatEvent::Error{message} if message.contains("usage limit"))));
+        assert!(cockpit.jobs().await.is_empty());
+        let mut wanted=once("Continue",now_ms()+600_000);
+        wanted["agent"]=json!(agent);
+        wanted["session_id"]=json!(id);
+        let job=cockpit.save_job(wanted).await;
+        assert_eq!(job.session_id.as_deref(),Some(id.as_str()));
+        cockpit.job_request(Method::DELETE,&format!("/api/jobs/{}",job.id),Value::Null).await;
+        assert!(cockpit.jobs().await.is_empty());
+    }
+}
+
+
+#[tokio::test]
 async fn claude_advertises_commands_and_compacts_with_instructions(){
     let cockpit=Cockpit::start();
     let mut ws=cockpit.chat(ID).await;

@@ -421,6 +421,7 @@ pub fn Composer(
                     " Close it there to continue here, or start a new chat."
                 </p>
             </Show>
+            <crate::schedule::ContinueAtReset chat=chat />
             <AttachmentTray images=images disabled=no_images />
             <Show when=move || !untrusted.get() fallback=move || view! {
                 // A session elsewhere can ask all the same.

@@ -127,6 +127,10 @@ esac
 record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\"},\"cwd\":\"$(pwd -P)\",\"timestamp\":\"2026-12-24T00:00:00.000Z\"}"
 init
 case "$prompt" in
+    "usage exhausted")
+        echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":4102444800}}}}'
+        echo '{"type":"result","is_error":true,"result":"You hit your usage limit"}'
+        exit 1 ;;
     "/compact keep tests")
         echo '{"type":"system","subtype":"compact_boundary","compact_metadata":{"post_tokens":333}}'
         result "Summary"

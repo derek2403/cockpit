@@ -169,9 +169,25 @@ pub struct Step {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Finished {
+    pub limited: bool,
     pub is_error: bool,
     pub aborted: bool,
     pub duration_ms: u64,
+}
+
+fn usage_limit(error:&str)->bool{
+    let error=error.to_lowercase().replace('’',"'");
+    ["usage limit", "you've hit your limit", "you've hit your session limit",
+     "you've hit your weekly limit","claude ai usage limit","limit reached · resets","out of extra usage"]
+        .iter().any(|s|error.contains(s))
+}
+
+#[test]
+fn only_usage_failures_offer_to_continue(){
+    assert!(usage_limit("The Codex usage limit has been reached."));
+    assert!(usage_limit("You’ve hit your session limit · resets soon"));
+    assert!(!usage_limit("Context limit exceeded"));
+    assert!(!usage_limit("Too many requests"));
 }
 
 /// What the caller has to react to after feeding the timeline.
@@ -1094,7 +1110,10 @@ impl Timeline {
                         aborted,
                     });
                 }
+                let limited = is_error && !aborted && self.live.iter().rev().take_while(|live|live.run==run_id)
+                    .any(|live|matches!(&live.entry.body, Body::Error(error) if usage_limit(error)));
                 changes.finished = Some(Finished {
+                    limited,
                     is_error,
                     aborted,
                     duration_ms,
