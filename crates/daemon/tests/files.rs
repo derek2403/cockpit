@@ -3,14 +3,16 @@
 use std::{
     fs,
     io::{BufRead, BufReader},
-    os::unix::fs::symlink,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use protocol::{FileContent, FileKind, FilePreview, FileTicket, FolderListing};
+use protocol::{
+    FileContent, FileKind, FilePreview, FileTicket, FolderListing, LineEnding, SavedText, TextFile,
+};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -137,6 +139,17 @@ impl Mac {
     async fn post(&self, what: &str, body: Value) -> Response {
         self.ask(Method::POST, &format!("/api/files/{what}"), Some(body))
             .await
+    }
+
+    async fn text(&self, path: &Path, known: &str) -> Response {
+        let path = encode(path.to_str().unwrap());
+        let path = format!("/api/files/text?path={path}{known}");
+        self.ask(Method::GET, &path, None).await
+    }
+
+    async fn save(&self, path: &Path, text: &str, version: Option<&str>) -> Response {
+        let body = json!({"path": path, "text": text, "version": version});
+        self.ask(Method::PUT, "/api/files/text", Some(body)).await
     }
 
     async fn upload(&self, folder: &Path, name: &str, body: &'static [u8]) -> Response {
@@ -675,6 +688,138 @@ async fn renaming_and_making_folders() {
     assert_eq!(folder("new").await, StatusCode::CONFLICT);
     assert_eq!(folder("b.txt").await, StatusCode::CONFLICT);
     assert!(mac.path("notes/new").is_dir());
+}
+
+#[tokio::test]
+async fn a_text_file_is_saved_as_it_was() {
+    let mac = Mac::start();
+    let path = mac.path("notes/run.sh");
+    fs::write(&path, "\u{feff}one\r\ntwo").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o754)).unwrap();
+    let tag = |args: &[&str]| {
+        let done = Command::new("/usr/bin/xattr")
+            .args(args)
+            .arg(&path)
+            .output();
+        String::from_utf8(done.unwrap().stdout).unwrap()
+    };
+    tag(&["-w", "com.example.tag", "blue"]);
+    symlink(&path, mac.path("notes/link.sh")).unwrap();
+
+    // Through a link, which stays one.
+    let read: TextFile = mac
+        .text(&mac.path("notes/link.sh"), "")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read.text.as_deref(), Some("one\r\ntwo"));
+    assert_eq!((read.ending, &read.locked), (LineEnding::Crlf, &None));
+    let first = read.version.unwrap();
+    let saved = mac
+        .save(&mac.path("notes/link.sh"), "one\r\n2", Some(&first))
+        .await;
+    assert_eq!(saved.status(), 200);
+    let second = saved.json::<SavedText>().await.unwrap().version;
+    assert_eq!(fs::read(&path).unwrap(), "\u{feff}one\r\n2".as_bytes());
+    assert_eq!(
+        path.metadata().unwrap().permissions().mode() & 0o7777,
+        0o754
+    );
+    assert_eq!(tag(&["-p", "com.example.tag"]).trim(), "blue");
+    assert!(mac.path("notes/link.sh").is_symlink());
+
+    let same = mac.text(&path, &format!("&known={second}")).await;
+    let same: TextFile = same.json().await.unwrap();
+    assert_eq!((same.version.as_ref(), same.text), (Some(&second), None));
+
+    // Somebody else was faster.
+    assert_eq!(mac.save(&path, "late", Some(&first)).await.status(), 409);
+    assert_eq!(mac.save(&path, "new", None).await.status(), 409);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(mac.save(&path, "late", Some(&second)).await.status(), 409);
+    let gone: TextFile = mac.text(&path, "").await.json().await.unwrap();
+    assert_eq!(gone, TextFile::default());
+    assert_eq!(mac.save(&path, "", None).await.status(), 200);
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    assert_eq!(
+        mac.all()
+            .iter()
+            .filter(|name| name.starts_with("notes/"))
+            .count(),
+        2
+    );
+    assert!(!mac.log.lock().unwrap().contains("run.sh"));
+}
+
+#[tokio::test]
+async fn what_is_no_own_text_cannot_be_edited() {
+    let mac = Mac::start();
+    symlink(mac.path("../outside"), mac.path("notes/out")).unwrap();
+    symlink(mac.path("../outside/secret.txt"), mac.path("notes/way.txt")).unwrap();
+    fs::hard_link(mac.path(".cockpit/env"), mac.path("notes/env")).unwrap();
+    let before = fs::read(mac.path(".cockpit/env")).unwrap();
+    for closed in [
+        "../outside/secret.txt",
+        "../outside/new.txt",
+        "notes/out/secret.txt",
+        "notes/out/new.txt",
+        "notes/way.txt",
+        "notes/env",
+        ".cockpit/env",
+        ".cockpit/new",
+        ".cockpit/state/push-key.json",
+        ".claude.json",
+        "notes",
+        "nowhere/new.txt",
+    ] {
+        let path = mac.path(closed);
+        let status = mac.text(&path, "").await.status();
+        assert!(status == 400 || status == 403, "{closed}: {status}");
+        for version in [None, Some("x")] {
+            let status = mac.save(&path, "x", version).await.status();
+            assert!(
+                matches!(status.as_u16(), 400 | 403 | 409),
+                "{closed}: {status}"
+            );
+        }
+    }
+    assert_eq!(fs::read(mac.path(".cockpit/env")).unwrap(), before);
+    assert!(!mac.path("../outside/new.txt").exists() && !mac.path(".cockpit/new").exists());
+    assert_eq!(
+        fs::read(mac.path("../outside/secret.txt")).unwrap(),
+        b"outside"
+    );
+
+    let path = mac.path("notes/odd.txt");
+    fs::write(&path, b"caf\xe9").unwrap();
+    assert_eq!(mac.text(&path, "").await.status(), 400);
+    fs::write(&path, vec![b'a'; (2 << 20) + 1]).unwrap();
+    assert_eq!(mac.text(&path, "").await.status(), 413);
+    fs::write(&path, vec![b'\n'; 2 << 20]).unwrap();
+    let read: TextFile = mac.text(&path, "").await.json().await.unwrap();
+    let (text, version) = (read.text.unwrap(), read.version.unwrap());
+    assert_eq!(
+        mac.save(&path, &format!("{text}x"), Some(&version))
+            .await
+            .status(),
+        413
+    );
+    let changed = format!("x{}", &text[1..]);
+    assert_eq!(
+        mac.save(&path, &changed, Some(&version)).await.status(),
+        200
+    );
+
+    fs::write(&path, "fixed").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    let read: TextFile = mac.text(&path, "").await.json().await.unwrap();
+    assert!(read.locked.unwrap().contains("read-only"));
+    let status = mac.save(&path, "x", read.version.as_deref()).await.status();
+    assert_eq!(
+        (status.as_u16(), fs::read(&path).unwrap()),
+        (403, b"fixed".to_vec())
+    );
 }
 
 #[tokio::test]

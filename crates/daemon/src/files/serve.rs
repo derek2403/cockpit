@@ -152,7 +152,7 @@ pub async fn ticket(
 
 /// Opens a real path. Not one with a link in it, which can only have appeared since, and
 /// nothing but a file: opening a pipe would wait for its other end.
-fn open(path: &Path) -> Result<(File, std::fs::Metadata), ApiFailure> {
+pub(super) fn open(path: &Path) -> Result<(File, std::fs::Metadata), ApiFailure> {
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)

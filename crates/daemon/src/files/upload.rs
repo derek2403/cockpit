@@ -27,7 +27,7 @@ use crate::{
     state::Shared,
 };
 
-const TEMPORARY: &str = ".cockpit-upload-";
+pub(super) const TEMPORARY: &str = ".cockpit-upload-";
 /// What a killed daemon leaves behind goes at the next upload into the folder.
 const MAX_TEMPORARY_AGE: Duration = Duration::from_secs(3600);
 /// How long a client may send nothing.
@@ -42,7 +42,7 @@ pub struct UploadQuery {
 }
 
 /// Gone with its last owner, unless it has been moved to its place.
-struct Temporary(PathBuf);
+pub(super) struct Temporary(pub(super) PathBuf);
 
 impl Drop for Temporary {
     fn drop(&mut self) {

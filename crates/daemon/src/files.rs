@@ -6,6 +6,7 @@
 pub mod picture;
 mod serve;
 mod sheets;
+pub mod text;
 pub mod trash;
 mod upload;
 

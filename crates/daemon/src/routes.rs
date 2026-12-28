@@ -197,6 +197,12 @@ pub fn router(state: Shared) -> Router {
         .route("/api/files/move", post(files::move_into))
         .route("/api/files/copy", post(files::copy_into))
         .route("/api/files/trash", post(files::trash))
+        .route(
+            "/api/files/text",
+            get(files::text::read)
+                .put(files::text::save)
+                .layer(DefaultBodyLimit::max(files::text::MAX_BODY)),
+        )
         .route("/api", any(unknown))
         .route("/api/{*rest}", any(unknown))
         .layer(CompressionLayer::new());
