@@ -52,6 +52,12 @@ async fn wait(id: Uuid, mut updates: watch::Receiver<Value>) -> Value {
     value
 }
 
+/// Never starts anything, so nobody has to allow it.
+pub(super) async fn check(state: &Shared, grant: &Grant, args: &Value) -> Result<Value, String> {
+    let known = args.get("call_id").map(|id| json!({"call_id":id}));
+    ask(state, grant, &known.unwrap_or_default()).await
+}
+
 pub(super) async fn ask(state: &Shared, grant: &Grant, args: &Value) -> Result<Value, String> {
     if grant.helper {
         return Err("A delegated agent cannot call another agent".into());

@@ -159,6 +159,7 @@ case "$prompt" in
         result 'helper answer'
         exit 0 ;;
     "helper ask"*) prompt=ask ;;
+    "Planning: ask agent"*"<cockpit-brain>"*) prompt="ask agent" ;;
     "Planning: ask plan"*"<cockpit-brain>"*) prompt="ask plan" ;;
     *"Brain planning chat."*)
         case "$prompt" in
@@ -392,6 +393,11 @@ ask | "ask cancel" | "ask crash")
     ;;
 "ask edit")
     ask r1 Edit '{"file_path":"'"$(pwd -P)"'/src/main.rs","old_string":"fn main() {\n    one();\n}","new_string":"fn main() {\n    two();\n    three();\n}"}'
+    next_answer && result "Went on."
+    further_turns
+    ;;
+"ask agent")
+    ask r1 mcp__cockpit_brain__ask_agent '{"agent":"Check","message":"Read the notes"}'
     next_answer && result "Went on."
     further_turns
     ;;

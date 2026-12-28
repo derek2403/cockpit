@@ -16,7 +16,7 @@ use crate::dom::{now_ms, on_resize, sleep};
 use crate::format::plural;
 use crate::icons::{Glyph, Icon};
 use crate::markdown;
-use crate::tools::{extras, spelled_out, summarize};
+use crate::tools::{ASK_AGENT, extras, spelled_out, summarize};
 
 /// A card can come up right under a finger or the pointer, also in place of the one that
 /// has just been answered. Until then its buttons do nothing.
@@ -118,6 +118,15 @@ fn words(about: &About, codex: bool) -> Words {
             field: None,
         },
     }
+}
+
+/// Which agent a call would send to work. It may be named by the id of its chat.
+fn asked_agent(about: &About, name_of: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let About::Tool { name, input, .. } = about else {
+        return None;
+    };
+    let agent = input.get("agent").filter(|_| name == ASK_AGENT)?.as_str()?;
+    Some(name_of(agent).unwrap_or_else(|| agent.to_owned()))
 }
 
 fn asker(agent: &Asker) -> String {
@@ -233,6 +242,11 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
         deny_with,
         field,
     } = words(&about, codex);
+    let cockpit = crate::state::use_cockpit();
+    let title = untrack(|| asked_agent(&about, |id| Some(cockpit.brain.member(id)?.name)))
+        .map_or(title, |agent| {
+            format!("Send this to {}?", spelled_out(&agent))
+        });
     let id = StoredValue::new(id);
     let choices = StoredValue::new(match &about {
         About::Choices { questions } => questions.clone(),
@@ -359,7 +373,6 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
         && elsewhere.is_none()
         && (matches!(about, About::Plan { .. })
             || matches!(&about, About::Tool { name, .. } if name == "ExitPlanMode"));
-    let cockpit = crate::state::use_cockpit();
     let plan_only = move || exiting_plan && cockpit.plan_only();
     let heading = Memo::new(move |_| {
         if plan_only() {
@@ -651,6 +664,22 @@ mod tests {
             of(Window::Terminal, false, 20),
             "Without an answer in 20 seconds, the terminal asks."
         );
+    }
+
+    #[test]
+    fn which_agent_is_asked() {
+        let call = |name: &str, agent| About::Tool {
+            name: name.into(),
+            input: serde_json::json!({"agent": agent, "message": "hi"}),
+            is_cut: false,
+            description: None,
+            reason: None,
+        };
+        let name_of = |id: &str| (id == "id").then(|| "UI".to_owned());
+        let of = |about| asked_agent(&about, name_of);
+        assert_eq!(of(call(ASK_AGENT, "id")).as_deref(), Some("UI"));
+        assert_eq!(of(call(ASK_AGENT, "Tests")).as_deref(), Some("Tests"));
+        assert_eq!(of(call("Bash", "id")), None);
     }
 
     #[test]

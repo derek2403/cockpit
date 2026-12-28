@@ -245,7 +245,11 @@ told why it asks, nor the id of the call.
   switch requires confirmation on the cockpit Git endpoint. Arbitrary terminal
   commands remain outside this check.
 - **Delegation.** A lead can use `ask_agent` for up to four requests in a run,
-  each to another idle member of the task. A delegated turn inherits plan
+  each to another idle member of the task. `check_agent` lists the members and reads
+  an earlier answer. A Claude chat in plan or ask-first mode asks the user before each
+  `ask_agent`, as the other agent may read more than it could. `quote.rs` takes
+  cockpit's own tags and `@` mentions out of what one agent passes to another, and
+  the text says that it is not from the user. A delegated turn inherits plan
   and ask-first restrictions and uses the target's model and effort. The tool
   waits up to 15 seconds, then gives a call id for polling. Only the user can
   resolve a pending question. Stopping the caller cancels its delegated work.

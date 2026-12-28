@@ -56,6 +56,10 @@ memory and setting up a cluster spend no turns.
 own Push action, including on branches that already track a remote. A shell command
 can use another route to publish. Other written rules are instructions for the agent.
 
+**When agents ask each other.** Another agent sees who is asking, and that it is not
+you. Its words cannot pass for your rules or attach a file with `@`. A Claude chat that
+plans or asks first needs your yes before it sends another agent to work.
+
 **Using separate checkouts.** Choose *Give it its own copy* below a cluster. Review the
 branch name and create the copy, then trust the new folder to use it. The lead
 keeps its settings and shared memory. Its previous conversation remains available

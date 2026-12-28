@@ -94,7 +94,7 @@ async fn tools_are_scoped_to_a_run_and_cannot_edit_rules() {
         .json()
         .await
         .unwrap();
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 5);
     assert!(
         call(
             &c,
@@ -199,6 +199,11 @@ async fn ask_an_idle_member_and_revisit_its_answer_without_starting_a_new_turn()
         answer
     );
     assert!(read_trimmed(&c.path("prompt")).contains("Developer: working"));
+    let known = json!({"call_id":answer["call_id"]});
+    assert_eq!(call(&c, &h, "check_agent", known).await, answer);
+    // Whatever it is given, it only lists and looks.
+    let listed = call(&c, &h, "check_agent", args.clone()).await;
+    assert_eq!(listed["agents"][0]["name"], "Check");
     for _ in 1..4 {
         assert_eq!(
             call(&c, &h, "ask_agent", args.clone()).await["status"],
@@ -249,6 +254,65 @@ async fn another_agent_cannot_pass_its_words_off_as_the_users_rules() {
     );
 }
 
+/// The tools that the CLI runs without asking.
+fn allowed(c: &Cockpit) -> Vec<String> {
+    let args = read_trimmed(&c.path("args"));
+    let mut words = args.split(' ').skip_while(|word| *word != "--allowedTools");
+    let tools = words.nth(1).unwrap().split(',');
+    tools
+        .map(|tool| tool.trim_start_matches("mcp__cockpit_brain__").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_chat_that_asks_first_also_asks_before_it_sends_another_agent() {
+    let c = Cockpit::start();
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let free = ["memory_read", "memory_search", "memory_add", "check_agent"];
+    prompt(&mut ws, "app", "normal").await;
+    whole_run(&mut ws).await;
+    assert_eq!(allowed(&c), [&free[..], &["ask_agent"]].concat());
+    for option in ["plan", "ask_first"] {
+        send(
+            &mut ws,
+            json!({"type":"prompt","folder":"app","text":"normal","options":{option:true}}),
+        )
+        .await;
+        whole_run(&mut ws).await;
+        assert_eq!(allowed(&c), free);
+    }
+    // In the planning chat the question waits for the user and then goes on.
+    let round = json!({"type":"send","id":id,"sessions":[ID],"text":"ask agent"});
+    let sent = c
+        .http
+        .post(c.url("/api/brain/plan"))
+        .bearer_auth(TOKEN)
+        .json(&round)
+        .send()
+        .await
+        .unwrap();
+    assert!(sent.status().is_success());
+    let asked = question(&mut ws).await;
+    assert_eq!(allowed(&c), free);
+    let protocol::About::Tool { name, input, .. } = &asked.about else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(name, "mcp__cockpit_brain__ask_agent");
+    assert_eq!(*input, json!({"agent":"Check","message":"Read the notes"}));
+    assert!(
+        c.json::<Vec<protocol::AgentSnapshot>>("/api/agents")
+            .await
+            .iter()
+            .any(|agent| agent.session_id == ID && agent.waiting)
+    );
+    answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    assert!(read_trimmed(&c.path("answers")).contains("allow"));
+}
+
 #[tokio::test]
 async fn stopping_a_caller_stops_its_helper_and_helpers_cannot_delegate() {
     let c = Cockpit::start();
@@ -270,6 +334,7 @@ async fn stopping_a_caller_stops_its_helper_and_helpers_cannot_delegate() {
             .unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 3);
         assert!(call(&c, &helper, "ask_agent", json!({})).await.is_null());
+        assert!(call(&c, &helper, "check_agent", json!({})).await.is_null());
         assert!(
             call(
                 &c,

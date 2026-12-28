@@ -435,6 +435,11 @@ pub fn summary(question: &Question) -> String {
             ..
         } => {
             let field = |key: &str| input.get(key).and_then(Value::as_str);
+            if name == "mcp__cockpit_brain__ask_agent"
+                && let Some((agent, message)) = field("agent").zip(field("message"))
+            {
+                return format!("Ask {}: {}", short(agent), short(message));
+            }
             let detail = ["command", "file_path", "url"]
                 .iter()
                 .find_map(|k| field(k));

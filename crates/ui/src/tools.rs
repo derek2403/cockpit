@@ -152,11 +152,15 @@ pub enum Mark {
 }
 
 /// What [`Detail::Code`] of a call is written in, for `highlight`.
+/// By which an agent sends another one of its task to work.
+pub const ASK_AGENT: &str = "mcp__cockpit_brain__ask_agent";
+
 pub fn language(name: &str, input: &Value) -> &'static str {
     match name {
         "Bash" => "bash",
         "Workflow" if !text(input, "script").is_empty() => "js",
         "Task" | "Agent" if !text(input, "prompt").is_empty() => "",
+        ASK_AGENT if !text(input, "message").is_empty() => "",
         _ => "json",
     }
 }
@@ -170,6 +174,9 @@ pub fn detail(name: &str, input: &Value) -> Detail {
         }
         "Task" | "Agent" if !text(input, "prompt").is_empty() => {
             Detail::Code(text(input, "prompt").to_owned())
+        }
+        ASK_AGENT if !text(input, "message").is_empty() => {
+            Detail::Code(text(input, "message").to_owned())
         }
         "FileChange" => Detail::Diff(
             input["changes"]
@@ -222,6 +229,7 @@ pub fn extras(name: &str, input: &Value) -> Vec<(String, String)> {
         "Bash" => &["command", "description"],
         "Workflow" if !text(input, "script").is_empty() => &["script"],
         "Task" | "Agent" if !text(input, "prompt").is_empty() => &["prompt", "description"],
+        ASK_AGENT if !text(input, "message").is_empty() => &["message"],
         "Edit" => &["file_path", "old_string", "new_string"],
         "Write" => &["file_path", "content"],
         _ => return Vec::new(),
@@ -408,6 +416,12 @@ mod tests {
             ("github: get_pr", "x")
         );
         assert_eq!(detail_of("Odd", Value::Null), "");
+        let ask = json!({"agent": "Check", "message": "one\ntwo"});
+        assert!(matches!(detail(ASK_AGENT, &ask), Detail::Code(text) if text == "one\ntwo"));
+        assert_eq!(
+            extras(ASK_AGENT, &ask),
+            [("agent".to_owned(), "Check".to_owned())]
+        );
     }
 
     #[test]
