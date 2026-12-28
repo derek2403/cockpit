@@ -439,6 +439,71 @@ async fn files_are_sent_in_parts_and_never_as_pages() {
 }
 
 #[tokio::test]
+async fn a_page_is_sent_in_a_sandbox() {
+    let mac = Mac::start();
+    let header = |res: &Response, name: &str| res.headers()[name].to_str().unwrap().to_owned();
+    let ticket = async |path: &Path, page: bool| {
+        let body = json!({"path": path, "page": page});
+        let res = mac.post("ticket", body).await;
+        assert_eq!(res.status(), 200);
+        res.json::<FileTicket>().await.unwrap()
+    };
+    let html = "<!doctype html><title>R</title><script>run()</script>";
+    let root = mac.tmp.path().canonicalize().unwrap();
+    // Also from the temporary folders that agents work in, where this test is too.
+    for path in [mac.path("notes/r.html"), root.join("outside/r.HTM")] {
+        fs::write(&path, html).unwrap();
+        assert_eq!(mac.preview(&path).await.status(), 200);
+        let page = ticket(&path, true).await;
+        assert!(page.page);
+        let res = mac.fetch(&page.url, &[]).await;
+        assert_eq!(res.status(), 200);
+        assert_eq!(header(&res, "content-type"), "text/html; charset=utf-8");
+        assert_eq!(header(&res, "x-content-type-options"), "nosniff");
+        assert!(!res.headers().contains_key("x-frame-options"));
+        let policy = header(&res, "content-security-policy");
+        assert!(policy.starts_with("sandbox allow-scripts "), "{policy}");
+        assert!(!policy.contains("allow-same-origin") && !policy.contains("allow-top"));
+        assert!(policy.ends_with("frame-ancestors 'self'"), "{policy}");
+        let length: usize = header(&res, "content-length").parse().unwrap();
+        let body = res.text().await.unwrap();
+        assert!(body.starts_with(html) && body.len() == length);
+
+        // Not without being asked for as one.
+        let plain = ticket(&path, false).await;
+        assert!(!plain.page && plain.url != page.url);
+        let res = mac.fetch(&plain.url, &[]).await;
+        assert_eq!(header(&res, "content-type"), "application/octet-stream");
+        assert_eq!(header(&res, "x-frame-options"), "DENY");
+    }
+
+    // Nothing else is a page, and nothing else is read outside of the home folder.
+    let text = mac.path("notes/r.svg");
+    fs::write(&text, html).unwrap();
+    assert!(!ticket(&text, true).await.page);
+    std::os::unix::fs::symlink(root.join("outside/secret.txt"), root.join("outside/s.html"))
+        .unwrap();
+    fs::hard_link(mac.path(".cockpit/env"), root.join("outside/env.html")).unwrap();
+    fs::write(mac.path(".cockpit/state/x.html"), html).unwrap();
+    for path in [
+        root.join("outside/secret.txt"),
+        root.join("outside/s.html"),
+        root.join("outside/env.html"),
+        mac.path(".cockpit/state/x.html"),
+    ] {
+        let res = mac
+            .post("ticket", json!({"path": path, "page": true}))
+            .await;
+        assert!(!res.status().is_success(), "{path:?}");
+        assert!(!mac.preview(&path).await.status().is_success(), "{path:?}");
+    }
+    // Such a page can be read, but not changed.
+    let page = root.join("outside/r.HTM");
+    let res = mac.post("trash", json!({ "path": page })).await;
+    assert!(!res.status().is_success() && page.exists());
+}
+
+#[tokio::test]
 async fn a_ticket_is_for_one_file() {
     let mac = Mac::start();
     let (film, other) = (mac.path("notes/a.mp4"), mac.path("notes/b.mp4"));

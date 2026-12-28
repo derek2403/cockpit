@@ -726,6 +726,7 @@ impl Files {
         let wanted = TicketRequest {
             path,
             download: true,
+            page: false,
             renew: None,
         };
         let ticket = api::file_ticket(&settings, &wanted).await?;

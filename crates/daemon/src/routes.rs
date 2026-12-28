@@ -243,11 +243,16 @@ fn cors(origins: &[String]) -> Option<CorsLayer> {
 
 async fn finish(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
+    let is_framed = res.extensions_mut().remove::<files::Framed>().is_some();
     let headers = res.headers_mut();
     headers
         .entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-store"));
     ui::harden(headers);
+    if is_framed {
+        // Its policy names who may, which this header cannot.
+        headers.remove(header::X_FRAME_OPTIONS);
+    }
     res
 }
 

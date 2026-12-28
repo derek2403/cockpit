@@ -4,6 +4,10 @@
 //! Nothing from here may run as a page of the app, which could then use the shell. Only what
 //! begins like one of a few pictures, videos and sounds is named as such; the rest is bytes
 //! to be saved.
+//!
+//! A page is the exception, if asked for as one. Its policy puts it into a sandbox, so that it
+//! has an origin of its own wherever it is opened: its scripts run, but reach neither the app
+//! nor the token, and can read nothing from the daemon.
 
 use std::{
     collections::HashMap,
@@ -22,7 +26,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use protocol::{FileContent, FilePreview, FileTicket, ImageKind, TicketRequest};
+use protocol::{FileContent, FilePreview, FileTicket, ImageKind, TicketRequest, is_page};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
@@ -40,28 +44,43 @@ const TICKET_LIFE: Duration = Duration::from_secs(10 * 60);
 const MAX_TICKETS: usize = 500;
 const PREVIEW: usize = 512 << 10;
 const CHUNK: usize = 128 << 10;
+/// Goes after a page. Other sites do not open in a frame, so links to them get a tab.
+const PAGE_END: &str = r#"
+<script>addEventListener("click",e=>{const a=e.target.closest?.("a[href]");if(a&&/^(https?:)?\/\//i.test(a.getAttribute("href"))){a.target="_blank";a.rel="noopener"}},true)</script>
+"#;
 
 // ---------------------------------------------------------------- tickets
 
 #[derive(Default)]
 pub struct Tickets(Mutex<HashMap<Uuid, Ticket>>);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Show,
+    Save,
+    Page,
+}
+
+/// Marks a response that may be shown in a frame of the app.
+#[derive(Clone)]
+pub struct Framed;
+
 #[derive(Clone)]
 struct Ticket {
     /// Real, and checked again at each use.
     path: PathBuf,
-    download: bool,
+    purpose: Purpose,
     ends: Instant,
 }
 
 impl Tickets {
-    fn issue(&self, path: PathBuf, download: bool, renew: Option<Uuid>, now: Instant) -> Uuid {
+    fn issue(&self, path: PathBuf, purpose: Purpose, renew: Option<Uuid>, now: Instant) -> Uuid {
         let mut tickets = lock(&self.0);
         tickets.retain(|_, ticket| ticket.ends > now);
         let ends = now + TICKET_LIFE;
         if let Some(id) = renew
             && let Some(ticket) = tickets.get_mut(&id)
-            && (&ticket.path, ticket.download) == (&path, download)
+            && (&ticket.path, ticket.purpose) == (&path, purpose)
         {
             ticket.ends = ends;
             return id;
@@ -77,7 +96,7 @@ impl Tickets {
         let id = Uuid::new_v4();
         let ticket = Ticket {
             path,
-            download,
+            purpose,
             ends,
         };
         tickets.insert(id, ticket);
@@ -98,15 +117,19 @@ pub async fn ticket(
 ) -> Reply<FileTicket> {
     let wanted = json(body)?;
     work(move || {
-        let path = Area::new(&state).reach(Path::new(&wanted.path))?;
+        let path = Area::new(&state).readable(Path::new(&wanted.path))?;
         open(&path)?;
+        let purpose = match wanted {
+            TicketRequest { download: true, .. } => Purpose::Save,
+            TicketRequest { page: true, .. } if is_page(&path.to_string_lossy()) => Purpose::Page,
+            _ => Purpose::Show,
+        };
         let renew = wanted.renew.as_deref();
         let renew = renew.and_then(|url| Uuid::parse_str(url.strip_prefix("/files/")?).ok());
-        let id = state
-            .tickets
-            .issue(path, wanted.download, renew, Instant::now());
+        let id = state.tickets.issue(path, purpose, renew, Instant::now());
         Ok(Json(FileTicket {
             url: format!("/files/{id}"),
+            page: purpose == Purpose::Page,
         }))
     })
     .await
@@ -198,7 +221,7 @@ pub async fn preview(
 ) -> Reply<FilePreview> {
     let PreviewQuery { path } = parsed(query)?;
     work(move || {
-        let (file, meta) = open(&Area::new(&state).reach(&path)?)?;
+        let (file, meta) = open(&Area::new(&state).readable(&path)?)?;
         let known = sniff(&head(&file).map_err(|e| failed(&e))?);
         let content = match known {
             Some((content, _)) => content,
@@ -260,6 +283,40 @@ fn part(range: Option<&str>, len: u64) -> Part {
     }
 }
 
+/// What a page may do: run its scripts and load what it needs from the web, as many reports do
+/// with charts and fonts. Forms work for its scripts but are sent nowhere.
+fn page_policy(origins: &[String]) -> String {
+    let origins: String = origins.iter().map(|origin| format!(" {origin}")).collect();
+    format!(
+        "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; \
+         default-src https: data: blob: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; \
+         base-uri 'none'; form-action 'none'; frame-ancestors 'self'{origins}"
+    )
+}
+
+/// All of it at once: nobody asks for parts of a page.
+fn page(file: File, len: u64, origins: &[String]) -> Response {
+    let reader = tokio::fs::File::from_std(file).take(len);
+    let reader = reader.chain(PAGE_END.as_bytes());
+    let body = Body::from_stream(ReaderStream::with_capacity(reader, CHUNK));
+    let mut res = body.into_response();
+    res.extensions_mut().insert(Framed);
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from(len + PAGE_END.len() as u64),
+    );
+    // Without it, `harden` sets one that lets nothing load and nobody frame it.
+    if let Ok(policy) = HeaderValue::from_str(&page_policy(origins)) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
+    res
+}
+
 fn disposition(path: &Path, download: bool) -> String {
     let kind = if download { "attachment" } else { "inline" };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -308,11 +365,14 @@ pub async fn serve(
         get(header::IF_RANGE).map(str::to_owned),
     );
     work(move || {
-        let path = Area::new(&state).reach(&ticket.path)?;
+        let path = Area::new(&state).readable(&ticket.path)?;
         if path != ticket.path {
             return Err(ended());
         }
         let (mut file, meta) = open(&path)?;
+        if ticket.purpose == Purpose::Page {
+            return Ok(page(file, meta.len(), &state.config.allowed_origins));
+        }
         let known = sniff(&head(&file).map_err(|e| failed(&e))?);
         let mime = known.as_ref().map_or("application/octet-stream", |k| k.1);
         let modified = meta.modified().map_or(0, millis);
@@ -349,7 +409,7 @@ pub async fn serve(
             }
             _ => {}
         }
-        let download = ticket.download || known.is_none();
+        let download = ticket.purpose == Purpose::Save || known.is_none();
         set(header::CONTENT_DISPOSITION, disposition(&path, download));
         Ok(res)
     })
@@ -364,7 +424,7 @@ mod tests {
     fn tickets_end() {
         let (tickets, now) = (Tickets::default(), Instant::now());
         let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
-        let first = tickets.issue(a.clone(), false, None, now);
+        let first = tickets.issue(a.clone(), Purpose::Show, None, now);
         let id = first.to_string();
         let soon = now + TICKET_LIFE - Duration::from_secs(1);
         let late = now + TICKET_LIFE;
@@ -374,16 +434,29 @@ mod tests {
         }
         assert!(tickets.find(&id, late).is_none());
         // Not for another file, nor for another use of this one.
-        assert_ne!(tickets.issue(b, false, Some(first), soon), first);
-        assert_ne!(tickets.issue(a.clone(), true, Some(first), soon), first);
-        assert_eq!(tickets.issue(a.clone(), false, Some(first), soon), first);
+        assert_ne!(tickets.issue(b, Purpose::Show, Some(first), soon), first);
+        assert_ne!(
+            tickets.issue(a.clone(), Purpose::Save, Some(first), soon),
+            first
+        );
+        assert_ne!(
+            tickets.issue(a.clone(), Purpose::Page, Some(first), soon),
+            first
+        );
+        assert_eq!(
+            tickets.issue(a.clone(), Purpose::Show, Some(first), soon),
+            first
+        );
         assert!(tickets.find(&id, late).is_some());
         // Nothing brings one back.
         let end = soon + TICKET_LIFE;
-        assert_ne!(tickets.issue(a.clone(), false, Some(first), end), first);
+        assert_ne!(
+            tickets.issue(a.clone(), Purpose::Show, Some(first), end),
+            first
+        );
         assert!(tickets.find(&id, end).is_none());
         for _ in 0..2 * MAX_TICKETS {
-            tickets.issue(a.clone(), false, None, end);
+            tickets.issue(a.clone(), Purpose::Show, None, end);
         }
         assert_eq!(lock(&tickets.0).len(), MAX_TICKETS);
     }

@@ -24,11 +24,13 @@ use axum::{
     extract::{Query, State, rejection::JsonRejection, rejection::QueryRejection},
     http::StatusCode,
 };
-use protocol::{FileEntry, FileKind, FileName, FolderListing, PlaceFile, StoredFile, TrashFile};
+use protocol::{
+    FileEntry, FileKind, FileName, FolderListing, PlaceFile, StoredFile, TrashFile, is_page,
+};
 use serde::Deserialize;
 use tokio::{sync::Semaphore, time::timeout};
 
-pub use serve::{Tickets, preview, serve, ticket};
+pub use serve::{Framed, Tickets, preview, serve, ticket};
 pub use upload::upload;
 
 use crate::{
@@ -44,6 +46,9 @@ const MAX_NAME: usize = 255;
 /// limits keep that from using up all threads.
 const PATIENCE: Duration = Duration::from_secs(12);
 static SLOTS: Semaphore = Semaphore::const_new(8);
+
+/// Agents work in these. Only pictures and pages are read from them.
+const TEMPORARY: [&str; 2] = ["/private/tmp", "/private/var/folders"];
 
 /// What macOS puts into a home folder, and what holds the settings of everything else.
 const SYSTEM_FOLDERS: [&str; 14] = [
@@ -323,6 +328,24 @@ impl<'a> Area<'a> {
         }
         self.refuse_secret(&real)?;
         Ok(real)
+    }
+
+    /// The same for what is only read, which can also be a page that an agent has left in a
+    /// temporary folder.
+    fn readable(&self, path: &Path) -> Result<PathBuf, ApiFailure> {
+        if let Ok(real) = path.canonicalize()
+            && path.is_absolute()
+            && is_page(&real.to_string_lossy())
+            && TEMPORARY.iter().any(|dir| real.starts_with(dir))
+        {
+            self.refuse_secret(&real)?;
+            // A hard link can give keys any name.
+            if id(&real).is_some_and(|id| self.secret.contains(&id)) {
+                return Err(missing());
+            }
+            return Ok(real);
+        }
+        self.reach(path)
     }
 
     fn refuse_secret(&self, path: &Path) -> Result<(), ApiFailure> {

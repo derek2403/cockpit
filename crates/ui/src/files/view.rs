@@ -216,6 +216,7 @@ fn Media(
         let wanted = TicketRequest {
             path,
             download: false,
+            page: false,
             renew,
         };
         match api::file_ticket(&settings, &wanted).await {

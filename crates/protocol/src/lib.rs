@@ -181,6 +181,9 @@ pub struct TicketRequest {
     /// To be saved instead of shown.
     #[serde(default)]
     pub download: bool,
+    /// To be shown as the page that it is, in a frame that keeps it apart from the app.
+    #[serde(default)]
+    pub page: bool,
     /// The address from before, which goes on to work if it still does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renew: Option<String>,
@@ -190,6 +193,15 @@ pub struct TicketRequest {
 pub struct FileTicket {
     /// A path on the daemon, such as `/files/<ticket>`.
     pub url: String,
+    /// Whether it is sent as a page. Not everything can be, and older daemons never do.
+    #[serde(default)]
+    pub page: bool,
+}
+
+/// Whether a file with this name is a web page.
+pub fn is_page(name: &str) -> bool {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending);
+    ending.is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
 }
 
 /// `POST /api/files/folder` makes the folder `name` in `path`, `POST /api/files/rename` gives

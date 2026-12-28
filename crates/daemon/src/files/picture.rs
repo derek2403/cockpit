@@ -16,8 +16,6 @@ const MAX_PICTURE: u64 = 20 << 20;
 /// How much of the end of a chat is searched for the full path of a picture.
 const MAX_HISTORY: u64 = 64 << 20;
 const MAX_WALK: usize = 60_000;
-/// Agents work in these. Only pictures are read from them.
-const TEMPORARY: [&str; 2] = ["/private/tmp", "/private/var/folders"];
 
 #[derive(Deserialize)]
 pub struct PictureQuery {
