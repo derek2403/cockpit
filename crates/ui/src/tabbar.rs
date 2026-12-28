@@ -296,16 +296,12 @@ pub fn Notice(tab: Tab) -> impl IntoView {
 fn RunAgain(tab: Tab) -> impl IntoView {
     let cockpit = use_cockpit();
     let runs = cockpit.runs;
-    let place = StoredValue::new((
-        tab.folder.clone().unwrap_or_default(),
-        untrack(|| tab.command()).unwrap_or_default(),
-    ));
-    let is_saved =
-        move || place.with_value(|(folder, name)| runs.can_run_again(cockpit, folder, name));
+    let tab = StoredValue::new(tab);
+    let is_saved = move || tab.with_value(|tab| runs.can_run_again(cockpit, tab));
     view! {
         <Show when=is_saved>
             <button type="button" class="button is-primary" on:click=move |_| {
-                place.with_value(|(folder, name)| runs.run_again(cockpit, folder, name));
+                tab.with_value(|tab| runs.run_again(cockpit, tab));
             }>
                 <Icon glyph=Glyph::Restart /> "Run again"
             </button>

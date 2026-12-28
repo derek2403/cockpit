@@ -22,6 +22,7 @@ use crate::dom::storage;
 use crate::icons::{Glyph, Icon};
 use crate::route::encode;
 use crate::state::{Cockpit, Connection, Remote, use_cockpit};
+use crate::tabs::Tab;
 use commands::{Commands, Suggestions};
 use form::CommandForm;
 use problems::Problems;
@@ -161,6 +162,7 @@ impl Runs {
         }
         self.busy.set(true);
         self.error.set(None);
+        let asked = self.asked.get_value();
         spawn_local(async move {
             let result = request::<Listing>(cockpit, method, &url(&folder, ""), Some(wanted)).await;
             if self.busy.try_set(false).is_some()
@@ -170,9 +172,15 @@ impl Runs {
             }
             match result {
                 Ok(page) => {
+                    let is_latest = self.asked.get_value() == asked;
                     self.asked.update_value(|n| *n += 1);
                     self.show(page.clone());
                     then(&page);
+                    if !is_latest {
+                        // What was asked meanwhile may be newer: a quick command has ended
+                        // before the answer about its start was here.
+                        self.refresh(cockpit);
+                    }
                 }
                 Err(failure) => {
                     self.error.set(Some(failure.message()));
@@ -272,25 +280,21 @@ impl Runs {
         }
     }
 
-    /// The command whose output a terminal has or had, by its name.
-    fn named(self, cockpit: Cockpit, folder: &str, name: &str) -> Option<u64> {
-        let is_here = folder_on_screen(cockpit).as_deref() == Some(folder);
-        self.read(|page| {
-            let found = page
-                .commands
-                .iter()
-                .find(|saved| saved.command.name == name)?;
-            is_here.then_some(found.command.id)
-        })
+    /// The command whose output a tab has or had.
+    fn of_tab(self, cockpit: Cockpit, tab: &Tab) -> Option<u64> {
+        let is_here = folder_on_screen(cockpit) == tab.folder;
+        let (name, terminal) = (tab.command()?, tab.id.get());
+        self.read(|page| command_of(&page.commands, &name, terminal.as_deref()))
+            .filter(|_| is_here)
     }
 
-    pub fn can_run_again(self, cockpit: Cockpit, folder: &str, name: &str) -> bool {
-        self.named(cockpit, folder, name).is_some()
+    pub fn can_run_again(self, cockpit: Cockpit, tab: &Tab) -> bool {
+        self.of_tab(cockpit, tab).is_some()
     }
 
     /// From the terminal that shows how it has ended.
-    pub fn run_again(self, cockpit: Cockpit, folder: &str, name: &str) {
-        let Some(id) = untrack(|| self.named(cockpit, folder, name)) else {
+    pub fn run_again(self, cockpit: Cockpit, tab: &Tab) {
+        let Some(id) = untrack(|| self.of_tab(cockpit, tab)) else {
             return;
         };
         self.send(cockpit, "POST", RunAction::Start { id }, move |page| {
@@ -357,6 +361,19 @@ impl Runs {
         let note = is_ours.then(|| self.note.try_update(Option::take).flatten());
         note.flatten().map(|note| appended(draft, &note.text))
     }
+}
+
+/// By its latest run, or else by its name, unless others have the same: `Test` is found in the
+/// files of many a folder.
+fn command_of(commands: &[SavedCommand], name: &str, terminal: Option<&str>) -> Option<u64> {
+    let has_it = |saved: &&SavedCommand| {
+        let last = saved.last.as_ref();
+        terminal.is_some() && last.and_then(|last| last.terminal.as_deref()) == terminal
+    };
+    let mut same = commands.iter().filter(|saved| saved.command.name == name);
+    let by_name = same.next().filter(|_| same.next().is_none());
+    let found = commands.iter().find(has_it).or(by_name)?;
+    Some(found.command.id)
 }
 
 fn appended(draft: &str, text: &str) -> String {
@@ -515,6 +532,31 @@ pub fn RunPage() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_finds_its_own_command() {
+        let saved = |id, name: &str, terminal: Option<&str>| SavedCommand {
+            command: RunCommand {
+                id,
+                name: name.into(),
+                ..Default::default()
+            },
+            last: terminal.map(|terminal| RunResult {
+                terminal: Some(terminal.into()),
+                ..Default::default()
+            }),
+        };
+        let all = [
+            saved(1, "Test", Some("a")),
+            saved(2, "Test", Some("b")),
+            saved(3, "Build", None),
+        ];
+        assert_eq!(command_of(&all, "Test", Some("b")), Some(2));
+        assert_eq!(command_of(&all, "Old name", Some("a")), Some(1));
+        assert_eq!(command_of(&all, "Test", Some("gone")), None);
+        assert_eq!(command_of(&all, "Build", Some("gone")), Some(3));
+        assert_eq!(command_of(&all, "Build", None), Some(3));
+    }
 
     #[test]
     fn a_draft_is_never_lost() {
