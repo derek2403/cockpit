@@ -231,7 +231,7 @@ class Reader:
             self.withheld[rel] = held
         if sha is None:
             return None
-        mode = 0o600 if db or rules.is_env(rel) else st.st_mode & 0o777
+        mode = 0o600 if db or rules.is_private(rel) else st.st_mode & 0o777
         return ["f", mode, mtime, size, sha], lambda: data if data is not None else read()[0]
 
     def parts(self):

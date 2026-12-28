@@ -98,6 +98,7 @@ class Standby(unittest.TestCase):
         git(self.app, "add", "b.txt")
         write(self.app, ".git/index.lock", "FORBIDDEN")
         os.chmod(write(self.app, ".env", "URL=http://x\nDEPLOYER_PRIVATE_KEY=0x%s\nTX_HASH=%s\n" % (HEXKEY, "cd" * 32)), 0o644)
+        os.chmod(write(self.app, ".env.example", "URL="), 0o644)
         os.symlink("a.txt", os.path.join(self.app, "link"))
 
     def tearDown(self):
@@ -144,6 +145,7 @@ class Standby(unittest.TestCase):
         env = self.in_home("Developer/app/.env")
         self.assertEqual(open(env).read(), "URL=http://x\nDEPLOYER_PRIVATE_KEY=\nTX_HASH=%s\n" % ("cd" * 32))
         self.assertEqual(os.stat(env).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(env + ".example").st_mode & 0o777, 0o644)
         self.assertEqual(open(self.in_home(rules.TRUSTED)).read(), self.app + "\n")
         json.loads(open(self.in_home(".claude/projects/p/keys.jsonl")).read())
         self.assertIn('command = "c"', open(self.in_home(".codex/config.toml")).read())

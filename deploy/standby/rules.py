@@ -254,6 +254,11 @@ def is_env(rel):
     return name.startswith(".env") or name.endswith(".env") or name == ".dev.vars"
 
 
+def is_private(rel):
+    """An .env file with real values, which gets mode 600."""
+    return is_env(rel) and not rel.endswith((".example", ".sample", ".template"))
+
+
 def wallet_value(name, value):
     """The secret in the value of an .env line, or None when it is no wallet key."""
     value = re.sub(r"\s+#.*$", "", value).strip().strip("\"'").strip()

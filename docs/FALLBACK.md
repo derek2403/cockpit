@@ -42,7 +42,7 @@ launchctl bootout gui/$(id -u)/local.cockpit.standby
 ## What is copied
 
 - **Projects:** `~/Developer`, `~/Cockpit Worktrees` and `~/Cockpit Returned`, with whole `.git`
-  folders, all worktrees, uncommitted files and `.env` files (always mode 600). Without
+  folders, all worktrees, uncommitted files and `.env` files (always mode 600, templates such as `.env.example` aside). Without
   `node_modules`, `target`, `.next`, `.venv`, `__pycache__` and the `skip` folders, except for git
   worktrees that lie inside one of these.
 - **Claude Code:** `projects`, `file-history` and `plans` in `~/.claude`.
