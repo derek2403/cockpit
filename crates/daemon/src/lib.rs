@@ -37,6 +37,7 @@ pub mod prompts;
 pub mod push;
 pub mod questions;
 pub mod routes;
+mod run;
 pub mod runner;
 pub mod schedule;
 pub mod screen;

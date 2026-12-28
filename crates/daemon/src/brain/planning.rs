@@ -226,7 +226,7 @@ impl Ledger {
 
 // Catch common credential formats before a note is shared. Free text cannot
 // be exhaustively screened, so leads are also instructed to omit secrets.
-pub(super) fn sensitive(text: &str) -> bool {
+pub(crate) fn sensitive(text: &str) -> bool {
     let lower = text
         .to_ascii_lowercase()
         .replace([' ', '\t', '"', '\''], "");
