@@ -11,6 +11,7 @@ use protocol::{MAX_COMMAND_BYTES, MAX_COMMAND_NAME, Suggestion};
 use serde_json::Value;
 
 use super::output::is_unseen;
+use crate::safe_fs;
 
 const MAX_FILE: u64 = 512 << 10;
 const MAX_SUGGESTIONS: usize = 100;
@@ -73,10 +74,12 @@ impl Place<'_> {
     }
 
     fn read(&self, name: &str) -> Option<String> {
-        // Neither a link nor a pipe, which would never end.
-        let is_file = fs::symlink_metadata(self.path(name)).is_ok_and(|m| m.is_file());
+        let file = safe_fs::open(&self.path(name)).ok()?;
+        // Not a pipe, which would never end.
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
         let mut text = String::new();
-        let file = fs::File::open(self.path(name)).ok().filter(|_| is_file)?;
         file.take(MAX_FILE).read_to_string(&mut text).ok()?;
         Some(text)
     }
@@ -295,7 +298,10 @@ mod tests {
             "" => s.command,
             folder => format!("{folder}: {}", s.command),
         };
-        find(dir.path()).into_iter().map(words).collect()
+        find(&dir.path().canonicalize().unwrap())
+            .into_iter()
+            .map(words)
+            .collect()
     }
 
     #[test]
@@ -330,7 +336,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let odd = "{\"scripts\":{\"a\":\"ls \u{202e}x\",\"b\u{202e}\":\"ls\"}}";
         fs::write(dir.path().join("package.json"), odd).unwrap();
-        let found = find(dir.path());
+        let found = find(&dir.path().canonicalize().unwrap());
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].about, "ls x");
     }
@@ -372,12 +378,21 @@ mod tests {
     #[test]
     fn links_lead_nowhere() {
         let dir = tempfile::tempdir().unwrap();
-        let (inside, outside) = (dir.path().join("in"), dir.path().join("out"));
+        let root = dir.path().canonicalize().unwrap();
+        let (inside, outside) = (root.join("in"), root.join("out"));
         fs::create_dir_all(&inside).unwrap();
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("Makefile"), "test:").unwrap();
         std::os::unix::fs::symlink(outside.join("Makefile"), inside.join("Makefile")).unwrap();
         std::os::unix::fs::symlink(&outside, inside.join("folder")).unwrap();
         assert_eq!(find(&inside), []);
+        // Even one that takes the place of a folder once that has been listed.
+        let mut found = Vec::new();
+        let place = Place {
+            root: &inside,
+            folder: "folder".into(),
+            found: &mut found,
+        };
+        assert_eq!(place.read("Makefile"), None);
     }
 }

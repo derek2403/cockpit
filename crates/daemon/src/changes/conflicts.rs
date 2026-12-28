@@ -1,7 +1,7 @@
 //! A merge, rebase, cherry-pick or revert that stopped at conflicts, however it was begun:
 //! showing them, solving them, and finishing or stopping it.
 
-use std::{ffi::OsStr, fs, ops::Range};
+use std::{ffi::OsStr, fs, io, ops::Range};
 
 use axum::{
     Json, Router,
@@ -25,6 +25,7 @@ use super::{
 };
 use crate::{
     routes::{ApiFailure, Reply, bad_request},
+    safe_fs,
     state::Shared,
 };
 
@@ -329,15 +330,16 @@ async fn find(repo: &Repo, path: &str) -> Result<(MergeKind, Vec<u8>, Staged), A
 /// Whether nothing speaks against taking a file as it is on the disk, however large it is.
 fn check_marks(repo: &Repo, path: &[u8]) -> Result<(), ApiFailure> {
     let on_disk = repo.top.join(os(path));
-    let Some(meta) = fs::symlink_metadata(&on_disk).ok().filter(|m| m.is_file()) else {
+    if !fs::symlink_metadata(&on_disk).is_ok_and(|meta| meta.is_file()) {
         return Ok(());
-    };
-    if meta.len() > MAX_CHECKED {
-        return Err(bad_request(
-            "This file is too large to look for marks of a conflict in it",
-        ));
     }
-    let text = fs::read(on_disk).map_err(|_| stale())?;
+    // What it is may have changed since.
+    let text = safe_fs::read(&on_disk, MAX_CHECKED).map_err(|e| match e.kind() {
+        io::ErrorKind::InvalidData => {
+            bad_request("This file is too large to look for marks of a conflict in it")
+        }
+        _ => stale(),
+    })?;
     if !text.contains(&0) && has_conflicts(&read_marks(&lines_of(&text))) {
         return Err(bad_request("The file still has marks of a conflict in it"));
     }
@@ -361,14 +363,9 @@ async fn is_edited(repo: &Repo, path: &[u8], stages: &Staged) -> Result<bool, Ap
 
 /// The text of a file in conflict; `None` if it cannot be shown.
 fn text_of(repo: &Repo, path: &[u8]) -> Option<Vec<u8>> {
-    let path = repo.top.join(os(path));
     // Not through a link to somewhere else.
-    let is_here = path.canonicalize().is_ok_and(|real| real == path);
-    let meta = fs::symlink_metadata(&path).ok()?;
-    if !is_here || !meta.is_file() || meta.len() > MAX_BYTES {
-        return None;
-    }
-    fs::read(path).ok().filter(|text| !text.contains(&0))
+    let text = safe_fs::read(&repo.top.join(os(path)), MAX_BYTES).ok()?;
+    (!text.contains(&0)).then_some(text)
 }
 
 async fn show(

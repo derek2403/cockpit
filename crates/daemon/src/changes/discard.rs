@@ -21,6 +21,7 @@ use super::{
 };
 use crate::{
     routes::{ApiFailure, Reply, bad_request},
+    safe_fs,
     state::Shared,
 };
 
@@ -239,7 +240,7 @@ async fn narrow(
     let content = choice.assemble(&old, &new, false)?;
     let object = parts::write(repo, content.clone()).await?;
 
-    let on_disk = std::fs::read(repo.top.join(os(&entry.path))).map_err(cannot)?;
+    let on_disk = safe_fs::read(&repo.top.join(os(&entry.path)), u64::MAX).map_err(cannot)?;
     let mut path = std::ffi::OsString::from("--path=");
     path.push(os(&entry.path));
     let filtered = async |object: &str| {

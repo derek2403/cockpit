@@ -13,6 +13,7 @@ use super::{
     *,
 };
 use crate::folders;
+use crate::safe_fs;
 use crate::state::now_ms;
 
 const FILE: &str = "planning.json";
@@ -292,7 +293,8 @@ pub(crate) async fn claude_notes(
                 "Trust this project before reviewing Claude notes",
             ));
         }
-        if !safe_memory_dir(&projects, &dir) {
+        let is_folder = safe_fs::open(&dir).and_then(|dir| dir.metadata());
+        if !is_folder.is_ok_and(|meta| meta.is_dir()) {
             return Ok(Json(Vec::new()));
         }
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -310,13 +312,7 @@ pub(crate) async fn claude_notes(
             if path.extension().and_then(|e| e.to_str()) != Some("md") || name.starts_with('.') {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 256 * 1024 {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
+            let Ok(bytes) = safe_fs::read(&path, 256 * 1024) else {
                 continue;
             };
             let Ok(content) = String::from_utf8(bytes) else {
@@ -337,32 +333,6 @@ pub(crate) async fn claude_notes(
         Ok(Json(candidates))
     })
     .await?
-}
-
-fn safe_memory_dir(root: &Path, dir: &Path) -> bool {
-    let Ok(relative) = dir.strip_prefix(root) else {
-        return false;
-    };
-    let mut path = root.to_path_buf();
-    let Ok(root_meta) = std::fs::symlink_metadata(root) else {
-        return false;
-    };
-    if !root_meta.is_dir() || root_meta.file_type().is_symlink() {
-        return false;
-    }
-    for component in relative.components() {
-        if !matches!(component, std::path::Component::Normal(_)) {
-            return false;
-        }
-        path.push(component);
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            return false;
-        };
-        if !meta.is_dir() || meta.file_type().is_symlink() {
-            return false;
-        }
-    }
-    true
 }
 
 /// The conversation of a task that is deleted. The notes about the project stay.
