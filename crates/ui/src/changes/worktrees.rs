@@ -226,7 +226,7 @@ pub(super) fn Worktrees(review: Review, door: Door) -> impl IntoView {
         data.set(None);
         agent.set(untrack(|| side.agent()).unwrap_or_else(|| cockpit.last_agent()));
         if let Some(d) = dialog.get_untracked() {
-            let _ = d.show_modal();
+            crate::dom::show_modal(&d);
             run(None)
         }
     });

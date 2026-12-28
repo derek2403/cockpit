@@ -425,7 +425,7 @@ pub fn Dialog() -> impl IntoView {
             }
             query.set(String::new());
         } else if !dialog.open() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         }
     });
     Effect::new(move || {

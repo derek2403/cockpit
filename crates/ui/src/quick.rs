@@ -757,7 +757,7 @@ fn Editor(cockpit: Cockpit) -> impl IntoView {
     Effect::new(move || {
         let Some(dialog) = dialog.get() else { return };
         if quick.editor.get() && !dialog.open() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         } else if !quick.editor.get() && dialog.open() {
             dialog.close();
         }

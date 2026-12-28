@@ -89,7 +89,7 @@ pub(super) fn PullRequests(review: Review, door: Door) -> impl IntoView {
     });
     let open = Callback::new(move |()| {
         if let Some(dialog) = dialog.get_untracked() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
             load(false);
         }
     });

@@ -74,7 +74,7 @@ pub fn ReplaceToken(
     Effect::new(move || {
         let Some(dialog) = dialog.get() else { return };
         if offered.with(Option::is_some) && !dialog.open() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         } else if offered.with(Option::is_none) && dialog.open() {
             dialog.close();
         }

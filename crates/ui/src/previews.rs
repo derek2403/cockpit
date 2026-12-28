@@ -45,7 +45,7 @@ pub fn PreviewsDialog() -> impl IntoView {
     Effect::new(move || {
         let Some(dialog) = dialog.get() else { return };
         if open.get() && !dialog.open() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         } else if !open.get() && dialog.open() {
             dialog.close();
         }

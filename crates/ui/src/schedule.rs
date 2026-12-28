@@ -365,7 +365,7 @@ pub fn ScheduleDialog() -> impl IntoView {
     Effect::new(move || {
         let Some(dialog) = dialog.get() else { return };
         if schedule.open.get() && !dialog.open() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         } else if !schedule.open.get() && dialog.open() {
             dialog.close();
         }

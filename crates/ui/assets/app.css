@@ -2767,6 +2767,10 @@ kbd {
   box-shadow: var(--shadow);
 }
 
+.dialog:focus {
+  outline: 0;
+}
+
 .dialog::backdrop {
   background: var(--veil);
 }

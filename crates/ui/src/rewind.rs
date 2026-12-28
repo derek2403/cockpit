@@ -186,7 +186,7 @@ pub fn Dialog() -> impl IntoView {
         if history.open.get() {
             scope.set("chat");
             if !dialog.open() {
-                let _ = dialog.show_modal();
+                crate::dom::show_modal(&dialog);
             }
         } else if dialog.open() {
             dialog.close();

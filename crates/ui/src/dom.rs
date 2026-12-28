@@ -115,6 +115,29 @@ pub fn media(query: &str) -> bool {
         .is_some_and(|list| list.matches())
 }
 
+/// Opens a dialog. The browser would focus its close button, with a ring around
+/// it on a touch screen; the first field left to fill in is of more use.
+pub fn show_modal(dialog: &web_sys::HtmlDialogElement) {
+    let _ = dialog.show_modal();
+    let is_close = document()
+        .active_element()
+        .is_some_and(|el| el.matches(".dialog-head button").unwrap_or(false));
+    if !is_close {
+        return;
+    }
+    // On a touch screen that would bring up the keyboard.
+    let field = (!media("(pointer: coarse)"))
+        .then(|| dialog.query_selector("input:invalid, textarea:invalid"))
+        .and_then(|found| found.ok().flatten())
+        .and_then(|field| field.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(field) = field {
+        let _ = field.focus();
+    } else {
+        let _ = dialog.set_attribute("tabindex", "-1");
+        let _ = dialog.focus();
+    }
+}
+
 pub async fn sleep(ms: u32) {
     let promise = Promise::new(&mut |resolve, _| {
         let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms as i32);

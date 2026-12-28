@@ -165,7 +165,7 @@ pub fn ChildView(chat: Chat, task: TaskInfo) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     Effect::new(move || {
         if let Some(d) = dialog.get() {
-            let _ = d.show_modal();
+            crate::dom::show_modal(&d);
         }
     });
     let items = RwSignal::new(Vec::<HistoryItem>::new());

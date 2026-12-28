@@ -1217,7 +1217,7 @@ fn Viewer(id: String, label: String, open: RwSignal<bool>) -> impl IntoView {
     });
     Effect::new(move || {
         if let Some(dialog) = dialog.get() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         }
     });
     let close = move || {

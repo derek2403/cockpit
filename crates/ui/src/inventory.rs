@@ -80,7 +80,7 @@ impl Page {
         self.busy.set(None);
         self.opened.update(|n| *n += 1);
         if let Some(dialog) = self.dialog.get_untracked() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         }
         spawn_local(self.load(self.opened.get_untracked()));
     }

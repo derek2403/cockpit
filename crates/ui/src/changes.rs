@@ -593,7 +593,7 @@ fn ReviewDialog(chat: Chat, door: Door) -> impl IntoView {
             .into(),
         );
         if let Some(d) = dialog.get_untracked() {
-            let _ = d.show_modal();
+            crate::dom::show_modal(&d);
         }
     });
     door.leads_to(move || available() && !disabled(), open);

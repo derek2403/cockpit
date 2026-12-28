@@ -149,7 +149,7 @@ pub fn TerminalList() -> impl IntoView {
     let open = move || {
         terminals.refresh(cockpit);
         if let Some(dialog) = dialog.get_untracked().filter(|dialog| !dialog.open()) {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         }
     };
     let show = move |_| {

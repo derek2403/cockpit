@@ -333,7 +333,7 @@ pub fn ConfirmClose() -> impl IntoView {
         // The shortcut can hide the drawer around it.
         let wanted = tabs.closing.with(Option::is_some) && cockpit.drawer.get() == Drawer::Open;
         if wanted && !dialog.open() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         } else if !wanted && dialog.open() {
             dialog.close();
         }

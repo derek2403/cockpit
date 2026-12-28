@@ -157,7 +157,7 @@ pub fn CloneDialog() -> impl IntoView {
             if let Some(field) = field.get_untracked() {
                 let _ = field.set_attribute("autocorrect", "off");
             }
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
             focus(field.get_untracked());
         } else if !open.get() && dialog.open() {
             dialog.close();
@@ -343,7 +343,7 @@ pub fn OpenFolderDialog() -> impl IntoView {
     Effect::new(move || {
         let Some(dialog) = dialog.get() else { return };
         if opener.dialog.get() && !dialog.open() {
-            let _ = dialog.show_modal();
+            crate::dom::show_modal(&dialog);
         } else if !opener.dialog.get() && dialog.open() {
             dialog.close();
         }
