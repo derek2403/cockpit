@@ -99,18 +99,19 @@ sketch below shows this detail view and the planned memory layers.
 A task is the room. The items on its board are **cards**. Only the user can
 approve a plan, change project checks or accept a result.
 
-1. Choose **Draft cards** in the planning chat. It fills the composer and selects
-   the first invited lead. Review the message before sending it. Choose **Add to
-   board** on the reply. You can also create cards directly on **Board**.
+1. Choose **Ask one lead for cards** in the planning chat. Cockpit drafts a prompt
+   for the first lead you selected. Review the message before sending it. Choose
+   **Import drafts** on the reply. You can also create cards directly on **Board**.
 2. Use **Edit card** to change the instructions, lead and prerequisites. An
    unknown or ambiguous lead needs a manual assignment. Nothing runs yet.
-3. Open **Check settings**. Enter one trusted shell command per line, in order.
+3. Open **Project checks**. Enter one trusted shell command per line, in order.
    Every task in this project shares the commands and concurrency limit. Set at
    least one check. Avoid secrets, interactive prompts and commands that publish
    changes. The commands and recent output are saved locally.
-4. **Approve plan** shows the draft cards, their owners and the commands.
-   Confirm to queue them. Up to two cards run at once by default, adjustable
-   from one to eight per project. Parallel work needs separate, trusted, managed
+4. Review the drafts, their owners, branches, dependencies, turn count and commands.
+   The preview estimates capacity in this task. Other tasks and live provider limits
+   can affect what actually starts. Choose **Approve plan** to queue the drafts.
+   The default is two cards at once, adjustable from one to eight per project. Parallel work needs separate, trusted, managed
    worktrees. The original checkout runs one card at a time. Plan-only leads
    and helpers keep their restrictions.
 5. Cockpit runs the commands itself in the lead's checkout. A failed check
@@ -125,6 +126,11 @@ approve a plan, change project checks or accept a result.
 7. **Stop**, a restart or a usage limit interrupts affected work. Check the
    lead chat and checkout, adjust limits if needed, then edit and approve the
    card again. Returning to the board or re-enabling a provider spends no turns.
+
+The workspace remembers each task’s tab and open card. The arrow keys switch
+between planning and the board. Use **Memory** on the board to check a decision.
+Use **Task details** and **Mark done** to finish without requesting another turn.
+Optional summaries are part of **Delete clusters** on a finished task.
 
 ## Memory
 
