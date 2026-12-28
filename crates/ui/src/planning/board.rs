@@ -164,6 +164,8 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         br.revise.set(false);
         br.editing.set(Some(CardDraft::default()));
     };
+    let filter = RwSignal::new("All");
+    let scroller = NodeRef::<html::Section>::new();
     let lanes: [(CardState, &str); 4] = [
         (CardState::Draft, "Backlog"),
         (CardState::Running, "Working"),
@@ -248,7 +250,17 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         })
     };
     view! {
-        <section class="brain-board" aria-label="Task board">
+        <section class="brain-board" aria-label="Task board" node_ref=scroller>
+            <nav class="board-filters" aria-label="Filter cards">
+                {["All", "Failed", "Interrupted", "Review", "Working", "Waiting", "Done"].into_iter().map(|name|{
+                    let count=move ||br.board.with(|b|b.iter().flat_map(|b|&b.cards).filter(|c|matches_filter(name,c.state)).count());
+                    view!{<button type="button" data-filter=name aria-pressed=move ||(filter.get()==name).to_string()
+                        hidden=move || name!="All" && count()==0 && filter.get()!=name
+                        on:click=move |_|{filter.set(name);if let Some(el)=scroller.get(){el.set_scroll_top(0);}}>
+                        {name}" "<b>{count}</b>
+                    </button>}
+                }).collect_view()}
+            </nav>
             <header class="board-head">
                 <p>{progress}</p>
                 <div class="board-actions">
@@ -262,23 +274,45 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                     <button class="button" on:click=move |_|{br.error.set(None);br.load()}>"Reload"</button>
                 </p>
             })}
-            <div class="board-lanes">
+            <div class="board-lanes" class:filtered=move||filter.get()!="All">
                 {lanes.into_iter().map(|(state,label)| {
-                    let cards=move ||br.board.with(|b|b.as_ref().map(|b|b.cards.iter().filter(|c| lane(state,c.state)).cloned().collect::<Vec<_>>()).unwrap_or_default());
+                    let cards=move ||br.board.with(|b|b.as_ref().map(|b|b.cards.iter().filter(|c| lane(state,c.state) && matches_filter(filter.get(),c.state)).cloned().collect::<Vec<_>>()).unwrap_or_default());
+                    let sorted=move ||{let mut rows=cards();rows.sort_by_key(|c|priority(c.state));rows};
                     view! {
-                        <section class="board-lane" aria-label=label>
+                        <section class="board-lane" aria-label=label hidden=move || filter.get()!="All" && cards().is_empty()>
                             <header><h4>{label}</h4><span>{move ||cards().len()}</span></header>
-                            {move ||cards().into_iter().map(|card|view!{<Card room=br card=card />}).collect_view()}
+                            {move ||sorted().into_iter().map(|card|view!{<Card room=br card=card />}).collect_view()}
                             {(state==CardState::Draft).then(||view!{
-                                <button class="board-add" disabled=disabled on:click=new><Icon glyph=Glyph::Plus/>"Add card"</button>
+                                <button hidden=move||filter.get()!="All" class="board-add" disabled=disabled on:click=new><Icon glyph=Glyph::Plus/>"Add card"</button>
                             })}
                         </section>
                     }
                 }).collect_view()}
             </div>
+            <Show when=move ||filter.get()!="All" && br.board.with(|b|b.as_ref().is_some_and(|b|!b.cards.iter().any(|c|matches_filter(filter.get(),c.state))))>
+                <button class="button" on:click=move |_|filter.set("All")>"No cards left here · Show all"</button>
+            </Show>
             {move || br.editing.get().map(|draft|view!{<Editor room=br draft=draft />})}
             {move || br.detail.get().and_then(|id|br.board.with(|b|b.as_ref()?.cards.iter().find(|c|c.id==id).cloned())).map(|card|view!{<Detail room=br card=card />})}
         </section>
+    }
+}
+fn priority(state: CardState) -> u8 {
+    match state {
+        CardState::Failed | CardState::Interrupted => 0,
+        CardState::Review => 1,
+        CardState::Running | CardState::Checking => 2,
+        CardState::Queued => 3,
+        CardState::Draft => 4,
+        CardState::Done => 5,
+    }
+}
+fn matches_filter(name: &str, state: CardState) -> bool {
+    match name {
+        "All" => true,
+        "Working" => lane(CardState::Running, state),
+        "Waiting" => matches!(state, CardState::Queued | CardState::Draft),
+        _ => name == state_name(state),
     }
 }
 fn lane(group: CardState, state: CardState) -> bool {
@@ -322,7 +356,7 @@ fn Card(room: BoardRoom, card: BoardCard) -> impl IntoView {
             .map(|b| {
                 b.cards
                     .iter()
-                    .filter(|c| card.draft.depends_on.contains(&c.id))
+                    .filter(|c| card.draft.depends_on.contains(&c.id) && c.state != CardState::Done)
                     .map(|c| c.draft.title.clone())
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -339,7 +373,7 @@ fn Card(room: BoardRoom, card: BoardCard) -> impl IntoView {
     let edit = Callback::new(edit);
     let id = StoredValue::new(card.id);
     view! {
-        <article class="board-card" data-state=state_name(card_state)>
+        <article class="board-card" data-state=state_name(card_state) style:order=priority(card_state).to_string()>
             <button class="board-card-title" on:click=move |_| room.detail.set(Some(id.get_value()))>
                 <b>{title}</b><span>{state_name(card_state)}</span>
             </button>
@@ -535,4 +569,41 @@ fn modal() -> NodeRef<html::Dialog> {
         }
     });
     dialog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn filters_partition_the_board_and_surface_decisions() {
+        use CardState::*;
+        for state in [
+            Draft,
+            Queued,
+            Running,
+            Checking,
+            Review,
+            Failed,
+            Interrupted,
+            Done,
+        ] {
+            assert_eq!(
+                [
+                    "Failed",
+                    "Interrupted",
+                    "Review",
+                    "Working",
+                    "Waiting",
+                    "Done"
+                ]
+                .iter()
+                .filter(|n| matches_filter(n, state))
+                .count(),
+                1
+            );
+        }
+        assert!(priority(Failed) < priority(Draft));
+        assert!(priority(Review) < priority(Queued));
+        assert!(matches_filter("Working", Checking));
+    }
 }

@@ -124,3 +124,30 @@
 @media (max-width: 620px) {
   .board-editor input, .board-editor select, .board-editor textarea { font-size: 16px !important; }
 }
+
+.board-filters {
+  display:flex; flex-wrap:wrap; gap:6px; position:sticky; top:-18px;
+  background:var(--bg); z-index:1; padding:10px 0; margin:-10px 0 6px;
+}
+.board-filters button {
+  border:1px solid var(--line); border-radius:var(--radius); color:var(--muted);
+  background:var(--side); padding:5px 9px; font-size:var(--size-meta);
+}
+.board-filters b { margin-left:3px; color:var(--text); }
+.board-filters [data-filter="Failed"] { color:var(--error-text); }
+.board-filters [data-filter="Interrupted"], .board-filters [data-filter="Review"] { color:var(--high); }
+.board-filters [aria-pressed="true"] { border-color:var(--text); color:var(--text); background:var(--hover); }
+.board-filters [hidden], .board-lane[hidden], .board-add[hidden] { display:none; }
+.board-lanes.filtered { grid-template-columns:minmax(0, 1fr); }
+.board-lanes.filtered .board-lane { max-width:650px; }
+@container (max-width:810px) {
+  .board-lanes { display:flex; flex-direction:column; gap:10px; }
+  .board-lane:not([hidden]) { display:contents; }
+  .board-lane > header, .board-add { display:none; }
+  .board-card { margin:0; gap:5px; background:var(--side); }
+  .board-card-title { flex-direction:row; justify-content:space-between; align-items:baseline; }
+  .board-card-title span { flex:none; }
+}
+@media (pointer:coarse) {
+  .board-filters button, .board-card-actions .button, .board-lead, .board-card-title { min-height:44px; }
+}
