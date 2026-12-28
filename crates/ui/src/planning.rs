@@ -141,6 +141,25 @@ pub fn PlanningPage() -> impl IntoView {
 #[component]
 fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
     let cockpit = use_cockpit();
+    let key = StoredValue::new(format!("cockpit.board.{id}"));
+    let tab = RwSignal::new(storage::get(&key.get_value()).is_some());
+    Effect::new(move |_| storage::set(&key.get_value(), if tab.get() { "board" } else { "" }));
+    let chat_tab = NodeRef::<html::Button>::new();
+    let board_tab = NodeRef::<html::Button>::new();
+    let switch = move |event: leptos::ev::KeyboardEvent| {
+        let next = match event.key().as_str() {
+            "Home" => false,
+            "End" => true,
+            "ArrowLeft" | "ArrowRight" => !tab.get_untracked(),
+            _ => return,
+        };
+        event.prevent_default();
+        tab.set(next);
+        let button = if next { board_tab } else { chat_tab };
+        if let Some(button) = button.get() {
+            let _ = button.focus();
+        }
+    };
     let room = Room {
         cockpit,
         id: StoredValue::new(id),
@@ -157,7 +176,7 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
         scope: RwSignal::new("project".into()),
         editing: RwSignal::default(),
         revision: StoredValue::default(),
-        tab: RwSignal::default(),
+        tab,
     };
     Effect::new(move || {
         cockpit.brain.plan_changes.track();
@@ -170,7 +189,7 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
         })
     };
     view! {
-        <div class="planning" class:show-notes=room.memory>
+        <div class="planning" class:show-notes=room.memory on:keydown=move |e|{if e.key()=="Escape" && room.memory.get_untracked(){room.memory.set(false);}}>
             <section class="plan-main" aria-label="Task workspace">
                 <div class="plan-bar">
                     <div>
@@ -178,13 +197,13 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
 
                     </div>
                     <usage::Usage room=room />
-                    <div class="plan-tabs" role="tablist" aria-label="Task workspace">
-                        <button role="tab" aria-selected=move ||(!room.tab.get()).to_string() class:active=move ||!room.tab.get() on:click=move |_|room.tab.set(false)>"Planning chat"</button>
-                        <button role="tab" aria-selected=move ||room.tab.get().to_string() class:active=room.tab on:click=move |_|room.tab.set(true)>"Board"</button>
+                    <div class="plan-tabs" role="tablist" on:keydown=switch aria-label="Task workspace">
+                        <button node_ref=chat_tab role="tab" tabindex=move ||if tab.get(){-1}else{0} aria-selected=move ||(!room.tab.get()).to_string() class:active=move ||!room.tab.get() on:click=move |_|room.tab.set(false)>"Planning chat"</button>
+                        <button node_ref=board_tab role="tab" tabindex=move ||if tab.get(){0}else{-1} aria-selected=move ||room.tab.get().to_string() class:active=room.tab on:click=move |_|room.tab.set(true)>"Board"</button>
                     </div>
-                    <Show when=move ||!room.tab.get()><button type="button" class="button plan-open-notes" on:click=move |_|room.memory.set(true)>
+                    <button type="button" class="button plan-open-notes" on:click=move |_|room.memory.set(true)>
                         <Icon glyph=Glyph::Pin />"Memory" <span>{notes}</span>
-                    </button></Show>
+                    </button>
                 </div>
                 <div class="plan-chat-wrap" class:plan-tab-hidden=move ||room.tab.get()><chat::Conversation room=room /></div>
                 <Show when=move ||room.tab.get()><board::BoardView room=room /></Show>

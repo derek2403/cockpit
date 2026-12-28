@@ -142,6 +142,14 @@ pub(super) fn import_message(room: Room, message_id: String) {
 
 #[component]
 pub(super) fn BoardView(room: Room) -> impl IntoView {
+    let card_key = StoredValue::new(format!("cockpit.card.{}", room.id.get_value()));
+    let detail = RwSignal::new(crate::dom::storage::get(&card_key.get_value()));
+    Effect::new(move || {
+        crate::dom::storage::set(
+            &card_key.get_value(),
+            detail.get().as_deref().unwrap_or_default(),
+        )
+    });
     let br = BoardRoom {
         room,
         board: RwSignal::default(),
@@ -149,7 +157,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         error: RwSignal::default(),
         editing: RwSignal::default(),
         editing_id: RwSignal::default(),
-        detail: RwSignal::default(),
+        detail,
         revision: StoredValue::default(),
         revise: RwSignal::default(),
         settings: RwSignal::default(),
@@ -167,6 +175,21 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
     };
     let filter = RwSignal::new("All");
     let scroller = NodeRef::<html::Section>::new();
+    let position = StoredValue::new(format!("cockpit.scroll.{}", room.id.get_value()));
+    let restored = StoredValue::new(false);
+    Effect::new(move || {
+        if br.board.with(Option::is_some)
+            && !restored.get_value()
+            && let Some(el) = scroller.get()
+        {
+            restored.set_value(true);
+            if let Some(y) =
+                crate::dom::storage::get(&position.get_value()).and_then(|s| s.parse::<i32>().ok())
+            {
+                el.set_scroll_top(y);
+            }
+        }
+    });
     let lanes: [(CardState, &str); 4] = [
         (CardState::Draft, "Backlog"),
         (CardState::Running, "Working"),
@@ -259,7 +282,9 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         })
     };
     view! {
-        <section class="brain-board" aria-label="Task board" node_ref=scroller>
+        <section class="brain-board" aria-label="Task board" node_ref=scroller on:scroll=move |_|{
+            if let Some(el)=scroller.get(){crate::dom::storage::set(&position.get_value(),&el.scroll_top().to_string());}
+        }>
             <nav class="board-filters" aria-label="Filter cards">
                 {["All", "Failed", "Interrupted", "Review", "Working", "Waiting", "Done"].into_iter().map(|name|{
                     let count=move ||br.board.with(|b|b.iter().flat_map(|b|&b.cards).filter(|c|matches_filter(name,c.state)).count());

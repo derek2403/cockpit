@@ -1,5 +1,9 @@
-.planning:has(.brain-board) { grid-template-columns: minmax(0, 1fr); }
-.planning:has(.brain-board) .plan-notes { display: none; }
+.planning:has(.brain-board):not(.show-notes) { grid-template-columns: minmax(0, 1fr); }
+.planning:has(.brain-board):not(.show-notes) .plan-notes { display: none; }
+.planning:has(.brain-board) .plan-bar :is(.plan-open-notes,.plan-return) { display:inline-flex; }
+@media(min-width:1101px) {
+  .planning:has(.brain-board).show-notes .plan-bar .plan-open-notes { display:none; }
+}
 .brain-board {
   container-type: inline-size;
   flex: 1;

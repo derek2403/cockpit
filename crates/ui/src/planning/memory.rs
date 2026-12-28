@@ -160,7 +160,7 @@ pub(super) fn Memory(room: Room) -> impl IntoView {
         <aside class="plan-notes" aria-label="Memory and rules">
             <div class="plan-bar">
                 <h2><Icon glyph=Glyph::Pin/>"Memory and rules"</h2>
-                <button class="icon-button plan-return" aria-label="Back to planning chat" on:click=move |_|room.memory.set(false)><Icon glyph=Glyph::Close/></button>
+                <button class="icon-button plan-return" aria-label="Close memory" on:click=move |_|room.memory.set(false)><Icon glyph=Glyph::Close/></button>
             </div>
             <div class="plan-list" node_ref=scroll>
 
@@ -192,7 +192,7 @@ pub(super) fn Memory(room: Room) -> impl IntoView {
                         <textarea aria-label="Memory entry" placeholder="What should agents know?" rows="5" node_ref=field bind:value=room.note readonly=room.busy></textarea>
                         <span class:over=move||{ length() > 1500 }>{length}" / 1500"</span>
                         <button class="button is-quiet" disabled=room.busy on:click=move |_|cancel()>"Cancel"</button>
-                        <button class="button is-primary" disabled=disabled on:click=save>"Save"</button>
+                        <button class="button is-primary" disabled=disabled on:click=save>{move ||match room.scope.get().as_str(){"project"=>"Save to project","task"=>"Save to task",_=>"Save rule"}}</button>
                     </div>
                 </Show>
                 <Show when=move||room.scope.get()=="project" && !editing.get()>

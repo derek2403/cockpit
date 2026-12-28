@@ -176,7 +176,7 @@ fn Room(folder: String) -> impl IntoView {
             view!{
                 <button class="brain-link brain-plan" aria-pressed=move ||cockpit.brain.planning.get().to_string()
                     on:click=move |_|planning(cockpit)>
-                    <Icon glyph=Glyph::Chats/>"Planning chat"
+                    <Icon glyph=Glyph::Chats/>"Task workspace"
                 </button>
                 <details class="brain-goal">
                     <summary class="brain-link"><Icon glyph=Glyph::File/>"Task details"

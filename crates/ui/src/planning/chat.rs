@@ -223,7 +223,7 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
                             }
                         }></textarea>
                     <div class="plan-send">
-                        <button type="button" class="button draft-cards" disabled=move ||busy() || selected.with(Vec::is_empty) || !draft.with(String::is_empty) title="Prefill a card drafting prompt for the first selected lead" on:click=draft_cards>"Draft cards"</button>
+                        <button type="button" class="button draft-cards" disabled=move ||busy() || selected.with(Vec::is_empty) || !draft.with(String::is_empty) title="Prefill a card drafting prompt for the first selected lead" on:click=draft_cards>"Ask one lead for cards"</button>
                         <span>{move || if room.pending(){
                             "Waiting for leads…".to_owned()
                         }else{match selected.with(Vec::len){
@@ -317,12 +317,12 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
             }}
             {(!user && message.state==PlanState::Done && !is_over).then(||view!{
                 <button class="plan-keep" type="button" disabled=room.busy on:click=move |_|super::board::import_message(room,message_id.clone())>
-                    <Icon glyph=Glyph::Rows/>"Add to board"
+                    <Icon glyph=Glyph::Rows/>"Import drafts"
                 </button>
             })}
             {(!user && message.state==PlanState::Done).then(||view!{
                 <button class="plan-keep" type="button" on:click=save disabled=move || room.editing.get() || room.busy.get()>
-                    <Icon glyph=Glyph::Pin/>"Save to memory"
+                    <Icon glyph=Glyph::Pin/>"Save to project memory"
                 </button>
             })}
         </article>
