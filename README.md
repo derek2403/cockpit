@@ -15,6 +15,7 @@ place, so you can work with your agents from a browser on any of your devices.
 - **From prompt to pull request.** Review changes, comment on lines, commit, push and open a pull
   request without leaving the page.
 - **Several agents on one task.** Brain gives them a shared plan, memory and board.
+- **Your whole Mac, from anywhere.** Use its terminals, files and screen, and watch its processes.
 
 **[Set up your own →](SETUP.md)**
 
@@ -22,154 +23,139 @@ place, so you can work with your agents from a browser on any of your devices.
 
 [Chats](#chats) · [Prompts](#prompts) · [Permissions](#permissions) ·
 [Source control](#source-control) · [Brain](#brain) · [Schedules](#schedules) ·
-[Files and terminal](#files-and-terminal) · [Your Mac](#your-mac) ·
-[Phone and tablet](#phone-and-tablet) · [Agent settings](#agent-settings) ·
-[How it works](#how-it-works) · [Security](#security)
+[Files](#files) · [Terminals](#terminals) · [Your Mac](#your-mac) ·
+[Mac screen](#mac-screen) · [Phone and tablet](#phone-and-tablet) ·
+[Agent settings](#agent-settings) · [How it works](#how-it-works) · [Security](#security)
 
 ## Chats
 
-Open a project folder and start a chat, or resume one that you began in the terminal or your editor.
-
-- **See the work as it happens**: replies, highlighted commands, diffs and running times.
-- **Know who is busy**: a small creature runs beside a folder while an agent works there.
-- **Follow subagents**: open one to read its conversation. While the main agent's run is active, you
-  can send it a message or stop only that one.
-- **Search** titles and messages across all folders. Pin, rename and archive chats.
-- **Fork** a chat, or go back to an earlier prompt in a copy. The original stays as it was.
-- **Restore tracked text files** from a checkpoint that you saved before a prompt, with a preview
-  and undo.
-- **Copy or export** a whole chat as Markdown, with or without commands and their output.
+- Claude Code and Codex chats, grouped by project
+- Resume chats that began in the terminal or your editor
+- Live replies, commands, diffs and running times
+- Open subagents, message them or stop just one
+- Search, pin, rename, archive and delete
+- Fork a chat, or go back to an earlier prompt
+- Restore text files from a saved checkpoint
+- Copy or export a chat as Markdown
 
 ## Prompts
 
-- Type `/` for commands and skills, and `@` to mention files.
-- Attach images, PDFs and other files.
-- Choose the model and effort for each chat, or switch on plan mode. Codex models that offer Fast
-  mode have a switch for it.
-- Send a message while the agent works, or ask a side question with `/btw`.
-- Keep the prompts you use most one tap away.
-- See how full the context window is and compact it. Usage limits are always in view.
-- When you reach a limit, schedule the chat to continue after the reset with one tap.
+- `/` for commands and skills, `@` for files and folders
+- Attach images, PDFs and other files
+- Choose the model, effort, plan mode and Codex Fast mode
+- Send, queue, edit or withdraw messages while the agent works
+- Ask side questions with `/btw`
+- Save the prompts you use most as buttons
+- See usage limits and how full the context is, and compact it
+- Schedule a chat to continue after a limit resets
 
 ## Permissions
 
-Allow a command, deny it, or say what to do instead. Agents can also ask you questions or show a
-plan for approval. If the agent offers a permanent rule, you see where it is saved before accepting.
-
-An optional hook brings in the questions of Claude Code sessions in your editor or terminal too.
+- Allow, deny, or say what to do instead
+- Answer agents' questions and approve plans
+- See where a permanent rule is saved before you accept it
+- Answer Claude Code sessions in your editor or terminal too, with an optional hook
 
 ![A question in a chat: allow or deny a command that deletes files](docs/images/question.png)
 
 ## Source control
 
-- Clone a repository, or open a folder that you already have.
-- See what changed, file by file, with a graph of commits and branches.
-- Tap lines in a diff to comment on them, then send all comments to the agent as one prompt.
-- Stage, commit, pull, push and switch branches. Files that may hold secrets need an extra
-  confirmation.
-- Ask either agent for a review of uncommitted changes, a branch or a commit.
-- Start a chat in its own Git worktree. Preview the merge before you confirm it.
-- Create a pull request and see its checks. This needs the [GitHub CLI](https://cli.github.com),
-  signed in on the Mac.
+- Clone a repository or open a folder
+- Changed files, diffs and a graph of commits and branches
+- Comment on lines and send all comments as one prompt
+- Stage, commit, pull, push, and create or switch branches
+- Extra confirmation for files that may hold secrets
+- Reviews by either agent
+- Git worktrees, with a preview before you merge
+- Pull requests and their checks, with the [GitHub CLI](https://cli.github.com)
 
 ![Source control with changed files, a commit graph and a diff](docs/images/source-control.png)
 
 ## Brain
 
-Brain is a room for a task that needs more than one agent. Each cluster has a lead, Claude or
-Codex, and its own subagent roles. It also works with only one of the two.
+A room for a task that needs several agents: Claude, Codex or both.
 
-- **Plan together**: send one message to several leads, compare their replies and combine them.
-- **Share memory**: decisions stay with the project or the task. Only you can write the rules.
-- **Watch the tree**: see every lead and subagent, and open any of them.
-- **Let leads ask each other** for help or a review.
-- **Set a token budget** that stops a task once its reported usage crosses the limit.
-- **Change provider** and continue the task with its goal and shared memory.
+- Plan with several lead agents and compare their replies
+- Shared memory for the project and the task, and rules that only you write
+- A live tree of every lead and subagent
+- Leads can ask each other for help or a review
+- Token budgets, and switching provider in the middle of a task
+- Finished tasks keep a summary of each chat
 
 ![The planning chat with a Claude lead, a Codex lead and shared project memory](docs/images/brain-planning.png)
 
-### The board
+**The board**
 
-Turn a plan into cards. Each card is one job for one cluster, and nothing runs until you approve it.
+- Turn a plan into cards, one job each
+- Nothing runs until you approve it
+- Your own checks run on every result, with one attempt at a repair
+- Cards can wait for others or run at the same time
+- Accept a result or ask for changes
 
 ![The board with cards in Backlog, Working, Review and Done](docs/images/brain-board.png)
 
-1. **Set the checks**, once per project. *Checks* takes the commands that prove the work is good,
-   such as `cargo test`, and how many cards may run at once.
-2. **Add cards.** *Make cards* in the planning chat fills in a prompt that asks a cluster for them,
-   and *Add to board* under its reply imports them. Or use *Add card*, and choose the cluster and
-   the cards it has to wait for.
-3. **Start the cards.** The button says how many. It first shows the clusters, branches, commands
-   and how many prompts they can take. Cockpit runs your checks on each result and gives a failed
-   card one attempt at a repair.
-4. **Review.** Open a card to read its outcome and checks. Commit the changes in Source control, then
-   *Accept* it, or *Ask for changes*: that puts it back in the backlog, to start again.
-
-Use the status filters to find failed, interrupted or review cards. On phones those cards come first.
-Clusters in the project folder take turns. With *Give it its own copy* in the Brain panel, those that
-have one can work at the same time. A card that waits for others starts once those are accepted and
-their commits are in its branch. Cards are told never to merge or push, so both stay with you.
-
-### Finishing a task
-
-*Mark task done* asks each cluster for a short summary, one prompt each, and then deletes its chat.
-The task moves to **Finished** in the Brain panel. Open it there to read the summaries. A chat stays
-if its summary fails. Claude chats go to the Trash and Codex archives its own. The files stay in
-place. To spend no prompts, tick *Keep the chats, without summaries*.
-
-Read more in [docs/BRAIN.md](docs/BRAIN.md).
+How to use it: [docs/BRAIN.md](docs/BRAIN.md#board-v1)
 
 ## Schedules
 
-Send a prompt once at a set time, or again and again like a cron job, with either agent. If you
-allow it, the Mac wakes from sleep for them.
+- Send a prompt once, or repeat it like a cron job
+- Works with either agent
+- Can wake the Mac from sleep
 
 ![Three scheduled prompts, with waking the Mac switched on](docs/images/schedule.png)
 
-## Files and terminal
+## Files
 
-- **Explorer**: the project's file tree and search beside the chat.
-- **File window**: browse your home folder as in the Finder. Preview, move, copy, rename, upload
-  and download files. Deleted files go to the Trash.
-- **Documents** open with a tap on their name in a chat: HTML pages, Markdown with its pictures,
-  PDF files, CSV and Excel (`.xlsx`) tables, pictures, video and sound.
-- **Mermaid diagrams** are drawn in chats and in Markdown files.
-- **Terminal**: real shells in every project folder, in tabs. They stay open for a while when the
-  page goes away, 30 minutes unless you change it.
+- Project file tree and search beside the chat
+- Browse your home folder in a window like the Finder
+- Move, copy, rename, upload and download, with deleted files in the Trash
+- View code in colour, HTML, Markdown, PDF, CSV, Excel (`.xlsx`), pictures, video and sound
+- Mermaid diagrams in chats and Markdown files
 
 ![The file window over a chat](docs/images/files.png)
 
+## Terminals
+
+- Real shells in every project folder, in tabs
+- See which program runs in each one
+- Stay open after you leave the page, for 30 minutes unless you change it
+- Move a terminal from one device to another
+- Extra keys for touch screens
+
 ## Your Mac
 
-- Check its temperature, battery, storage, memory and processor.
-- Keep it awake for an hour, four hours or until you switch it off. A low battery or a closed lid
-  can end this sooner.
-- Stop a dev server that you forgot.
-- Copy text to and from its clipboard.
-- See and control its screen through macOS Screen Sharing.
-- Open a site that runs on the Mac's `localhost` on your other devices, live reload included. This
-  needs [Tailscale](https://tailscale.com).
+- CPU temperature with its hottest spot, SSD and battery temperature
+- Battery, storage, memory and processor use
+- Running dev servers with their ports, and the busiest processes
+- Stop a server or process
+- Keep the Mac awake for 1 hour, 4 hours or always
+- Copy text to and from its clipboard
+- Open its `localhost` sites on your other devices, with [Tailscale](https://tailscale.com)
 
 ![The Mac page with its status, controls and running servers](docs/images/mac.png)
 
+## Mac screen
+
+- See and control the Mac's screen from the browser
+- Click, right-click, scroll and zoom by touch
+- Type with on-screen or hardware keys
+- Uses macOS Screen Sharing and your Mac login
+
 ## Phone and tablet
 
-Add cockpit to the home screen of your iPhone or iPad to use it like an app.
-
-- Get a notification when an agent finishes or needs an answer.
-- Answer permission questions and send follow-ups from anywhere in your tailnet.
-- Use the terminal with an extra row of keys for touch.
-- Come back to a running chat and find everything that happened meanwhile.
-
-The layout adapts to the screen, in light and dark.
+- Add it to the home screen of an iPhone or iPad like an app
+- Notifications when an agent finishes or needs an answer
+- Come back to a running chat without losing anything
+- Light and dark mode
 
 <img width="300" alt="The same chat on a phone" src="docs/images/iphone.png">
 
 ## Agent settings
 
-See the skills, plugins and MCP servers of each agent, and whether a server needs you to sign in.
-Tap a skill to put it in your prompt, switch plugins on or off, and edit the project's `CLAUDE.md`
-and `AGENTS.md`.
+- Skills, plugins and MCP servers of each agent
+- Tap a skill to use it, and switch plugins on or off
+- See which servers need you to sign in
+- Edit the project's `CLAUDE.md` and `AGENTS.md`
 
 ![Agent settings with a list of skills](docs/images/agent-settings.png)
 
