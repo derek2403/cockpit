@@ -11,9 +11,8 @@ pub mod trash;
 mod upload;
 
 use std::{
-    ffi::CString,
     fs, io,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -29,6 +28,7 @@ use protocol::{
 use serde::Deserialize;
 use tokio::{sync::Semaphore, time::timeout};
 
+pub(crate) use crate::safe_fs::{move_to, swap};
 pub use serve::{Framed, Tickets, preview, serve, ticket};
 pub use upload::upload;
 
@@ -70,10 +70,7 @@ const SYSTEM_FOLDERS: [&str; 14] = [
     ".ssh",
 ];
 
-/// `<sys/fcntl.h>`, `<sys/stdio.h>` and `<sys/stat.h>`; not all of them are in `libc`.
-const RENAME_SWAP: libc::c_uint = 0x2;
-const RENAME_EXCL: libc::c_uint = 0x4;
-const RENAME_NOFOLLOW_ANY: libc::c_uint = 0x10;
+/// Hidden in the Finder.
 const UF_HIDDEN: u32 = 0x8000;
 
 // ---------------------------------------------------------------- HTTP
@@ -125,20 +122,7 @@ pub async fn rename(
         check_name(&name)?;
         let from = Area::new(&state).movable(Path::new(&path))?;
         let to = from.with_file_name(&name);
-        move_to(&from, &to)
-            .or_else(|e| {
-                // Only the case differs, which most Macs take for the same name.
-                let same = |a: &Path, b: &Path| Some(id(a)? == id(b)?);
-                let old = from.file_name().unwrap_or_default().to_string_lossy();
-                if e.kind() == io::ErrorKind::AlreadyExists
-                    && old.to_lowercase() == name.to_lowercase()
-                    && same(&from, &to) == Some(true)
-                {
-                    return fs::rename(&from, &to);
-                }
-                Err(e)
-            })
-            .map_err(|e| failed(&e))?;
+        move_to(&from, &to).map_err(|e| failed(&e))?;
         Ok(Json(StoredFile { name }))
     })
     .await
@@ -490,27 +474,6 @@ pub(crate) fn project_area(state: &AppState, path: &Path) -> Result<(), ApiFailu
     Ok(())
 }
 
-/// Never replaces anything, and follows no link that has appeared meanwhile.
-pub(crate) fn move_to(from: &Path, to: &Path) -> io::Result<()> {
-    rename_safely(from, to, RENAME_EXCL)
-}
-
-/// Keep both versions when exchanging project instructions with a prepared file.
-pub(crate) fn swap(from: &Path, to: &Path) -> io::Result<()> {
-    rename_safely(from, to, RENAME_SWAP)
-}
-
-fn rename_safely(from: &Path, to: &Path, operation: libc::c_uint) -> io::Result<()> {
-    let text = |path: &Path| CString::new(path.as_os_str().as_bytes());
-    let (from, to) = (text(from)?, text(to)?);
-    let flags = operation | RENAME_NOFOLLOW_ANY;
-    // SAFETY: both are strings that outlive the call.
-    match unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
 /// Moves something to a name that is free, such as `a 2.txt`, and returns that.
 fn move_to_free(from: &Path, folder: &Path, name: &str) -> io::Result<String> {
     for n in 1.. {
@@ -523,28 +486,15 @@ fn move_to_free(from: &Path, folder: &Path, name: &str) -> io::Result<String> {
     unreachable!()
 }
 
-/// A copy that shares its content with the original until one of them changes, so that even a
-/// large folder takes no time and no room. Of a link, it copies the link.
+/// Copy a link as a link, picking a free name even if another copy arrives meanwhile.
 fn clone_to_free(from: &Path, folder: &Path, name: &str, is_duplicate: bool) -> io::Result<String> {
-    const CLONE_NOFOLLOW: u32 = 1;
-    let text = |path: &Path| CString::new(path.as_os_str().as_bytes());
-    let source = text(from)?;
-    for n in 1.. {
-        let free = match is_duplicate {
-            true => duplicate(name, n),
-            false => numbered(name, n),
-        };
-        let to = text(&folder.join(&free))?;
-        // SAFETY: both are strings that outlive the call.
-        if unsafe { libc::clonefile(source.as_ptr(), to.as_ptr(), CLONE_NOFOLLOW) } == 0 {
-            return Ok(free);
+    safe_fs::copy_to_free(from, folder, |n| {
+        if is_duplicate {
+            duplicate(name, n)
+        } else {
+            numbered(name, n)
         }
-        let e = io::Error::last_os_error();
-        if e.kind() != io::ErrorKind::AlreadyExists || n >= 10_000 {
-            return Err(e);
-        }
-    }
-    unreachable!()
+    })
 }
 
 /// `a copy.txt`, `a copy 2.txt` and so on, as in the Finder.

@@ -4,10 +4,7 @@
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::MetadataExt},
-    },
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -223,33 +220,12 @@ fn replace(path: &Path, known: &str, text: &str) -> Result<String, ApiFailure> {
     let (temporary, mut file) = beside(path, 0o600).map_err(|e| failed(&e))?;
     let write = |file: &mut File| {
         file.write_all(&new)?;
-        copy_attributes(&before, &meta, file)?;
+        safe_fs::copy_attributes(&before, &meta, file)?;
         file.sync_all()
     };
     write(&mut file).map_err(|e| failed(&e))?;
     exchange(&temporary, path, known)?;
     Ok(version(&new))
-}
-
-/// Mode, group, access list and extended attributes, such as the tags of the Finder.
-fn copy_attributes(from: &File, meta: &fs::Metadata, to: &File) -> io::Result<()> {
-    // SAFETY: both files are open, and no state is needed.
-    let copied = unsafe {
-        libc::fcopyfile(
-            from.as_raw_fd(),
-            to.as_raw_fd(),
-            std::ptr::null_mut(),
-            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
-        )
-    };
-    if copied != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if to.metadata()?.gid() != meta.gid() {
-        std::os::unix::fs::fchown(to, None, Some(meta.gid()))?;
-    }
-    // Last, as a change of the group takes bits away.
-    to.set_permissions(meta.permissions())
 }
 
 /// Changes places with the file, so that a version that has come meanwhile is in hand and can go
