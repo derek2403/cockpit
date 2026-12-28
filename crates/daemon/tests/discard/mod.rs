@@ -422,3 +422,25 @@ async fn only_in_the_open_folder() {
     let without = without.json(&wanted).send().await.unwrap();
     assert_eq!(without.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn many_files_at_once() {
+    let (cockpit, app) = Cockpit::with_commit();
+    for n in 0..300 {
+        app.write(&format!("many/{n}"), "x\n");
+    }
+    app.git(&["add", "."]);
+    app.git(&["commit", "-qm", "Many"]);
+    let clean = app.all();
+    for n in 0..300 {
+        app.write(&format!("many/{n}"), format!("changed {n}\n"));
+    }
+    let changed = app.all();
+    let shown = cockpit.changes().await;
+    let done = cockpit.discard_whole(&shown, &names(&shown)).await.unwrap();
+    assert_eq!(app.all(), clean);
+    let id = done.id.unwrap();
+    let back = cockpit.bring_back(&id, false).await.unwrap();
+    assert!(back.newer.is_empty());
+    assert_eq!(app.all(), changed);
+}

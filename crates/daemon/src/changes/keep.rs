@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::{TryStreamExt, stream, stream::StreamExt};
 use protocol::{Kept, KeptWhen};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -37,12 +38,13 @@ use crate::{
 };
 
 const REFS: &str = "refs/cockpit/discarded/";
-/// For each checkout.
+/// For each checkout, of conflicts and of all else.
 const MAX_KEPT: usize = 30;
 const MAX_BYTES: u64 = 512 << 20;
 const MAX_FILES: usize = 2000;
 const MAX_OUT: usize = 32 << 20;
 const LIMIT: Duration = Duration::from_secs(60);
+const AT_ONCE: usize = 8;
 /// Of the names in a list.
 const NAMES: usize = 20;
 
@@ -287,7 +289,12 @@ async fn records(repo: &Repo) -> Result<Vec<(String, String, Record)>, ApiFailur
 }
 
 async fn prune(repo: &Repo) {
-    for (id, tag, _) in records(repo).await.into_iter().flatten().skip(MAX_KEPT) {
+    let records = records(repo).await.unwrap_or_default();
+    let is_solved = |(_, _, record): &(_, _, Record)| record.when == KeptWhen::Solved;
+    // A merge with many conflicts must not push out what was discarded.
+    let (solved, others): (Vec<_>, Vec<_>) = records.into_iter().partition(is_solved);
+    let old = |list: Vec<_>| list.into_iter().skip(MAX_KEPT);
+    for (id, tag, _) in old(solved).chain(old(others)) {
         let _ = delete(repo, &id, &tag).await;
     }
 }
@@ -359,15 +366,25 @@ pub async fn bring_back(
     let keeping = keep(repo, paths, KeptWhen::Replaced, during.clone()).await?;
     let result = async {
         let staging = Staging::new(repo)?;
+        // Each takes a process, and there may be a thousand.
+        let files = record.files.iter().zip(&states).enumerate();
+        let mut restored = Vec::new();
+        for (n, (file, now)) in files {
+            if let Some(blob) = &file.before.disk
+                && !is_same(&now.disk, &file.before.disk)
+            {
+                restored.push(restore(repo, blob, staging.path(&n.to_string())));
+            }
+        }
+        let restored = stream::iter(restored).buffer_unordered(AT_ONCE);
+        restored.try_collect::<Vec<_>>().await?;
         let mut changes = Vec::new();
         let mut lines = Vec::new();
         for ((n, file), now) in record.files.iter().enumerate().zip(&states) {
             let path = file.path.as_bytes();
             if !is_same(&now.disk, &file.before.disk) {
-                let new = match &file.before.disk {
-                    Some(blob) => Some(restore(repo, blob, staging.path(&n.to_string())).await?),
-                    None => None,
-                };
+                let has_file = file.before.disk.is_some();
+                let new = has_file.then(|| staging.path(&n.to_string()));
                 changes.push(keeping.change(path, new)?);
             }
             // What the user has staged since stays, and stages of a merge only make sense in it.
@@ -564,11 +581,11 @@ fn quoted(path: &str) -> Vec<u8> {
 }
 
 /// Writes a kept file as a new one at `to`.
-async fn restore(repo: &Repo, blob: &Blob, to: PathBuf) -> Result<PathBuf, ApiFailure> {
+async fn restore(repo: &Repo, blob: &Blob, to: PathBuf) -> Result<(), ApiFailure> {
     if blob.is_link {
         let link = pieces::read(repo, &blob.object).await?;
         symlink(os(&link), &to).map_err(cannot)?;
-        return Ok(to);
+        return Ok(());
     }
     let file = fs::File::create_new(&to).map_err(cannot)?;
     let mut command = repo.git.reading(None);
@@ -582,8 +599,7 @@ async fn restore(repo: &Repo, blob: &Blob, to: PathBuf) -> Result<PathBuf, ApiFa
         return Err(failure("git cannot read what was kept"));
     }
     let mode = fs::Permissions::from_mode(blob.mode & 0o777);
-    fs::set_permissions(&to, mode).map_err(cannot)?;
-    Ok(to)
+    fs::set_permissions(&to, mode).map_err(cannot)
 }
 
 pub fn cannot(e: io::Error) -> ApiFailure {

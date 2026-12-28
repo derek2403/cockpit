@@ -20,7 +20,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = "0.22"
 calamine = "0.41"
 dotenvy = "0.15"
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 hyper = { version = "1", features = ["client", "http1", "server"] }
 grep-matcher = "0.1"
 grep-regex = "0.1"
