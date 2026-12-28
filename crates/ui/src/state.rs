@@ -304,6 +304,7 @@ impl Cockpit {
         });
 
         spawn_local(terminal::preload());
+        spawn_local(crate::files::preload_viewer());
 
         let folder_of_list = StoredValue::new(None::<String>);
         let is_open = Memo::new(move |_| standing(self) == Standing::Open);

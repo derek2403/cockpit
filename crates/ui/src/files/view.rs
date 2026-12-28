@@ -8,7 +8,9 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlMediaElement;
 
 use super::items::name_of;
-use super::{ErrorLine, use_files};
+use super::pdf::Pdf;
+use super::table::{Csv, Workbook};
+use super::{ErrorLine, Files, use_files};
 use crate::api;
 use crate::chat::on_copy_click;
 use crate::copy::{Copier, CopyIcon};
@@ -21,6 +23,33 @@ use crate::markdown;
 
 /// Well within the life of a ticket.
 const RENEW_MS: u32 = 4 * 60_000;
+
+/// Files that are text, but say more as something else.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Html,
+    Markdown,
+    Table,
+}
+
+impl Kind {
+    fn of(name: &str) -> Option<Self> {
+        let ending = name.rsplit_once('.')?.1.to_ascii_lowercase();
+        Some(match ending.as_str() {
+            _ if is_page(name) => Self::Html,
+            "md" | "markdown" => Self::Markdown,
+            "csv" | "tsv" => Self::Table,
+            _ => return None,
+        })
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Table => "Table",
+            _ => "Page",
+        }
+    }
+}
 
 /// `alone` if there is no Finder behind it.
 #[component]
@@ -39,7 +68,11 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
     });
     let line = alone.then(|| files.line.get_value()).flatten();
     // A line is only to be found in the source.
-    let page = is_page(&name).then(|| RwSignal::new(line.is_none()));
+    let kind = Kind::of(&name);
+    let page = kind.map(|_| RwSignal::new(line.is_none()));
+    // Of an empty or an odd file there is no other view.
+    let is_text = RwSignal::new(false);
+    let has_lines = move || !page.is_some_and(|page| page.get());
     let path = StoredValue::new(path);
     // The space bar then closes it, and the arrows scroll.
     Effect::new(move || {
@@ -67,8 +100,8 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
                     <p>{place}{facts}</p>
                 </div>
                 // It is about lines of text.
-                {move || (!page.is_some_and(|page| page.get())).then(|| view! { <crate::theme::WrapCode /> })}
-                {page.map(|page| view! { <PageSwitch page=page /> })}
+                {move || has_lines().then(|| view! { <crate::theme::WrapCode /> })}
+                {move || page.zip(kind).filter(|_| is_text.get()).map(|(page, kind)| view! { <PageSwitch page=page label=kind.label() /> })}
                 <button type="button" class="icon-button" aria-label="Copy the path" title="Copy path" on:click=move |_| copier.copy(path.get_value())>
                     <CopyIcon copier=copier />
                     <span class="visually-hidden" role="status">
@@ -81,7 +114,7 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
             </div>
             {move || files.error.get().map(|error| view! { <ErrorLine error=error /> })}
             <div class="file-body" node_ref=body tabindex="0" role="region" aria-label="Content">
-                <Content path=shown facts=facts wait=0 line=line page=page />
+                <Content path=shown facts=facts wait=0 line=line page=page is_text=is_text />
             </div>
         </div>
     }
@@ -89,7 +122,7 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
 
 /// An HTML file is a page to look at, and text.
 #[component]
-fn PageSwitch(page: RwSignal<bool>) -> impl IntoView {
+fn PageSwitch(page: RwSignal<bool>, label: &'static str) -> impl IntoView {
     let choice = move |as_page: bool, label: &'static str| {
         view! {
             <button type="button" aria-pressed=move || (page.get() == as_page).to_string() on:click=move |_| page.set(as_page)>{label}</button>
@@ -97,7 +130,7 @@ fn PageSwitch(page: RwSignal<bool>) -> impl IntoView {
     };
     view! {
         <div class="file-switch" role="group" aria-label="Show as">
-            {choice(true, "Page")}
+            {choice(true, label)}
             {choice(false, "Source")}
         </div>
     }
@@ -110,12 +143,16 @@ pub fn Content(
     facts: RwSignal<Option<String>>,
     wait: u32,
     #[prop(default=None)] line: Option<usize>,
-    /// Whether to show an HTML file as a page. Without it, always as text.
+    /// Whether to show it as what it stands for. Without it, HTML is always text.
     #[prop(default=None)]
     page: Option<RwSignal<bool>>,
+    /// Set if there is text in it.
+    #[prop(default=RwSignal::new(false))]
+    is_text: RwSignal<bool>,
 ) -> impl IntoView {
     let files = use_files();
     let name = StoredValue::new(name_of(&path).to_owned());
+    let kind = Kind::of(name_of(&path));
     let language = StoredValue::new(highlight::file_language(name_of(&path)));
     let path = StoredValue::new(path);
     let preview = RwSignal::new(None::<FilePreview>);
@@ -141,6 +178,9 @@ pub fn Content(
                     "{} \u{b7} {changed}",
                     format::size(found.size)
                 )));
+                let has_text =
+                    matches!(&found.content, FileContent::Text { text, .. } if !text.is_empty());
+                is_text.try_set(has_text);
                 preview.set(Some(found));
             }
             Err(failure) => {
@@ -160,6 +200,7 @@ pub fn Content(
         .into_any()
     };
     let broken = RwSignal::new(false);
+    let broken_pdf = RwSignal::new(None);
     move || {
         let content = preview.with(|preview| Some(preview.as_ref()?.content.clone()));
         let Some(content) = content else {
@@ -169,16 +210,24 @@ pub fn Content(
         if broken.get() {
             return nothing("This browser cannot show it.");
         }
+        if let Some(why) = broken_pdf.get() {
+            return nothing(why);
+        }
+        let kind = kind.filter(|kind| page.map_or(*kind != Kind::Html, |page| page.get()));
         match content {
-            FileContent::Text { text, .. }
-                if !text.is_empty() && page.is_some_and(|page| page.get()) =>
-            {
+            FileContent::Text { text, .. } if !text.is_empty() && kind == Some(Kind::Html) => {
                 view! { <Page path=path.get_value() name=name.get_value() page=page /> }.into_any()
             }
+            FileContent::Text { text, cut } if !text.is_empty() && kind == Some(Kind::Table) => {
+                view! { <Csv text=text cut=cut /> }.into_any()
+            }
+            FileContent::Sheets { sheets } => view! { <Workbook sheets=sheets /> }.into_any(),
+            FileContent::Pdf => view! { <Pdf path=path.get_value() broken=broken_pdf /> }.into_any(),
             FileContent::Text { text, cut } => {
                 let language = language.get_value();
-                let is_markdown = matches!(language.as_str(), "md" | "markdown");
-                let shown = if let Some(line)=line {
+                let shown = if kind == Some(Kind::Markdown) {
+                    view! { <Markdown path=path.get_value() text=text.clone() /> }.into_any()
+                } else if let Some(line)=line {
                     let start=text.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum::<usize>();
                     let end=start+text[start..].find('\n').unwrap_or(text.len()-start);
                     let before=highlight::file_to_html(&language,&text[..start]);
@@ -192,10 +241,6 @@ pub fn Content(
                         }
                     });
                     view! {<pre class="file-text"><code><span inner_html=before></span><mark class="file-line">{current}</mark><span inner_html=after></span></code></pre>}.into_any()
-                }else if is_markdown {
-                    let html = markdown::to_html(&text);
-                    view! { <div class="markdown file-page" on:click=on_copy_click inner_html=html></div> }
-                        .into_any()
                 } else {
                     let html = highlight::numbered(&language, &text);
                     let digits=text.lines().count().to_string().len();
@@ -216,6 +261,70 @@ pub fn Content(
                 .into_any(),
         }
     }
+}
+
+/// The address of a picture in a Markdown file, or `None` if it cannot be shown.
+async fn picture_url(files: Files, path: String) -> Option<String> {
+    let settings = files.cockpit.settings.try_get_value()?;
+    if path.to_ascii_lowercase().ends_with(".svg") {
+        // Never sent as what it is. In a picture nothing of it can run.
+        let found = api::file_preview(&settings, &path).await.ok()?;
+        let FileContent::Text { text, cut: false } = found.content else {
+            return None;
+        };
+        let text = js_sys::encode_uri_component(&text);
+        return Some(format!("data:image/svg+xml;charset=utf-8,{text}"));
+    }
+    let wanted = TicketRequest {
+        path,
+        ..TicketRequest::default()
+    };
+    let ticket = api::file_ticket(&settings, &wanted).await.ok()?;
+    Some(format!("{}{}", settings.origin(&page_origin()), ticket.url))
+}
+
+/// A Markdown file, with the pictures beside it. What it links to there opens with a tap.
+#[component]
+fn Markdown(path: String, text: String) -> impl IntoView {
+    let files = use_files();
+    let host = NodeRef::<html::Div>::new();
+    let html = markdown::file_html(&text);
+    let path = StoredValue::new(path);
+    Effect::new(move || {
+        let Some(host) = host.get() else { return };
+        let Ok(pictures) = host.query_selector_all("img[data-picture]") else {
+            return;
+        };
+        for picture in (0..pictures.length()).filter_map(|at| pictures.get(at)) {
+            let Ok(picture) = picture.dyn_into::<web_sys::HtmlImageElement>() else {
+                continue;
+            };
+            let name = picture.get_attribute("data-picture").unwrap_or_default();
+            let wanted = path.with_value(|path| markdown::beside(path, &name));
+            spawn_local(async move {
+                if let Some(url) = picture_url(files, wanted).await {
+                    // As the daemon may have another address than the page.
+                    picture.set_cross_origin(Some("anonymous"));
+                    picture.set_src(&url);
+                } else {
+                    let note = format!("[{name} is not there]");
+                    let _ = picture.replace_with_with_str_1(&note);
+                }
+            });
+        }
+    });
+    let click = move |event: web_sys::MouseEvent| {
+        let target = event
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+        let button = target.and_then(|t| t.closest("button[data-file]").ok().flatten());
+        if let Some(name) = button.and_then(|b| b.get_attribute("data-file")) {
+            files.open_alone(path.with_value(|path| markdown::beside(path, &name)));
+        } else {
+            on_copy_click(event);
+        }
+    };
+    view! { <div class="markdown file-page" node_ref=host on:click=click inner_html=html></div> }
 }
 
 /// An HTML file in a frame. The daemon sends it with a policy that keeps it apart from the app;

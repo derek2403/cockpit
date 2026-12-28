@@ -1235,7 +1235,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
             event.prevent_default();
             if crate::attachments::is_picture(&path) {
                 picture.set(Some(path));
-            } else if protocol::is_page(&path) {
+            } else if protocol::is_document(&path) {
                 let (folder, session) = place.get_value();
                 files.open_named_page(folder, session, path);
             } else {
