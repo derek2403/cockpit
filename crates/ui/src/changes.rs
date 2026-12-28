@@ -1114,6 +1114,16 @@ fn to_html(path: &str, diff: &FileDiff) -> String {
     html
 }
 
+fn working_warning(agents: &[protocol::Agent]) -> &'static str {
+    use protocol::Agent::*;
+    match agents {
+        [Claude] => "Claude is working here. Files may change.",
+        [Codex] => "Codex is working here. Files may change.",
+        [Claude, Codex] | [Codex, Claude] => "Claude and Codex are working here. Files may change.",
+        _ => "Work in progress. Files may change.",
+    }
+}
+
 #[component]
 fn CommitForm(review: Review) -> impl IntoView {
     let cockpit = use_cockpit();
@@ -1124,7 +1134,17 @@ fn CommitForm(review: Review) -> impl IntoView {
         let names: Vec<_> = names.map(|file| spelled_out(&file.path)).collect();
         names.join(", ")
     });
-    let is_running = Memo::new(move |_| is_running(cockpit));
+    let warning = Memo::new(move |_| {
+        let name = cockpit.route.with(|r| r.folder.clone())?;
+        cockpit.folders.with(|folders| {
+            let folder = folders
+                .value
+                .as_ref()?
+                .iter()
+                .find(|f| f.name == name && f.running)?;
+            Some(working_warning(&folder.working))
+        })
+    });
     let blocked = Memo::new(move |_| review.read(|changes| changes.blocked.clone()));
     let is_detached = Memo::new(move |_| {
         review.read(|changes| changes.branch.is_none() && changes.head.is_some())
@@ -1137,16 +1157,21 @@ fn CommitForm(review: Review) -> impl IntoView {
             let _ = field.focus();
         }
     };
-    let label = move || match review.doing.get() {
-        Some(doing) => doing.words(),
-        None => "Commit",
-    };
-    let hint = move || match (
-        review.divided(cockpit).0.len(),
-        review.picked(cockpit).len(),
-    ) {
-        (0, all) => format!("Commit {}, as none is staged", plural(all as u32, "file")),
-        (staged, _) => format!("Commit {}", plural(staged as u32, "staged file")),
+    let label = move || {
+        if let Some(doing) = review.doing.get() {
+            return doing.words().to_owned();
+        }
+        let count = review.picked(cockpit).len();
+        let noun = if review.divided(cockpit).0.is_empty() {
+            "file"
+        } else {
+            "staged file"
+        };
+        if count == 0 {
+            "Commit".into()
+        } else {
+            format!("Commit {}", plural(count as u32, noun))
+        }
     };
     let has_remote = Memo::new(move |_| Step::push(review).is_some());
     let more = Callback::new(move |()| {
@@ -1179,9 +1204,7 @@ fn CommitForm(review: Review) -> impl IntoView {
     view! {
         <form class="changes-foot" aria-label="Commit" on:submit=move |event| { event.prevent_default(); commit(false) }>
             {move || blocked.get().map(|reason| view! { <p class="changes-warning"><Icon glyph=Glyph::Alert />{reason}</p> })}
-            <Show when=move || is_running.get()>
-                <p class="changes-warning"><Icon glyph=Glyph::Alert />"Claude is at work in this folder, so files may still change."</p>
-            </Show>
+            {move ||warning.get().map(|message|view!{ <p class="changes-warning"><Icon glyph=Glyph::Alert />{message}</p> })}
             <Show when=move || is_detached.get()>
                 <p class="changes-warning"><Icon glyph=Glyph::Alert />"Not on a branch: a commit made here is easily lost."</p>
             </Show>
@@ -1201,7 +1224,7 @@ fn CommitForm(review: Review) -> impl IntoView {
                 on:keydown=on_key
             ></textarea>
             <div class="git-main">
-                <button type="submit" class="button is-primary" title=hint disabled=move || !review.can_commit(cockpit)>{label}</button>
+                <button type="submit" class="button is-primary" disabled=move || !review.can_commit(cockpit)>{label}</button>
                 <Show when=move || has_remote.get()>
                     <Menu title="More ways to commit" glyph=Glyph::Chevron class="button is-primary" disabled=Signal::derive(move || !review.can_commit(cockpit)) choices=more />
                 </Show>
@@ -1224,6 +1247,15 @@ mod tests {
         assert_eq!(words("apps/web/src/a.rs", "apps/web"), "src/|a.rs");
         assert_eq!(words("a\nb\u{202e}", ""), "|a\\nb[U+202E]");
         assert_eq!(words("/x", ""), "/|x");
+    }
+
+    #[test]
+    fn warning_tracks_folder_agents() {
+        use protocol::Agent::*;
+        assert!(working_warning(&[Codex]).starts_with("Codex"));
+        assert!(working_warning(&[Claude]).starts_with("Claude"));
+        assert!(working_warning(&[Claude, Codex]).contains("and Codex"));
+        assert!(!working_warning(&[]).contains("Claude"));
     }
 
     #[test]
