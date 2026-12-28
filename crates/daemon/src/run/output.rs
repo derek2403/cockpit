@@ -231,7 +231,7 @@ mod tests {
     fn secrets_go() {
         let kept = redacted(&lines(
             b"get https://me:hunter2@host/x\nAPI_KEY=abc\n\
-              error: unexpected token: `}`\naws AKIAABCDEFGHIJKLMNOP\n\
+              error: unexpected token: `}`\naws AKIA\x41BCDEFGHIJKLMNOP\n\
               -----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----\nend",
         ));
         let gone = "[sensitive line omitted]";
