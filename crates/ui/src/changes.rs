@@ -742,7 +742,7 @@ fn ReviewDialog(chat: Chat, door: Door) -> impl IntoView {
                 <label>"Focus (optional)"<input maxlength="256" prop:value=focus on:input=move |e|focus.set(event_target_value(&e))/></label>
                 <div class="dialog-actions">
                     <button type="button" class="button" on:click=move |_|if let Some(d)=dialog.get_untracked(){d.close()}>"Cancel"</button>
-                    <button type="button" class="button is-primary" disabled=invalid on:click=start>"Start review"</button>
+                    <button type="button" class="button is-primary" disabled=invalid on:click=start>{move ||if codex.get(){"Review with Codex"}else{"Review with Claude"}}</button>
                 </div>
             </dialog>
         </Show>
@@ -831,6 +831,13 @@ pub fn GitPage() -> impl IntoView {
                     <Menu title="More" glyph=Glyph::More class="icon-button" choices=choices />
                 </Show>
             </div>
+            <Show when=move ||is_there.get()>
+                <div class="git-shortcuts">
+                    <button type="button" class="button is-small" disabled=move ||!to_worktrees.is_possible.get() on:click=move |_|to_worktrees.show()>"Worktrees"</button>
+                    <button type="button" class="button is-small" disabled=move ||!to_review.is_possible.get()
+                        title="Review changes from an idle chat with messages" on:click=move |_|to_review.show()>"Review"</button>
+                </div>
+            </Show>
             {move || side.chat.get().map(|chat| view! { <ReviewDialog chat=chat door=to_review /> })}
             <Show when=move || is_there.get()>
                 <Show when=move || is_choosing.get()>

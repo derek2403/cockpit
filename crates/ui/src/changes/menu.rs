@@ -37,15 +37,19 @@ impl Door {
         });
     }
 
+    pub fn show(self) {
+        if self.is_possible.get_untracked()
+            && let Some(open) = self.open.get_untracked()
+        {
+            open.run(());
+        }
+    }
+
     pub fn choice(self, name: &str) -> Choice {
         Choice {
             name: name.to_owned(),
             is_possible: self.is_possible.get(),
-            act: Callback::new(move |()| {
-                if let Some(open) = self.open.get_untracked() {
-                    open.run(());
-                }
-            }),
+            act: Callback::new(move |()| self.show()),
         }
     }
 }

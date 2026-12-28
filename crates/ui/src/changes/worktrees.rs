@@ -32,6 +32,24 @@ fn TreeRow(
     choose: Callback<Action>,
 ) -> impl IntoView {
     let folder = tree.folder.clone();
+    let cockpit = use_cockpit();
+    let checkout = tree.folder.clone();
+    let owners = move || {
+        cockpit.brain.tasks.with(|list| {
+            list.value
+                .iter()
+                .flatten()
+                .flat_map(|t| {
+                    let checkout = &checkout;
+                    t.members
+                        .iter()
+                        .filter(move |m| m.folder.as_ref() == Some(checkout))
+                        .map(move |m| format!("{} · {}", t.title, m.name))
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+    };
     let merge = tree.clone();
     let remove = tree.clone();
     let status = if !tree.clean {
@@ -45,6 +63,7 @@ fn TreeRow(
         <li class="worktree-row">
             <div class="tree-info">
                 <strong>{tree.branch}</strong>
+                <span>{owners}</span>
                 <span>{agent_name(tree.agent)}" · "{comparison(tree.ahead,tree.behind)}" · "{status}</span>
             </div>
             <div class="tree-actions">

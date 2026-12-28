@@ -264,7 +264,7 @@ pub fn Chooser(review: Review, is_open: RwSignal<bool>) -> impl IntoView {
                 />
             </div>
             <Show when=move || is_running(cockpit)>
-                <p class="changes-warning"><Icon glyph=Glyph::Alert />"Claude is at work in this folder, and switching changes the files under it."</p>
+                <p class="changes-warning"><Icon glyph=Glyph::Alert />"An agent is working here. Switching branches changes the files it uses."</p>
             </Show>
             <div class="branch-list">
                 {move || list.with(|list| list.error.clone()).map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
