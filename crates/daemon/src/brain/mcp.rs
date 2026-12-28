@@ -289,7 +289,8 @@ pub(crate) async fn serve(
                 }
             };
             let error = outcome.is_err();
-            let text = outcome.map(|v| v.to_string()).unwrap_or_else(|e| e);
+            // Notes and answers of other agents, which must not pass for words of cockpit.
+            let text = outcome.map_or_else(|e| e, |v| super::quote::unmarked(&v.to_string()));
             json!({"content":[{"type":"text","text":text}],"isError":error})
         }
         _ => {

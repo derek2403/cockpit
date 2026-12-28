@@ -823,8 +823,14 @@ pub async fn say(
             .map_err(|_| "Internal error".to_owned())??
     };
     let (answer, answered) = oneshot::channel();
+    // For a subagent it is wrapped as it is.
+    let typed = if to.is_none() {
+        crate::brain::planning::sealed(text.clone())
+    } else {
+        text.clone()
+    };
     let message = Said {
-        text: uploads::prompt(text.clone(), &files),
+        text: uploads::prompt(typed, &files),
         message: LiveMessage {
             id: Uuid::new_v4().to_string(),
             text,

@@ -91,7 +91,7 @@ async fn steer(
         return run.change(id, change);
     }
     let images = message.images.clone();
-    let text = message.text.clone();
+    let text = crate::brain::planning::sealed(message.text.clone());
     let dir = run.state.config.state_dir.clone();
     let files = tokio::task::spawn_blocking(move || crate::uploads::resolve(&dir, &images))
         .await

@@ -24,6 +24,7 @@ mod budget;
 pub(crate) mod clusters;
 pub(crate) mod mcp;
 pub(crate) mod planning;
+mod quote;
 pub(crate) mod usage;
 pub(crate) use clusters::delegation;
 
