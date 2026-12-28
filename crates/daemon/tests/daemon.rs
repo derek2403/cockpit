@@ -1086,6 +1086,7 @@ async fn a_run_streams_and_lands_in_history() {
             | DashboardEvent::WakeChanged
             | DashboardEvent::UpdateChanged
             | DashboardEvent::JobsChanged
+            | DashboardEvent::CommandsChanged { .. }
             | DashboardEvent::Lagged => {}
         }
     }

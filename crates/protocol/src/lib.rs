@@ -22,6 +22,8 @@ mod worktrees;
 pub use worktrees::*;
 mod text;
 pub use text::*;
+mod run;
+pub use run::*;
 
 /// Browsers cannot set headers on a WebSocket, so the UI offers two subprotocols:
 /// [`WS_PROTOCOL`] and `bearer.<token>`. The daemon checks the second and echoes
@@ -789,6 +791,9 @@ pub struct TerminalInfo {
     /// The program that the shell waits for, if any.
     #[serde(default)]
     pub program: Option<String>,
+    /// The name of the saved command that it was opened for, if it is not a plain shell.
+    #[serde(default)]
+    pub command: Option<String>,
 }
 
 // ---------------------------------------------------------------- usage
@@ -1334,6 +1339,10 @@ pub enum DashboardEvent {
     /// A terminal was opened, ended, gained or lost its client, or runs another program;
     /// fetch the list again.
     TerminalsChanged,
+    /// Something in [`RunPage`] has changed; fetch it again.
+    CommandsChanged {
+        folder: String,
+    },
     /// Whether the Mac is kept awake has changed; fetch it again.
     AwakeChanged,
     /// Something in [`WakeStatus`] has changed; fetch it again.

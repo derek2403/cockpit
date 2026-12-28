@@ -293,6 +293,7 @@ mod tests {
                 attached,
                 number: 1,
                 program: None,
+                command: None,
             };
             assert_eq!(describe(&terminal, minute + minutes * minute, here), wanted);
         }

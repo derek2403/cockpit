@@ -31,7 +31,7 @@ use crate::{
     config::scrubbed_env,
     process,
     runner::signal,
-    scrollback::Scrollback,
+    scrollback::{CAPACITY, Scrollback},
     state::{Shared, lock, now_ms},
     ws::{Gone, Socket},
 };
@@ -45,6 +45,8 @@ const MAX_INPUT: usize = 8 << 20;
 const HANGUP_GRACE: Duration = Duration::from_secs(2);
 /// How long a program gets to notice the first of two size changes.
 const REDRAW_PAUSE: Duration = Duration::from_millis(100);
+/// How many commands that have ended keep their output.
+const MAX_ENDED: usize = 24;
 /// How long after output to look which program runs. Shorter ones are not worth telling.
 const LOOK_AFTER: Duration = Duration::from_millis(400);
 
@@ -61,12 +63,16 @@ pub fn size(cols: u16, rows: u16) -> PtySize {
 #[derive(Default)]
 struct Output {
     scrollback: Scrollback,
+    /// Of a command, whose first error may be long gone from the scrollback.
+    beginning: Vec<u8>,
     exit: Option<Option<u32>>,
 }
 
 struct Terminal {
     id: Uuid,
     folder: Option<String>,
+    /// The name of the command that runs in the place of a plain shell.
+    command: Option<String>,
     opened_at_ms: u64,
     /// See [`TerminalInfo::number`]. Set when the terminal is added to the others.
     number: AtomicU32,
@@ -101,6 +107,7 @@ impl Terminal {
     fn spawn(
         cwd: PathBuf,
         folder: Option<String>,
+        run: Option<Run>,
         size: PtySize,
     ) -> Result<(Arc<Self>, Processes), String> {
         let fail = |e: &dyn std::fmt::Display| format!("Cannot open a terminal: {e}");
@@ -108,6 +115,11 @@ impl Terminal {
 
         let mut command = CommandBuilder::new(SHELL);
         command.arg("-l");
+        if let Some(run) = &run {
+            // Finds the programs that typing it into a terminal would find. Without job
+            // control all of it is in the group of the shell.
+            command.args(["-i", "+m", "-c", &run.script]);
+        }
         command.cwd(cwd);
         for key in scrubbed_env() {
             command.env_remove(key);
@@ -165,6 +177,7 @@ impl Terminal {
         let terminal = Arc::new(Self {
             id: Uuid::new_v4(),
             folder,
+            command: run.map(|run| run.name),
             opened_at_ms: now_ms(),
             number: AtomicU32::new(0),
             program: Mutex::default(),
@@ -185,7 +198,7 @@ impl Terminal {
         std::thread::spawn(move || {
             let mut chunk = vec![0; READ_SIZE];
             while let Ok(n @ 1..) = reader.read(&mut chunk) {
-                printed.output().scrollback.push(&chunk[..n]);
+                printed.print(&chunk[..n]);
                 printed.news.send_replace(());
             }
             let _ = done.send(());
@@ -195,6 +208,16 @@ impl Terminal {
 
     fn output(&self) -> MutexGuard<'_, Output> {
         lock(&self.output)
+    }
+
+    fn print(&self, bytes: &[u8]) {
+        let mut output = self.output();
+        if self.command.is_some() {
+            let room = CAPACITY.saturating_sub(output.beginning.len());
+            let kept = &bytes[..bytes.len().min(room)];
+            output.beginning.extend_from_slice(kept);
+        }
+        output.scrollback.push(bytes);
     }
 
     /// Queues input; false when far too much is waiting already.
@@ -238,6 +261,19 @@ impl Terminal {
             signal_all(libc::SIGKILL);
             let _ = timeout(HANGUP_GRACE, exit).await;
         }
+        if self.command.is_some() {
+            self.end_group().await;
+        }
+    }
+
+    /// Lets what a command has started end by itself, but not for long. The number of a group
+    /// is not used again while there is a process in it.
+    async fn end_group(&self) {
+        let deadline = Instant::now() + HANGUP_GRACE;
+        while has_processes(self.group) && Instant::now() < deadline {
+            sleep(Duration::from_millis(50)).await;
+        }
+        signal(self.group, libc::SIGKILL);
     }
 
     /// Gives the terminal to a new client, taking it from any other. `None` if that one has
@@ -260,10 +296,78 @@ impl Terminal {
     }
 }
 
+fn has_processes(group: Option<i32>) -> bool {
+    // SAFETY: killpg has no memory effects, and signal 0 only asks.
+    group.is_some_and(|group| group > 1 && unsafe { libc::killpg(group, 0) } == 0)
+}
+
+/// A command to run in the place of a plain shell.
+pub struct Run {
+    pub name: String,
+    pub script: String,
+}
+
+/// The terminal of a command, for whoever has started it.
+pub struct Started(Arc<Terminal>);
+
+impl Started {
+    pub fn id(&self) -> Uuid {
+        self.0.id
+    }
+
+    /// Waits for the end. `None` if the terminal was closed before, else the exit code.
+    pub async fn ended(&self) -> Option<Option<u32>> {
+        let mut news = self.0.news.subscribe();
+        loop {
+            if let Some(code) = self.0.output().exit {
+                return Some(code);
+            }
+            tokio::select! {
+                () = self.0.removed.cancelled() => return None,
+                _ = news.changed() => {}
+            }
+        }
+    }
+
+    /// What it has printed. Of a lot of output, the middle is missing.
+    pub fn printed(&self) -> Vec<u8> {
+        let output = self.0.output();
+        let mut all = output.beginning.clone();
+        let known = all.len() as u64;
+        let from = output.scrollback.end().saturating_sub(CAPACITY as u64);
+        let rest = output.scrollback.after(from.max(known), CAPACITY);
+        if from > known {
+            // Ends the line and any sequence that was cut.
+            all.extend_from_slice(b"\x18\n[...]\n");
+        }
+        all.extend_from_slice(&rest.unwrap_or_default());
+        all
+    }
+
+    pub fn length(&self) -> u64 {
+        self.0.output().scrollback.end()
+    }
+
+    /// Ends the command and all it has started. What it has printed stays.
+    pub async fn stop(&self) {
+        let signal_all = |number| {
+            signal(self.0.group, number);
+            signal(self.0.foreground(), number);
+        };
+        if self.0.output().exit.is_none() {
+            signal_all(libc::SIGHUP);
+            signal_all(libc::SIGCONT);
+            self.0.end_group().await;
+        }
+    }
+}
+
+type Held = (Arc<Terminal>, Option<OwnedSemaphorePermit>);
+
 /// All terminals of this daemon.
 pub struct Terminals {
-    /// Each holds one of the slots.
-    open: Mutex<HashMap<Uuid, (Arc<Terminal>, OwnedSemaphorePermit)>>,
+    /// Each holds one of the slots, other than commands that have ended.
+    open: Mutex<HashMap<Uuid, Held>>,
     slots: Arc<Semaphore>,
 }
 
@@ -295,15 +399,39 @@ impl Terminals {
         terminal
             .number
             .store(number.unwrap_or_default(), Ordering::Relaxed);
-        open.insert(terminal.id, (Arc::clone(terminal), slot));
+        open.insert(terminal.id, (Arc::clone(terminal), Some(slot)));
+    }
+
+    /// Keeps only the output of a command that has ended, and not that of too many.
+    fn retire(&self, terminal: &Terminal) {
+        let mut open = lock(&self.open);
+        if let Some((_, slot)) = open.get_mut(&terminal.id) {
+            *slot = None;
+        }
+        let ended = open
+            .values()
+            .filter(|(other, slot)| slot.is_none() && other.id != terminal.id);
+        let mut ended: Vec<_> = ended.map(|(t, _)| (t.opened_at_ms, t.id)).collect();
+        ended.sort_unstable();
+        for (_, id) in &ended[..ended.len().saturating_sub(MAX_ENDED)] {
+            if let Some((terminal, _)) = open.remove(id) {
+                terminal.removed.cancel();
+            }
+        }
+    }
+
+    pub fn is_kept(&self, id: Uuid) -> bool {
+        lock(&self.open).contains_key(&id)
     }
 
     fn slot(&self) -> Option<OwnedSemaphorePermit> {
         let free = || Arc::clone(&self.slots).try_acquire_owned().ok();
         free().or_else(|| {
             // Exits that nobody has asked about yet matter less than a new shell.
-            lock(&self.open).retain(|_, (terminal, _)| {
-                let keep = terminal.output().exit.is_none() || *terminal.holder.borrow() != 0;
+            lock(&self.open).retain(|_, (terminal, slot)| {
+                let keep = slot.is_none()
+                    || terminal.output().exit.is_none()
+                    || *terminal.holder.borrow() != 0;
                 if !keep {
                     terminal.removed.cancel();
                 }
@@ -325,6 +453,7 @@ impl Terminals {
                 attached: *terminal.holder.borrow() != 0,
                 number: terminal.number.load(Ordering::Relaxed),
                 program: lock(&terminal.program).clone(),
+                command: terminal.command.clone(),
             })
             .collect();
         list.sort_by(|a, b| (a.opened_at_ms, &a.id).cmp(&(b.opened_at_ms, &b.id)));
@@ -368,7 +497,7 @@ async fn open(
         format!("{MAX_TERMINALS} terminals are already running. Close one of them first.")
     })?;
     let (terminal, processes) =
-        tokio::task::spawn_blocking(move || Terminal::spawn(cwd, folder, size))
+        tokio::task::spawn_blocking(move || Terminal::spawn(cwd, folder, None, size))
             .await
             .unwrap_or_else(|_| Err("Cannot open a terminal".to_owned()))
             .inspect_err(|message| tracing::warn!("{message}"))?;
@@ -379,6 +508,26 @@ async fn open(
         .spawn(keep(Arc::clone(state), terminal, processes));
     tracing::info!("terminal opened");
     Ok(client)
+}
+
+/// Runs a command in a terminal that nobody has to look at.
+pub async fn run(
+    state: &Shared,
+    cwd: PathBuf,
+    folder: String,
+    run: Run,
+) -> Result<Started, String> {
+    let slot = state.terminals.slot().ok_or_else(|| {
+        format!("{MAX_TERMINALS} terminals are already running. Close one of them first.")
+    })?;
+    let spawn = move || Terminal::spawn(cwd, Some(folder), Some(run), size(120, 40));
+    let (terminal, processes) = tokio::task::spawn_blocking(spawn)
+        .await
+        .unwrap_or_else(|_| Err("Cannot run the command".to_owned()))?;
+    state.terminals.insert(&terminal, slot);
+    let kept = keep(Arc::clone(state), Arc::clone(&terminal), processes);
+    state.tasks.spawn(kept);
+    Ok(Started(terminal))
 }
 
 /// Looks after one terminal until it is removed, and then ends whatever still runs in it.
@@ -395,6 +544,8 @@ async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) 
             state.notify(DashboardEvent::TerminalsChanged);
         }
         expiry = match client {
+            // A command goes on until it ends, and its output is kept with it.
+            0 if terminal.command.is_some() => None,
             0 => expiry.or_else(|| Some(Instant::now() + state.config.terminal_keep)),
             _ => None,
         };
@@ -427,6 +578,9 @@ async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) 
                     terminal.hang_up(&mut processes.exit).await;
                 }
                 terminal.output().exit = Some(code.ok().and_then(Result::ok).flatten());
+                if terminal.command.is_some() {
+                    state.terminals.retire(&terminal);
+                }
                 terminal.news.send_replace(());
                 state.notify(DashboardEvent::TerminalsChanged);
                 tracing::info!("terminal ended by the shell");
@@ -639,7 +793,8 @@ pub async fn serve(
     if let End::Exited(code) = end {
         // Without an answer the client may never have seen this, and can ask again.
         let event = TerminalEvent::Exit { code };
-        if socket.farewell(&event, "shell exited").await {
+        let is_read = socket.farewell(&event, "shell exited").await;
+        if is_read && client.terminal.command.is_none() {
             state.terminals.remove(&client.terminal);
         }
         return;
