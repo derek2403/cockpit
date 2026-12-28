@@ -319,7 +319,7 @@ impl Questions {
         };
         if self.plan_only && self.leaves_plan(id, &answer) {
             return Err(
-                "This agent only plans. To let it edit, change its cluster settings or take it out of the task."
+                "This turn only plans. To start the work, press Run in the task. A cluster that always only plans can be changed in its settings."
                     .into(),
             );
         }

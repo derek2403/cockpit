@@ -143,7 +143,9 @@ pub(super) async fn ask(state: &Shared, grant: &Grant, args: &Value) -> Result<V
             .ok_or("Caller left task")?;
         // The user can see all of it, and so can tell what was asked in his name.
         let limits = if grant.on_board {
-            " It is for a card of the board: never merge or push."
+            " It is for a step of the task: never merge or push."
+        } else if options.plan {
+            " Only read and answer: nothing can be changed in this turn, so do not present a plan for approval. If the request needs changes, say that the user has to press Run in the task."
         } else {
             ""
         };
