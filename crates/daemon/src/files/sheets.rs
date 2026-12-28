@@ -8,6 +8,7 @@ use std::{
     borrow::Cow,
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    mem,
     path::Path,
     time::{Duration, Instant},
 };
@@ -110,28 +111,38 @@ fn is_modest(file: BufReader<Timed>) -> zip::result::ZipResult<bool> {
     }))
 }
 
-/// How many styles and sheets a part lists, and the length of its longest quoted value. Both
-/// may be too high, but never too low, whatever the XML looks like.
+/// How many styles and sheets a part lists, and the length of its longest attribute. Both may
+/// be too high, but never too low, whatever the XML looks like. So nothing here depends on
+/// where a tag ends: an attribute begins at a quote after `=` and ends at the next such quote.
 fn copies(mut part: impl BufRead) -> io::Result<(u64, u64)> {
     let (mut copies, mut longest) = (0, 0);
     let (mut last, mut at) = (0u64, 0u64);
-    let mut quotes = [None, None];
+    let mut after_equals = false;
+    // Where an attribute in double and one in single quotes may have begun.
+    let mut begun = [None, None];
     loop {
         let bytes = part.fill_buf()?;
         if bytes.is_empty() {
-            return Ok((copies, longest));
+            // Calamine also takes one that is never closed.
+            let open = begun.into_iter().flatten().map(|before| at - before);
+            return Ok((copies, open.fold(longest, u64::max)));
         }
         for &byte in bytes {
-            last = last << 8 | u64::from(byte);
-            // The names may have a prefix.
-            let is_style = matches!(&last.to_be_bytes()[5..], b"<xf" | b":xf");
-            if is_style || matches!(&last.to_be_bytes()[2..], b"<sheet" | b":sheet") {
-                copies += 1;
+            // The names may have a prefix, but `<sheetData` is something else.
+            if !byte.is_ascii_alphanumeric() {
+                let last = last.to_be_bytes();
+                let is_style = matches!(&last[5..], b"<xf" | b":xf");
+                if is_style || matches!(&last[2..], b"<sheet" | b":sheet") {
+                    copies += 1;
+                }
             }
+            last = last << 8 | u64::from(byte);
             if let b'"' | b'\'' = byte {
-                let before = quotes[usize::from(byte == b'"')].replace(at);
+                let begun = &mut begun[usize::from(byte == b'\'')];
+                let before = mem::replace(begun, after_equals.then_some(at));
                 longest = longest.max(before.map_or(0, |before| at - before));
             }
+            after_equals = byte == b'=' || after_equals && byte.is_ascii_whitespace();
             at += 1;
         }
         let len = bytes.len();
@@ -357,13 +368,42 @@ mod tests {
         assert!(styles(200_000).is_none());
     }
 
+    /// A lone apostrophe in a name before the styles and one after them.
+    #[test]
+    fn many_styles_between_apostrophes() {
+        let uses = r#"<xf fontId="0"/>"#.repeat(3000);
+        let xml = format!(
+            r#"<styleSheet><fonts><font><name val="Ann's"/></font></fonts>
+            <cellXfs>{uses}</cellXfs><cellStyles><cellStyle name="Bob's"/></cellStyles></styleSheet>"#
+        );
+        let parts = [("xl/styles.xml", xml.as_bytes())];
+        let sheet = show(&book("<row><c><v>1</v></c></row>", &parts));
+        assert_eq!(sheet.unwrap().rows, [["1"]]);
+    }
+
+    /// Two formulas that name a sheet, far apart.
+    #[test]
+    fn a_sheet_between_apostrophes() {
+        let quoted = "<row><c><f>'My sheet'!A1</f><v>1</v></c></row>";
+        let gap = "<sheetView/>".repeat(5000);
+        let sheet = show(&book(&format!("{quoted}{gap}{quoted}"), &[])).unwrap();
+        assert_eq!(sheet.rows[0], ["1"]);
+    }
+
     #[test]
     fn counts_what_is_copied() {
         for (part, counted) in [
             ("", (0, 0)),
-            (r#"<xf a="12"/><x:xf b='"1"' /></xf>"#, (2, 12)),
-            (r#"<sheets><sheet name="A'b'"/><s:sheet/>"#, (3, 5)),
-            ("<a b=\"1'2'\"><xfer/>", (1, 5)),
+            (r#"<xf a="12"/><x:xf b='"1"' /></xf>"#, (2, 4)),
+            (r#"<sheets><sheet name="A'b'"/><s:sheet/>"#, (2, 5)),
+            ("<sheetData/><sheetView a = \n'1>\"<2'/><xfer/>", (0, 6)),
+            // Text between quotes is no attribute.
+            (
+                "<f>'My sheet'!A1</f><c a=\"1\"/><f>'My sheet'!A1</f>",
+                (0, 2),
+            ),
+            ("<!-- \" ' --><a b=\"1=\" c=\"2\"/>", (0, 4)),
+            ("<xf a'b=\"123'>", (1, 6)),
         ] {
             let whole = copies(part.as_bytes()).unwrap();
             assert_eq!(whole, counted, "{part}");
