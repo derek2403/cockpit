@@ -140,10 +140,17 @@ pub fn enter(settings: Settings, gate: RwSignal<Gate>) {
 /// Signs in with the token of a link if this device turns out to be signed out.
 pub fn fall_back(token: String, gate: RwSignal<Gate>) {
     spawn_local(async move {
+        let tested = Settings::load();
+        if api::usage(&tested).await.err() != Some(Failure::Unauthorized) {
+            return;
+        }
         let mut stored = Settings::load();
-        if api::usage(&stored).await.err() == Some(Failure::Unauthorized) {
+        if stored.token == tested.token || stored.token.is_empty() {
             stored.forget_token();
             enter(Settings { token, ..stored }, gate);
+        } else if gate.get_untracked() != Gate::Ready {
+            // Another tab has signed in meanwhile.
+            gate.set(Gate::Ready);
         }
     });
 }
