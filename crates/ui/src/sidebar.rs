@@ -50,6 +50,13 @@ pub fn ChatsPage() -> impl IntoView {
             .folders
             .with(|folders| folders.value.as_ref().is_some_and(Vec::is_empty))
     });
+    // A short list needs no filter, which looks much like the search below it.
+    let is_long = Memo::new(move |_| {
+        let count = cockpit
+            .folders
+            .with(|folders| folders.value.as_ref().map_or(0, Vec::len));
+        count > 8 || filter.with(|text| !text.is_empty())
+    });
     // The page beside it, or the dialog, says so itself.
     let error = move || {
         let is_said = cockpit.opener.dialog.get() || standing(cockpit) != Standing::Open;
@@ -64,7 +71,7 @@ pub fn ChatsPage() -> impl IntoView {
                     <button type="button" class="button" on:click=move |_| cockpit.opener.show()>"Open folder\u{2026}"</button>
                 </div>
             </Show>
-            <div class="filter" hidden=move || is_empty.get()>
+            <div class="filter" hidden=move || !is_long.get()>
                 <Icon glyph=Glyph::Search />
                 <input
                     type="search"
