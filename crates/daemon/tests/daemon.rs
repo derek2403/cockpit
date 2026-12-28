@@ -1965,10 +1965,14 @@ fn waiting(frames: &[ChatFrame]) -> Vec<Vec<&str>> {
 }
 
 async fn refusal(ws: &mut Ws) -> String {
-    let frame = frame(ws).await;
-    match frame.event {
-        ChatEvent::Error { message } if frame.run_id == 0 => message,
-        other => panic!("{other:?}"),
+    loop {
+        let frame = frame(ws).await;
+        match frame.event {
+            ChatEvent::Error { message } if frame.run_id == 0 => return message,
+            // Comes at any time as well.
+            ChatEvent::Activity { .. } => {}
+            other => panic!("{other:?}"),
+        }
     }
 }
 
