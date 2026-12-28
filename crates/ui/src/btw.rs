@@ -366,7 +366,8 @@ pub fn SideQuestions() -> impl IntoView {
         is_open.track();
         let text = draft.get();
         request_animation_frame(move || {
-            let Some(field) = field.get_untracked() else {
+            // The page may have been left since, as when this device is signed out.
+            let Some(Some(field)) = field.try_get_untracked() else {
                 return;
             };
             if field.value() != text && draft.with_untracked(|draft| *draft == text) {
