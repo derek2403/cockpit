@@ -32,7 +32,7 @@ use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
-use super::{Area, failed, json, missing, work};
+use super::{Area, SLOTS, WORKBOOKS, failed, json, missing, work, work_in};
 use crate::{
     routes::{ApiFailure, Reply, parsed},
     server::ConnectionId,
@@ -225,7 +225,11 @@ pub async fn preview(
     query: Result<Query<PreviewQuery>, QueryRejection>,
 ) -> Reply<FilePreview> {
     let PreviewQuery { path } = parsed(query)?;
-    work(move || {
+    let slots = match super::sheets::is_workbook(&path) {
+        true => &WORKBOOKS,
+        false => &SLOTS,
+    };
+    work_in(slots, move || {
         let (file, meta) = open(&Area::new(&state).readable(&path)?)?;
         let known = sniff(&head(&file).map_err(|e| failed(&e))?);
         let content = match known {

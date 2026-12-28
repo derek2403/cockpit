@@ -47,6 +47,8 @@ const MAX_NAME: usize = 255;
 /// limits keep that from using up all threads.
 const PATIENCE: Duration = Duration::from_secs(12);
 static SLOTS: Semaphore = Semaphore::const_new(8);
+/// Workbooks take the most time and memory, so they wait only for each other.
+static WORKBOOKS: Semaphore = Semaphore::const_new(2);
 
 /// Agents work in these. Only pictures and documents are read from them.
 const TEMPORARY: [&str; 2] = ["/private/tmp", "/private/var/folders"];
@@ -209,8 +211,15 @@ fn json<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiFailure> {
 async fn work<T: Send + 'static>(
     task: impl FnOnce() -> Result<T, ApiFailure> + Send + 'static,
 ) -> Result<T, ApiFailure> {
+    work_in(&SLOTS, task).await
+}
+
+async fn work_in<T: Send + 'static>(
+    slots: &'static Semaphore,
+    task: impl FnOnce() -> Result<T, ApiFailure> + Send + 'static,
+) -> Result<T, ApiFailure> {
     let done = timeout(PATIENCE, async {
-        let slot = SLOTS.acquire().await;
+        let slot = slots.acquire().await;
         blocking(move || {
             let _slot = slot;
             task()
