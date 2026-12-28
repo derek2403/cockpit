@@ -215,10 +215,15 @@ impl Editing {
             .await
             .map_err(|()| Failure::Refused("The editor could not be loaded. Try again.".into()))?;
         let draft = self.files.drafts.get(&path);
+        let mut is_readable = true;
         let file = match found {
             Ok(file) => file,
-            // Even its folder is gone, but not what was typed.
-            Err(Failure::Refused(_)) if draft.is_some() => TextFile::default(),
+            // It is no text any more, or even its folder is gone, but not what was typed.
+            Err(failure @ Failure::Refused(_)) if draft.is_some() => {
+                self.files.failed(&failure);
+                is_readable = false;
+                TextFile::default()
+            }
             Err(failure) => return Err(failure),
         };
         if draft.is_none() {
@@ -236,7 +241,7 @@ impl Editing {
             _ => (file.version.clone(), on_mac),
         };
         let is_same = version == file.version;
-        self.theirs.try_set((!is_same).then(|| file.clone()));
+        self.theirs.try_set((is_readable && !is_same).then(|| file.clone()));
         self.version.try_set_value(version);
         self.start.try_set_value(Some(Start {
             line: reader.line(&text),
