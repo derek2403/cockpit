@@ -3,6 +3,7 @@
 
 use protocol::Severity::{self, Error, Warning};
 
+/// Of errors, of warnings and of guesses each, so that many of one do not hide another.
 const MAX_PROBLEMS: usize = 500;
 const MAX_MESSAGE: usize = 500;
 const MAX_FRAMES: usize = 50;
@@ -55,7 +56,7 @@ struct Parser {
 pub fn parse(lines: &[String], has_failed: bool) -> Vec<Found> {
     let mut parser = Parser::default();
     let mut at = 0;
-    while at < lines.len() && parser.found.len() < MAX_PROBLEMS {
+    while at < lines.len() {
         let more = wrapped(&lines[at..]);
         if more == 0 {
             parser.line(at, &lines[at], has_failed);
@@ -113,7 +114,9 @@ impl Parser {
         let is_known = |old: &Found| {
             (&old.places, &old.message, old.severity) == (&new.places, &new.message, new.severity)
         };
-        if !self.found.iter().any(is_known) {
+        let kind = |found: &Found| (found.severity, found.is_guess);
+        let like_it = self.found.iter().filter(|old| kind(old) == kind(&new));
+        if like_it.count() < MAX_PROBLEMS && !self.found.iter().any(is_known) {
             self.found.push(new);
         }
     }
@@ -299,7 +302,7 @@ impl Parser {
                 let mut places = found.places.iter();
                 places.any(|place| place.path == path || place.path.ends_with(&format!("/{path}")))
             };
-            if self.found.len() < MAX_PROBLEMS && !self.found.iter().any(is_known) {
+            if !self.found.iter().any(is_known) {
                 let place = Place {
                     path,
                     line: None,
@@ -684,6 +687,19 @@ mod tests {
         let found = parse(&super::super::output::lines(raw.as_bytes()), true);
         assert_eq!(found.len(), 2);
         assert!(found[0].is_guess && !found[1].is_guess);
+    }
+
+    #[test]
+    fn errors_are_not_lost_behind_many_others() {
+        let many = |line: &str| -> String {
+            let lines = (0..700).map(|n| format!("{line}\n").replace('N', &n.to_string()));
+            lines.collect()
+        };
+        for others in ["a.c:N:1: warning: w", "app.server:N: a request"] {
+            let found = read(&(many(others) + "b.c:1:2: error: x\n"));
+            assert_eq!(found.last().unwrap(), "Error b.c:1:2 x");
+            assert_eq!(found.len(), MAX_PROBLEMS + 1);
+        }
     }
 
     #[test]
