@@ -1,4 +1,4 @@
-/* Undoing changes and parts of a file. Loaded after changes.css. */
+/* Undoing changes, parts of a file, and conflicts. Loaded after changes.css. */
 
 .changes-done .button {
   flex: none;
@@ -70,9 +70,212 @@
   font-family: var(--sans);
 }
 
-.block-acts [aria-pressed="true"] {
+.block-acts [aria-pressed="true"],
+.conflict [aria-pressed="true"] {
   border-color: var(--added-mark);
   color: var(--added-mark);
+}
+
+/* What is left to do in a merge. */
+
+.merge-box {
+  flex: none;
+  max-height: 60%;
+  margin: 0 8px 8px;
+  padding: 10px 0;
+  overflow: hidden auto;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-block);
+  background: var(--bg);
+}
+
+.merge-box > :is(h3, p, .merge-acts) {
+  margin: 0;
+  padding: 0 12px;
+}
+
+.merge-box > * + * {
+  margin-top: 6px;
+}
+
+.merge-box > .merge-acts {
+  margin-top: 10px;
+}
+
+/* The merge takes all there is, so nothing is to be chosen. */
+.changes:has(.merge-box.is-waiting) :is(.git-file, .git-line) .icon-button[title^="Stage"] {
+  display: none;
+}
+
+.merge-box h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--strong);
+  font-size: var(--size-ui);
+  font-weight: 600;
+}
+
+.merge-box h3 .icon {
+  flex: none;
+  color: var(--high);
+}
+
+.merge-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.merge-apart {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 8px;
+}
+
+.merge-apart p {
+  flex: 1;
+  min-width: 0;
+}
+
+.merge-apart .button {
+  flex: none;
+}
+
+/* One file in conflict. */
+
+.is-conflict {
+  font-size: var(--size-ui);
+}
+
+.is-conflict > :is(.conflict-names, .conflict-all, .conflict-whole) {
+  padding: 4px var(--gutter) 8px;
+}
+
+.conflict-names {
+  display: grid;
+  gap: 2px;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  overflow-wrap: anywhere;
+}
+
+.conflict-names b {
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.conflict-all {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.conflict-whole p {
+  margin-bottom: 10px;
+}
+
+.conflict {
+  margin: 8px var(--gutter) 16px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-block);
+}
+
+.conflict-title,
+.conflict-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  padding: 4px 10px;
+}
+
+.conflict-title {
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.conflict-title h3 {
+  font-size: var(--size-ui);
+  font-weight: 600;
+}
+
+.conflict-title h3 .muted {
+  font-weight: 400;
+}
+
+.conflict .diff .line,
+.wrap-code .is-diff .conflict .diff .line {
+  padding-left: 12px;
+}
+
+.conflict-sides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border-block: 1px solid var(--line);
+}
+
+.conflict > :last-child.conflict-sides {
+  border-bottom: 0;
+}
+
+.conflict-title + .conflict-sides {
+  border-top: 0;
+}
+
+.conflict-side {
+  min-width: 0;
+}
+
+.conflict-side + .conflict-side {
+  border-left: 1px solid var(--line);
+}
+
+.conflict-side > .changes-note {
+  padding: 6px 12px 12px;
+}
+
+.conflict-side.is-taken {
+  background: var(--added);
+}
+
+.conflict-side.is-left > :not(.conflict-head) {
+  opacity: 0.45;
+}
+
+.conflict-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px var(--gutter) calc(8px + var(--room));
+  border-top: 1px solid var(--line);
+}
+
+.conflict-foot > .muted {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--size-meta);
+}
+
+@media (max-width: 800px) {
+  .conflict-sides {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .conflict-side + .conflict-side {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
+  .conflict {
+    margin-inline: 8px;
+  }
 }
 
 /* A finger needs a line of its own for them. */
@@ -91,6 +294,8 @@
   }
 
   .block-acts .button,
+  .merge-box .button,
+  .merge-apart .button,
   .kept-row .button {
     min-height: 44px;
   }

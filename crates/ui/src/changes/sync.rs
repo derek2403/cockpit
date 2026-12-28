@@ -21,6 +21,10 @@ pub enum Step {
 impl Step {
     /// The remote rejects a push for as long as it has something that is not here.
     fn next(changes: &Changes) -> Option<Self> {
+        // These come first, and have their own buttons.
+        if changes.merging.is_some() || super::conflicts::is_apart(changes) {
+            return None;
+        }
         let push = &changes.push;
         if push.upstream.is_some() && push.behind > 0 {
             return Some(Self::Pull(push.behind));

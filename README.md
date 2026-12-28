@@ -66,6 +66,8 @@ place, so you can work with your agents from a browser on any of your devices.
 - Stage, commit, pull, push, and create or switch branches
 - Stage or discard a whole file or one change in it
 - Undo a discard right away, or later from a list of the last 30
+- Solve merge, rebase and cherry-pick conflicts side by side, or ask the agent
+- Merge when a branch and its remote both have new commits
 - Extra confirmation for files that may hold secrets
 - Reviews by either agent
 - Git worktrees, with a preview before you merge

@@ -4,6 +4,7 @@
 mod blocks;
 mod branches;
 mod comments;
+mod conflicts;
 mod discard;
 mod files;
 mod graph;
@@ -59,6 +60,10 @@ enum Doing {
     Create,
     Discard,
     BringBack,
+    Solve,
+    Finish,
+    Stop,
+    Merge,
 }
 
 impl Doing {
@@ -72,6 +77,10 @@ impl Doing {
             Doing::Create => "Creating\u{2026}",
             Doing::Discard => "Discarding\u{2026}",
             Doing::BringBack => "Bringing back\u{2026}",
+            Doing::Solve => "Saving\u{2026}",
+            Doing::Finish => "Finishing\u{2026}",
+            Doing::Stop => "Stopping\u{2026}",
+            Doing::Merge => "Merging\u{2026}",
         }
     }
 }
@@ -503,6 +512,9 @@ impl Review {
             Doing::Create => "create",
             Doing::Discard => "discard",
             Doing::BringBack => "bring-back",
+            Doing::Solve => "solve",
+            Doing::Finish | Doing::Stop => "finish",
+            Doing::Merge => "merge",
         };
         let json = serde_json::to_string(&wanted).ok();
         self.doing.set(Some(doing));
@@ -551,6 +563,10 @@ fn reason(failure: &Failure, doing: Doing) -> String {
         Doing::Create => "created",
         Doing::Discard => "discarded",
         Doing::BringBack => "brought back",
+        Doing::Solve => "saved",
+        Doing::Finish => "finished",
+        Doing::Stop => "stopped",
+        Doing::Merge => "merged",
     };
     match failure {
         Failure::Conflict => format!(
@@ -890,8 +906,10 @@ pub fn GitPage() -> impl IntoView {
                 <worktrees::Worktrees review=review door=to_worktrees />
                 <pulls::PullRequests review=review door=to_pulls />
                 <discard::KeptList review=review door=to_kept />
+                <conflicts::Unfinished review=review />
+                <conflicts::Apart review=review />
             </Show>
-            <Show when=move || has_files.get() fallback=move || view! { <NextStep review=review /> }>
+            <Show when=move || has_files.get() && !review.is_merging() fallback=move || view! { <NextStep review=review /> }>
                 <CommitForm review=review />
             </Show>
             <div class="changes-outcome" role="status">
@@ -978,9 +996,17 @@ fn Tags(file: Memo<Option<ChangedFile>>) -> impl IntoView {
 #[component]
 pub fn DiffSection(covered: Signal<bool>) -> impl IntoView {
     let review = use_cockpit().changes;
+    let shown = Memo::new(move |_| {
+        let opened = review.open.get()?;
+        let is_conflict = review.is_in_conflict(&opened);
+        Some((opened, is_conflict))
+    });
     view! {
         <section class="files" aria-label="Changes of a file" inert=covered>
-            {move || review.open.get().map(|opened| view! { <DiffView review=review opened=opened /> })}
+            {move || shown.get().map(|(opened, is_conflict)| match is_conflict {
+                true => view! { <conflicts::ConflictView review=review path=opened.path /> }.into_any(),
+                false => view! { <DiffView review=review opened=opened /> }.into_any(),
+            })}
         </section>
     }
 }
