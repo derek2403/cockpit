@@ -41,6 +41,7 @@ pub mod runner;
 pub mod schedule;
 pub mod screen;
 pub mod scrollback;
+mod search;
 pub mod server;
 pub mod sessions;
 pub mod state;

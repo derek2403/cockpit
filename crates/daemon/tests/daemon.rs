@@ -529,6 +529,7 @@ async fn every_route_needs_the_token() {
         (Method::POST, "/api/folders/app/sessions"),
         (Method::POST, "/api/folders/app/trust"),
         (Method::GET, "/api/folders/app/files?q=x"),
+        (Method::POST, "/api/folders/app/search"),
         (Method::POST, "/api/folders"),
         (Method::DELETE, "/api/folders/app"),
         (Method::GET, "/api/browse"),

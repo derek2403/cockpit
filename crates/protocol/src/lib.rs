@@ -14,6 +14,8 @@ mod brain;
 pub use brain::*;
 mod changes;
 pub use changes::*;
+mod search;
+pub use search::*;
 mod worktrees;
 pub use worktrees::*;
 mod text;

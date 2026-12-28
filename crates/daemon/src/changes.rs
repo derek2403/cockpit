@@ -32,6 +32,7 @@ use crate::{
     state::Shared,
 };
 use git::{Git, failure, redact, run};
+pub(crate) use snapshot::is_secret;
 use snapshot::{Entry, Repo, Snapshot};
 
 const MAX_MESSAGE: usize = 64 << 10;

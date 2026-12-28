@@ -290,15 +290,20 @@ fn check_name(name: &str) -> Result<(), ApiFailure> {
 }
 
 /// What a file is, whatever it is called: names can differ in case and still be the same.
-type Id = (u64, u64);
+pub(crate) type Id = (u64, u64);
 
-fn id_of(meta: &fs::Metadata) -> Id {
+pub(crate) fn id_of(meta: &fs::Metadata) -> Id {
     (meta.dev(), meta.ino())
 }
 
 /// Of the entry itself, not of what a link leads to.
 fn id(path: &Path) -> Option<Id> {
     path.symlink_metadata().ok().map(|meta| id_of(&meta))
+}
+
+/// What no view of the files may show, whatever it is called there.
+pub(crate) fn closed_files(state: &AppState) -> Vec<Id> {
+    Area::new(state).secret
 }
 
 struct Area<'a> {
