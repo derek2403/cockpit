@@ -13,6 +13,7 @@ mod codex;
 mod commands;
 pub mod config;
 pub mod cron;
+pub mod devices;
 pub mod files;
 pub mod flags;
 pub mod folders;

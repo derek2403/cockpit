@@ -553,6 +553,10 @@ async fn every_route_needs_the_token() {
         (Method::POST, "/api/push"),
         (Method::DELETE, "/api/push"),
         (Method::POST, "/api/push/test"),
+        (Method::GET, "/api/devices"),
+        (Method::POST, "/api/devices"),
+        (Method::DELETE, "/api/devices"),
+        (Method::DELETE, "/api/devices/this"),
         (Method::GET, history.as_str()),
         (Method::POST, btw.as_str()),
         (Method::POST, "/api/uploads"),
@@ -569,6 +573,7 @@ async fn every_route_needs_the_token() {
             None,
             Some("wrong"),
             Some("0123456789abcdef-test-token-012345678"),
+            Some("device-0123456789abcdef"),
         ] {
             let mut req = cockpit.http.request(method.clone(), cockpit.url(path));
             if let Some(token) = token {
@@ -619,6 +624,199 @@ async fn every_route_needs_the_token() {
     let bad_query = cockpit.get(&format!("{history}?limit=x")).await;
     assert_eq!(bad_query.status(), StatusCode::BAD_REQUEST);
     assert!(bad_query.json::<Value>().await.unwrap()["error"].is_string());
+}
+
+impl Cockpit {
+    async fn call(&self, token: &str, method: Method, path: &str, body: Value) -> (u16, Value) {
+        // With a connection of its own, as another device has.
+        let req = reqwest::Client::new().request(method, self.url(path));
+        let res = req.bearer_auth(token).json(&body).send().await.unwrap();
+        let status = res.status().as_u16();
+        (status, res.json().await.unwrap_or_default())
+    }
+
+    async fn new_device(&self, name: &str) -> (String, String) {
+        let body = json!({"name": name});
+        let (status, made) = self.call(TOKEN, Method::POST, "/api/devices", body).await;
+        assert_eq!(status, 201, "{made}");
+        let part = |key: &str| made[key].as_str().unwrap().to_owned();
+        (part("id"), part("token"))
+    }
+
+    async fn usage_with(&self, token: &str) -> u16 {
+        let got = self.call(token, Method::GET, "/api/usage", Value::Null);
+        got.await.0
+    }
+}
+
+/// The socket ends without waiting for a ping or the like.
+async fn is_cut(ws: &mut Ws) {
+    let end = async { while let Some(Ok(_)) = ws.next().await {} };
+    timeout(Duration::from_secs(3), end)
+        .await
+        .expect("still open");
+}
+
+#[tokio::test]
+async fn a_device_is_signed_out_alone_and_at_once() {
+    let cockpit = Cockpit::start();
+    let (ipad, ipad_token) = cockpit.new_device(" iPad\n app ").await;
+    let (mac, mac_token) = cockpit.new_device("Mac \u{b7} Safari").await;
+    assert!(ipad_token.starts_with("device-") && ipad_token.len() == 71);
+    assert_ne!(ipad_token, mac_token);
+
+    let devices = Method::GET;
+    let (_, list) = cockpit
+        .call(&mac_token, devices, "/api/devices", Value::Null)
+        .await;
+    let list: Vec<protocol::DeviceInfo> = serde_json::from_value(list).unwrap();
+    let seen: Vec<_> = list
+        .iter()
+        .map(|d| (d.id.as_str(), d.name.as_str(), d.is_this, d.is_active))
+        .collect();
+    let expected = [
+        (mac.as_str(), "Mac \u{b7} Safari", true, true),
+        (ipad.as_str(), "iPad app", false, true),
+    ];
+    assert_eq!(seen, expected);
+
+    // A device cannot make itself another way in.
+    let body = json!({"name": "x"});
+    let (status, _) = cockpit
+        .call(&ipad_token, Method::POST, "/api/devices", body)
+        .await;
+    assert_eq!(status, 403);
+    for bad in [
+        json!({"name": " "}),
+        json!({"name": "x".repeat(61)}),
+        json!({}),
+    ] {
+        let (status, answer) = cockpit.call(TOKEN, Method::POST, "/api/devices", bad).await;
+        assert!((400..=422).contains(&status) && answer["error"].is_string());
+    }
+
+    let chat = format!("/ws/chat/{ID}");
+    let paths = ["/ws/events", &chat, "/ws/terminal"];
+    let mut cut = Vec::new();
+    let mut kept = Vec::new();
+    for path in paths {
+        let mut ws = cockpit.try_ws(path, Some(&ipad_token), None).await.unwrap();
+        next(&mut ws).await;
+        cut.push(ws);
+        let mut ws = cockpit.try_ws(path, Some(&mac_token), None).await.unwrap();
+        next(&mut ws).await;
+        kept.push(ws);
+    }
+    let wanted = json!({"path": cockpit.path("Developer/build.log")});
+    let mut tickets = Vec::new();
+    for token in [&ipad_token, &mac_token] {
+        let wanted = wanted.clone();
+        let (_, ticket) = cockpit
+            .call(token, Method::POST, "/api/files/ticket", wanted)
+            .await;
+        tickets.push(cockpit.url(ticket["url"].as_str().unwrap()));
+    }
+    let open = async |url: &String| cockpit.http.get(url).send().await.unwrap().status();
+    assert_eq!(open(&tickets[0]).await, StatusCode::OK);
+
+    let path = format!("/api/devices/{ipad}");
+    let (status, left) = cockpit
+        .call(&mac_token, Method::DELETE, &path, Value::Null)
+        .await;
+    assert_eq!((status, left.as_array().unwrap().len()), (200, 1));
+    for ws in &mut cut {
+        is_cut(ws).await;
+    }
+    assert_eq!(cockpit.usage_with(&ipad_token).await, 401);
+    let again = cockpit.try_ws("/ws/events", Some(&ipad_token), None).await;
+    assert_eq!(rejected(again), 401);
+    assert_eq!(open(&tickets[0]).await, StatusCode::NOT_FOUND);
+    let (status, _) = cockpit
+        .call(&mac_token, Method::DELETE, &path, Value::Null)
+        .await;
+    assert_eq!(status, 404);
+
+    // Nobody else notices. Its terminal goes on, as when a device goes away.
+    assert_eq!(open(&tickets[1]).await, StatusCode::OK);
+    for ws in &mut kept {
+        ws.send(Message::Ping(Default::default())).await.unwrap();
+        while !matches!(
+            timeout(PATIENCE, ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            Message::Pong(_)
+        ) {}
+    }
+    let terminals: Vec<TerminalInfo> = cockpit.json("/api/terminals").await;
+    assert_eq!(terminals.len(), 2);
+
+    // Also when it does so by itself, and with all others.
+    let (status, _) = cockpit
+        .call(&mac_token, Method::DELETE, "/api/devices/this", Value::Null)
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(cockpit.usage_with(&mac_token).await, 401);
+    let (_, one) = cockpit.new_device("one").await;
+    let (_, two) = cockpit.new_device("two").await;
+    let (_, left) = cockpit
+        .call(&one, Method::DELETE, "/api/devices", Value::Null)
+        .await;
+    assert_eq!(left[0]["name"], "one");
+    assert_eq!(cockpit.usage_with(&one).await, 200);
+    assert_eq!(cockpit.usage_with(&two).await, 401);
+    assert_eq!(cockpit.usage_with(TOKEN).await, 200);
+    let log = cockpit.log.lock().unwrap();
+    assert!(!log.contains("device-"), "{log}");
+}
+
+/// `tailscale serve` can pass several clients on over one connection.
+#[tokio::test]
+async fn signing_out_over_a_shared_connection_is_answered() {
+    let cockpit = Cockpit::start();
+    let (ipad, ipad_token) = cockpit.new_device("iPad").await;
+    let (_, mac_token) = cockpit.new_device("Mac").await;
+    let mut stream = TcpStream::connect(&cockpit.address).await.unwrap();
+    let mut ask = async |method: &str, path: &str, token: &str| {
+        let head =
+            format!("{method} {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = vec![0; 4096];
+        let read = timeout(PATIENCE, stream.read(&mut answer)).await;
+        let read = read.unwrap().unwrap();
+        String::from_utf8_lossy(&answer[..read]).into_owned()
+    };
+    let is = |answer: String, status: &str| assert!(answer.contains(status), "{answer}");
+    is(ask("GET", "/api/usage", &ipad_token).await, " 200 ");
+    let path = format!("/api/devices/{ipad}");
+    is(ask("DELETE", &path, &mac_token).await, " 200 ");
+    is(ask("GET", "/api/usage", &ipad_token).await, " 401 ");
+    is(ask("GET", "/api/usage", &mac_token).await, " 200 ");
+}
+
+#[tokio::test]
+async fn devices_are_kept_until_the_main_token_changes() {
+    let cockpit = Cockpit::start();
+    let (_, token) = cockpit.new_device("iPad").await;
+    let file = cockpit.path("state/devices.json");
+    let mode = fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let stored = fs::read_to_string(&file).unwrap();
+    assert!(!stored.contains(&token) && !stored.contains(&token["device-".len()..]));
+    assert!(!stored.contains(TOKEN));
+
+    let mut cockpit = cockpit.restart();
+    assert_eq!(cockpit.usage_with(&token).await, 200);
+
+    let _ = cockpit.process.kill();
+    let _ = cockpit.process.wait();
+    let home = std::mem::replace(&mut cockpit.home, tempfile::tempdir().unwrap());
+    let new = "fedcba9876543210-test-token-0123456789";
+    let cockpit = Cockpit::start_with(home, &[("AGENT_AUTH_TOKEN", new)]);
+    assert_eq!(cockpit.usage_with(&token).await, 401);
+    assert_eq!(cockpit.usage_with(TOKEN).await, 401);
+    assert_eq!(cockpit.usage_with(new).await, 200);
 }
 
 #[tokio::test]

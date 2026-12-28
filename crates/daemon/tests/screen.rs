@@ -190,6 +190,28 @@ async fn only_with_the_token_and_from_the_page() {
 }
 
 #[tokio::test]
+async fn it_ends_when_the_device_is_signed_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cockpit = Cockpit::start(&listener.local_addr().unwrap().to_string());
+    let http = reqwest::Client::new();
+    let url = format!("http://{}/api/devices", cockpit.address);
+    let made = http.post(&url).bearer_auth(TOKEN);
+    let made = made.json(&serde_json::json!({"name": "iPad"})).send().await;
+    let made: serde_json::Value = made.unwrap().json().await.unwrap();
+    let origin = format!("http://{}", cockpit.address);
+    let mut ws = cockpit
+        .try_ws(made["token"].as_str().unwrap(), &origin)
+        .await
+        .unwrap();
+    let mut screen = greet(&listener).await;
+    assert_eq!(read(&mut ws, GREETING.len()).await, GREETING);
+
+    let others = http.delete(&url).bearer_auth(TOKEN).send().await.unwrap();
+    assert!(others.status().is_success());
+    assert!(ends(&mut screen).await);
+}
+
+#[tokio::test]
 async fn a_screen_that_is_off_or_taken_says_so() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();

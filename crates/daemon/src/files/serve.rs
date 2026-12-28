@@ -34,8 +34,9 @@ use uuid::Uuid;
 
 use super::{Area, SLOTS, WORKBOOKS, failed, json, missing, work, work_in};
 use crate::{
+    auth::Access,
     routes::{ApiFailure, Reply, parsed},
-    server::ConnectionId,
+    server::Connection,
     state::{Shared, lock, millis},
 };
 
@@ -70,17 +71,26 @@ struct Ticket {
     /// Real, and checked again at each use.
     path: PathBuf,
     purpose: Purpose,
+    /// Whose it is. It ends when that device is signed out.
+    access: Access,
     ends: Instant,
 }
 
 impl Tickets {
-    fn issue(&self, path: PathBuf, purpose: Purpose, renew: Option<Uuid>, now: Instant) -> Uuid {
+    fn issue(
+        &self,
+        path: PathBuf,
+        purpose: Purpose,
+        access: Access,
+        renew: Option<Uuid>,
+        now: Instant,
+    ) -> Uuid {
         let mut tickets = lock(&self.0);
         tickets.retain(|_, ticket| ticket.ends > now);
         let ends = now + TICKET_LIFE;
         if let Some(id) = renew
             && let Some(ticket) = tickets.get_mut(&id)
-            && (&ticket.path, ticket.purpose) == (&path, purpose)
+            && (&ticket.path, ticket.purpose, ticket.access) == (&path, purpose, access)
         {
             ticket.ends = ends;
             return id;
@@ -97,6 +107,7 @@ impl Tickets {
         let ticket = Ticket {
             path,
             purpose,
+            access,
             ends,
         };
         tickets.insert(id, ticket);
@@ -113,6 +124,7 @@ impl Tickets {
 /// `POST /api/files/ticket`
 pub async fn ticket(
     State(state): State<Shared>,
+    Extension(access): Extension<Access>,
     body: Result<Json<TicketRequest>, JsonRejection>,
 ) -> Reply<FileTicket> {
     let wanted = json(body)?;
@@ -126,7 +138,8 @@ pub async fn ticket(
         };
         let renew = wanted.renew.as_deref();
         let renew = renew.and_then(|url| Uuid::parse_str(url.strip_prefix("/files/")?).ok());
-        let id = state.tickets.issue(path, purpose, renew, Instant::now());
+        let now = Instant::now();
+        let id = state.tickets.issue(path, purpose, access, renew, now);
         Ok(Json(FileTicket {
             url: format!("/files/{id}"),
             page: purpose == Purpose::Page,
@@ -354,7 +367,7 @@ fn disposition(path: &Path, download: bool) -> String {
 /// `GET /files/{ticket}`, which needs no token.
 pub async fn serve(
     State(state): State<Shared>,
-    connection: Option<Extension<ConnectionId>>,
+    connection: Option<Extension<Connection>>,
     extract::Path(id): extract::Path<String>,
     headers: HeaderMap,
 ) -> Result<Response, ApiFailure> {
@@ -365,7 +378,13 @@ pub async fn serve(
         )
     };
     let ticket = state.tickets.find(&id, Instant::now()).ok_or_else(ended)?;
-    if let Some(Extension(connection)) = connection {
+    let connection = connection.map(|Extension(connection)| connection);
+    if let Access::Device(id) = ticket.access
+        && !state.devices.admit(id, connection.as_ref())
+    {
+        return Err(ended());
+    }
+    if let Some(connection) = connection {
         connection.authenticated(&state.guests);
     }
     let get = |name| {
@@ -437,7 +456,7 @@ mod tests {
     fn tickets_end() {
         let (tickets, now) = (Tickets::default(), Instant::now());
         let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
-        let first = tickets.issue(a.clone(), Purpose::Show, None, now);
+        let first = tickets.issue(a.clone(), Purpose::Show, Access::Main, None, now);
         let id = first.to_string();
         let soon = now + TICKET_LIFE - Duration::from_secs(1);
         let late = now + TICKET_LIFE;
@@ -447,29 +466,38 @@ mod tests {
         }
         assert!(tickets.find(&id, late).is_none());
         // Not for another file, nor for another use of this one.
-        assert_ne!(tickets.issue(b, Purpose::Show, Some(first), soon), first);
         assert_ne!(
-            tickets.issue(a.clone(), Purpose::Save, Some(first), soon),
+            tickets.issue(b, Purpose::Show, Access::Main, Some(first), soon),
             first
         );
         assert_ne!(
-            tickets.issue(a.clone(), Purpose::Page, Some(first), soon),
+            tickets.issue(a.clone(), Purpose::Save, Access::Main, Some(first), soon),
+            first
+        );
+        assert_ne!(
+            tickets.issue(a.clone(), Purpose::Page, Access::Main, Some(first), soon),
             first
         );
         assert_eq!(
-            tickets.issue(a.clone(), Purpose::Show, Some(first), soon),
+            tickets.issue(a.clone(), Purpose::Show, Access::Main, Some(first), soon),
             first
         );
         assert!(tickets.find(&id, late).is_some());
+        // Nor for another device.
+        let other = Access::Device(Uuid::new_v4());
+        assert_ne!(
+            tickets.issue(a.clone(), Purpose::Show, other, Some(first), soon),
+            first
+        );
         // Nothing brings one back.
         let end = soon + TICKET_LIFE;
         assert_ne!(
-            tickets.issue(a.clone(), Purpose::Show, Some(first), end),
+            tickets.issue(a.clone(), Purpose::Show, Access::Main, Some(first), end),
             first
         );
         assert!(tickets.find(&id, end).is_none());
         for _ in 0..2 * MAX_TICKETS {
-            tickets.issue(a.clone(), Purpose::Show, None, end);
+            tickets.issue(a.clone(), Purpose::Show, Access::Main, None, end);
         }
         assert_eq!(lock(&tickets.0).len(), MAX_TICKETS);
     }

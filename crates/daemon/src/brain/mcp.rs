@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    server::ConnectionId,
+    server::Connection,
     state::{Shared, lock, write_private},
 };
 use axum::{
@@ -238,7 +238,7 @@ fn tools(helper: bool) -> Value {
 
 pub(crate) async fn serve(
     State(state): State<Shared>,
-    Extension(connection): Extension<ConnectionId>,
+    Extension(connection): Extension<Connection>,
     Extension(address): Extension<SocketAddr>,
     headers: HeaderMap,
     body: axum::body::Bytes,

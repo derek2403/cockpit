@@ -1216,6 +1216,38 @@ pub struct PushTarget {
     pub endpoint: String,
 }
 
+// ---------------------------------------------------------------- Devices
+
+/// What the token of a device begins with, unlike the main one in the configuration.
+pub const DEVICE_TOKEN_PREFIX: &str = "device-";
+
+/// `POST /api/devices`, only with the main token: signs in a device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NewDevice {
+    pub name: String,
+}
+
+/// The answer to it, and the only time that the token is shown.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceToken {
+    pub id: String,
+    pub token: String,
+}
+
+/// One entry of `GET /api/devices`: the one that asks, then the others, last seen first.
+/// `DELETE /api/devices/{id}` signs one out, `this` being the one that asks, and
+/// `DELETE /api/devices` all others. Both answer with the devices that are left.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub created_ms: u64,
+    pub seen_ms: u64,
+    /// Heard from just now, as while its page is open.
+    pub is_active: bool,
+    pub is_this: bool,
+}
+
 // ---------------------------------------------------------------- WS /ws/events
 
 /// What a client may send on the events socket.

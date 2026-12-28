@@ -21,10 +21,11 @@ use tokio::{
     net::{TcpListener, TcpStream},
     time::{Instant, Sleep, sleep},
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use tower::ServiceExt;
+use uuid::Uuid;
 
-use crate::state::{Shared, lock};
+use crate::state::{Shared, lock, now_ms};
 
 /// For a whole request head. An idle keep-alive connection is closed after this, too.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -56,6 +57,10 @@ struct Peer {
     last_active: AtomicU64,
     evicted: CancellationToken,
     upgraded: AtomicBool,
+    closed: AtomicBool,
+    /// Those that have used it, the latest last. `tailscale serve` may pass several clients on
+    /// over one connection.
+    devices: Mutex<Vec<Uuid>>,
 }
 
 impl Peer {
@@ -65,6 +70,8 @@ impl Peer {
             last_active: AtomicU64::new(0),
             evicted: CancellationToken::new(),
             upgraded: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            devices: Mutex::default(),
         };
         peer.active();
         peer
@@ -109,14 +116,48 @@ impl Guests {
     }
 }
 
-/// Identifies the connection a request came in on. A request extension.
-#[derive(Clone, Copy)]
-pub struct ConnectionId(u64);
+/// The connection a request came in on. A request extension.
+#[derive(Clone)]
+pub struct Connection {
+    id: u64,
+    peer: Arc<Peer>,
+}
 
-impl ConnectionId {
+impl Connection {
     /// The token was right: this connection no longer counts as a guest.
-    pub fn authenticated(self, guests: &Guests) {
-        guests.remove(self.0);
+    pub fn authenticated(&self, guests: &Guests) {
+        guests.remove(self.id);
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.peer, &other.peer)
+    }
+
+    pub fn used_by(&self, device: Uuid) {
+        let mut devices = lock(&self.peer.devices);
+        devices.retain(|id| *id != device);
+        devices.push(device);
+    }
+
+    /// The latest comes last.
+    pub fn devices(&self) -> Vec<Uuid> {
+        lock(&self.peer.devices).clone()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.peer.closed.load(Ordering::Relaxed)
+    }
+
+    /// When something last went over it.
+    pub fn seen_ms(&self) -> u64 {
+        let active = self.peer.last_active.load(Ordering::Relaxed);
+        let now = self.peer.epoch.elapsed().as_millis() as u64;
+        now_ms().saturating_sub(now.saturating_sub(active))
+    }
+
+    /// Ends it at once, also as a WebSocket.
+    pub fn cut(&self) {
+        self.peer.evicted.cancel();
     }
 }
 
@@ -157,20 +198,19 @@ pub async fn serve(state: Shared, router: Router, listener: TcpListener) {
 async fn connection(state: Shared, router: Router, stream: TcpStream) {
     let local = stream.local_addr().ok();
     let (id, peer) = state.guests.admit();
+    let this = Connection {
+        id,
+        peer: Arc::clone(&peer),
+    };
     let service = service_fn(|req: hyper::Request<Incoming>| {
         let mut req: Request = req.map(axum::body::Body::new);
-        req.extensions_mut().insert(ConnectionId(id));
+        req.extensions_mut().insert(this.clone());
         if let Some(address) = local {
             req.extensions_mut().insert(address);
         }
         router.clone().oneshot(req)
     });
-    let io = Watched {
-        stream,
-        peer: Arc::clone(&peer),
-        stall_limit: WRITE_STALL,
-        stall: None,
-    };
+    let io = Watched::new(stream, Arc::clone(&peer), WRITE_STALL);
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
@@ -196,16 +236,40 @@ async fn connection(state: Shared, router: Router, stream: TcpStream) {
     state.guests.remove(id);
 }
 
-/// A connection that notes when it was last active and fails when a write is stuck.
+/// A connection that notes when it was last active, and fails when a write is stuck or when it
+/// is cut. The latter reaches WebSockets too, whose handlers need not know about it.
 struct Watched {
     stream: TcpStream,
     peer: Arc<Peer>,
     stall_limit: Duration,
     /// Runs while a write is waiting for the client.
     stall: Option<Pin<Box<Sleep>>>,
+    /// Two, as reading and writing may wait in different tasks.
+    cut_read: Cut,
+    cut_write: Cut,
+}
+
+type Cut = Pin<Box<WaitForCancellationFutureOwned>>;
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.peer.closed.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Watched {
+    fn new(stream: TcpStream, peer: Arc<Peer>, stall_limit: Duration) -> Self {
+        let cut = || Box::pin(peer.evicted.clone().cancelled_owned());
+        Self {
+            stream,
+            stall_limit,
+            stall: None,
+            cut_read: cut(),
+            cut_write: cut(),
+            peer,
+        }
+    }
+
     fn written(
         &mut self,
         cx: &mut Context<'_>,
@@ -215,6 +279,9 @@ impl Watched {
             self.stall = None;
             self.peer.active();
             return result;
+        }
+        if self.cut_write.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
         }
         if self.peer.upgraded.load(Ordering::Relaxed) {
             self.stall = None;
@@ -233,6 +300,9 @@ impl AsyncRead for Watched {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        if self.cut_read.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
         let result = Pin::new(&mut self.stream).poll_read(cx, buf);
         if result.is_ready() {
             self.peer.active();
@@ -247,6 +317,9 @@ impl AsyncWrite for Watched {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if self.peer.evicted.is_cancelled() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
         let result = Pin::new(&mut self.stream).poll_write(cx, buf);
         self.written(cx, result)
     }
@@ -256,6 +329,9 @@ impl AsyncWrite for Watched {
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
+        if self.peer.evicted.is_cancelled() {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
+        }
         let result = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
         self.written(cx, result)
     }
@@ -313,12 +389,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap());
         let (client, accepted) = tokio::join!(client, listener.accept());
-        let watched = Watched {
-            stream: accepted.unwrap().0,
-            peer: Arc::new(Peer::new(Instant::now())),
-            stall_limit: LIMIT,
-            stall: None,
-        };
+        let peer = Arc::new(Peer::new(Instant::now()));
+        let watched = Watched::new(accepted.unwrap().0, peer, LIMIT);
         (watched, client.unwrap())
     }
 
@@ -353,6 +425,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_cut_wakes_whoever_waits() {
+        for writes in [false, true] {
+            let (mut socket, _client) = pair().await;
+            let peer = Arc::clone(&socket.peer);
+            peer.upgraded.store(true, Ordering::Relaxed);
+            let waiting = tokio::spawn(async move {
+                if writes {
+                    socket.write_all(&vec![0; 16 << 20]).await
+                } else {
+                    socket.read_u8().await.map(drop)
+                }
+            });
+            sleep(LIMIT / 4).await;
+            assert!(!waiting.is_finished());
+            peer.evicted.cancel();
+            let result = timeout(LIMIT, waiting).await.unwrap().unwrap();
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+            assert!(peer.closed.load(Ordering::Relaxed));
+        }
+    }
+
     #[test]
     fn the_quietest_guest_makes_room() {
         let guests = Guests::default();
@@ -361,7 +455,7 @@ mod tests {
             peer.last_active.store(1000 + i as u64, Ordering::Relaxed);
         }
         peers[0].1.last_active.store(5000, Ordering::Relaxed);
-        ConnectionId(peers[1].0).authenticated(&guests);
+        guests.remove(peers[1].0);
         let (_, newcomer) = guests.admit();
         newcomer.last_active.store(6000, Ordering::Relaxed);
         assert!(peers.iter().all(|(_, p)| !p.evicted.is_cancelled()));

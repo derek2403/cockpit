@@ -1,4 +1,5 @@
-//! Bearer-token gate for `/api/*` and `/ws/*`, and the WebSocket origin check. Files with a
+//! Bearer-token gate for `/api/*` and `/ws/*`, and the WebSocket origin check. The token is the
+//! main one or that of a device, see `devices.rs`. Files with a
 //! ticket (`/files/*`) are the only other way to the user's data, see `files/serve.rs`.
 
 use axum::{
@@ -8,10 +9,32 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use protocol::WS_BEARER_PREFIX;
+use uuid::Uuid;
 
-use crate::{routes::ApiFailure, server::ConnectionId, state::Shared};
+use crate::{
+    routes::ApiFailure,
+    server::Connection,
+    state::{AppState, Shared},
+};
 
-pub async fn require_token(State(state): State<Shared>, req: Request, next: Next) -> Response {
+/// Who asks. An extension of every request that was let in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// The token in the configuration, which the hook, the installer and the updater use.
+    Main,
+    Device(Uuid),
+}
+
+impl Access {
+    pub fn device(self) -> Option<Uuid> {
+        match self {
+            Self::Main => None,
+            Self::Device(id) => Some(id),
+        }
+    }
+}
+
+pub async fn require_token(State(state): State<Shared>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
     let is_ws = under(path, "/ws");
     if !is_ws && (!under(path, "/api") || path == "/api/health") {
@@ -22,13 +45,25 @@ pub async fn require_token(State(state): State<Shared>, req: Request, next: Next
     if is_ws && !origin_allowed(headers, &state.config.allowed_origins) {
         return ApiFailure(StatusCode::FORBIDDEN, "origin not allowed".into()).into_response();
     }
-    let token = &state.config.token;
-    let authorized = header_token(headers).is_some_and(|t| token.matches(t))
-        || (is_ws && protocol_token(headers).is_some_and(|t| token.matches(t)));
-    if authorized {
-        if let Some(connection) = req.extensions().get::<ConnectionId>() {
+    let connection = req.extensions().get::<Connection>();
+    let of_protocol = is_ws.then(|| protocol_token(headers)).flatten();
+    let access = [header_token(headers), of_protocol]
+        .into_iter()
+        .flatten()
+        .find_map(|token| access(&state, token, connection));
+    if let Some(access) = access {
+        if let Some(connection) = connection {
             connection.authenticated(&state.guests);
         }
+        if access != Access::Main && state.devices.is_due() {
+            let shared = state.clone();
+            state.tasks.spawn_blocking(move || {
+                if let Err(e) = shared.devices.persist() {
+                    tracing::warn!("cannot save devices.json: {e}");
+                }
+            });
+        }
+        req.extensions_mut().insert(access);
         return next.run(req).await;
     }
     let mut res =
@@ -36,6 +71,13 @@ pub async fn require_token(State(state): State<Shared>, req: Request, next: Next
     res.headers_mut()
         .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     res
+}
+
+fn access(state: &AppState, token: &str, connection: Option<&Connection>) -> Option<Access> {
+    if state.config.token.matches(token) {
+        return Some(Access::Main);
+    }
+    state.devices.enter(token, connection).map(Access::Device)
 }
 
 fn under(path: &str, prefix: &str) -> bool {

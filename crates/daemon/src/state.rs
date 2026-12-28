@@ -19,6 +19,7 @@ use crate::{
     activity::Stir,
     btw::SideQuestions,
     config::Config,
+    devices::Devices,
     files::Tickets,
     flags::FlagStore,
     mac::Mac,
@@ -70,6 +71,7 @@ pub struct AppState {
     pub jobs: JobStore,
     pub previews: PreviewStore,
     pub push: PushStore,
+    pub devices: Devices,
     pub mac: Mac,
     pub wake: Wake,
     pub updates: crate::update::Updates,
@@ -90,6 +92,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config) -> Self {
+        let devices = Devices::load(&config);
         Self {
             usage: UsageStore::load(&config.state_dir),
             windows: WindowStore::load(&config.state_dir),
@@ -105,6 +108,7 @@ impl AppState {
             jobs: JobStore::load(&config.state_dir),
             previews: PreviewStore::load(&config),
             push: PushStore::load(&config),
+            devices,
             mac: Mac::load(&config.state_dir),
             wake: Wake::load(&config.state_dir),
             updates: Default::default(),

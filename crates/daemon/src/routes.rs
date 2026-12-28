@@ -27,8 +27,8 @@ use tower_http::{
 use uuid::Uuid;
 
 use crate::{
-    auth, browse, btw, changes, chat, files, flags, folders, live, mac, mentions, opened, outside,
-    previews,
+    auth, browse, btw, changes, chat, devices, files, flags, folders, live, mac, mentions, opened,
+    outside, previews,
     prompts::Refusal,
     push, schedule, screen, sessions,
     state::Shared,
@@ -156,6 +156,14 @@ pub fn router(state: Shared) -> Router {
                 .delete(push::unsubscribe),
         )
         .route("/api/push/test", post(push::test))
+        .route(
+            "/api/devices",
+            get(devices::list)
+                .post(devices::add)
+                .delete(devices::sign_out_others)
+                .layer(DefaultBodyLimit::max(devices::MAX_BODY)),
+        )
+        .route("/api/devices/{id}", delete(devices::sign_out))
         .route(
             "/api/hooks/permission",
             post(outside::ask).layer(DefaultBodyLimit::max(outside::MAX_EVENT)),
