@@ -4,7 +4,7 @@
 use js_sys::{Object, Reflect};
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{SaveText, SavedText, TextFile};
+use protocol::{LineEnding, SaveText, SavedText, TextFile};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{Element, HtmlElement};
@@ -87,6 +87,15 @@ pub async fn new_file(settings: &Settings, path: String) -> Result<(), Failure> 
     save_text(settings, &wanted).await.map(drop)
 }
 
+/// A draft keeps its own line ends, as its file can be gone. One line alone has none.
+fn ending_of(draft: &str, of_file: LineEnding) -> LineEnding {
+    if draft.contains(['\r', '\n']) {
+        LineEnding::of(draft)
+    } else {
+        of_file
+    }
+}
+
 struct Open {
     text: Text,
     _say: Closure<dyn FnMut(String, String)>,
@@ -97,6 +106,7 @@ struct Open {
 struct Start {
     text: String,
     saved: TextFile,
+    ending: LineEnding,
     line: usize,
 }
 
@@ -230,6 +240,11 @@ impl Editing {
         self.version.try_set_value(version);
         self.start.try_set_value(Some(Start {
             line: reader.line(&text),
+            ending: if is_same {
+                file.ending
+            } else {
+                ending_of(&text, file.ending)
+            },
             text,
             saved: file,
         }));
@@ -249,7 +264,7 @@ impl Editing {
         for (key, value) in [
             ("text", JsValue::from(&start.text)),
             ("saved", JsValue::from(&saved)),
-            ("ending", start.saved.ending.name().into()),
+            ("ending", start.ending.name().into()),
             ("language", language.into()),
             ("line", (start.line as f64).into()),
             ("wrap", wrap.into()),
@@ -837,6 +852,14 @@ fn Questions(editing: Editing) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_draft_keeps_its_line_ends() {
+        let of = |draft| ending_of(draft, LineEnding::Cr);
+        assert_eq!(of("a\r\nb"), LineEnding::Crlf);
+        assert_eq!(of("a\nb"), LineEnding::Lf);
+        assert_eq!(of("a"), LineEnding::Cr);
+    }
 
     #[test]
     fn a_page_opens_about_where_it_was() {
