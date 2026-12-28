@@ -140,6 +140,10 @@ pub struct Editing {
     again: StoredValue<bool>,
     leaves: StoredValue<bool>,
     draft_due: StoredValue<bool>,
+    /// Whether the text has changed since it was last kept.
+    is_newer: StoredValue<bool>,
+    /// Whether the draft is from here. Another tab can have one of the same file.
+    has_draft: StoredValue<bool>,
 }
 
 impl Editing {
@@ -164,6 +168,8 @@ impl Editing {
             again: StoredValue::new(false),
             leaves: StoredValue::new(false),
             draft_due: StoredValue::new(false),
+            is_newer: StoredValue::new(false),
+            has_draft: StoredValue::new(false),
         };
         let is_new = files
             .edit_next
@@ -215,6 +221,7 @@ impl Editing {
             .await
             .map_err(|()| Failure::Refused("The editor could not be loaded. Try again.".into()))?;
         let draft = self.files.drafts.get(&path);
+        self.has_draft.try_set_value(draft.is_some());
         let mut is_readable = true;
         let file = match found {
             Ok(file) => file,
@@ -241,7 +248,8 @@ impl Editing {
             _ => (file.version.clone(), on_mac),
         };
         let is_same = version == file.version;
-        self.theirs.try_set((is_readable && !is_same).then(|| file.clone()));
+        self.theirs
+            .try_set((is_readable && !is_same).then(|| file.clone()));
         self.version.try_set_value(version);
         self.start.try_set_value(Some(Start {
             line: reader.line(&text),
@@ -289,6 +297,7 @@ impl Editing {
                 let is_new = self.version.with_value(Option::is_none);
                 self.dirty.set(is_new || !text.is(&saved));
                 self.open.set_value(Some(Open { text, _say: say }));
+                self.is_newer.set_value(true);
                 self.keep_draft();
             }
             Err(_) => {
@@ -329,6 +338,7 @@ impl Editing {
 
     fn discard(self) {
         self.dirty.set(false);
+        self.is_newer.set_value(true);
         self.leave();
     }
 
@@ -338,6 +348,7 @@ impl Editing {
         if self.dirty.try_get_untracked().is_none() {
             return;
         }
+        self.is_newer.set_value(true);
         // One that is not on the Mac is never saved.
         let dirty = dirty || self.version.get_value().is_none();
         if self.dirty.get_untracked() != dirty {
@@ -366,13 +377,17 @@ impl Editing {
         else {
             return;
         };
+        if self.is_newer.try_update_value(std::mem::take) != Some(true) {
+            return;
+        }
         if dirty {
+            self.has_draft.set_value(true);
             let version = self.version.get_value();
             let kept = self.files.drafts.keep(&path, Draft { version, text });
             if self.kept.get_untracked() != kept {
                 self.kept.set(kept);
             }
-        } else {
+        } else if self.has_draft.try_update_value(std::mem::take) == Some(true) {
             self.files.drafts.forget(&path);
         }
     }
