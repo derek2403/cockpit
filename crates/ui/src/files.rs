@@ -96,6 +96,7 @@ pub struct Files {
     /// The file on screen over the chat, without the Finder.
     alone: RwSignal<Option<String>>,
     line: StoredValue<Option<usize>>,
+    page_taps: StoredValue<u32>,
     /// Whether the sidebar is out, where there is no room for it.
     places_open: RwSignal<bool>,
     uploads: Uploads,
@@ -243,6 +244,7 @@ impl Files {
             shown: RwSignal::new(None),
             alone: RwSignal::new(None),
             line: StoredValue::new(None),
+            page_taps: StoredValue::new(0),
             places_open: RwSignal::new(false),
             uploads: Uploads::new(),
             upload_into: StoredValue::new(None),
@@ -319,7 +321,32 @@ impl Files {
         self.open_at(path, line);
     }
 
+    /// A page that an agent names in a chat, wherever it has put it.
+    pub fn open_named_page(self, folder: String, session: String, reference: String) {
+        // Only the latest tap counts, and none once another file is on screen.
+        let tap = self.page_taps.with_value(|taps| taps + 1);
+        self.page_taps.set_value(tap);
+        spawn_local(async move {
+            let Some(settings) = self.cockpit.settings.try_get_value() else {
+                return;
+            };
+            let found = match crate::markdown::file_reference(&reference) {
+                Some((name, None)) => api::named_page(&settings, &folder, &session, name).await,
+                _ => Err(Failure::NotFound),
+            };
+            if self.page_taps.try_get_value() != Some(tap) {
+                return;
+            }
+            match found {
+                Ok(path) => self.open_alone(path),
+                // Says what is wrong in the place of the file.
+                Err(_) => self.open_reference(&reference),
+            }
+        });
+    }
+
     fn open_at(self, path: String, line: Option<usize>) {
+        self.page_taps.update_value(|taps| *taps += 1);
         self.line.set_value(line);
         self.cockpit.sidebar_open.set(false);
         self.before_alone.set_value(focused());

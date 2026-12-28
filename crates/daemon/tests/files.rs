@@ -501,6 +501,21 @@ async fn a_page_is_sent_in_a_sandbox() {
     let page = root.join("outside/r.HTM");
     let res = mac.post("trash", json!({ "path": page })).await;
     assert!(!res.status().is_success() && page.exists());
+
+    // One that a chat names without its folder is looked for.
+    let find = async |name: &str| {
+        let id = "00000000-0000-4000-8000-000000000000";
+        let url = format!("/api/sessions/{id}/page?folder=app&name={}", encode(name));
+        mac.ask(Method::GET, &url, None).await
+    };
+    let page = mac.path("Developer/app/src/found.html");
+    fs::write(&page, html).unwrap();
+    let res = find("found.html").await;
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.json::<PathBuf>().await.unwrap(), page);
+    for bad in ["none.html", "Cargo.toml"] {
+        assert_eq!(find(bad).await.status(), 400, "{bad}");
+    }
 }
 
 #[tokio::test]

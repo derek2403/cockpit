@@ -245,6 +245,22 @@ pub async fn file_preview(settings: &Settings, path: &str) -> Result<FilePreview
     request(settings, "GET", &path).await
 }
 
+/// Where a page is that an agent names in a chat. It may have to be looked for.
+pub async fn named_page(
+    settings: &Settings,
+    folder: &str,
+    session: &str,
+    name: &str,
+) -> Result<String, Failure> {
+    let path = format!(
+        "/api/sessions/{}/page?folder={}&name={}",
+        encode(session),
+        encode(folder),
+        encode(name)
+    );
+    exchange(settings, "GET", &path, None, 3 * REQUEST_TIMEOUT_MS).await
+}
+
 async fn change_file<T: DeserializeOwned>(
     settings: &Settings,
     what: &str,

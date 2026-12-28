@@ -1226,6 +1226,7 @@ pub fn on_copy_click(event: ev::MouseEvent) {
 pub fn ChatView(folder: String, session: String) -> impl IntoView {
     let files = expect_context::<crate::files::Files>();
     let picture = RwSignal::new(None);
+    let place = StoredValue::new((folder.clone(), session.clone()));
     let click = move |event: ev::MouseEvent| {
         if let Some(target) = event.target().and_then(|t| t.dyn_into::<Element>().ok())
             && let Ok(Some(button)) = target.closest("button[data-file]")
@@ -1234,6 +1235,9 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
             event.prevent_default();
             if crate::attachments::is_picture(&path) {
                 picture.set(Some(path));
+            } else if protocol::is_page(&path) {
+                let (folder, session) = place.get_value();
+                files.open_named_page(folder, session, path);
             } else {
                 files.open_reference(&path);
             }
