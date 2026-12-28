@@ -56,8 +56,8 @@ memory and setting up a cluster spend no turns.
 own Push action, including on branches that already track a remote. A shell command
 can use another route to publish. Other written rules are instructions for the agent.
 
-**Using separate checkouts.** Choose the branch icon beside a lead. Review the
-branch name, create the checkout, then trust the new folder and assign it. The lead
+**Using separate checkouts.** Choose *Give it its own copy* below a cluster. Review the
+branch name and create the copy, then trust the new folder to use it. The lead
 keeps its settings and shared memory. Its previous conversation remains available
 in Chats. Commit the work, then open the project's Source control → Worktrees to
 preview and confirm the merge. No merge runs automatically.
@@ -99,25 +99,25 @@ sketch below shows this detail view and the planned memory layers.
 A task is the room. The items on its board are **cards**. Only the user can
 approve a plan, change project checks or accept a result.
 
-1. Choose **Ask one lead for cards** in the planning chat. Cockpit drafts a prompt
-   for the first lead you selected. Review the message before sending it. Choose
-   **Import drafts** on the reply. You can also create cards directly on **Board**.
-2. Use **Edit card** to change the instructions, lead and prerequisites. An
-   unknown or ambiguous lead needs a manual assignment. Nothing runs yet.
-3. Open **Project checks**. Enter one trusted shell command per line, in order.
+1. Choose **Make cards** in the planning chat. Cockpit drafts a prompt for the
+   first cluster you selected. Review the message before sending it. Choose **Add
+   to board** on the reply. You can also create cards directly on **Board**.
+2. Use **Edit** to change the instructions, cluster and what a card waits for. An
+   unknown or ambiguous name needs a manual assignment. Nothing runs yet.
+3. Open **Checks**. Enter one trusted shell command per line, in order.
    Every task in this project shares the commands and concurrency limit. Set at
    least one check. Avoid secrets, interactive prompts and commands that publish
    changes. The commands and recent output are saved locally.
-4. Review the drafts, their owners, branches, dependencies, turn count and commands.
-   The preview estimates capacity in this task. Other tasks and live provider limits
-   can affect what actually starts. Choose **Approve plan** to queue the drafts.
+4. **Start cards** shows the drafts, their owners, branches, dependencies, turn count
+   and commands. The preview estimates capacity in this task. Other tasks and live
+   provider limits can affect what actually starts. Confirm to queue the drafts.
    The default is two cards at once, adjustable from one to eight per project. Parallel work needs separate, trusted, managed
    worktrees. The original checkout runs one card at a time. Plan-only leads
    and helpers keep their restrictions.
 5. Cockpit runs the commands itself in the lead's checkout. A failed check
    sends its output to the same lead for one repair turn. A second failure
    stops the card for your decision. Select its title to read the result and
-   check output. **Revise** saves feedback as a draft for another approval.
+   check output. **Ask for changes** saves feedback as a draft to start again.
 6. Commit the changes in Source control and **Accept** on the board. If the
    next lead works on another branch, merge the prerequisite commit into that
    branch yourself. After an external merge, choose **Check merges**. A squash
@@ -129,7 +129,7 @@ approve a plan, change project checks or accept a result.
 
 The workspace remembers each task’s tab and open card. The arrow keys switch
 between planning and the board. Use **Memory** on the board to check a decision.
-Use **Task details** and **Mark done** to finish without requesting another turn.
+Use **Mark task done** in the Brain panel to finish without requesting another turn.
 Optional summaries are part of **Delete clusters** on a finished task.
 
 ## Memory

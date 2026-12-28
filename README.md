@@ -94,25 +94,26 @@ Turn a plan into cards. Each card is one job for one cluster, and nothing runs u
 
 ![The board with cards in Backlog, Working, Review and Done](docs/images/brain-board.png)
 
-1. **Set the checks**, once per project. *Project checks* takes the commands that prove the work is
-   good, such as `cargo test`, and how many cards may run at once.
-2. **Add cards.** Choose *Ask one lead for cards* in the planning chat, review the prompt and send it.
-   Select *Import drafts* under the reply. Or use *Add card* and choose the lead and prerequisites yourself.
-3. **Review drafts.** Check the leads, branches, prerequisites, commands and turn count. *Approve plan*
-   queues the drafts. Cockpit verifies availability and merges before starting each card. It runs
-   your checks on each result and gives a failed card one attempt at a repair.
+1. **Set the checks**, once per project. *Checks* takes the commands that prove the work is good,
+   such as `cargo test`, and how many cards may run at once.
+2. **Add cards.** *Make cards* in the planning chat fills in a prompt that asks a cluster for them,
+   and *Add to board* under its reply imports them. Or use *Add card*, and choose the cluster and
+   the cards it has to wait for.
+3. **Start the cards.** The button says how many. It first shows the clusters, branches, commands
+   and how many prompts they can take. Cockpit runs your checks on each result and gives a failed
+   card one attempt at a repair.
 4. **Review.** Open a card to read its outcome and checks. Commit the changes in Source control, then
-   *Accept* it, or *Revise* it with your feedback and approve it again.
+   *Accept* it, or *Ask for changes*: that puts it back in the backlog, to start again.
 
 Use the status filters to find failed, interrupted or review cards. On phones those cards come first.
-Clusters that share a checkout run one card at a time. Give each its own checkout, with the branch
-icon beside it, to run them in parallel. A card with prerequisites waits until those are accepted and
+Clusters in the project folder take turns. With *Give it its own copy* in the Brain panel, those that
+have one can work at the same time. A card that waits for others starts once those are accepted and
 their commits are in its branch. Cards are told never to merge or push, so both stay with you.
 
 ### Finishing a task
 
-*Mark done* keeps the clusters and their chats without sending a prompt. To clean up, choose
-*Delete clusters* on the finished task. You can request summaries first for one turn per lead.
+*Mark task done* keeps the clusters and their chats without sending a prompt. To clean up, choose
+*Delete clusters* on the finished task. You can request summaries first for one turn per cluster.
 With this option, a chat stays if its summary fails. Claude chats go to the Trash and Codex
 archives its own. The files stay in place.
 
