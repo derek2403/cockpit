@@ -13,6 +13,7 @@ use crate::api;
 use crate::chat::on_copy_click;
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::{local_time, page_origin, sleep};
+use crate::filetypes::TypeIcon;
 use crate::format;
 use crate::highlight;
 use crate::icons::{Glyph, Icon};
@@ -30,6 +31,12 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
     let body = NodeRef::<html::Div>::new();
     let copier = Copier::new();
     let shown = path.clone();
+    // As in an editor, where the file is in the project.
+    let place = alone.then(|| untrack(|| files.project())).flatten();
+    let place = place.and_then(|root| {
+        let (folder, _) = path.strip_prefix(&format!("{root}/"))?.rsplit_once('/')?;
+        Some(format!("{} \u{b7} ", folder.replace('/', " \u{203a} ")))
+    });
     let path = StoredValue::new(path);
     // The space bar then closes it, and the arrows scroll.
     Effect::new(move || {
@@ -51,9 +58,10 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
                 <button type="button" class="icon-button" aria-label="Close the file" title="Close (Esc)" on:click=close>
                     <Icon glyph=Glyph::Close />
                 </button>
+                {alone.then(|| view! { <TypeIcon name=name.clone() is_folder=false /> })}
                 <div class="file-title">
                     <h2>{name.clone()}</h2>
-                    <p>{facts}</p>
+                    <p>{place}{facts}</p>
                 </div>
                 <button type="button" class="icon-button" aria-label="Copy the path" title="Copy path" on:click=move |_| copier.copy(path.get_value())>
                     <CopyIcon copier=copier />
@@ -160,7 +168,15 @@ pub fn Content(
                         .into_any()
                 } else {
                     let html = highlight::file_to_html(&language, &text);
-                    view! { <pre class="file-text"><code inner_html=html></code></pre> }.into_any()
+                    let numbers = (1..=text.lines().count()).map(|n| format!("{n}\n"));
+                    let numbers = numbers.collect::<String>();
+                    view! {
+                        <div class="file-code">
+                            <pre class="file-text file-numbers" aria-hidden="true">{numbers}</pre>
+                            <pre class="file-text"><code inner_html=html></code></pre>
+                        </div>
+                    }
+                    .into_any()
                 };
                 view! {
                     {cut.then(|| view! { <p class="file-cut">"This is only the beginning. Download the file to see all of it."</p> })}

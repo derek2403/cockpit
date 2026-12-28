@@ -1009,6 +1009,35 @@
   tab-size: 4;
 }
 
+/* The numbers stay while long lines are scrolled. */
+.file-code {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+}
+
+.file-code > .file-text {
+  min-width: 0;
+}
+
+.file-code > .file-numbers {
+  position: sticky;
+  left: calc(-1 * var(--gutter));
+  flex: none;
+  margin-left: calc(-1 * var(--gutter));
+  padding: 0 16px 0 12px;
+  background: var(--bg);
+  color: var(--muted);
+  opacity: 0.75;
+  text-align: right;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.finder-preview .file-numbers {
+  display: none;
+}
+
 .file-page {
   max-width: 760px;
 }
