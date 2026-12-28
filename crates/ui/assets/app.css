@@ -3485,3 +3485,8 @@ button.agents-item:enabled:hover { background: var(--hover); }
   .composer:has(> .ask) :is(.quick,.quick-show,.activity),
   .stage:has(.composer > .ask) > .drawer:has(.term-none) { display:none; }
 }
+
+.agent-tabs .open-child {
+  min-width: 0;
+  min-height: 0;
+}
