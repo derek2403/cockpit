@@ -806,7 +806,7 @@ fn Limit(
     }
 }
 
-/// Session ring and weekly calendar in the prompt box. Both open the limits panel.
+/// Session ring and weekly progress pill in the prompt box. Both open the limits panel.
 #[component]
 pub fn LimitIndicators() -> impl IntoView {
     let cockpit = use_cockpit();
@@ -828,6 +828,7 @@ pub fn LimitIndicators() -> impl IntoView {
     });
     let has_session = move || meters.with(|[session, _]| session.level != Level::Unknown);
     let has_week = move || meters.with(|[_, week]| week.level != Level::Unknown);
+    let weekly_percent = move || meters.with(|[_, week]| format!("{}%", week.fill));
     let title = move || {
         meters.with(|[session, week]| match (session.level, week.level) {
             (Level::Unknown, _) => week.title.clone(),
@@ -855,13 +856,10 @@ pub fn LimitIndicators() -> impl IntoView {
                     </span>
                 </Show>
                 <Show when=has_week>
-                    <span class="week-calendar" aria-hidden="true"
+                    <span class="week-pill" aria-hidden="true" style:--used=weekly_percent
+                        class:is-full=move || meters.with(|[_, week]| week.fill == 100)
                         class:is-critical=move || meters.with(|[_, week]| week.level == Level::Critical)>
-                        <svg viewBox="0 0 33 32">
-                            <rect x="1.5" y="4.5" width="30" height="26" rx="4" />
-                            <path d="M1.5 11.5h30M9 1.5v6M24 1.5v6" />
-                        </svg>
-                        <b>{move || meters.with(|[_, week]| format!("{}%", week.fill))}</b>
+                        <b>{weekly_percent}</b>
                     </span>
                 </Show>
             </button>
