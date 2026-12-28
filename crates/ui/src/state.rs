@@ -38,8 +38,12 @@ use crate::wake::Wake;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
     SignIn,
-    /// The daemon rejected the stored token.
+    /// The main token is being exchanged for one of this device.
+    Entering,
+    /// The daemon rejected the main token.
     Rejected,
+    /// The daemon no longer knows this device.
+    SignedOut,
     Ready,
 }
 
@@ -509,11 +513,26 @@ impl Cockpit {
         self.refresh_sessions();
     }
 
-    /// Leaves for the connection screen when the token stopped working.
+    /// Leaves for the connection screen when the token stopped working, and forgets it.
     pub fn check(self, failure: &Failure) {
-        if *failure == Failure::Unauthorized && self.gate.try_get_untracked() == Some(Gate::Ready) {
-            self.gate.set(Gate::Rejected);
+        if *failure != Failure::Unauthorized || self.gate.try_get_untracked() != Some(Gate::Ready) {
+            return;
         }
+        // A late answer to a page that has been left says nothing about the next one.
+        let Some(used) = self.settings.try_get_value() else {
+            return;
+        };
+        let mut stored = Settings::load();
+        if stored.token != used.token && !stored.token.is_empty() {
+            // Another tab has signed in anew.
+            return self.gate.set(Gate::Ready);
+        }
+        stored.forget_token();
+        self.gate.set(if used.is_device() {
+            Gate::SignedOut
+        } else {
+            Gate::Rejected
+        });
     }
 
     pub fn refresh_folders(self) {

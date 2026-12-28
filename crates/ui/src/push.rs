@@ -143,10 +143,9 @@ fn ask() -> impl Future<Output = Result<(), String>> {
 }
 
 /// Ends notifications on this device before the token is forgotten.
-pub fn leave(settings: &Settings) {
+pub async fn leave(settings: &Settings) {
     if storage::get(KEY).is_some() {
-        let settings = settings.clone();
-        spawn_local(async move { end(&settings).await });
+        end(settings).await;
     }
 }
 

@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use leptos::prelude::window;
 use protocol::{
-    ApiError, CloneRepo, FileMatch, FileName, FilePreview, FileTicket, FolderInfo, FolderListing,
-    HistoryPage, Job, Listing, NewSession, OpenFolder, PinFolder, PlaceFile, Previews,
-    PromptOptions, Prompts, RenameSession, SavePrompts, SessionSummary, SharePreview, SideAnswer,
-    SideQuestion, StoredFile, TerminalInfo, TicketRequest, TrashFile, UsageSnapshot,
+    ApiError, CloneRepo, DeviceInfo, DeviceToken, FileMatch, FileName, FilePreview, FileTicket,
+    FolderInfo, FolderListing, HistoryPage, Job, Listing, NewDevice, NewSession, OpenFolder,
+    PinFolder, PlaceFile, Previews, PromptOptions, Prompts, RenameSession, SavePrompts,
+    SessionSummary, SharePreview, SideAnswer, SideQuestion, StoredFile, TerminalInfo,
+    TicketRequest, TrashFile, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -26,7 +27,7 @@ const CLONE_TIMEOUT_MS: u32 = 31 * 60_000;
 pub const REQUEST_TIMEOUT_MS: u32 = 20_000;
 /// Tailscale may take its time, and the daemon waits for it several times.
 const SHARE_TIMEOUT_MS: u32 = 45_000;
-const HEALTH_TIMEOUT_MS: u32 = 5_000;
+pub const HEALTH_TIMEOUT_MS: u32 = 5_000;
 const CONNECT_TIMEOUT_MS: u32 = 10_000;
 const HISTORY_PAGE: u32 = 100;
 
@@ -311,6 +312,31 @@ pub async fn mentioned_files(
     let (folder, query) = (encode(folder), encode(query));
     let path = format!("/api/folders/{folder}/files?q={query}");
     request(settings, "GET", &path).await
+}
+
+/// Signs in a device with the main token. Daemons that know no devices answer with
+/// [`Failure::NotFound`].
+pub async fn add_device(
+    settings: &Settings,
+    name: String,
+    timeout_ms: u32,
+) -> Result<DeviceToken, Failure> {
+    let json = serde_json::to_string(&NewDevice { name }).ok();
+    exchange(settings, "POST", "/api/devices", json, timeout_ms).await
+}
+
+pub async fn devices(settings: &Settings) -> Result<Vec<DeviceInfo>, Failure> {
+    request(settings, "GET", "/api/devices").await
+}
+
+/// Answers with the devices that are left. `this` is the one that asks.
+pub async fn sign_out(settings: &Settings, id: &str) -> Result<Vec<DeviceInfo>, Failure> {
+    let path = format!("/api/devices/{}", encode(id));
+    request(settings, "DELETE", &path).await
+}
+
+pub async fn sign_out_others(settings: &Settings) -> Result<Vec<DeviceInfo>, Failure> {
+    request(settings, "DELETE", "/api/devices").await
 }
 
 /// Whether the daemon can be reached now. Any answer counts: only silence says that

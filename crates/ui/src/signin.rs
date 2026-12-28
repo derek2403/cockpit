@@ -1,21 +1,131 @@
-//! Sign-in links such as `#token=...`. Any web page can link here, so a token that is
-//! already saved is replaced only after a question.
+//! Signing in, with the form or with links such as `#token=...`. The main token of the Mac is
+//! exchanged for one of this device, and only that is saved.
+//!
+//! Any web page can link here, so a token that is already saved is replaced only after a
+//! question.
 
 use leptos::html;
 use leptos::prelude::*;
+use protocol::DEVICE_TOKEN_PREFIX;
+use wasm_bindgen_futures::spawn_local;
 
-use crate::dom::{fragment, set_fragment};
+use crate::api::{self, Failure, HEALTH_TIMEOUT_MS};
+use crate::devices;
+use crate::dom::{fragment, set_fragment, sleep};
+use crate::push;
 use crate::route::token_from;
 use crate::settings::{Settings, check_token};
+use crate::state::Gate;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How long another tab may take to see what this one has saved, and the other way round.
+const SETTLE_MS: u32 = 300;
+
+/// Exchanges the main token. Older daemons have nothing to exchange it for, so there it stays.
+pub async fn trade(settings: &Settings, timeout_ms: u32) -> Result<Settings, Failure> {
+    if settings.is_device() {
+        return api::usage(settings).await.map(|_| settings.clone());
+    }
+    match api::add_device(settings, devices::own_name(), timeout_ms).await {
+        Ok(made) => Ok(Settings {
+            token: made.token,
+            ..settings.clone()
+        }),
+        Err(Failure::NotFound) => Ok(settings.clone()),
+        Err(failure) => Err(failure),
+    }
+}
+
+/// Saves what came of it, unless another tab has changed the token since `before`. Whichever
+/// token is not needed any more is signed out.
+pub async fn keep(before: &Settings, new: &Settings) {
+    if Settings::load().token != before.token {
+        return drop_device(new).await;
+    }
+    new.save();
+    if new.token == before.token {
+        return;
+    }
+    if new.base == before.base {
+        drop_device(before).await;
+    }
+    // Both tabs may have found the old token.
+    sleep(SETTLE_MS).await;
+    if Settings::load().token != new.token {
+        drop_device(new).await;
+    }
+}
+
+async fn drop_device(settings: &Settings) {
+    if settings.is_device() {
+        let _ = api::sign_out(settings, "this").await;
+    }
+}
+
+/// Opens the app. Devices that signed in when there was only the main token exchange it now.
+pub fn enter(settings: Settings, gate: RwSignal<Gate>) {
+    if settings.token.is_empty() {
+        return gate.set(Gate::SignIn);
+    }
+    let before = Settings::load();
+    if settings.is_device() && settings == before {
+        return gate.set(Gate::Ready);
+    }
+    gate.set(Gate::Entering);
+    spawn_local(async move {
+        match trade(&settings, HEALTH_TIMEOUT_MS).await {
+            Ok(new) => keep(&before, &new).await,
+            Err(Failure::Unauthorized) => {
+                let mut stored = Settings::load();
+                if stored.token == settings.token {
+                    stored.forget_token();
+                }
+                if stored.token.is_empty() {
+                    return gate.set(Gate::Rejected);
+                }
+            }
+            // It works as it is, and the next start tries again.
+            Err(_) if Settings::load().token.is_empty() && before.token.is_empty() => {
+                settings.save();
+            }
+            Err(_) => {}
+        }
+        gate.set(if Settings::load().token.is_empty() {
+            Gate::SignIn
+        } else {
+            Gate::Ready
+        });
+    });
+}
+
+/// Signs in with the token of a link if this device turns out to be signed out.
+pub fn fall_back(token: String, gate: RwSignal<Gate>) {
+    spawn_local(async move {
+        let mut stored = Settings::load();
+        if api::usage(&stored).await.err() == Some(Failure::Unauthorized) {
+            stored.forget_token();
+            enter(Settings { token, ..stored }, gate);
+        }
+    });
+}
+
+/// Tells the Mac, if it can be reached, that this device is leaving.
+pub fn leave(settings: Settings) {
+    spawn_local(async move {
+        push::leave(&settings).await;
+        drop_device(&settings).await;
+    });
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
     /// Without a usable token.
     None,
-    /// Its token is the saved one, now or already before.
-    SignedIn {
-        new: bool,
-    },
+    /// Nobody is signed in yet.
+    New(String),
+    /// Its token is the saved one.
+    Same,
+    /// This device has a token of its own, which most likely still works.
+    Spare(String),
     Ask,
 }
 
@@ -23,17 +133,14 @@ fn judge(saved: &str, token: &str) -> Link {
     if check_token(token).is_err() {
         Link::None
     } else if saved.is_empty() {
-        Link::SignedIn { new: true }
+        Link::New(token.to_owned())
     } else if saved == token {
-        Link::SignedIn { new: false }
+        Link::Same
+    } else if saved.starts_with(DEVICE_TOKEN_PREFIX) {
+        Link::Spare(token.to_owned())
     } else {
         Link::Ask
     }
-}
-
-fn save(token: String) {
-    let settings = Settings::load();
-    Settings { token, ..settings }.save();
 }
 
 /// Handles the link the page was opened with, or has just been sent to. The token leaves
@@ -44,10 +151,8 @@ pub fn follow(back_to: &str, offered: RwSignal<Option<String>>) -> Link {
     };
     set_fragment(back_to);
     let link = judge(&Settings::load().token, &token);
-    match link {
-        Link::SignedIn { new: true } => save(token),
-        Link::Ask => offered.set(Some(token)),
-        _ => {}
+    if link == Link::Ask {
+        offered.set(Some(token));
     }
     link
 }
@@ -68,7 +173,7 @@ fn fragment_of(url: &str) -> String {
 #[component]
 pub fn ReplaceToken(
     offered: RwSignal<Option<String>>,
-    #[prop(into)] on_replaced: Callback<()>,
+    #[prop(into)] on_replaced: Callback<String>,
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     Effect::new(move || {
@@ -82,8 +187,7 @@ pub fn ReplaceToken(
     let replace = move |_| {
         if let Some(token) = offered.get_untracked() {
             offered.set(None);
-            save(token);
-            on_replaced.run(());
+            on_replaced.run(token);
         }
     };
     view! {
@@ -110,8 +214,9 @@ mod tests {
     #[test]
     fn only_a_first_token_is_taken_silently() {
         for (saved, token, link) in [
-            ("", "abc", Link::SignedIn { new: true }),
-            ("abc", "abc", Link::SignedIn { new: false }),
+            ("", "abc", Link::New("abc".into())),
+            ("abc", "abc", Link::Same),
+            ("device-1", "abc", Link::Spare("abc".into())),
             ("abc", "xyz", Link::Ask),
             ("abc", "ABC", Link::Ask),
             ("", "", Link::None),

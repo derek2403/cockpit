@@ -1,7 +1,7 @@
 //! Where the daemon is and how to authenticate with it.
 
 use leptos::prelude::document;
-use protocol::{WS_BEARER_PREFIX, WS_PROTOCOL};
+use protocol::{DEVICE_TOKEN_PREFIX, WS_BEARER_PREFIX, WS_PROTOCOL};
 
 use crate::dom::storage;
 
@@ -104,6 +104,11 @@ impl Settings {
         let own = Some(&self.base).filter(|base| **base != published_base());
         storage::set(BASE_KEY, own.map_or("", String::as_str));
         storage::set(TOKEN_KEY, &self.token);
+    }
+
+    /// Whether the token is one of this device alone, and not the main one of the Mac.
+    pub fn is_device(&self) -> bool {
+        self.token.starts_with(DEVICE_TOKEN_PREFIX)
     }
 
     pub fn forget_token(&mut self) {

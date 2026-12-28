@@ -34,19 +34,26 @@ const NARROW: &str = "(max-width: 800px)";
 #[component]
 pub fn App() -> impl IntoView {
     let offered = RwSignal::new(None);
-    signin::follow("#/", offered);
-    let initial = if Settings::load().token.is_empty() {
-        Gate::SignIn
-    } else {
-        Gate::Ready
+    let gate = RwSignal::new(Gate::SignIn);
+    let sign_in = move |token| {
+        let settings = Settings::load();
+        signin::enter(Settings { token, ..settings }, gate);
     };
-    let gate = RwSignal::new(initial);
+    match signin::follow("#/", offered) {
+        Link::New(token) => sign_in(token),
+        link => {
+            signin::enter(Settings::load(), gate);
+            if let Link::Spare(token) = link {
+                signin::fall_back(token, gate);
+            }
+        }
+    }
     listen(&window(), "hashchange", move |event| {
         let back_to = signin::place_before(event.unchecked_ref());
-        if let Link::SignedIn { new } = signin::follow(&back_to, offered)
-            && (new || gate.get_untracked() != Gate::Ready)
-        {
-            gate.set(Gate::Ready);
+        match signin::follow(&back_to, offered) {
+            Link::New(token) => sign_in(token),
+            Link::Spare(token) => signin::fall_back(token, gate),
+            Link::None | Link::Same | Link::Ask => {}
         }
     });
     let on_change = Callback::new(move |settings: Settings| {
@@ -64,9 +71,12 @@ pub fn App() -> impl IntoView {
     view! {
         {move || match gate.get() {
             Gate::Ready => view! { <Dashboard gate=gate on_change=on_change /> }.into_any(),
+            Gate::Entering => view! {
+                <main class="connect"><p class="muted" role="status">"Connecting\u{2026}"</p></main>
+            }.into_any(),
             gate => view! { <ConnectScreen gate=gate on_change=on_change /> }.into_any(),
         }}
-        <ReplaceToken offered=offered on_replaced=move |()| gate.set(Gate::Ready) />
+        <ReplaceToken offered=offered on_replaced=sign_in />
     }
 }
 

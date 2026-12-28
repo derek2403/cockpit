@@ -4,35 +4,39 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::api::{self, Failure};
+use crate::api::{Failure, REQUEST_TIMEOUT_MS};
 use crate::chime::{self, Sound};
+use crate::devices::Devices;
 use crate::dom::page_origin;
 use crate::icons::{Glyph, Icon, Logo};
-use crate::push::{self, PushChoice};
+use crate::push::PushChoice;
 use crate::settings::{Settings, check_token, is_mixed_content, parse_base, published_base};
+use crate::signin;
 use crate::state::{Gate, use_cockpit};
 use crate::theme::ThemeChoice;
 use crate::update::VersionRow;
 
 #[component]
 pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) -> impl IntoView {
-    let has_token = !Settings::load().token.is_empty();
-    let disconnect = move |_| {
-        let mut settings = Settings::load();
-        push::leave(&settings);
-        settings.forget_token();
-        on_change.run(settings);
+    let trouble = match gate {
+        Gate::Rejected => {
+            Some("The Mac did not accept the saved access token. It may have been changed there.")
+        }
+        Gate::SignedOut => {
+            Some("This device was signed out. Enter the access token to sign in again.")
+        }
+        _ => None,
     };
     view! {
         <main class="connect">
             <div class="connect-card">
                 <Logo />
                 <h1>"cockpit"</h1>
-                {if gate == Gate::Rejected {
+                {if let Some(trouble) = trouble {
                     view! {
                         <div class="error-box" role="alert">
                             <Icon glyph=Glyph::Alert />
-                            <span>"The Mac did not accept the saved access token. It may have been changed there."</span>
+                            <span>{trouble}</span>
                         </div>
                     }.into_any()
                 } else {
@@ -41,11 +45,6 @@ pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) ->
                     }.into_any()
                 }}
                 <ConnectForm on_change=on_change />
-                {has_token.then(|| view! {
-                    <button type="button" class="button is-quiet" on:click=disconnect>
-                        "Disconnect and forget the token"
-                    </button>
-                })}
             </div>
         </main>
     }
@@ -104,15 +103,16 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
         error.set(None);
         busy.set(true);
         spawn_local(async move {
-            let result = api::usage(&settings).await;
+            let before = Settings::load();
+            let result = signin::trade(&settings, REQUEST_TIMEOUT_MS).await;
+            if let Ok(new) = &result {
+                signin::keep(&before, new).await;
+            }
             if busy.try_set(false).is_some() {
                 return;
             }
             match result {
-                Ok(_) => {
-                    settings.save();
-                    on_change.run(settings);
-                }
+                Ok(_) => on_change.run(Settings::load()),
                 Err(Failure::Unauthorized) => error.set(Some("The Mac did not accept this access token.".into())),
                 Err(Failure::Unreachable) => error.set(Some(format!(
                     "No answer from {}. Check that the Mac is awake with cockpit running, that Tailscale is connected, and that cockpit allows this page as ALLOWED_ORIGIN.",
@@ -204,9 +204,9 @@ pub fn SettingsDialog(
             dialog.close();
         }
     });
-    let disconnect = move |_| {
+    let disconnect = move || {
         let mut settings = cockpit.settings.get_value();
-        push::leave(&settings);
+        signin::leave(settings.clone());
         settings.forget_token();
         on_change.run(settings);
     };
@@ -224,10 +224,11 @@ pub fn SettingsDialog(
                 <SoundChoice />
                 <PushChoice />
                 <VersionRow leave=open />
+                <Devices on_leave=move |()| disconnect() />
                 <details class="settings-group"><summary>"Diagnostics"</summary><KeyTest /></details>
                 <details class="settings-group"><summary>"Manage connection"</summary>
                     <ConnectForm on_change=on_change />
-                    <button type="button" class="button is-quiet" on:click=disconnect>
+                    <button type="button" class="button is-quiet" on:click=move |_| disconnect()>
                         "Disconnect and forget the token"
                     </button>
                 </details>

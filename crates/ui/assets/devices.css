@@ -1,0 +1,71 @@
+/* The signed-in devices, in the settings dialog */
+
+.devices {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.devices h3 {
+  margin: 0 0 4px;
+  font-size: var(--size-ui);
+  font-weight: 600;
+}
+
+.devices ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The question lies over the row. */
+.devices :is(li, .devices-rest) {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+}
+
+.devices li + li,
+.devices-rest {
+  border-top: 1px solid var(--line);
+}
+
+.devices li > div:first-child {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.devices strong {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.devices li > div:first-child > span {
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.devices .session-ask {
+  padding: 0;
+  border-radius: 0;
+}
+
+.devices .button {
+  flex: none;
+}
+
+.devices .is-error {
+  margin: 4px 0;
+  color: var(--error-text);
+  font-size: var(--size-meta);
+}
+
+/* Without a version in between, one line is enough. */
+.push-choice + .devices {
+  padding-top: 0;
+  border-top: 0;
+}

@@ -18,6 +18,7 @@ mod commands;
 mod composer;
 mod connect;
 mod copy;
+mod devices;
 mod dom;
 mod entry;
 mod explorer;
