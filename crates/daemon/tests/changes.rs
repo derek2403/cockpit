@@ -18,6 +18,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+mod conflicts;
 mod discard;
 mod pulls;
 mod worktrees;
@@ -1172,7 +1173,7 @@ async fn gets_what_the_remote_has() {
     app.git(&["commit", "-q", "--allow-empty", "-m", "Mine"]);
     let shown = cockpit.changes().await;
     let refused = cockpit.post::<Changes>(pull, &at(&shown, "", None)).await;
-    assert!(refused.unwrap_err().1.contains("Ask Claude to merge"));
+    assert!(refused.unwrap_err().1.contains("Choose Merge"));
     assert_eq!(cockpit.changes().await.head, shown.head);
 }
 

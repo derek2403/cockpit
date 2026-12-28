@@ -230,7 +230,8 @@ async fn catch_up(repo: &Repo, place: &Place) -> Result<(), ApiFailure> {
         (0, _) => {}
         _ => {
             return Err(failure(format!(
-                "Both this branch and {short} have new commits. Ask Claude to merge them."
+                "Both this branch and {short} have new commits. Choose Merge to bring them \
+                 together, or ask Claude to merge them."
             )));
         }
     }

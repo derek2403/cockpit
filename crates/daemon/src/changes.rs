@@ -4,11 +4,12 @@
 //! an index of our own, with the files of the last commit, so that it does not matter what is
 //! staged. A commit is made from such an index as well, which leaves the user's alone.
 //!
-//! Discarding first keeps the files in the repository (`keep.rs`), so that they can be brought
-//! back.
+//! What replaces files of the user, which are discarding, solving a conflict and stopping a merge,
+//! first keeps them in the repository (`keep.rs`), so that they can be brought back.
 
 mod branches;
 mod clone;
+mod conflicts;
 mod diff;
 mod discard;
 pub(crate) mod git;
@@ -76,6 +77,7 @@ pub fn router() -> Router<Shared> {
         .route("/api/folders/{name}/changes/create", post(branches::create))
         .route("/api/folders/{name}/changes/fetch", post(branches::fetch))
         .merge(discard::router())
+        .merge(conflicts::router())
         .route(
             "/api/folders/{name}/changes/worktrees",
             get(worktrees::list).post(worktrees::act),
@@ -206,10 +208,11 @@ pub(crate) async fn check_review(
 
 async fn changes(repo: &Repo) -> Result<Changes, ApiFailure> {
     let place = repo.place().await?;
-    let (snapshot, push, refs) = tokio::join!(
+    let (snapshot, push, refs, merging) = tokio::join!(
         Snapshot::take(repo, &place, None),
         push_state(repo, place.branch.as_deref(), place.head.as_deref()),
-        branches::digest(repo)
+        branches::digest(repo),
+        conflicts::merging(repo, &place)
     );
     let snapshot = snapshot?;
     Ok(Changes {
@@ -224,7 +227,7 @@ async fn changes(repo: &Repo) -> Result<Changes, ApiFailure> {
         files: snapshot.entries.into_iter().map(|e| e.file).collect(),
         push: push?,
         refs: refs?,
-        merging: None,
+        merging: merging?,
         can_discard: true,
     })
 }

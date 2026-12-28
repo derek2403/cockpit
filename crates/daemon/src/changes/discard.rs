@@ -10,7 +10,7 @@ use protocol::{
 };
 
 use super::{
-    READERS, body, changes, enter, finish,
+    READERS, body, changes, conflicts, enter, finish,
     git::failure,
     git_in,
     keep::{self, Keeping, Staged, Staging, cannot},
@@ -47,7 +47,7 @@ async fn bring_back(
     let git = git_in(&state, name).await?;
     let work = async move {
         let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
-        let during = None;
+        let during = conflicts::digest(&repo);
         let newer = keep::bring_back(&repo, &wanted.id, wanted.replace, during).await?;
         Ok(BroughtBack {
             newer,
