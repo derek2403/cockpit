@@ -26,10 +26,94 @@ pub(super) const REFUSED: &str =
     "The protection for checks could not start, so nothing was run. Details are in the log.";
 /// Below the output of a failed check.
 pub(super) const NOTE: &str = "Checks run protected: they can change only this checkout, and \
-    cannot reach the network or private files. If they need to, the user can turn that off \
-    under Checks.";
+    cannot reach the network, or hidden files and app data in the home folder. If they need \
+    to, the user can turn that off under Checks.";
 
-/// In the home folder. Keys, sign-ins, chats, and what a browser or a messenger knows.
+/// In the home folder, what tools need of its hidden part and of Library. Nearly every
+/// program keeps its sign-in somewhere there, so the rest is closed.
+const TOOLS: &[&str] = &[
+    ".CFUserTextEncoding",
+    ".asdf",
+    ".avm",
+    ".bun",
+    ".cabal",
+    ".cache/pre-commit",
+    ".cache/puppeteer",
+    ".cache/uv",
+    ".cargo",
+    ".config/git",
+    ".config/mise",
+    ".config/uv",
+    ".deno",
+    ".dotnet",
+    ".editorconfig",
+    ".elan",
+    ".fnm",
+    ".foundry/bin",
+    ".foundry/versions",
+    ".gem",
+    ".ghcup",
+    ".gitattributes",
+    ".gitconfig",
+    ".gitignore",
+    ".gitignore_global",
+    ".goenv",
+    ".gradle",
+    ".ivy2",
+    ".jenv",
+    ".julia",
+    ".juliaup",
+    ".konan",
+    ".local/bin",
+    ".local/lib",
+    ".local/share/fnm",
+    ".local/share/mise",
+    ".local/share/pnpm",
+    ".local/share/solana",
+    ".local/share/uv",
+    ".local/share/virtualenvs",
+    ".local/state/mise",
+    ".local/state/pnpm",
+    ".m2",
+    ".move",
+    ".nodenv",
+    ".nuget/packages",
+    ".nvm",
+    ".opam",
+    ".pnpm-store",
+    ".prettierrc",
+    ".pyenv",
+    ".python-version",
+    ".rbenv",
+    ".rustup",
+    ".rvm",
+    ".sdkman",
+    ".stack",
+    ".svm",
+    ".swiftpm",
+    ".tool-versions",
+    ".virtualenvs",
+    ".volta",
+    ".yarn",
+    "Library/Android/sdk",
+    "Library/Application Support/fnm",
+    "Library/Application Support/svm",
+    "Library/Caches/Cypress",
+    "Library/Caches/Yarn",
+    "Library/Caches/deno",
+    "Library/Caches/mise",
+    "Library/Caches/ms-playwright",
+    "Library/Caches/pypoetry",
+    "Library/Developer/Toolchains",
+    "Library/Developer/Xcode/DerivedData",
+    "Library/Fonts",
+    "Library/Java",
+    "Library/Python",
+    "Library/pnpm",
+];
+
+/// Closed even among the tools, and where the checkout is the home folder itself. Keys,
+/// sign-ins, chats, and what a browser or a messenger knows.
 const PRIVATE: &[&str] = &[
     ".cockpit",
     ".claude",
@@ -92,17 +176,45 @@ const PRIVATE: &[&str] = &[
     "Library/Application Support/zen",
 ];
 
-/// The places that checks of any project must not read.
-pub(super) fn private(config: &Config) -> Vec<PathBuf> {
-    let known = PRIVATE.iter().map(|name| config.home.join(name));
-    // These can have been moved.
-    let own = [
-        config.state_dir.clone(),
-        config.claude_dir.clone(),
-        config.claude_json.clone(),
-        config.codex_home(),
-    ];
-    known.chain(own).chain(config.env_file.clone()).collect()
+/// What the sandbox has to know of this Mac.
+pub(super) struct Places {
+    home: PathBuf,
+    /// Not to be read, wherever they are.
+    private: Vec<PathBuf>,
+}
+
+impl Places {
+    pub(super) fn new(config: &Config) -> Self {
+        let known = PRIVATE.iter().map(|name| config.home.join(name));
+        // SAFETY: getuid cannot fail and touches no memory.
+        let user = unsafe { libc::getuid() };
+        // These can have been moved. The last has what the tasks of Claude's chats print.
+        let own = [
+            config.state_dir.clone(),
+            config.claude_dir.clone(),
+            config.claude_json.clone(),
+            config.codex_home(),
+            format!("/private/tmp/claude-{user}").into(),
+        ];
+        Self {
+            home: config.home.clone(),
+            private: known.chain(own).chain(config.env_file.clone()).collect(),
+        }
+    }
+
+    /// What stays open in the home folder: tools, and the folders that anybody sees there,
+    /// as a project may use its neighbours. Not single files, which can be keys.
+    fn open(&self) -> Vec<PathBuf> {
+        let visible = fs::read_dir(&self.home).into_iter().flatten().flatten();
+        let visible = visible.filter(|entry| {
+            let name = entry.file_name();
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && !name.as_encoded_bytes().starts_with(b".")
+                && name != "Library"
+        });
+        let tools = TOOLS.iter().map(|name| self.home.join(name));
+        tools.chain(visible.map(|entry| entry.path())).collect()
+    }
 }
 
 /// The sandbox of one check, with a temporary folder that goes with it. Blocking.
@@ -112,7 +224,7 @@ pub(super) struct Sandbox {
 }
 
 impl Sandbox {
-    pub(super) fn new(checkout: &Path, private: &[PathBuf]) -> io::Result<Self> {
+    pub(super) fn new(checkout: &Path, places: &Places) -> io::Result<Self> {
         let root = checkout.canonicalize()?;
         // Short, so that the path of a socket in it still fits.
         let id = Uuid::new_v4().simple().to_string();
@@ -130,11 +242,17 @@ impl Sandbox {
             ("CLAUDE".into(), root.join(".claude")),
             ("CODEX".into(), root.join(".codex")),
             ("AGENTS".into(), root.join(".agents")),
+            ("HOME".into(), canonical_prefix(&places.home)),
         ];
         // The checkout stays readable if it lies in a private place. A private place in the
         // checkout stays closed.
         let (mut around, mut within) = (String::new(), String::new());
-        for path in private {
+        for path in places.open() {
+            let name = format!("OPEN_{}", paths.len());
+            let _ = writeln!(around, "(allow file-read* (subpath (param \"{name}\")))");
+            paths.push((name, canonical_prefix(&path)));
+        }
+        for path in &places.private {
             let path = canonical_prefix(path);
             let name = format!("PRIVATE_{}", paths.len());
             let rules = if path.starts_with(&root) && path != root {
@@ -257,18 +375,41 @@ mod tests {
             let root = dir.path().join(".claude/wörk trees/a \"b\" (c)");
             fs::create_dir_all(&root).unwrap();
             fs::create_dir(root.join("keys")).unwrap();
-            for file in [".claude/secret", ".netrc", "plain"] {
-                fs::write(dir.path().join(file), "outside").unwrap();
+            for file in [
+                ".claude/secret",
+                ".netrc",
+                ".env",
+                ".config/new/token",
+                ".cargo/bin/tool",
+                "Library/Application Support/new/auth.json",
+                "key",
+                "next/plain",
+            ] {
+                let file = dir.path().join(file);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "outside").unwrap();
             }
             fs::write(root.join("keys/secret"), "inside").unwrap();
             Self { dir, root }
         }
 
-        async fn run(&self, script: &str) -> Result<String, String> {
-            let private = [".claude", ".netrc", ".missing/x"].map(|p| self.dir.path().join(p));
+        fn places(&self) -> Places {
+            let home = self.dir.path().to_owned();
+            let private = [".claude", ".netrc", ".missing/x"].map(|p| home.join(p));
             let private = private.into_iter().chain([self.root.join("keys")]);
+            Places {
+                private: private.collect(),
+                home,
+            }
+        }
+
+        async fn run(&self, script: &str) -> Result<String, String> {
+            self.run_with(self.places(), script).await
+        }
+
+        async fn run_with(&self, places: Places, script: &str) -> Result<String, String> {
             let stop = CancellationToken::new();
-            match run(&[script.into()], &self.root, Some(private.collect()), stop).await {
+            match run(&[script.into()], &self.root, Some(places), stop).await {
                 Ok(words) => Ok(words),
                 Err(Failure::Check(words)) => Err(words),
                 Err(Failure::Unprotected) => panic!("no sandbox"),
@@ -291,7 +432,12 @@ mod tests {
     #[tokio::test]
     async fn reads_all_but_private_places_and_writes_only_its_own() {
         let f = Fixture::new();
-        assert_eq!(f.allows("cat ../../../plain").await, "outside");
+        for open in ["next/plain", ".cargo/bin/tool"] {
+            assert_eq!(f.allows(&format!("cat ../../../{open}")).await, "outside");
+        }
+        // Tools look for settings that most people do not have.
+        f.allows("cat ../../../.newrc 2>&1 | grep 'No such file'")
+            .await;
         assert_eq!(f.allows("cat /etc/hosts >/dev/null; pwd -P").await, {
             let root = f.root.canonicalize().unwrap();
             root.to_str().unwrap().to_owned()
@@ -302,15 +448,19 @@ mod tests {
             "cat ../../secret",
             "ls ../..",
             "cat ../../../.netrc",
+            "cat ../../../.env",
+            "cat ../../../.config/new/token",
+            "cat '../../../Library/Application Support/new/auth.json'",
+            "cat ../../../key",
             "cat keys/secret",
             "ln -s ../../secret link; cat link",
             "ln ../../../.netrc hard && cat hard",
-            "echo x >> ../../../plain",
-            "ln ../../../plain hard && echo x >> hard",
+            "echo x >> ../../../next/plain",
+            "ln ../../../next/plain hard && echo x >> hard",
             "touch ../../../new",
             "touch /private/tmp/check-escape",
-            "mv ../../../plain .",
-            "chmod 777 ../../../plain",
+            "mv ../../../next/plain .",
+            "chmod 777 ../../../next/plain",
             "mv \"$PWD\" ../moved",
             "cd .. && rmdir a*",
         ] {
@@ -324,10 +474,13 @@ mod tests {
         };
         let on_disk = |name: &str| format!("cat /System/Volumes/Data{}/{name}", home.display());
         for path in [&by_id as &dyn Fn(&str) -> String, &on_disk] {
-            assert_eq!(f.allows(&path("plain")).await, "outside");
+            assert_eq!(f.allows(&path("next/plain")).await, "outside");
             f.refuses(&path(".netrc")).await;
         }
-        assert_eq!(fs::read_to_string(home.join("plain")).unwrap(), "outside");
+        assert_eq!(
+            fs::read_to_string(home.join("next/plain")).unwrap(),
+            "outside"
+        );
     }
 
     #[tokio::test]
@@ -421,6 +574,13 @@ mod tests {
     #[tokio::test]
     async fn the_usual_tools_work() {
         let f = Fixture::new();
+        // With the rules for the real home folder, where the tools are.
+        let allows = async |script: &str| {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let private = PRIVATE.iter().map(|name| home.join(name)).collect();
+            let result = f.run_with(Places { home, private }, script).await;
+            result.unwrap_or_else(|e| panic!("{script}: {e}"))
+        };
         let write = |name: &str, text: &str| {
             let path = f.root.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -440,7 +600,7 @@ mod tests {
             }",
         );
         assert!(
-            f.allows("cd tiny && cargo test 2>&1")
+            allows("cd tiny && cargo test 2>&1")
                 .await
                 .contains("1 passed")
         );
@@ -457,13 +617,13 @@ class T(unittest.TestCase):
             c.connect(s.getsockname())
 ",
         );
-        f.allows("python3 -m unittest test_it 2>&1").await;
+        allows("python3 -m unittest test_it 2>&1").await;
         write("Makefile", "all:\n\tcc main.c -o main && ./main\n");
         write(
             "main.c",
             "#include <stdio.h>\nint main() { puts(\"made\"); }",
         );
-        assert!(f.allows("make").await.ends_with("made"));
+        assert!(allows("make").await.ends_with("made"));
         write(
             "package.json",
             "{\"name\":\"x\",\"scripts\":{\"test\":\"node it.js\"}}",
@@ -475,9 +635,7 @@ class T(unittest.TestCase):
                 console.log(await page.text()); process.exit();
             });",
         );
-        let served = f
-            .allows("! command -v node >/dev/null && echo served || npm test")
-            .await;
+        let served = allows("! command -v node >/dev/null && echo served || npm test").await;
         assert!(served.contains("served"));
         for args in [
             &["init", "-q"][..],
@@ -490,7 +648,7 @@ class T(unittest.TestCase):
             }
             assert!(git.status().unwrap().success());
         }
-        let git = f.allows("git status --short && git log --oneline").await;
+        let git = allows("git status --short && git log --oneline").await;
         assert!(git.contains("tiny/") && git.contains("First words"));
     }
 
@@ -506,7 +664,7 @@ class T(unittest.TestCase):
 
         let stop = CancellationToken::new();
         let commands = ["echo $TMPDIR > temp; sleep 30".to_owned()];
-        let check = run(&commands, &f.root, Some(vec![]), stop.clone());
+        let check = run(&commands, &f.root, Some(f.places()), stop.clone());
         let cancel = async {
             let file = f.root.join("temp");
             while !fs::read_to_string(&file).is_ok_and(|text| text.ends_with('\n')) {
@@ -525,13 +683,13 @@ class T(unittest.TestCase):
     #[tokio::test]
     async fn nothing_runs_without_the_sandbox() {
         let f = Fixture::new();
-        let mut sandbox = Sandbox::new(&f.root, &[]).unwrap();
+        let mut sandbox = Sandbox::new(&f.root, &f.places()).unwrap();
         assert!(sandbox.works().await);
         sandbox.arguments[1] = "(version 1)(deny default)(no such rule)".into();
         assert!(!sandbox.works().await);
         let gone = f.root.join("gone");
         let commands = ["true".to_owned()];
-        let result = run(&commands, &gone, Some(vec![]), CancellationToken::new());
+        let result = run(&commands, &gone, Some(f.places()), CancellationToken::new());
         assert_eq!(result.await, Err(Failure::Unprotected));
     }
 }

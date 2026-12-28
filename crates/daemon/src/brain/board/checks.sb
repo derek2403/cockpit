@@ -54,6 +54,11 @@
 (allow file-read*)
 ; Somebody may be typing in there.
 (deny file-read* (regex #"^/dev/ttys"))
+; Names and sizes stay visible: to a tool, a missing file is no error, but a refused one is.
+; A rule for file-read* never undoes one for a single kind of reading, wherever it stands.
+(deny file-read* (subpath (param "HOME")))
+(allow file-read* (literal (param "HOME")))
+(allow file-read-metadata (subpath (param "HOME")))
 ;; private places around the checkout
 
 (allow file-read-metadata (path-ancestors (param "ROOT")))

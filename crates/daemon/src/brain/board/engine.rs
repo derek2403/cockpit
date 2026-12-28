@@ -439,8 +439,8 @@ impl Job {
             .await?;
             return Ok(());
         }
-        let private = (!self.unprotected).then(|| confine::private(&state.config));
-        let outcome = verify::run(&self.commands, &self.path, private, self.stop.clone()).await;
+        let places = (!self.unprotected).then(|| confine::Places::new(&state.config));
+        let outcome = verify::run(&self.commands, &self.path, places, self.stop.clone()).await;
         let commit = if outcome.is_ok() {
             match git(state, self.path.clone()).await {
                 Ok(git) => clean_head(&git).await.ok().flatten(),

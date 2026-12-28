@@ -115,8 +115,10 @@ approve a plan, change project checks or accept a result.
    changes. The commands and recent output are saved locally.
    They test code that nobody has reviewed yet, so macOS confines them: they can
    change only the checkout, without its `.git`, `.claude`, `.codex` and `.agents`,
-   and a temporary folder. They cannot read keys, sign-ins, chats or browser data,
-   and reach only servers on this Mac. For a project that needs Docker or the
+   and a temporary folder. In your home folder they can read the visible folders, so
+   other projects too, and what the usual tools need. The other hidden files, single
+   files and `Library`, with keys, sign-ins, chats and browser data, stay closed. They
+   reach only servers on this Mac. For a project that needs Docker or the
    network, turn on **Run checks without protection**.
 4. **Start cards** shows the drafts, their owners, branches, dependencies, turn count
    and commands. The preview estimates capacity in this task. Other tasks and live

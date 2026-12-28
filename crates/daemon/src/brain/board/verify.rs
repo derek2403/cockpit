@@ -14,7 +14,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::confine::{NOTE, Sandbox};
+use super::confine::{NOTE, Places, Sandbox};
 
 const LIMIT: Duration = Duration::from_secs(10 * 60);
 const GRACE: Duration = Duration::from_secs(2);
@@ -29,19 +29,19 @@ pub(super) enum Failure {
     Unprotected,
 }
 
-/// Confined, unless `private` is missing: the places that must not be read.
+/// Confined, unless `places` is missing.
 pub(super) async fn run(
     commands: &[String],
     cwd: &Path,
-    private: Option<Vec<PathBuf>>,
+    places: Option<Places>,
     stop: CancellationToken,
 ) -> Result<String, Failure> {
-    let Some(private) = private else {
+    let Some(places) = places else {
         return in_order(commands, cwd, None, stop)
             .await
             .map_err(Failure::Check);
     };
-    let sandbox = protect(cwd.to_owned(), private)
+    let sandbox = protect(cwd.to_owned(), places)
         .await
         .ok_or(Failure::Unprotected)?;
     let result = in_order(commands, cwd, Some(&sandbox), stop).await;
@@ -50,8 +50,8 @@ pub(super) async fn run(
     result.map_err(|words| Failure::Check(format!("{words}\n\n{NOTE}")))
 }
 
-async fn protect(cwd: PathBuf, private: Vec<PathBuf>) -> Option<Sandbox> {
-    let made = tokio::task::spawn_blocking(move || Sandbox::new(&cwd, &private)).await;
+async fn protect(cwd: PathBuf, places: Places) -> Option<Sandbox> {
+    let made = tokio::task::spawn_blocking(move || Sandbox::new(&cwd, &places)).await;
     match made.ok()? {
         Ok(sandbox) => sandbox.works().await.then_some(sandbox),
         Err(e) => {

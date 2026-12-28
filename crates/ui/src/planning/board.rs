@@ -741,7 +741,7 @@ fn Editor(room: BoardRoom, draft: CardDraft) -> impl IntoView {
                 on:change=move|e|unprotected.set(event_target_checked(&e)) />
             "Run checks without protection"
         </label>
-        <p class="muted">"Checks run code that no one has reviewed yet. Protected, they can change only the folder of the cluster and cannot reach the network or your private files. Turn this on only for projects that need more, such as Docker."</p>
+        <p class="muted">"Checks run code that no one has reviewed yet. Protected, they can change only the folder of the cluster and cannot reach the network, or the sign-ins, hidden files and app data in your home folder. Turn this on only for projects that need more, such as Docker."</p>
     </Show>
     <Show when=move ||!settings && !revising>
         <label>"Title"
