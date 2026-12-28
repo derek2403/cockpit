@@ -269,7 +269,7 @@ button:disabled {
 .time,
 .size,
 .count,
-.limit-ring,
+.rings,
 .gauge-line,
 .folder-age,
 .session-meta,
@@ -2409,69 +2409,65 @@ b.state-word {
   color: var(--strong);
 }
 
-/* Session / weekly usage. The closer limit sets the arc. */
-.limit-ring {
+/* How much of the session and of the week is used up. */
+.rings {
   --fill: var(--claude);
-  display: grid;
+  display: flex;
   flex: none;
-  place-items: center;
-  width: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 44px;
   height: 44px;
   padding: 0;
   border: 0;
   background: none;
 }
 
-.limit-ring.is-codex {
+.rings.is-codex {
   --fill: var(--codex);
 }
 
-.limit-ring svg,
-.ring-values {
+.ring {
+  --diameter: 33px;
+  display: grid;
+  place-items: center;
+}
+
+.ring.is-session {
+  --diameter: 27px;
+}
+
+.ring svg,
+.ring b {
   grid-area: 1 / 1;
 }
 
-.limit-ring svg {
-  width: 44px;
-  height: 44px;
+.ring svg {
+  width: var(--diameter);
+  height: var(--diameter);
   fill: none;
   stroke: color-mix(in srgb, var(--fill) 20%, var(--field));
-  stroke-width: 2.5;
+  stroke-width: 2;
   transform: rotate(-90deg);
 }
 
-.limit-ring svg.is-critical {
-  --fill: var(--critical-fill);
-}
-
-.limit-ring .ring-fill {
+.ring .ring-fill {
   stroke: var(--fill);
 }
 
-.ring-values {
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 400;
+.ring b {
+  color: var(--fill);
+  font-size: 9px;
+  font-weight: 600;
   line-height: 1;
-  white-space: nowrap;
 }
 
-.ring-values.is-full {
-  font-size: 8.5px;
-  letter-spacing: -0.03em;
+.ring.is-critical {
+  --fill: var(--critical-fill);
 }
 
-.ring-values span {
-  color: var(--fill);
-  font-weight: 500;
-}
-
-.ring-values b {
-  color: var(--fill);
-  font-weight: 800;
-}
-
-.ring-values .is-critical {
+.ring.is-critical b {
   color: var(--critical);
 }
 
@@ -3109,10 +3105,6 @@ kbd {
     padding: 0 12px;
   }
 
-  .limit-ring {
-    margin-bottom: 4px;
-  }
-
   .send {
     width: 44px;
     height: 44px;
@@ -3286,7 +3278,7 @@ kbd {
     display: none;
   }
 
-  .composer-foot > :not(.send, .limit-ring) {
+  .composer-foot > :not(.send, .rings) {
     flex: 0 1 44px;
     min-width: 30px;
     margin: 0;
@@ -3304,6 +3296,10 @@ kbd {
 @media (max-width: 340px) {
   .composer-foot {
     gap: 0;
+  }
+
+  .composer-foot:has(.is-message) .rings {
+    display: none;
   }
 }
 
