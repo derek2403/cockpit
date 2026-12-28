@@ -100,11 +100,10 @@ impl Share {
 
     /// Each link admits one device.
     fn use_link(&self, key: &str) -> Option<Arc<Admission>> {
-        let access = {
-            let mut links = lock(&self.links);
-            let at = links.iter().position(|(link, _)| link == key)?;
-            links.remove(at)?.1
-        };
+        // Held to the end, so that a sign-out finds either the link or the admission.
+        let mut links = lock(&self.links);
+        let at = links.iter().position(|(link, _)| link == key)?;
+        let access = links.remove(at)?.1;
         let admission = Arc::new(Admission {
             secret: Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string(),
             access,
@@ -409,9 +408,8 @@ mod tests {
         assert_eq!(choose(3000, &PORTS.collect::<Vec<_>>()), None);
     }
 
-    #[test]
-    fn links_admit_once() {
-        let share = Share {
+    fn test_share() -> Share {
+        Share {
             entry: Entry {
                 https_port: 8443,
                 proxy_port: 1,
@@ -423,8 +421,36 @@ mod tests {
             admitted: Mutex::default(),
             overdue: Notify::new(),
             closed: CancellationToken::new(),
-        };
-        let key = |link: String| link.rsplit('/').next().unwrap().to_owned();
+        }
+    }
+
+    fn key(link: String) -> String {
+        link.rsplit('/').next().unwrap().to_owned()
+    }
+
+    #[test]
+    fn no_admission_slips_past_a_sign_out() {
+        let share = test_share();
+        let device = Uuid::new_v4();
+        for _ in 0..2_000 {
+            let link = key(share.new_link(Access::Device(device)));
+            let start = std::sync::Barrier::new(2);
+            let admission = std::thread::scope(|scope| {
+                let used = scope.spawn(|| {
+                    start.wait();
+                    share.use_link(&link)
+                });
+                start.wait();
+                share.sign_out(&[device]);
+                used.join().unwrap()
+            });
+            assert!(admission.is_none_or(|a| a.closed.is_cancelled()));
+        }
+    }
+
+    #[test]
+    fn links_admit_once() {
+        let share = test_share();
         let first = key(share.new_link(Access::Main));
         assert!(share.use_link("").is_none());
         assert!(share.use_link(&first).is_some() && share.use_link(&first).is_none());
