@@ -580,6 +580,12 @@ told why it asks, nor the id of the call.
     address of a picture, in which nothing can run. PDF files are taken apart in a worker with a
     policy of its own, and only pages near the screen have a canvas, as Safari gives them little
     memory. The daemon still sends PDF as bytes to be saved.
+  - *Editing*: `vendor/codemirror` is loaded with the first tap on Edit. The daemon gives the exact
+    text with a hash of the bytes as its version, and saves only over that version: the new file is
+    written beside the old one, with its mode, group, access list and extended attributes, and the
+    two change places. If the one that comes out is not the known version, they change back, so not
+    even a change at the same moment is lost. Unsaved text is a draft in `localStorage`, or only in
+    the page if it is too long for that.
   - *Workbooks*: `files/sheets.rs` reads `.xlsx` cell by cell up to fixed limits, never into a grid
     of the size that the file states, which could take all memory. Values only, without formats.
   - *Markdown files*: a picture beside the file gets a ticket, or for SVG a `data:` address. HTML in

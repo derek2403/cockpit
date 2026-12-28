@@ -1,0 +1,344 @@
+/* A text file while it is edited: vendor/codemirror in the colours and sizes of the rest.
+   CodeMirror brings styles of its own, so the names here are one class longer than those. */
+
+/* Beside the title only what belongs to editing. */
+.file-view.is-editing > .file-head > :not(:first-child, .type-icon, .file-title, .edit-tools, .edit-ends) {
+  display: none;
+}
+
+.edit-tools,
+.edit-ends {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.edit-state.is-unsaved {
+  color: var(--high);
+}
+
+.edit-state.is-unsaved::before {
+  content: "\25cf  ";
+  font-size: 8px;
+  vertical-align: 1px;
+}
+
+/* Under the title: what is kept or has to be decided. */
+.edit-note {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.edit-note > span {
+  flex: 1 1 240px;
+}
+
+.edit-text {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.edit-text .cm-editor {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.edit-text .cm-editor.cm-focused {
+  outline: 0;
+}
+
+.edit-text .cm-editor .cm-scroller {
+  overscroll-behavior: contain;
+  font: var(--size-meta) / 18px var(--mono);
+}
+
+.edit-text .cm-editor .cm-content {
+  padding: 12px 0 calc(40px + var(--room, 0px));
+  caret-color: var(--strong);
+}
+
+.edit-text .cm-editor .cm-line {
+  padding: 0 16px 0 6px;
+}
+
+.edit-text .cm-editor .cm-cursor {
+  border-left: 2px solid var(--strong);
+}
+
+.edit-text .cm-editor .cm-gutters {
+  border: 0;
+  background: var(--bg);
+  color: var(--muted);
+}
+
+.edit-text .cm-editor .cm-lineNumbers .cm-gutterElement {
+  padding: 0 10px 0 16px;
+}
+
+.edit-text .cm-editor .cm-activeLine,
+.edit-text .cm-editor .cm-activeLineGutter {
+  background: color-mix(in srgb, var(--hover) 55%, transparent);
+}
+
+.edit-text .cm-editor .cm-activeLineGutter {
+  color: var(--strong);
+}
+
+.edit-text .cm-editor .cm-selectionBackground {
+  background: color-mix(in srgb, var(--link) 28%, transparent) !important;
+}
+
+.edit-text .cm-editor .cm-selectionMatch {
+  background: color-mix(in srgb, var(--link) 14%, transparent);
+}
+
+.edit-text .cm-editor .cm-matchingBracket,
+.edit-text .cm-editor.cm-focused .cm-matchingBracket {
+  outline: 1px solid var(--edge);
+  background: none;
+}
+
+.edit-text .cm-editor .cm-nonmatchingBracket,
+.edit-text .cm-editor.cm-focused .cm-nonmatchingBracket {
+  background: var(--removed);
+}
+
+.edit-text .cm-editor .cm-specialChar {
+  color: var(--error-text);
+}
+
+/* Find and replace */
+
+.edit-text .cm-editor .cm-panels {
+  border: 0;
+  background: var(--side);
+  color: var(--text);
+  font: var(--size-ui) / 20px var(--sans);
+}
+
+.edit-text .cm-editor .cm-panels-top {
+  border-bottom: 1px solid var(--line);
+}
+
+.edit-text .cm-panels .cm-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px calc(var(--control) + 12px) 8px 12px;
+}
+
+.edit-text .cm-panels .cm-panel.cm-search :is(input, button, label) {
+  margin: 0;
+}
+
+.edit-text .cm-search .cm-textfield {
+  flex: 0 1 220px;
+  min-width: 120px;
+  height: var(--control);
+  margin: 0;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--text);
+  font-size: var(--size-ui);
+}
+
+.edit-text .cm-search .cm-button {
+  min-height: var(--control);
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  font-size: var(--size-ui);
+  font-weight: 500;
+}
+
+.edit-text .cm-search .cm-button:hover {
+  background: var(--hover);
+}
+
+.edit-text .cm-panels .cm-search label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--control);
+  margin: 0 4px 0 0;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.edit-text .cm-search input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--strong);
+}
+
+.edit-text .cm-panels .cm-search [name="close"] {
+  top: 8px;
+  right: 8px;
+  width: var(--control);
+  height: var(--control);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 18px;
+}
+
+.edit-text .cm-panels .cm-search [name="close"]:hover {
+  background: var(--hover);
+  color: var(--strong);
+}
+
+.edit-text .cm-editor .cm-searchMatch {
+  background: color-mix(in srgb, var(--high-fill) 32%, transparent);
+}
+
+.edit-text .cm-editor .cm-searchMatch-selected {
+  background: color-mix(in srgb, var(--high-fill) 62%, transparent);
+}
+
+/* Both versions in one text */
+
+.edit-text .cm-editor .cm-changedLine {
+  background: var(--added);
+}
+
+.edit-text .cm-editor .cm-deletedChunk {
+  padding: 0 16px 0 6px;
+  background: var(--removed);
+}
+
+.edit-text .cm-editor .cm-changedText,
+.edit-text .cm-editor .cm-deletedChunk .cm-deletedText {
+  background: color-mix(in srgb, currentcolor 14%, transparent);
+  text-decoration: none;
+}
+
+.edit-text .cm-editor .cm-changedLineGutter {
+  background: var(--added-mark);
+}
+
+.edit-text .cm-editor .cm-deletedLineGutter {
+  background: var(--removed-mark);
+}
+
+.edit-text .cm-deletedChunk .cm-chunkButtons {
+  position: sticky;
+  inset: auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.edit-text .cm-deletedChunk .cm-chunkButtons .button {
+  margin: 0;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+}
+
+/* The Explorer: files with something unsaved */
+
+.unsaved {
+  flex: none;
+  max-height: 30%;
+  padding: 4px 0;
+  overflow: hidden auto;
+  border-bottom: 1px solid var(--line);
+}
+
+.unsaved h3 {
+  padding: 2px 12px;
+  color: var(--muted);
+  font-size: var(--size-label);
+  font-weight: 600;
+}
+
+.tree-unsaved {
+  flex: none;
+  color: var(--high);
+  font-size: 8px;
+}
+
+/* The tools get a row of their own. */
+@container files (max-width: 600px) {
+  .file-view.is-editing > .file-head {
+    flex-wrap: wrap;
+    padding-block: 4px;
+  }
+
+  .edit-note > span {
+    flex-basis: 100%;
+  }
+
+  .file-view.is-editing .edit-tools {
+    order: 1;
+    flex: 1 0 100%;
+    justify-content: space-around;
+  }
+
+  .file-view.is-editing .file-title {
+    flex-basis: 0;
+  }
+
+  /* What to find, what to put there, and how. */
+  .edit-text .cm-panels .cm-search label {
+    order: 1;
+  }
+
+  .edit-text .cm-search .cm-textfield[name="replace"] {
+    flex-basis: 120px;
+  }
+
+  .edit-ends .button {
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  /* iOS zooms into any text field with smaller letters. */
+  .edit-text .cm-editor .cm-scroller {
+    font-size: 1rem;
+    line-height: 24px;
+  }
+
+  .edit-text .cm-editor .cm-lineNumbers .cm-gutterElement {
+    min-width: 0;
+    padding: 0 8px 0 10px;
+    font-size: var(--size-meta);
+  }
+
+  .edit-text .cm-search .cm-textfield {
+    flex: 1 1 160px;
+    font-size: 1rem;
+  }
+
+  /* Of use only with several cursors, which touch has not. */
+  .edit-text .cm-search [name="select"] {
+    display: none;
+  }
+
+  .edit-text .cm-search input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+  }
+
+  .edit-text .cm-deletedChunk .cm-chunkButtons .button {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+}

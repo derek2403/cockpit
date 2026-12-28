@@ -111,6 +111,8 @@ How to use it: [docs/BRAIN.md](docs/BRAIN.md#board-v1)
 - Move, copy, rename, upload and download, with deleted files in the Trash
 - View code in colour, HTML, Markdown, PDF, CSV, Excel (`.xlsx`), pictures, video and sound
 - Mermaid diagrams in chats and Markdown files
+- Edit text files with colours, find and replace, also by touch. A file that an agent has changed
+  meanwhile is never overwritten unasked, and unsaved text is kept on the device
 
 ![The file window over a chat](docs/images/files.png)
 

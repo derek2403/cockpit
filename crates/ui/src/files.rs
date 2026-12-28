@@ -3,6 +3,8 @@
 //! What a page shows of a file is text, or a picture, video or sound that the daemon knows
 //! to be one. These, and downloads, come from an address with a ticket instead of the token.
 
+mod drafts;
+mod edit;
 mod finder;
 mod items;
 mod keys;
@@ -29,6 +31,8 @@ use crate::dom::{page_origin, sleep, storage};
 use crate::icons::{Glyph, Icon};
 use crate::panel::use_side;
 use crate::state::{Cockpit, Drawer};
+pub use drafts::UnsavedFiles;
+pub use edit::new_file;
 use items::{Item, Order, arrange, crumbs, is_within, join, name_of, parent};
 use menu::Menu;
 pub use pdf::preload_viewer;
@@ -100,6 +104,9 @@ pub struct Files {
     alone: RwSignal<Option<String>>,
     line: StoredValue<Option<usize>>,
     page_taps: StoredValue<u32>,
+    drafts: drafts::Drafts,
+    /// The next file to open is edited at once.
+    edit_next: StoredValue<Option<String>>,
     /// Whether the sidebar is out, where there is no room for it.
     places_open: RwSignal<bool>,
     uploads: Uploads,
@@ -248,6 +255,8 @@ impl Files {
             alone: RwSignal::new(None),
             line: StoredValue::new(None),
             page_taps: StoredValue::new(0),
+            drafts: drafts::Drafts::new(),
+            edit_next: StoredValue::new(None),
             places_open: RwSignal::new(false),
             uploads: Uploads::new(),
             upload_into: StoredValue::new(None),
@@ -309,6 +318,12 @@ impl Files {
     /// Shows just this one file in the place of the chat, which closing it leads back to.
     pub fn open_alone(self, path: String) {
         self.open_at(path, None);
+    }
+
+    /// Opens a file that has just been made.
+    pub fn open_new(self, path: String) {
+        self.edit_next.set_value(Some(path.clone()));
+        self.open_alone(path);
     }
 
     pub fn open_reference(self, reference: &str) {

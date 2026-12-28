@@ -7,6 +7,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlMediaElement;
 
+use super::edit::{DraftNote, EditButton, EditState, EditTools, Editing, Editor, show_line};
 use super::items::name_of;
 use super::pdf::Pdf;
 use super::table::{Csv, Workbook};
@@ -73,6 +74,7 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
     // Of an empty or an odd file there is no other view.
     let is_text = RwSignal::new(false);
     let has_lines = move || !page.is_some_and(|page| page.get());
+    let editing = Editing::new(files, path.clone());
     let path = StoredValue::new(path);
     // The space bar then closes it, and the arrows scroll.
     Effect::new(move || {
@@ -89,7 +91,7 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
         }
     };
     view! {
-        <div class="file-view" class:is-alone=alone role="region" aria-label=name.clone()>
+        <div class="file-view" class:is-alone=alone class:is-editing=editing.on role="region" aria-label=name.clone()>
             <div class="file-head">
                 <button type="button" class="icon-button" aria-label="Close the file" title="Close (Esc)" on:click=close>
                     <Icon glyph=Glyph::Close />
@@ -97,8 +99,10 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
                 {alone.then(|| view! { <TypeIcon name=name.clone() is_folder=false /> })}
                 <div class="file-title">
                     <h2>{name.clone()}</h2>
-                    <p>{place}{facts}</p>
+                    <p>{place}{move || if editing.on.get() { view! { <EditState editing=editing /> }.into_any() } else { facts.get().into_any() }}</p>
                 </div>
+                {move || editing.on.get().then(|| view! { <EditTools editing=editing /> })}
+                <EditButton editing=editing body=body line=line />
                 // It is about lines of text.
                 {move || has_lines().then(|| view! { <crate::theme::WrapCode /> })}
                 {move || page.zip(kind).filter(|_| is_text.get()).map(|(page, kind)| view! { <PageSwitch page=page label=kind.label() /> })}
@@ -113,9 +117,17 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
                 </button>
             </div>
             {move || files.error.get().map(|error| view! { <ErrorLine error=error /> })}
-            <div class="file-body" node_ref=body tabindex="0" role="region" aria-label="Content">
-                <Content path=shown facts=facts wait=0 line=line page=page is_text=is_text />
-            </div>
+            <DraftNote editing=editing />
+            {move || if editing.on.get() {
+                view! { <Editor editing=editing /> }.into_any()
+            } else {
+                let top = editing.place();
+                view! {
+                    <div class="file-body" node_ref=body tabindex="0" role="region" aria-label="Content">
+                        <Content path=shown.clone() facts=facts wait=0 line=line.filter(|_| top.is_none()) top=top page=page is_text=is_text can_edit=editing.possible />
+                    </div>
+                }.into_any()
+            }}
         </div>
     }
 }
@@ -149,6 +161,12 @@ pub fn Content(
     /// Set if there is text in it.
     #[prop(default=RwSignal::new(false))]
     is_text: RwSignal<bool>,
+    /// The first line to show.
+    #[prop(default=None)]
+    top: Option<usize>,
+    /// Set if it is text, even without a letter in it.
+    #[prop(default=RwSignal::new(false))]
+    can_edit: RwSignal<bool>,
 ) -> impl IntoView {
     let files = use_files();
     let name = StoredValue::new(name_of(&path).to_owned());
@@ -181,6 +199,7 @@ pub fn Content(
                 let has_text =
                     matches!(&found.content, FileContent::Text { text, .. } if !text.is_empty());
                 is_text.try_set(has_text);
+                can_edit.try_set(matches!(&found.content, FileContent::Text { .. }));
                 preview.set(Some(found));
             }
             Err(failure) => {
@@ -244,8 +263,12 @@ pub fn Content(
                 } else {
                     let html = highlight::numbered(&language, &text);
                     let digits=text.lines().count().to_string().len();
+                    let code = NodeRef::<html::Pre>::new();
+                    if let Some(top) = top {
+                        show_line(code, top);
+                    }
                     view! {
-                        <pre class="file-code file-text" style:--digits=digits.to_string()><code inner_html=html></code></pre>
+                        <pre node_ref=code class="file-code file-text" style:--digits=digits.to_string()><code inner_html=html></code></pre>
                     }
                     .into_any()
                 };
