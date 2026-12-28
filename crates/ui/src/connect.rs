@@ -104,7 +104,7 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
         busy.set(true);
         spawn_local(async move {
             let before = Settings::load();
-            let result = signin::trade(&settings, REQUEST_TIMEOUT_MS).await;
+            let result = signin::submit(&settings, REQUEST_TIMEOUT_MS).await;
             if let Ok(new) = &result {
                 signin::keep(&before, new).await;
             }

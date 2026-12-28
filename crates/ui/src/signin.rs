@@ -37,7 +37,7 @@ fn wanted_token() -> Option<String> {
 }
 
 /// Exchanges the main token. Older daemons have nothing to exchange it for, so there it stays.
-pub async fn trade(settings: &Settings, timeout_ms: u32) -> Result<Settings, Failure> {
+async fn trade(settings: &Settings, timeout_ms: u32) -> Result<Settings, Failure> {
     if settings.is_device() {
         return api::usage(settings).await.map(|_| settings.clone());
     }
@@ -52,6 +52,17 @@ pub async fn trade(settings: &Settings, timeout_ms: u32) -> Result<Settings, Fai
         }),
         Err(Failure::NotFound) => Ok(settings.clone()),
         Err(failure) => Err(failure),
+    }
+}
+
+/// For the form. A Mac that cannot note a new device, as with a full disk, still lets in who
+/// has the main token, which is exchanged later.
+pub async fn submit(settings: &Settings, timeout_ms: u32) -> Result<Settings, Failure> {
+    match trade(settings, timeout_ms).await {
+        Err(Failure::Refused(_)) if !Settings::load().is_device() => {
+            api::usage(settings).await.map(|_| settings.clone())
+        }
+        result => result,
     }
 }
 
