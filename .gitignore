@@ -1,6 +1,11 @@
 /target
 /dist
 .env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.key
 .DS_Store
 /build.md
 /NOTES.local.md
