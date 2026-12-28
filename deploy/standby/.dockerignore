@@ -1,0 +1,3 @@
+# The folder also holds the working copy and sign-ins: nothing but this file goes into the build.
+*
+!entrypoint.sh
