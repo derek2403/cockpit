@@ -260,3 +260,61 @@ async fn a_failed_save_cannot_start_an_unrestricted_chat() {
     );
     assert_eq!(fs::read_to_string(cockpit.path("prompt")).unwrap(), "hi");
 }
+
+#[tokio::test]
+async fn a_finished_task_takes_its_chats_along_when_deleted() {
+    let cockpit = Cockpit::start();
+    let id = create(&cockpit).await;
+    let cluster = json!({"type":"cluster","id":id,"name":"Setup docs","agent":"claude"});
+    let task = action(&cockpit, cluster).await;
+    let first = task.members[0].session_id.clone();
+    let cluster = json!({"type":"cluster","id":id,"name":"Never used","agent":"claude"});
+    action(&cockpit, cluster).await;
+    let mut ws = cockpit.chat(&first).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "write the setup guide").await;
+    whole_run(&mut ws).await;
+    let chats = || cockpit.json::<Vec<SessionSummary>>("/api/folders/app/sessions");
+    let listed = chats().await;
+    assert_eq!(listed.len(), 1);
+    // It is called what the user called it, not what it was told first.
+    assert!(listed[0].in_task && listed[0].title == "Setup docs");
+    let renamed = cockpit
+        .http
+        .put(cockpit.url(&format!("/api/sessions/{first}/title")))
+        .bearer_auth(TOKEN)
+        .json(&json!({"title":"Guide"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(renamed.status().is_success());
+    assert_eq!(chats().await[0].title, "Guide");
+
+    let clusters = json!({"type":"delete_clusters","id":id});
+    let refused = post(&cockpit, clusters.clone()).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    action(&cockpit, json!({"type":"set_done","id":id,"done":true})).await;
+    prompt(&mut ws, "app", "hold").await;
+    cockpit.wait_for_file("started").await;
+    let busy = post(&cockpit, clusters.clone()).await;
+    assert!(
+        busy.text()
+            .await
+            .unwrap()
+            .contains("Guide is still working")
+    );
+    assert_eq!(chats().await.len(), 1);
+    fs::write(cockpit.path("go"), "").unwrap();
+    whole_run(&mut ws).await;
+
+    let task = action(&cockpit, clusters).await;
+    assert!(task.members.is_empty() && task.done);
+    assert!(chats().await.is_empty());
+    action(&cockpit, json!({"type":"delete","id":id})).await;
+    assert!(
+        cockpit
+            .json::<Vec<BrainTask>>("/api/brain")
+            .await
+            .is_empty()
+    );
+}

@@ -130,6 +130,7 @@ pub(crate) async fn load(
                 .unwrap_or_else(|| "Untitled chat".into());
             rows.push(SessionSummary {
                 pinned: false,
+                in_task: false,
                 agent: Agent::Codex,
                 session_id: id.into(),
                 title,

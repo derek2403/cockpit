@@ -268,6 +268,9 @@ pub struct CreateSession {
 pub struct SessionSummary {
     #[serde(default)]
     pub pinned: bool,
+    /// A member of a Brain task, which is listed instead. The title is its name there.
+    #[serde(default)]
+    pub in_task: bool,
     #[serde(default)]
     pub agent: Agent,
     pub session_id: String,

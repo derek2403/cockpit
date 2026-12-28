@@ -92,6 +92,7 @@ pub async fn fork(
             waiting: false,
             open_elsewhere: false,
             pinned: false,
+            in_task: false,
             flag: None,
         };
         let shared = state.clone();

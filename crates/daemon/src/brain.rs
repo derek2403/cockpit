@@ -1,6 +1,7 @@
 //! A task holds references to ordinary chats. Keep their transcripts and
 //! process lifetimes independent of the room and its membership.
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -61,6 +62,35 @@ impl Rooms {
         })
         .await??;
         *lock(&self.current) = saved;
+        Ok(())
+    }
+
+    /// What the members are called, by their chat.
+    pub(crate) fn names(&self) -> HashMap<String, String> {
+        let tasks = lock(&self.current);
+        let members = tasks.iter().flat_map(|t| &t.members);
+        members
+            .map(|m| (m.session_id.clone(), m.name.clone()))
+            .collect()
+    }
+
+    /// The name of a member's chat is its name in the task.
+    pub(crate) async fn rename(
+        &self,
+        state: &Shared,
+        session: Uuid,
+        name: &str,
+    ) -> Result<(), ApiFailure> {
+        let _write = self.writer.lock().await;
+        let mut next = lock(&self.current).clone();
+        let id = session.to_string();
+        let mut members = next.iter_mut().flat_map(|t| &mut t.members);
+        let Some(member) = members.find(|m| m.session_id == id) else {
+            return Ok(());
+        };
+        member.name = crate::sessions::title(name)?;
+        self.save(next).await?;
+        state.notify(DashboardEvent::BrainChanged);
         Ok(())
     }
 
@@ -132,6 +162,55 @@ fn label(text: &str) -> Result<String, ApiFailure> {
     Ok(text)
 }
 
+/// The chats of a task that is done, and with `whole` the task too. What cannot be deleted
+/// stays a member, so nothing is lost out of sight. The caller holds the writer.
+async fn delete(
+    state: &Shared,
+    mut next: Vec<BrainTask>,
+    index: usize,
+    whole: bool,
+) -> Reply<BrainTask> {
+    if !next[index].done {
+        return Err(bad_request("Mark the task done first"));
+    }
+    let mut chats = Vec::new();
+    for member in &next[index].members {
+        let id = session_id(&member.session_id)?;
+        if state.runner.session(id).is_active() {
+            let why = format!("{} is still working. Stop it first.", member.name);
+            return Err(bad_request(&why));
+        }
+        chats.push(id);
+    }
+    let mut failure = None;
+    for id in chats {
+        // Codex has nothing to archive before the first prompt.
+        let chat = state.chats.get(id);
+        let is_unsent =
+            chat.is_some_and(|c| c.agent == protocol::Agent::Codex && c.thread.is_none());
+        if !is_unsent
+            && let Err(e) = routes::delete_chat(state, id).await
+            && e.0 != axum::http::StatusCode::NOT_FOUND
+        {
+            let name = &next[index].members[0].name;
+            failure = Some(ApiFailure(e.0, format!("{name} is still there. {}", e.1)));
+            break;
+        }
+        next[index].members.remove(0);
+    }
+    let updated = next[index].clone();
+    let is_gone = whole && failure.is_none();
+    if is_gone {
+        planning::forget(state, &updated).await?;
+        board::forget(state, &updated).await?;
+        next.remove(index);
+    }
+    state.brain.save(next).await?;
+    state.notify(DashboardEvent::BrainChanged);
+    state.notify(DashboardEvent::FoldersChanged);
+    failure.map_or(Ok(Json(updated)), Err)
+}
+
 async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     let rooms = &state.brain;
     let _write = rooms.writer.lock().await;
@@ -163,7 +242,9 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
         | BrainAction::Configure { id, .. }
         | BrainAction::Attach { id, .. }
         | BrainAction::AssignCheckout { id, .. }
-        | BrainAction::Remove { id, .. } => {
+        | BrainAction::Remove { id, .. }
+        | BrainAction::DeleteClusters { id }
+        | BrainAction::Delete { id } => {
             let index = next
                 .iter()
                 .position(|t| t.id == *id)
@@ -184,6 +265,10 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     {
         return Err(bad_request("Reopen the task before changing a cluster"));
     }
+    if let BrainAction::DeleteClusters { .. } | BrainAction::Delete { .. } = action {
+        let whole = matches!(action, BrainAction::Delete { .. });
+        return delete(&state, next, index, whole).await;
+    }
     rooms.board.protect_plan(&next[index], &action)?;
     // A run and a change to that chat's membership cannot pass each other.
     // Keep the session alive until the new roster is durable.
@@ -193,7 +278,9 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     let _previous_start;
     let mut first = None;
     match action {
-        BrainAction::Create { .. } => {}
+        BrainAction::Create { .. }
+        | BrainAction::DeleteClusters { .. }
+        | BrainAction::Delete { .. } => {}
         BrainAction::SetDone { done, .. } => next[index].done = done,
         BrainAction::Invite {
             name,
@@ -430,6 +517,8 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     let updated = next[index].clone();
     rooms.save(next).await?;
     state.notify(DashboardEvent::BrainChanged);
+    // Members are listed under their task.
+    state.notify(DashboardEvent::FoldersChanged);
     if let Some((id, options, message)) = first {
         runner::start(
             &state,

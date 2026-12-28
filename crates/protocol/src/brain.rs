@@ -114,6 +114,14 @@ pub enum BrainAction {
         id: String,
         session_id: String,
     },
+    /// Of a task that is done: its members, and their chats with them.
+    DeleteClusters {
+        id: String,
+    },
+    /// Those and the task itself, with its planning chat and its board.
+    Delete {
+        id: String,
+    },
 }
 
 /// GET /api/agents. One snapshot per known session, with descendants in a flat list.

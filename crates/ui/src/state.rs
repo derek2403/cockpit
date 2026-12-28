@@ -220,10 +220,12 @@ pub fn unsent(sessions: &[SessionSummary], mut drafts: Vec<String>) -> Vec<Strin
 /// What opening a folder shows: a chat with a flag, an unsent one, else the most recent.
 fn landing(sessions: &[SessionSummary], drafts: Vec<String>) -> Option<String> {
     let id = |session: &SessionSummary| session.session_id.clone();
-    let flagged = sessions.iter().find(|s| s.flag.is_some()).map(id);
+    // Those of a Brain task are opened from there.
+    let mut own = sessions.iter().filter(|s| !s.in_task);
+    let flagged = own.clone().find(|s| s.flag.is_some()).map(id);
     flagged
         .or_else(|| unsent(sessions, drafts).into_iter().next())
-        .or_else(|| sessions.first().map(id))
+        .or_else(|| own.next().map(id))
 }
 
 impl Cockpit {
@@ -833,6 +835,7 @@ mod tests {
     fn folders_open_at_unsent_drafts() {
         let summary = |id: &str| SessionSummary {
             pinned: false,
+            in_task: false,
             agent: Default::default(),
             session_id: id.into(),
             title: String::new(),
@@ -854,6 +857,9 @@ mod tests {
         assert_eq!(landing(&[], vec![]), None);
         // The flag that was clicked goes away only if its chat is what opens.
         let mut sessions = sessions;
+        sessions[0].in_task = true;
+        assert_eq!(landing(&sessions, vec![]).as_deref(), Some("old"));
+        sessions[0].in_task = false;
         sessions[1].flag = Some(protocol::RunFlag::Finished);
         let draft = drafts(&["a"]);
         assert_eq!(landing(&sessions, draft).as_deref(), Some("old"));

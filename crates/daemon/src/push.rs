@@ -300,6 +300,9 @@ fn deliver_to(state: &Shared, message: Value, devices: Vec<PushDevice>) {
 }
 
 fn title(state: &AppState, id: Uuid) -> Option<String> {
+    if let Some(name) = state.brain.names().remove(&id.to_string()) {
+        return Some(name);
+    }
     let path = folders::find_transcript(&state.config.projects_dir(), id)?;
     state.transcripts.summary(&path).ok()?.title
 }

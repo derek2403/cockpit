@@ -315,6 +315,14 @@ fn safe_memory_dir(root: &Path, dir: &Path) -> bool {
     true
 }
 
+/// The conversation of a task that is deleted. The notes about the project stay.
+pub(super) async fn forget(state: &Shared, task: &BrainTask) -> Result<(), ApiFailure> {
+    let mut next = lock(&state.brain.planning).clone();
+    next.messages.remove(&task.id);
+    next.task_memory.remove(&task.id);
+    next.save(state).await
+}
+
 pub(super) async fn task(state: &Shared, id: &str) -> Result<BrainTask, ApiFailure> {
     let task = lock(&state.brain.current)
         .iter()

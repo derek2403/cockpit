@@ -173,6 +173,7 @@ pub async fn list(state: &Shared, name: String, folder: PathBuf) -> Vec<SessionS
             // The CLI has not written anything yet.
             None => sessions.push(SessionSummary {
                 pinned: false,
+                in_task: false,
                 agent: state.chats.get(run.id).map(|c| c.agent).unwrap_or_default(),
                 session_id,
                 title: run.title.unwrap_or_else(|| UNTITLED.to_owned()),
@@ -311,6 +312,7 @@ pub(crate) fn summarize(state: &Shared, file: SessionFile) -> Option<SessionSumm
         .ok()?;
     Some(SessionSummary {
         pinned: false,
+        in_task: false,
         agent: Default::default(),
         session_id: file.id.to_string(),
         title: summary.title.unwrap_or_else(|| UNTITLED.to_owned()),
@@ -342,6 +344,7 @@ mod tests {
         let list = |chats: &Chats| {
             let mut rows = [SessionSummary {
                 pinned: false,
+                in_task: false,
                 session_id: "thread".into(),
                 agent: Agent::Codex,
                 title: String::new(),

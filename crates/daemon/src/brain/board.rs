@@ -156,6 +156,14 @@ async fn publish(state: &Shared, folder: &str, mut project: Project) -> Result<(
     Ok(())
 }
 
+pub(super) async fn forget(state: &Shared, task: &BrainTask) -> Result<(), ApiFailure> {
+    let mut project = state.brain.board.project(task);
+    if project.tasks.remove(&task.id).is_none() {
+        return Ok(());
+    }
+    publish(state, &task.folder, project).await
+}
+
 pub(crate) async fn get(
     State(state): State<Shared>,
     Query(query): Query<planning::TaskQuery>,

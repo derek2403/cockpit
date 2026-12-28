@@ -346,16 +346,20 @@ async fn delete_session(
     State(state): State<Shared>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiFailure> {
-    let id = session_id(&id)?;
+    delete_chat(&state, session_id(&id)?).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn delete_chat(state: &Shared, id: Uuid) -> Result<(), ApiFailure> {
     let shared = state.clone();
     if state.chats.is_codex(id) {
-        crate::codex::change(&state, id, None).await?;
+        crate::codex::change(state, id, None).await?;
     } else {
         blocking(move || sessions::delete(&shared, id)).await??;
     }
-    flags::seen(&state, id);
+    flags::seen(state, id);
     state.notify(DashboardEvent::FoldersChanged);
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 async fn rename_session(
@@ -369,8 +373,10 @@ async fn rename_session(
     if state.chats.is_codex(id) {
         crate::codex::change(&state, id, Some(sessions::title(&wanted.title)?)).await?;
     } else {
-        blocking(move || sessions::rename(&shared, id, &wanted.title)).await??;
+        let title = wanted.title.clone();
+        blocking(move || sessions::rename(&shared, id, &title)).await??;
     }
+    state.brain.rename(&state, id, &wanted.title).await?;
     state.notify(DashboardEvent::FoldersChanged);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -400,7 +406,15 @@ async fn list_sessions(
     Path(name): Path<String>,
 ) -> Reply<Vec<SessionSummary>> {
     let folder = resolve(&state, &name).await?;
-    Ok(Json(sessions::list(&state, name, folder).await))
+    let mut chats = sessions::list(&state, name, folder).await;
+    let names = state.brain.names();
+    for chat in &mut chats {
+        if let Some(name) = names.get(&chat.session_id) {
+            chat.title.clone_from(name);
+            chat.in_task = true;
+        }
+    }
+    Ok(Json(chats))
 }
 
 async fn new_session(
