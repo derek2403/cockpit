@@ -10,13 +10,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use protocol::{AwakeEnd, AwakeFor, KeepAwake, MacStatus};
+use protocol::MacStatus;
+#[cfg(target_os = "macos")]
+use protocol::{AwakeEnd, AwakeFor, KeepAwake};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const TOKEN: &str = "0123456789abcdef-test-token-0123456789";
 const PLUGGED: &str = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t80%; charging; 0:30 remaining present: true\n";
+#[cfg(target_os = "macos")]
 const EMPTY: &str = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t9%; discharging; 0:30 remaining present: true\n";
 
 struct Running(Child);
@@ -32,6 +35,7 @@ struct Mac {
     daemon: Running,
     url: String,
     home: TempDir,
+    #[cfg(target_os = "macos")]
     log: Arc<Mutex<String>>,
 }
 
@@ -102,11 +106,13 @@ impl Mac {
             daemon: Running(process),
             url,
             home,
+            #[cfg(target_os = "macos")]
             log,
         }
     }
 
     /// The daemon gets no chance to clean up.
+    #[cfg(target_os = "macos")]
     fn restart(self) -> Self {
         let Self { daemon, home, .. } = self;
         drop(daemon);
@@ -124,12 +130,14 @@ impl Mac {
         (answer.status(), answer.json().await.unwrap())
     }
 
+    #[cfg(target_os = "macos")]
     async fn awake(&self) -> KeepAwake {
         let (status, body) = self.call(Method::GET, "/awake", Value::Null).await;
         assert_eq!(status, StatusCode::OK);
         serde_json::from_value(body).unwrap()
     }
 
+    #[cfg(target_os = "macos")]
     async fn stay_awake(&self, choice: &str) -> StatusCode {
         self.call(Method::PUT, "/awake", json!({ "choice": choice }))
             .await
@@ -141,15 +149,18 @@ impl Mac {
         self.call(Method::POST, "/stop", body).await
     }
 
+    #[cfg(target_os = "macos")]
     fn read(&self, file: &str) -> String {
         fs::read_to_string(self.home.path().join(file)).unwrap_or_default()
     }
 
+    #[cfg(target_os = "macos")]
     fn write(&self, file: &str, content: &str) {
         fs::write(self.home.path().join(file), content).unwrap();
     }
 }
 
+#[cfg(target_os = "macos")]
 async fn eventually(mut check: impl FnMut() -> bool) {
     let start = Instant::now();
     while !check() {
@@ -187,6 +198,7 @@ async fn everything_needs_the_token() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn stays_awake_across_restarts_until_told_otherwise() {
     let mac = Mac::start();
@@ -218,6 +230,7 @@ async fn stays_awake_across_restarts_until_told_otherwise() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn staying_awake_ends_by_itself() {
     let mac = Mac::start();
@@ -263,7 +276,11 @@ async fn lists_and_stops_only_what_is_the_users() {
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         free.local_addr().unwrap().port()
     };
-    let server = Command::new("/usr/bin/nc")
+    #[cfg(target_os = "macos")]
+    let nc = "/usr/bin/nc";
+    #[cfg(target_os = "linux")]
+    let nc = "nc";
+    let server = Command::new(nc)
         .args(["-l", "127.0.0.1", &port.to_string()])
         .current_dir(mac.home.path().join("w/app"))
         .stdin(Stdio::piped())
@@ -291,7 +308,8 @@ async fn lists_and_stops_only_what_is_the_users() {
         }
         assert!(start.elapsed() < Duration::from_secs(15));
     };
-    assert_eq!((found.name.as_str(), found.ports), ("nc", vec![port]));
+    assert!(matches!(found.name.as_str(), "nc" | "nc.openbsd"));
+    assert_eq!(found.ports, vec![port]);
     assert_eq!(found.folder.as_deref(), Some("~/w/app"));
     assert_eq!(
         (found.started_ms, found.kept),
@@ -325,10 +343,16 @@ async fn lists_and_stops_only_what_is_the_users() {
     assert_eq!(answer["gone"], true);
 
     // The daemon, what started it, and what it has started.
-    mac.stay_awake("until_off").await;
-    eventually(|| is_alive(&mac.read("caffeinate.pid"))).await;
-    let child: u32 = mac.read("caffeinate.pid").trim().parse().unwrap();
-    for pid in [mac.daemon.0.id(), std::process::id(), child] {
+    #[cfg(target_os = "macos")]
+    let protected = {
+        mac.stay_awake("until_off").await;
+        eventually(|| is_alive(&mac.read("caffeinate.pid"))).await;
+        let child: u32 = mac.read("caffeinate.pid").trim().parse().unwrap();
+        [mac.daemon.0.id(), std::process::id(), child]
+    };
+    #[cfg(target_os = "linux")]
+    let protected = [mac.daemon.0.id(), std::process::id()];
+    for pid in protected {
         let (status, _) = mac.stop(pid, started_ms(pid), false).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(is_alive(&pid.to_string()));
@@ -340,6 +364,7 @@ async fn lists_and_stops_only_what_is_the_users() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn the_clipboard_goes_both_ways() {
     let mac = Mac::start();

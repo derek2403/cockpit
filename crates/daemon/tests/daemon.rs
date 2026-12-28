@@ -2665,7 +2665,7 @@ async fn pictures_of_a_chat_are_found_and_nothing_else() {
     let cockpit = Cockpit::start();
     let outside = tempfile::Builder::new()
         .prefix("picture")
-        .tempdir_in("/private/tmp")
+        .tempdir_in("/tmp")
         .unwrap();
     let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
     let shot = outside.path().join("shot-one.png");
@@ -4384,9 +4384,23 @@ async fn terminal() {
         "{out}"
     );
     // Raised for the daemon, but not to a size that would slow programs down.
-    type_in(&mut ws, "echo limit=$(ulimit -Sn)/$(ulimit -Hn)=\r").await;
-    let out = expect_output(&mut ws, "limit=4096/").await;
-    assert!(!out.contains("limit=4096/4096="), "{out}");
+    type_in(
+        &mut ws,
+        "echo limit=$(ulimit -Sn)/$(ulimit -Hn)=; echo limits$((1+1))\r",
+    )
+    .await;
+    let out = expect_output(&mut ws, "limits2").await;
+    #[cfg(target_os = "macos")]
+    {
+        assert!(out.contains("limit=4096/"), "{out}");
+        assert!(!out.contains("limit=4096/4096="), "{out}");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let limits = out.rsplit_once("limit=").unwrap().1;
+        let soft = limits.split_once('/').unwrap().0.parse::<u64>().unwrap();
+        assert!(soft >= 4096, "{out}");
+    }
     send(&mut ws, json!({"type":"resize","cols":120,"rows":32})).await;
     type_in(&mut ws, "stty size\r").await;
     expect_output(&mut ws, "32 120").await;
@@ -4427,6 +4441,7 @@ async fn without_a_keep_time_disconnecting_kills_the_shell() {
         );
     }
 
+    #[cfg(target_os = "macos")]
     let threads = || {
         let pid = cockpit.process.id().to_string();
         let out = Command::new("ps")
@@ -4435,6 +4450,12 @@ async fn without_a_keep_time_disconnecting_kills_the_shell() {
             .unwrap()
             .stdout;
         out.iter().filter(|&&b| b == b'\n').count()
+    };
+    #[cfg(target_os = "linux")]
+    let threads = || {
+        fs::read_dir(format!("/proc/{}/task", cockpit.process.id()))
+            .unwrap()
+            .count()
     };
     let before = threads();
     let mut open = Vec::new();
@@ -4446,7 +4467,10 @@ async fn without_a_keep_time_disconnecting_kills_the_shell() {
         type_in(&mut ws, &"z".repeat(100_000)).await;
         open.push(ws);
     }
+    #[cfg(target_os = "macos")]
     assert!(threads() >= before + 24);
+    #[cfg(target_os = "linux")]
+    assert!(threads() >= before + 8);
     drop(open);
     eventually(|| threads() < before + 8).await;
 
@@ -4700,6 +4724,20 @@ async fn detached_terminals_expire() {
     assert!((1500..4000).contains(&start.elapsed().as_millis()));
     let mut ws = cockpit.reattach(&id).await;
     assert_eq!(event(&mut ws).await, TerminalEvent::Unknown);
+}
+
+#[tokio::test]
+async fn shell_exit_does_not_wait_for_a_background_job_to_close_the_pty() {
+    let cockpit = Cockpit::start();
+    let (mut ws, _) = cockpit.terminal().await;
+    // Disown the job and leave its output attached to the terminal.
+    type_in(&mut ws, "sleep 8 &! echo final$((2+3)); exit 9\r").await;
+    expect_output(&mut ws, "final5").await;
+    let exit = timeout(Duration::from_secs(3), event(&mut ws))
+        .await
+        .unwrap();
+    assert_eq!(exit, TerminalEvent::Exit { code: Some(9) });
+    assert!(cockpit.terminals().await.is_empty());
 }
 
 #[tokio::test]

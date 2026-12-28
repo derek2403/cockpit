@@ -137,6 +137,7 @@ impl Terminal {
             command.env("LANG", "en_US.UTF-8");
         }
 
+        #[cfg(target_os = "macos")]
         let mut reader = pair.master.try_clone_reader().map_err(|e| fail(&e))?;
         // Not `take_writer`: dropping that one types a newline, which would run whatever
         // command was half-typed when the connection broke.
@@ -148,27 +149,43 @@ impl Terminal {
         let fd = unsafe { BorrowedFd::borrow_raw(fd) }
             .try_clone_to_owned()
             .map_err(|e| fail(&e))?;
+        #[cfg(target_os = "macos")]
         let mut writer = File::from(fd);
+        #[cfg(target_os = "linux")]
+        let io = {
+            use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+            let flags = fcntl_getfl(&fd).map_err(|e| fail(&e))?;
+            fcntl_setfl(&fd, flags | OFlags::NONBLOCK).map_err(|e| fail(&e))?;
+            register_io(File::from(fd)).map_err(|e| fail(&e))?
+        };
 
         let mut child = pair.slave.spawn_command(command).map_err(|e| fail(&e))?;
         drop(pair.slave);
         let group = child.process_id().map(|pid| pid as i32);
 
-        // When the shell, being the session leader, exits, macOS revokes the terminal. That
-        // fails any pending read or write, so all three threads end with it.
+        // macOS revokes the terminal on shell exit. Linux can leave both
+        // reads and writes blocked if a background job still holds the slave.
+        #[cfg(target_os = "linux")]
+        let shell_done = CancellationToken::new();
+        #[cfg(target_os = "linux")]
+        let notify = shell_done.clone();
         let (exited, exit) = oneshot::channel();
         std::thread::spawn(move || {
             let status = child.wait().ok();
+            #[cfg(target_os = "linux")]
+            notify.cancel();
             let _ = exited.send(
                 status
                     .filter(|s| s.signal().is_none())
                     .map(|s| s.exit_code()),
             );
         });
-        let (input, mut typed) = mpsc::unbounded_channel::<Bytes>();
+        let (input, typed) = mpsc::unbounded_channel::<Bytes>();
         let queued = Arc::new(AtomicUsize::new(0));
         let waiting = Arc::clone(&queued);
+        #[cfg(target_os = "macos")]
         std::thread::spawn(move || {
+            let mut typed = typed;
             while let Some(bytes) = typed.blocking_recv() {
                 if writer.write_all(&bytes).is_err() {
                     break;
@@ -197,12 +214,22 @@ impl Terminal {
         let (done, drained) = oneshot::channel();
         let printed = Arc::clone(&terminal);
         // Never waits for a client, so the programs in the terminal do not either.
+        #[cfg(target_os = "macos")]
         std::thread::spawn(move || {
             let mut chunk = vec![0; READ_SIZE];
             while let Ok(n @ 1..) = reader.read(&mut chunk) {
                 printed.print(&chunk[..n]);
                 printed.news.send_replace(());
             }
+            let _ = done.send(());
+        });
+        #[cfg(target_os = "linux")]
+        tokio::spawn(async move {
+            linux_io(io, typed, &waiting, shell_done, |bytes| {
+                printed.print(bytes);
+                printed.news.send_replace(());
+            })
+            .await;
             let _ = done.send(());
         });
         Ok((terminal, Processes { drained, exit }))
@@ -308,9 +335,90 @@ impl Terminal {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn register_io(file: File) -> std::io::Result<tokio::io::unix::AsyncFd<File>> {
+    // SAFETY: the File owns its descriptor, which stays open and unchanged
+    // until the AsyncFd drops it.
+    unsafe { tokio::io::unix::AsyncFd::register(file) }.map_err(Into::into)
+}
+
+#[cfg(any(target_os = "linux", test))]
+async fn linux_io(
+    io: tokio::io::unix::AsyncFd<File>,
+    mut typed: mpsc::UnboundedReceiver<Bytes>,
+    waiting: &AtomicUsize,
+    shell_done: CancellationToken,
+    mut print: impl FnMut(&[u8]),
+) {
+    use tokio::io::Interest;
+
+    let write = async {
+        while let Some(bytes) = typed.recv().await {
+            let mut rest = &bytes[..];
+            while !rest.is_empty() {
+                let written = io
+                    .async_io(Interest::WRITABLE, |mut fd| fd.write(rest))
+                    .await;
+                let Ok(n @ 1..) = written else { return };
+                rest = &rest[n..];
+            }
+            waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
+        }
+    };
+    tokio::pin!(write);
+    let mut chunk = vec![0; READ_SIZE];
+    loop {
+        tokio::select! {
+            () = shell_done.cancelled() => break,
+            () = &mut write => break,
+            read = io.async_io(Interest::READABLE, |mut fd| fd.read(&mut chunk)) => {
+                let Ok(n @ 1..) = read else { return };
+                print(&chunk[..n]);
+            }
+        }
+    }
+    // Preserve the shell's final bytes without waiting for EOF or letting a
+    // descendant that writes continuously keep the terminal open.
+    let mut fd = io.get_ref();
+    for _ in 0..CAPACITY / READ_SIZE {
+        let Ok(n @ 1..) = fd.read(&mut chunk) else {
+            break;
+        };
+        print(&chunk[..n]);
+    }
+}
+
 fn has_processes(group: Option<i32>) -> bool {
     // SAFETY: killpg has no memory effects, and signal 0 only asks.
     group.is_some_and(|group| group > 1 && unsafe { libc::killpg(group, 0) } == 0)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn shell_exit_interrupts_pending_io_and_drains_the_last_output() {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    let (master, mut peer) = UnixStream::pair().unwrap();
+    master.set_nonblocking(true).unwrap();
+    let io = register_io(File::from(OwnedFd::from(master))).unwrap();
+    let (input, typed) = mpsc::unbounded_channel();
+    input.send(Bytes::from(vec![0; MAX_INPUT])).unwrap();
+    let done = CancellationToken::new();
+    let waiting = AtomicUsize::new(MAX_INPUT);
+    let mut output = Vec::new();
+    let session = linux_io(io, typed, &waiting, done.clone(), |chunk| {
+        output.extend_from_slice(chunk)
+    });
+    let exit = async {
+        tokio::task::yield_now().await;
+        peer.write_all(b"last line").unwrap();
+        done.cancel();
+    };
+    timeout(Duration::from_secs(2), async {
+        tokio::join!(session, exit)
+    })
+    .await
+    .unwrap();
+    assert_eq!(output, b"last line");
 }
 
 /// A command to run in the place of a plain shell.

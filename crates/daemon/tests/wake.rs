@@ -1,6 +1,8 @@
 //! Waking the Mac for scheduled prompts, with fakes for `sudo`, `pmset` and `caffeinate`.
 //! Nothing here reaches the real ones.
 
+#![cfg(target_os = "macos")]
+
 use std::{
     fs,
     io::{BufRead, BufReader},

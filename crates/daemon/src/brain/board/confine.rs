@@ -2,21 +2,26 @@
 //! in the sandbox of macOS: free to work in the checkout, and closed to the rest of the Mac.
 
 use std::{
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
+
+#[cfg(target_os = "macos")]
+use std::{
     collections::BTreeSet,
-    ffi::{CStr, CString, OsStr, OsString},
+    ffi::{CStr, CString, OsString},
     fmt::Write,
     fs,
     io::{self, ErrorKind},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, PermissionsExt},
-    },
-    path::{Path, PathBuf},
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     process::Stdio,
     time::Duration,
 };
 
+#[cfg(target_os = "macos")]
 use tokio::{process::Command, time::timeout};
+#[cfg(target_os = "macos")]
 use uuid::Uuid;
 
 use crate::{
@@ -25,10 +30,15 @@ use crate::{
     routes::ApiFailure,
 };
 
+#[cfg(target_os = "macos")]
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
+#[cfg(target_os = "macos")]
 const PROFILE: &str = include_str!("checks.sb");
+#[cfg(target_os = "macos")]
 const MKTEMP: &str = include_str!("mktemp.sh");
+#[cfg(target_os = "macos")]
 const AROUND: &str = ";; private places around the checkout\n";
+#[cfg(target_os = "macos")]
 const WITHIN: &str = ";; private places in the checkout\n";
 
 pub(super) const REFUSED: &str =
@@ -40,6 +50,7 @@ pub(super) const NOTE: &str = "Checks run protected: they can change only this c
 
 /// In the home folder, what tools need of its hidden part and of Library. Nearly every
 /// program keeps its sign-in somewhere there, so the rest is closed.
+#[cfg(target_os = "macos")]
 const TOOLS: &[&str] = &[
     ".CFUserTextEncoding",
     ".asdf",
@@ -123,6 +134,7 @@ const TOOLS: &[&str] = &[
 
 /// Closed even among the tools, and where the checkout is the home folder itself. Keys,
 /// sign-ins, chats, and what a browser or a messenger knows.
+#[cfg(target_os = "macos")]
 const PRIVATE: &[&str] = &[
     ".cockpit",
     ".claude",
@@ -186,6 +198,7 @@ const PRIVATE: &[&str] = &[
 ];
 
 /// What the sandbox has to know of this Mac.
+#[cfg(target_os = "macos")]
 pub(super) struct Places {
     home: PathBuf,
     /// Not to be read, wherever they are.
@@ -194,6 +207,7 @@ pub(super) struct Places {
     repositories: Vec<PathBuf>,
 }
 
+#[cfg(target_os = "macos")]
 impl Places {
     pub(super) fn new(config: &Config, repositories: Vec<PathBuf>) -> Self {
         let known = PRIVATE.iter().map(|name| config.home.join(name));
@@ -234,6 +248,7 @@ impl Places {
 }
 
 /// Where corepack keeps the versions of pnpm and yarn that it has fetched.
+#[cfg(target_os = "macos")]
 fn corepack(home: &Path) -> PathBuf {
     let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
     set("COREPACK_HOME").map_or_else(
@@ -288,6 +303,7 @@ async fn names(git: &Git, args: &[&str]) -> Result<Vec<Vec<u8>>, ApiFailure> {
     Ok(if ran.is_ok() { lines.collect() } else { vec![] })
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     /// In every macOS, but in no header. 0 if the sandbox of the process allows it, or if it
     /// has none, 1 if not.
@@ -300,6 +316,7 @@ unsafe extern "C" {
 }
 
 /// Whether a process may write this path. `None` if it is gone.
+#[cfg(target_os = "macos")]
 fn may_write(pid: libc::pid_t, path: &CStr) -> Option<bool> {
     /// SANDBOX_FILTER_PATH, with SANDBOX_CHECK_NO_REPORT to keep it out of the system log.
     const PATH_QUIETLY: libc::c_int = 1 | 0x4000_0000;
@@ -318,6 +335,7 @@ fn may_write(pid: libc::pid_t, path: &CStr) -> Option<bool> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn processes() -> Vec<libc::pid_t> {
     // SAFETY: without a buffer it only counts.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
@@ -332,6 +350,7 @@ fn processes() -> Vec<libc::pid_t> {
 }
 
 /// The sandbox of one check, with a temporary folder that goes with it. Blocking.
+#[cfg(target_os = "macos")]
 pub(super) struct Sandbox {
     /// Around the temporary one. The checks cannot write here, so they cannot make either
     /// again once they are gone.
@@ -341,6 +360,7 @@ pub(super) struct Sandbox {
     arguments: Vec<OsString>,
 }
 
+#[cfg(target_os = "macos")]
 impl Sandbox {
     pub(super) fn new(checkout: &Path, places: &Places) -> io::Result<Self> {
         let root = checkout.canonicalize()?;
@@ -510,6 +530,7 @@ impl Sandbox {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Sandbox {
     fn drop(&mut self) {
         self.end_survivors();
@@ -524,6 +545,7 @@ impl Drop for Sandbox {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn remove(folder: &Path) -> io::Result<()> {
     match fs::remove_dir_all(folder) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
@@ -531,6 +553,7 @@ fn remove(folder: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn unlock(folder: &Path) {
     let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -538,6 +561,42 @@ fn unlock(folder: &Path) {
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             unlock(&entry.path());
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct Places;
+
+#[cfg(target_os = "linux")]
+impl Places {
+    pub(super) fn new(_: &Config, _: Vec<PathBuf>) -> Self {
+        Self
+    }
+}
+
+// No Linux check can acquire a sandbox or construct a command without one.
+#[cfg(target_os = "linux")]
+pub(super) enum Sandbox {}
+
+#[cfg(target_os = "linux")]
+impl Sandbox {
+    pub(super) fn new(_: &Path, _: &Places) -> std::io::Result<Self> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "check isolation is unavailable on Linux",
+        ))
+    }
+
+    pub(super) async fn works(&self) -> bool {
+        match *self {}
+    }
+
+    pub(super) fn command(&self, _: &str) -> tokio::process::Command {
+        match *self {}
+    }
+
+    pub(super) fn environment(&self, _: &mut tokio::process::Command) {
+        match *self {}
     }
 }
 

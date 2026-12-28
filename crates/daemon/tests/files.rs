@@ -673,7 +673,10 @@ async fn renaming_and_making_folders() {
     assert_eq!(rename(&a, "b.txt").await, StatusCode::CONFLICT);
     assert_eq!(fs::read(&b).unwrap(), b"b");
     assert_eq!(rename(&a, "A.txt").await, StatusCode::OK);
-    assert_eq!(rename(&a, "c.txt").await, StatusCode::OK);
+    assert_eq!(
+        rename(&mac.path("notes/A.txt"), "c.txt").await,
+        StatusCode::OK
+    );
     assert_eq!(rename(&a, "d.txt").await, StatusCode::BAD_REQUEST);
     // Of a link, only the link.
     symlink(mac.path("../outside"), mac.path("notes/out")).unwrap();
@@ -696,6 +699,7 @@ async fn a_text_file_is_saved_as_it_was() {
     let path = mac.path("notes/run.sh");
     fs::write(&path, "\u{feff}one\r\ntwo").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o754)).unwrap();
+    #[cfg(target_os = "macos")]
     let tag = |args: &[&str]| {
         let done = Command::new("/usr/bin/xattr")
             .args(args)
@@ -703,6 +707,7 @@ async fn a_text_file_is_saved_as_it_was() {
             .output();
         String::from_utf8(done.unwrap().stdout).unwrap()
     };
+    #[cfg(target_os = "macos")]
     tag(&["-w", "com.example.tag", "blue"]);
     symlink(&path, mac.path("notes/link.sh")).unwrap();
 
@@ -726,6 +731,7 @@ async fn a_text_file_is_saved_as_it_was() {
         path.metadata().unwrap().permissions().mode() & 0o7777,
         0o754
     );
+    #[cfg(target_os = "macos")]
     assert_eq!(tag(&["-p", "com.example.tag"]).trim(), "blue");
     assert!(mac.path("notes/link.sh").is_symlink());
 

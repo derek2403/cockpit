@@ -28,6 +28,8 @@ struct Changes {
     any: bool,
     codex: bool,
     transcripts: HashSet<PathBuf>,
+    /// A replacement can already be at the same path by the time we refresh.
+    removed: HashSet<PathBuf>,
     /// The kernel dropped events, so anything may have changed.
     lost: bool,
 }
@@ -94,12 +96,25 @@ impl Places {
         if matches!(event.kind, EventKind::Access(_)) {
             return;
         }
+        if matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+        ) {
+            let targets = self.targets(folders);
+            for path in &event.paths {
+                if targets.keys().any(|target| target.starts_with(path)) {
+                    changes.removed.insert(path.clone());
+                    changes.any = true;
+                }
+            }
+        }
         for path in &event.paths {
             if let Some(home) = &self.codex
                 && (home.starts_with(path)
                     || path == &home.join("session_index.jsonl")
                     || path.starts_with(home.join("sessions"))
                     || path.starts_with(home.join("archived_sessions"))
+                    || path == &writers::dir(home)
                     || path.parent() == Some(&writers::dir(home))
                         && path
                             .file_stem()
@@ -168,7 +183,24 @@ struct Watches {
 impl Watches {
     /// Returns whether anything changed. Events may then have been missed, as the watcher
     /// starts anew for it.
-    fn arm(&mut self, targets: &HashMap<PathBuf, RecursiveMode>) -> bool {
+    fn arm(
+        &mut self,
+        targets: &HashMap<PathBuf, RecursiveMode>,
+        removed: &HashSet<PathBuf>,
+    ) -> bool {
+        // Inotify drops a watch when its inode goes away. Forget both direct
+        // watches and temporary ancestor watches before looking for replacements.
+        let mut invalidated = false;
+        for paths in [&mut self.armed, &mut self.stand_ins] {
+            paths.retain(|path| {
+                if removed.iter().any(|old| path.starts_with(old)) || !path.is_dir() {
+                    let _ = self.watcher.unwatch(path);
+                    invalidated = true;
+                    return false;
+                }
+                true
+            });
+        }
         let before = (self.armed.clone(), self.stand_ins.clone());
         self.armed.retain(|path| {
             let keep = targets.contains_key(path);
@@ -208,7 +240,7 @@ impl Watches {
         for path in stale {
             let _ = self.watcher.unwatch(&path);
         }
-        before != (self.armed.clone(), self.stand_ins.clone())
+        invalidated || before != (self.armed.clone(), self.stand_ins.clone())
     }
 
     fn watch(&mut self, path: &Path, mode: RecursiveMode) -> bool {
@@ -281,7 +313,7 @@ async fn refresh(
 ) -> notify::Result<(Watches, Option<Overview>)> {
     let (state, places) = (Arc::clone(state), Arc::clone(places));
     tokio::task::spawn_blocking(move || {
-        let changed = watches.arm(&places.targets(&state.opened.paths()));
+        let changed = watches.arm(&places.targets(&state.opened.paths()), &batch.removed);
         if changed {
             // What has been written there before went unnoticed.
             state.runner.touch_all();
@@ -317,6 +349,51 @@ async fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watches_a_replacement_even_when_it_arrives_before_refresh() {
+        use std::{fs, sync::mpsc, time::Instant};
+
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let places = Places {
+            codex: None,
+            projects: root.join("projects"),
+            live: root.join("sessions"),
+        };
+        fs::create_dir(&places.projects).unwrap();
+        fs::create_dir(&places.live).unwrap();
+        let (send, events) = mpsc::channel();
+        let mut watches = Watches {
+            watcher: notify::recommended_watcher(move |event| {
+                let _ = send.send(event);
+            })
+            .unwrap(),
+            armed: HashSet::new(),
+            stand_ins: HashSet::new(),
+        };
+        let targets = places.targets(&[]);
+        assert!(watches.arm(&targets, &HashSet::new()));
+        fs::remove_dir(&places.projects).unwrap();
+        fs::create_dir(&places.projects).unwrap();
+        let removed = notify::Event::new(EventKind::Remove(notify::event::RemoveKind::Folder))
+            .add_path(places.projects.clone());
+        let mut changes = Changes::default();
+        places.sort(&removed, &[], &mut changes);
+        assert!(changes.any && watches.arm(&targets, &changes.removed));
+        let new = places.projects.join("new");
+        fs::create_dir(&new).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let event = events
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .unwrap()
+                .unwrap();
+            if event.paths.contains(&new) {
+                break;
+            }
+        }
+    }
 
     #[test]
     fn events_are_sorted() {

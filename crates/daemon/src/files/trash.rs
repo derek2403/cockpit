@@ -1,18 +1,22 @@
 //! The Trash of the user, from which the Finder can put things back.
 
 use std::{
-    ffi::{CStr, OsStr, c_char, c_int, c_long, c_void},
+    ffi::{CStr, OsStr, c_char},
     fs, io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,
 };
 
+#[cfg(target_os = "macos")]
+use std::ffi::{c_int, c_long, c_void};
+
 use super::move_to_free;
 
 /// macOS picks the Trash by the user, not by `HOME`. So with another home folder, as in
 /// tests, the Trash is just the folder in there.
 pub fn put(path: &Path, home: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
     if own_home().is_some_and(|own| own == home) {
         return by_system(path);
     }
@@ -43,8 +47,10 @@ pub(crate) fn own_home() -> Option<PathBuf> {
     }
 }
 
+#[cfg(target_os = "macos")]
 type Object = *mut c_void;
 
+#[cfg(target_os = "macos")]
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFURLCreateFromFileSystemRepresentation(
@@ -57,9 +63,11 @@ unsafe extern "C" {
     fn CFRelease(object: Object);
 }
 
+#[cfg(target_os = "macos")]
 #[link(name = "Foundation", kind = "framework")]
 unsafe extern "C" {}
 
+#[cfg(target_os = "macos")]
 #[link(name = "objc")]
 unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> Object;
@@ -71,6 +79,7 @@ unsafe extern "C" {
 
 /// `NSFileManager.trashItemAtURL`. Unlike asking the Finder, it needs no permission of its
 /// own, makes no sound and works without a window.
+#[cfg(target_os = "macos")]
 fn by_system(path: &Path) -> io::Result<()> {
     /// `NSFileWriteNoPermissionError`
     const NO_PERMISSION: c_long = 513;
@@ -146,9 +155,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn trash_does_not_follow_a_link_in_place_of_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        fs::create_dir(home.join("other")).unwrap();
+        std::os::unix::fs::symlink(home.join("other"), home.join(".Trash")).unwrap();
+        let file = home.join("file");
+        fs::write(&file, "keep").unwrap();
+        assert!(put(&file, &home).is_err());
+        assert_eq!(fs::read(file).unwrap(), b"keep");
+        assert!(!home.join("other/file").exists());
+    }
+
     /// By hand, with a file on a disk image: `COCKPIT_TRASH_THIS=/Volumes/x/file cargo test
     /// -- --ignored by_macos`. It ends up in `.Trashes` there.
     #[test]
+    #[cfg(target_os = "macos")]
     #[ignore = "uses the Trash of macOS"]
     fn by_macos() {
         let path = PathBuf::from(std::env::var_os("COCKPIT_TRASH_THIS").unwrap());

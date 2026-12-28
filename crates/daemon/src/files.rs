@@ -50,7 +50,13 @@ static SLOTS: Semaphore = Semaphore::const_new(8);
 static WORKBOOKS: Semaphore = Semaphore::const_new(2);
 
 /// Agents work in these. Only pictures and documents are read from them.
-const TEMPORARY: [&str; 2] = ["/private/tmp", "/private/var/folders"];
+fn in_temporary_folder(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    let folders = ["/private/tmp", "/private/var/folders"];
+    #[cfg(target_os = "linux")]
+    let folders = ["/tmp"];
+    folders.iter().any(|dir| path.starts_with(dir))
+}
 
 /// What macOS puts into a home folder, and what holds the settings of everything else.
 const SYSTEM_FOLDERS: [&str; 14] = [
@@ -334,7 +340,7 @@ impl<'a> Area<'a> {
         if let Ok(real) = path.canonicalize()
             && path.is_absolute()
             && is_document(&real.to_string_lossy())
-            && TEMPORARY.iter().any(|dir| real.starts_with(dir))
+            && in_temporary_folder(&real)
         {
             self.refuse_secret(&real)?;
             // A hard link can give keys any name.
@@ -529,6 +535,16 @@ fn with_end(name: &str, end: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_folders_are_matched_by_component() {
+        let tmp = Path::new("/tmp").canonicalize().unwrap();
+        assert!(in_temporary_folder(&tmp.join("a/picture.png")));
+        assert!(!in_temporary_folder(
+            &tmp.with_file_name("tmp-other/report.html")
+        ));
+        assert!(!in_temporary_folder(Path::new("/etc")));
+    }
 
     #[test]
     fn free_names() {

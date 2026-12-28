@@ -181,7 +181,7 @@ fn walk(root: &Path, name: &str) -> Option<PathBuf> {
 impl Area<'_> {
     fn picture(&self, path: &Path) -> Result<String, ApiFailure> {
         let real = path.canonicalize().map_err(|e| failed(&e))?;
-        if !TEMPORARY.iter().any(|dir| real.starts_with(dir)) {
+        if !in_temporary_folder(&real) {
             self.reach(&real)?;
         }
         self.refuse_secret(&real)?;

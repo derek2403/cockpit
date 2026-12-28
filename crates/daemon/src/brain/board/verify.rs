@@ -29,13 +29,17 @@ pub(super) enum Failure {
     Unprotected,
 }
 
-/// Confined, unless `places` is missing.
+/// Only macOS supports the project setting for unprotected checks.
 pub(super) async fn run(
     commands: &[String],
     cwd: &Path,
     places: Option<Places>,
     stop: CancellationToken,
 ) -> Result<String, Failure> {
+    // A setting carried over from the Mac must not enable unprotected checks.
+    #[cfg(target_os = "linux")]
+    let places = places.unwrap_or(Places);
+    #[cfg(target_os = "macos")]
     let Some(places) = places else {
         return in_order(commands, cwd, None, stop)
             .await
@@ -46,6 +50,7 @@ pub(super) async fn run(
         .ok_or(Failure::Unprotected)?;
     let result = in_order(commands, cwd, Some(&sandbox), stop).await;
     // Its temporary folder can be large.
+    #[cfg(target_os = "macos")]
     let _ = tokio::task::spawn_blocking(move || drop(sandbox)).await;
     result.map_err(|words| Failure::Check(format!("{words}\n\n{NOTE}")))
 }
@@ -253,6 +258,23 @@ mod tests {
     use tempfile::tempdir;
     use tokio::time::sleep;
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn checks_never_start_on_linux_even_with_the_mac_opt_out() {
+        let dir = tempdir().unwrap();
+        for places in [Some(Places), None] {
+            let result = run(
+                &["touch ran".into()],
+                dir.path(),
+                places,
+                CancellationToken::new(),
+            )
+            .await;
+            assert_eq!(result, Err(Failure::Unprotected));
+            assert!(!dir.path().join("ran").exists());
+        }
+    }
+
     #[tokio::test]
     async fn runs_sequence_and_redacts_url_credentials() {
         let dir = tempdir().unwrap();
@@ -261,7 +283,7 @@ mod tests {
             "printf 'https://user:secret@example.test/path\\n'".into(),
             "printf second".into(),
         ];
-        let result = run(&commands, &cwd, None, CancellationToken::new())
+        let result = in_order(&commands, &cwd, None, CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(result, "https://example.test/path\nsecond");
@@ -274,13 +296,12 @@ mod tests {
         let stop = CancellationToken::new();
         let cancel = stop.clone();
         let task =
-            tokio::spawn(async move { run(&["(sleep 30) & wait".into()], &cwd, None, stop).await });
+            tokio::spawn(
+                async move { in_order(&["(sleep 30) & wait".into()], &cwd, None, stop).await },
+            );
         sleep(Duration::from_millis(100)).await;
         cancel.cancel();
-        assert_eq!(
-            task.await.unwrap().unwrap_err(),
-            Failure::Check("Check stopped".into())
-        );
+        assert_eq!(task.await.unwrap().unwrap_err(), "Check stopped");
     }
 
     #[tokio::test]
@@ -289,7 +310,7 @@ mod tests {
         let cwd = dir.path().to_owned();
         let commands = vec!["exit 7".into(), "touch should-not-exist".into()];
         assert!(
-            run(&commands, &cwd, None, CancellationToken::new())
+            in_order(&commands, &cwd, None, CancellationToken::new())
                 .await
                 .is_err()
         );
