@@ -49,6 +49,7 @@ pub enum Glyph {
     Upload,
     Pencil,
     Windows,
+    Wrap,
 }
 
 impl Glyph {
@@ -76,6 +77,9 @@ impl Glyph {
             Glyph::Chevron => "m6 4 4 4-4 4",
             Glyph::Clock => "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM8 4.5V8l2.5 1.5",
             Glyph::Close | Glyph::Cross => "m4 4 8 8M12 4l-8 8",
+            Glyph::Wrap => {
+                "M2.5 3h11M2.5 7.5h8.75a2.5 2.5 0 0 1 0 5H8M9.75 10.75 8 12.5l1.75 1.75M2.5 12.5h2.75"
+            }
             Glyph::Copy => "M6 6h7.5v7.5H6zM10 6V2.5H2.5V10H6",
             Glyph::Download => "M8 2.5v8M4.5 7 8 10.5 11.5 7M2.5 13.5h11",
             Glyph::File => "M4 2h5l3.5 3.5V14H4zM9 2v3.5h3.5",

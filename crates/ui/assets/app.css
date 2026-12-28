@@ -353,6 +353,14 @@ button:disabled {
   background: var(--selected);
 }
 
+/* A touch leaves the hover behind, which would look as if it were still on. */
+@media (hover: none) {
+  .icon-button[aria-pressed="false"]:hover {
+    background: none;
+    color: var(--muted);
+  }
+}
+
 .icon-button.has-shell::after {
   content: "";
   position: absolute;
@@ -3465,9 +3473,6 @@ button.agents-item:enabled:hover { background: var(--hover); }
 .wrap-code .diff .line i:first-child { margin-left:-28px; }
 .wrap-code .is-diff .diff .line { padding-left:8ch; line-height:1.6; }
 .wrap-code .is-diff .diff .line i:first-child { margin-left:-8ch; }
-@media (max-width:480px) {
-  .file-head .wrap-toggle { padding:0 5px; min-width:0; width:44px; white-space:normal; line-height:1.2; }
-}
 
 @media(max-width:620px) {
   .composer:has(> .ask) :is(.quick,.quick-show,.activity),
