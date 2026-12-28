@@ -43,6 +43,8 @@ const SEND_SIZE: usize = 64 << 10;
 /// How much typed or pasted input may wait for a program that is not reading.
 const MAX_INPUT: usize = 8 << 20;
 const HANGUP_GRACE: Duration = Duration::from_secs(2);
+/// How long a command may clean up after an interrupt, such as to stop its containers.
+const INTERRUPT_GRACE: Duration = Duration::from_secs(3);
 /// How long a program gets to notice the first of two size changes.
 const REDRAW_PAUSE: Duration = Duration::from_millis(100);
 /// How many commands that have ended keep their output.
@@ -269,11 +271,21 @@ impl Terminal {
     /// Lets what a command has started end by itself, but not for long. The number of a group
     /// is not used again while there is a process in it.
     async fn end_group(&self) {
-        let deadline = Instant::now() + HANGUP_GRACE;
-        while has_processes(self.group) && Instant::now() < deadline {
+        if !self.is_group_gone(HANGUP_GRACE).await {
+            signal(self.group, libc::SIGKILL);
+        }
+    }
+
+    /// Waits for the last process of the group.
+    async fn is_group_gone(&self, grace: Duration) -> bool {
+        let deadline = Instant::now() + grace;
+        while has_processes(self.group) {
+            if Instant::now() >= deadline {
+                return false;
+            }
             sleep(Duration::from_millis(50)).await;
         }
-        signal(self.group, libc::SIGKILL);
+        true
     }
 
     /// Gives the terminal to a new client, taking it from any other. `None` if that one has
@@ -348,13 +360,19 @@ impl Started {
         self.0.output().scrollback.end()
     }
 
-    /// Ends the command and all it has started. What it has printed stays.
+    /// Ends the command and all it has started, first as Ctrl-C does, which many programs wait
+    /// for to clean up. What it has printed stays.
     pub async fn stop(&self) {
         let signal_all = |number| {
             signal(self.0.group, number);
             signal(self.0.foreground(), number);
         };
-        if self.0.output().exit.is_none() {
+        if self.0.output().exit.is_some() {
+            return;
+        }
+        signal_all(libc::SIGINT);
+        signal_all(libc::SIGCONT);
+        if !self.0.is_group_gone(INTERRUPT_GRACE).await {
             signal_all(libc::SIGHUP);
             signal_all(libc::SIGCONT);
             self.0.end_group().await;

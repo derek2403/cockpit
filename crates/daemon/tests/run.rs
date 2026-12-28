@@ -392,3 +392,17 @@ async fn the_list_and_the_results_survive_a_restart() {
         .await;
     assert!(answer["text"].as_str().unwrap().contains("run it again"));
 }
+
+#[tokio::test]
+async fn stopping_lets_a_command_clean_up_as_ctrl_c_does() {
+    let cockpit = Cockpit::start();
+    let script = "sh -c 'trap \"echo yes > cleaned; exit\" INT; echo http://localhost:4322/; while :; do sleep 0.1; done'";
+    let page = cockpit.save(&[("Server", script)]).await;
+    let id = page.commands[0].command.id;
+    cockpit.act("start", id).await;
+    cockpit.wait(id, |last, _| last.port.is_some()).await;
+    cockpit.act("stop", id).await;
+    let page = cockpit.wait(id, |last, _| last.ended_ms.is_some()).await;
+    assert!(last(&page, 0).stopped);
+    assert!(cockpit.app().join("cleaned").exists());
+}
