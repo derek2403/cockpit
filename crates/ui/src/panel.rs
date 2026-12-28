@@ -858,7 +858,6 @@ pub fn LimitRings() -> impl IntoView {
                     _ if m.fill == 100 => "100".into(),
                     _ => m.value.clone(),
                 })}</b>
-                <small>{if session { "5h" } else { "7d" }}</small>
             </span>
         }
     };

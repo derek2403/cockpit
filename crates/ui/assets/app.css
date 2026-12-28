@@ -2431,7 +2431,6 @@ b.state-word {
 .ring {
   --diameter: 33px;
   display: grid;
-  grid-template-rows: 33px 11px;
   place-items: center;
 }
 
@@ -2462,13 +2461,6 @@ b.state-word {
   font-size: 9px;
   font-weight: 600;
   line-height: 1;
-}
-
-.ring small {
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 11px;
-  font-weight: 500;
 }
 
 .ring.is-critical {
