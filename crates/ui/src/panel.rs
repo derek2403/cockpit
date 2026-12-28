@@ -862,7 +862,7 @@ pub fn LimitRings() -> impl IntoView {
     view! {
         // An empty ring says nothing.
         <Show when=move || is_known(0) || is_known(1)>
-        <button type="button" class="rings" aria-label=title title=title on:click=move |_| side.show_limits()>
+        <button type="button" class="rings" class:is-codex=codex aria-label=title title=title on:click=move |_| side.show_limits()>
             <Show when=move || has_session.get() && is_known(0)>{ring(0)}</Show>
             <Show when=move || is_known(1)>{ring(1)}</Show>
         </button>

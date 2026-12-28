@@ -2411,7 +2411,7 @@ b.state-word {
 
 /* How much of the session and of the week is used up. */
 .rings {
-  --fill: var(--muted);
+  --fill: var(--claude);
   display: flex;
   flex: none;
   align-items: center;
@@ -2420,6 +2420,10 @@ b.state-word {
   padding: 0;
   border: 0;
   background: none;
+}
+
+.rings.is-codex {
+  --fill: var(--codex);
 }
 
 .ring {
@@ -2434,7 +2438,7 @@ b.state-word {
   position: absolute;
   inset: 0;
   fill: none;
-  stroke: var(--line);
+  stroke: color-mix(in srgb, var(--fill) 20%, var(--field));
   stroke-width: 2;
   transform: rotate(-90deg);
 }
@@ -2444,22 +2448,18 @@ b.state-word {
 }
 
 .ring b {
-  color: var(--text);
+  color: var(--fill);
   font-size: 9px;
   font-weight: 600;
   line-height: 1;
-}
-
-.ring.is-high {
-  --fill: var(--high-fill);
 }
 
 .ring.is-critical {
   --fill: var(--critical-fill);
 }
 
-.ring.is-unknown b {
-  color: var(--muted);
+.ring.is-critical b {
+  color: var(--critical);
 }
 
 .run-plan {
