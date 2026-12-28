@@ -240,6 +240,7 @@ impl Known {
 
 /// Takes away what else would outlive the sign-out. Tickets for files ask for themselves.
 async fn clean_up(state: &Shared, gone: Vec<Uuid>) -> Result<(), ApiFailure> {
+    state.previews.sign_out(&gone);
     let state = Arc::clone(state);
     // Goes on if the client leaves.
     blocking(move || {

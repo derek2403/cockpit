@@ -15,7 +15,7 @@ use std::{
 };
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State, rejection::JsonRejection},
     http::StatusCode,
 };
@@ -29,6 +29,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
+    auth::Access,
     config::Config,
     routes::{ApiFailure, Reply, bad_request},
     state::{Shared, lock, now_ms, read_private, write_private},
@@ -64,11 +65,20 @@ struct Share {
     entry: Entry,
     /// As in the address: host and port.
     authority: String,
-    /// What the cookie of an admitted device holds.
-    secret: String,
-    links: Mutex<VecDeque<String>>,
+    links: Mutex<VecDeque<(String, Access)>>,
+    admitted: Mutex<Vec<Arc<Admission>>>,
     /// Somebody came after the time was over: timers stand still while the Mac sleeps.
     overdue: Notify,
+    closed: CancellationToken,
+}
+
+/// A browser that came with a link.
+struct Admission {
+    /// What its cookie holds.
+    secret: String,
+    /// Who got the link.
+    access: Access,
+    /// Ends with the share, or before when the device is signed out.
     closed: CancellationToken,
 }
 
@@ -77,11 +87,11 @@ impl Share {
         now_ms() >= self.entry.until_ms
     }
 
-    fn new_link(&self) -> String {
+    fn new_link(&self, access: Access) -> String {
         let key = Uuid::new_v4().simple().to_string();
         let link = format!("https://{}{}{key}", self.authority, proxy::LINK_PATH);
         let mut links = lock(&self.links);
-        links.push_back(key);
+        links.push_back((key, access));
         if links.len() > MAX_LINKS {
             links.pop_front();
         }
@@ -89,10 +99,31 @@ impl Share {
     }
 
     /// Each link admits one device.
-    fn use_link(&self, key: &str) -> bool {
-        let mut links = lock(&self.links);
-        let at = links.iter().position(|link| link == key);
-        at.and_then(|at| links.remove(at)).is_some()
+    fn use_link(&self, key: &str) -> Option<Arc<Admission>> {
+        let access = {
+            let mut links = lock(&self.links);
+            let at = links.iter().position(|(link, _)| link == key)?;
+            links.remove(at)?.1
+        };
+        let admission = Arc::new(Admission {
+            secret: Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string(),
+            access,
+            closed: self.closed.child_token(),
+        });
+        lock(&self.admitted).push(Arc::clone(&admission));
+        Some(admission)
+    }
+
+    fn sign_out(&self, gone: &[Uuid]) {
+        let is_gone = |access: Access| access.device().is_some_and(|id| gone.contains(&id));
+        lock(&self.links).retain(|(_, access)| !is_gone(*access));
+        lock(&self.admitted).retain(|admission| {
+            let stays = !is_gone(admission.access);
+            if !stays {
+                admission.closed.cancel();
+            }
+            stays
+        });
     }
 }
 
@@ -128,6 +159,13 @@ impl PreviewStore {
     fn share_of(&self, port: u16) -> Option<Arc<Share>> {
         let shares = lock(&self.shares);
         shares.iter().find(|s| s.entry.port == port).cloned()
+    }
+
+    /// Ends what these devices have open, and leaves the previews to the others.
+    pub fn sign_out(&self, gone: &[Uuid]) {
+        for share in lock(&self.shares).iter() {
+            share.sign_out(gone);
+        }
     }
 
     fn persist(&self, saved: &Saved) -> std::io::Result<()> {
@@ -194,7 +232,10 @@ pub fn begin(state: &Shared, addresses: &[SocketAddr]) {
     });
 }
 
-pub async fn list(State(state): State<Shared>) -> Json<Previews> {
+pub async fn list(
+    State(state): State<Shared>,
+    Extension(access): Extension<Access>,
+) -> Json<Previews> {
     let previews = &state.previews;
     // Left from when Tailscale did not answer.
     if let Ok(mut saved) = previews.saved.try_lock() {
@@ -220,7 +261,7 @@ pub async fn list(State(state): State<Shared>) -> Json<Previews> {
                 sites.len() - 1
             });
         sites[at].share = Some(PreviewShare {
-            link: share.new_link(),
+            link: share.new_link(access),
             until_ms: share.entry.until_ms,
         });
     }
@@ -233,6 +274,7 @@ pub async fn list(State(state): State<Shared>) -> Json<Previews> {
 
 pub async fn share(
     State(state): State<Shared>,
+    access: Extension<Access>,
     body: Result<Json<SharePreview>, JsonRejection>,
 ) -> Reply<Previews> {
     let Json(wanted) = body.map_err(|e| ApiFailure(e.status(), e.body_text()))?;
@@ -243,14 +285,18 @@ pub async fn share(
         .spawn(async move { start(&shared, wanted.port).await })
         .await
         .map_err(|_| unavailable("the site could not be shared"))??;
-    Ok(list(State(state)).await)
+    Ok(list(State(state), access).await)
 }
 
-pub async fn stop(State(state): State<Shared>, Path(port): Path<u16>) -> Json<Previews> {
+pub async fn stop(
+    State(state): State<Shared>,
+    access: Extension<Access>,
+    Path(port): Path<u16>,
+) -> Json<Previews> {
     let shared = state.clone();
     let stopping = async move { shared.previews.stop(port).await };
     let _ = state.tasks.spawn(stopping).await;
-    list(State(state)).await
+    list(State(state), access).await
 }
 
 fn unavailable(message: &str) -> ApiFailure {
@@ -310,8 +356,8 @@ async fn start(state: &Shared, port: u16) -> Result<(), ApiFailure> {
     }
     let share = Arc::new(Share {
         authority: format!("{host}:{https_port}"),
-        secret: Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string(),
         links: Mutex::default(),
+        admitted: Mutex::default(),
         overdue: Notify::new(),
         closed: state.shutdown.child_token(),
         entry,
@@ -373,18 +419,19 @@ mod tests {
                 until_ms: 0,
             },
             authority: "mac.example:8443".into(),
-            secret: String::new(),
             links: Mutex::default(),
+            admitted: Mutex::default(),
             overdue: Notify::new(),
             closed: CancellationToken::new(),
         };
         let key = |link: String| link.rsplit('/').next().unwrap().to_owned();
-        let first = key(share.new_link());
-        assert!(!share.use_link("") && share.use_link(&first) && !share.use_link(&first));
-        let first = key(share.new_link());
+        let first = key(share.new_link(Access::Main));
+        assert!(share.use_link("").is_none());
+        assert!(share.use_link(&first).is_some() && share.use_link(&first).is_none());
+        let first = key(share.new_link(Access::Main));
         for _ in 0..MAX_LINKS {
-            share.new_link();
+            share.new_link(Access::Main);
         }
-        assert!(!share.use_link(&first) && share.is_over());
+        assert!(share.use_link(&first).is_none() && share.is_over());
     }
 }

@@ -407,6 +407,49 @@ async fn a_dev_site_on_another_device() {
 }
 
 #[tokio::test]
+async fn a_signed_out_device_loses_its_previews() {
+    let mac = Mac::new();
+    let port = dev_server("127.0.0.1:0").await;
+    let mut mine = mac.share(port).await;
+    mine.enter().await;
+
+    let req = mac.request(Method::POST, "/api/devices").bearer_auth(TOKEN);
+    let req = req.json(&json!({"name": "iPad"}));
+    let made: Value = req.send().await.unwrap().json().await.unwrap();
+    let list = mac.request(Method::GET, "/api/previews");
+    let list = list.bearer_auth(made["token"].as_str().unwrap());
+    let list: Previews = list.send().await.unwrap().json().await.unwrap();
+    let link = share_of(&list.sites, port).unwrap().link;
+    let mut other = Preview {
+        http: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap(),
+        authority: mine.authority.clone(),
+        address: mine.address.clone(),
+        path: link.split_once(&mine.authority).unwrap().1.to_owned(),
+        cookie: String::new(),
+    };
+    other.enter().await;
+    assert_ne!(mine.cookie, other.cookie);
+    let mut streams = [mine.get("/stream").await, other.get("/stream").await];
+    for stream in &mut streams {
+        assert_eq!(stream.chunk().await.unwrap().unwrap(), "first");
+    }
+
+    let path = format!("/api/devices/{}", made["id"].as_str().unwrap());
+    let req = mac.request(Method::DELETE, &path).bearer_auth(TOKEN);
+    assert_eq!(req.send().await.unwrap().status(), StatusCode::OK);
+    let [still, ended] = &mut streams;
+    let end = tokio::time::timeout(Duration::from_secs(5), ended.chunk()).await;
+    assert!(end.unwrap().is_err());
+    assert_eq!(other.get("/").await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(mine.get("/").await.status(), StatusCode::OK);
+    let more = tokio::time::timeout(Duration::from_millis(200), still.chunk()).await;
+    assert!(more.is_err(), "the stream of the other device has ended");
+}
+
+#[tokio::test]
 async fn websockets_pass_and_others_do_not() {
     let mac = Mac::new();
     // As `localhost` can mean only this one.

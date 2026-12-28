@@ -11,6 +11,7 @@ use std::{
 };
 
 use axum::body::Body;
+use futures_util::{StreamExt, stream};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode, Uri,
     body::Incoming,
@@ -32,9 +33,10 @@ use tokio::{
     sync::Semaphore,
     time::sleep,
 };
+use tokio_util::sync::CancellationToken;
 
-use super::{Share, find::loopback};
-use crate::state::{Shared, now_ms};
+use super::{Admission, Share, find::loopback};
+use crate::state::{Shared, lock, now_ms};
 
 /// Followed by the key of a link.
 pub const LINK_PATH: &str = "/.cockpit-preview/";
@@ -144,18 +146,19 @@ async fn answer(
             "The time of this preview is over. Share it again in cockpit.",
         );
     }
-    let is_admitted = is_admitted(&share, req.headers());
+    let admission = admission(&share, req.headers());
     if let Some(key) = req.uri().path().strip_prefix(LINK_PATH) {
         let is_early = req.headers().contains_key("sec-purpose");
         let may_enter = req.method() == Method::GET && !is_early;
-        if may_enter && (is_admitted || share.use_link(key)) {
-            return admit(&share);
+        // The same link opens once more where it was used.
+        if may_enter && let Some(admission) = share.use_link(key).or(admission) {
+            return admit(&share, &admission);
         }
-    } else if is_admitted {
+    } else if let Some(admission) = admission {
         if is_foreign(&share, req.headers()) {
             return page(StatusCode::FORBIDDEN, "Another site asked for this.");
         }
-        return forward(&share, site, tasks, req).await;
+        return forward(&share, &admission, site, tasks, req).await;
     }
     page(
         StatusCode::FORBIDDEN,
@@ -176,19 +179,24 @@ fn cookies(headers: &HeaderMap) -> impl Iterator<Item = &str> {
         .flat_map(|value| value.split(';').map(str::trim))
 }
 
-fn is_admitted(share: &Share, headers: &HeaderMap) -> bool {
+fn admission(share: &Share, headers: &HeaderMap) -> Option<Arc<Admission>> {
     let name = cookie_name(share);
+    let admitted = lock(&share.admitted);
     cookies(headers)
         .filter_map(|cookie| cookie.split_once('='))
-        .any(|(key, value)| key == name && value.as_bytes().ct_eq(share.secret.as_bytes()).into())
+        .filter(|(key, _)| *key == name)
+        .find_map(|(_, value)| {
+            let is_it = |a: &&Arc<Admission>| value.as_bytes().ct_eq(a.secret.as_bytes()).into();
+            admitted.iter().find(is_it).cloned()
+        })
 }
 
-fn admit(share: &Share) -> Response<Body> {
+fn admit(share: &Share, admission: &Admission) -> Response<Body> {
     // `Lax`, since the link can be on a page that is hosted elsewhere.
     let cookie = format!(
         "{}={}; Path=/; Max-Age={}; HttpOnly; Secure; SameSite=Lax",
         cookie_name(share),
-        share.secret,
+        admission.secret,
         share.entry.until_ms.saturating_sub(now_ms()) / 1000,
     );
     let mut res = page(StatusCode::SEE_OTHER, "");
@@ -214,6 +222,7 @@ fn is_foreign(share: &Share, headers: &HeaderMap) -> bool {
 
 async fn forward(
     share: &Arc<Share>,
+    admission: &Admission,
     site: Site,
     tasks: tokio_util::task::TaskTracker,
     mut req: Request<Incoming>,
@@ -255,7 +264,7 @@ async fn forward(
             );
         };
         let server = hyper::upgrade::on(&mut res);
-        let closed = share.closed.clone();
+        let closed = admission.closed.clone();
         tasks.spawn(async move {
             tokio::select! {
                 () = closed.cancelled() => {}
@@ -264,7 +273,25 @@ async fn forward(
         });
     }
     from_site(share, res.status(), res.headers_mut());
-    res.map(Body::new)
+    let closed = admission.closed.clone();
+    res.map(|body| until(closed, Body::new(body)))
+}
+
+/// A stream can go on for as long as the page is open. It breaks off, so that nobody takes what
+/// has arrived for the whole.
+fn until(closed: CancellationToken, body: Body) -> Body {
+    let is_closed = closed.clone();
+    let end = stream::once(async move {
+        let reason = io::Error::from(io::ErrorKind::ConnectionAborted);
+        is_closed
+            .is_cancelled()
+            .then(|| Err(axum::Error::new(reason)))
+    });
+    let content = body
+        .into_data_stream()
+        .take_until(closed.cancelled_owned())
+        .chain(end.filter_map(future::ready));
+    Body::from_stream(content)
 }
 
 /// Passes a WebSocket on, both ways.
