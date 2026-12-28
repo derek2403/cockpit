@@ -2415,8 +2415,10 @@ b.state-word {
   display: flex;
   flex: none;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  height: 30px;
+  min-width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   background: none;
@@ -2427,16 +2429,24 @@ b.state-word {
 }
 
 .ring {
-  position: relative;
+  --diameter: 33px;
   display: grid;
+  grid-template-rows: 33px 11px;
   place-items: center;
-  width: 30px;
-  height: 30px;
+}
+
+.ring.is-session {
+  --diameter: 27px;
+}
+
+.ring svg,
+.ring b {
+  grid-area: 1 / 1;
 }
 
 .ring svg {
-  position: absolute;
-  inset: 0;
+  width: var(--diameter);
+  height: var(--diameter);
   fill: none;
   stroke: color-mix(in srgb, var(--fill) 20%, var(--field));
   stroke-width: 2;
@@ -2452,6 +2462,13 @@ b.state-word {
   font-size: 9px;
   font-weight: 600;
   line-height: 1;
+}
+
+.ring small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 11px;
+  font-weight: 500;
 }
 
 .ring.is-critical {
@@ -3094,10 +3111,6 @@ kbd {
 
   .run-options {
     padding: 0 12px;
-  }
-
-  .rings {
-    height: 44px;
   }
 
   .send {

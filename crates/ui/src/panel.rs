@@ -824,7 +824,7 @@ pub fn LimitRings() -> impl IntoView {
         };
         usage.with(|usage| {
             [
-                format::meter("Session limit", usage.five_hour.as_ref(), now),
+                format::meter("5-hour session limit", usage.five_hour.as_ref(), now),
                 format::meter("Weekly limit", usage.seven_day.as_ref(), now),
             ]
         })
@@ -840,22 +840,25 @@ pub fn LimitRings() -> impl IntoView {
         })
     };
     let ring = move |at: usize| {
+        let session = at == 0;
         let read = move |f: fn(&format::Meter) -> String| meters.with(|meters| f(&meters[at]));
         view! {
-            <span class=move || read(|m| level_class(m.level).replace("gauge", "ring"))>
-                <svg viewBox="0 0 30 30" aria-hidden="true">
+            <span class="ring" class:is-session=session aria-hidden="true"
+                class:is-critical=move || meters.with(|m| m[at].level == Level::Critical)>
+                <svg viewBox="0 0 30 30">
                     <circle cx="15" cy="15" r="13.5" />
                     // A length of 100, so that the dash is the percentage.
                     <circle class="ring-fill" cx="15" cy="15" r="13.5" pathLength="100"
                         stroke-dasharray=move || read(|m| format!("{} 100", m.fill)) />
                 </svg>
                 // Nothing has been used since the window rolled over.
-                <b aria-hidden="true">{move || read(|m| match m.level {
+                <b>{move || read(|m| match m.level {
                     Level::Reset => "0%".into(),
                     // The sign would touch the ring.
                     _ if m.fill == 100 => "100".into(),
                     _ => m.value.clone(),
                 })}</b>
+                <small>{if session { "5h" } else { "7d" }}</small>
             </span>
         }
     };
