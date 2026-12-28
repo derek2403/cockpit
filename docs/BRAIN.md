@@ -129,8 +129,11 @@ approve a plan, change project checks or accept a result.
 
 The workspace remembers each task’s tab and open card. The arrow keys switch
 between planning and the board. Use **Memory** on the board to check a decision.
-Use **Mark task done** in the Brain panel to finish without requesting another turn.
-Optional summaries are part of **Delete clusters** on a finished task.
+
+**Mark task done** in the Brain panel asks every cluster for a last summary, one turn each, and
+deletes its chat once that is saved. The task moves from **Active** to **Finished**, where it opens
+on its summaries. If a summary fails, the chat stays, and **Delete its chats** asks again or deletes
+without one. **Keep the chats, without summaries** finishes without a turn.
 
 ## Memory
 

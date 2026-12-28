@@ -112,10 +112,10 @@ their commits are in its branch. Cards are told never to merge or push, so both 
 
 ### Finishing a task
 
-*Mark task done* keeps the clusters and their chats without sending a prompt. To clean up, choose
-*Delete clusters* on the finished task. You can request summaries first for one turn per cluster.
-With this option, a chat stays if its summary fails. Claude chats go to the Trash and Codex
-archives its own. The files stay in place.
+*Mark task done* asks each cluster for a short summary, one prompt each, and then deletes its chat.
+The task moves to **Finished** in the Brain panel. Open it there to read the summaries. A chat stays
+if its summary fails. Claude chats go to the Trash and Codex archives its own. The files stay in
+place. To spend no prompts, tick *Keep the chats, without summaries*.
 
 Read more in [docs/BRAIN.md](docs/BRAIN.md).
 

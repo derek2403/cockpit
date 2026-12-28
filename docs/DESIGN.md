@@ -266,7 +266,9 @@ told why it asks, nor the id of the call.
 - **Closing.** `close` marks a task done and puts one last planning prompt to every
   cluster. A chat is deleted only after its summary is saved in the planning chat, and
   not if the task was reopened by then. Without a summary the cluster and its chat stay.
-  These runs raise no flag, chime or notification unless they fail.
+  These runs raise no flag, chime or notification unless they fail. The UI does this for
+  *Mark task done* unless the user keeps the chats, which is `set_done`. Summaries carry
+  `closing`, by which the Summary page of a finished task finds the last one of each cluster.
 - **Deleting.** Only a task that is done can lose its clusters or be deleted, and only
   while none of its chats runs. Chats go where a deleted chat goes. What cannot be
   deleted stays a member. Worktrees and project memory stay.
