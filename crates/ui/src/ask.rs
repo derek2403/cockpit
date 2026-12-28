@@ -75,7 +75,13 @@ fn words(about: &About, codex: bool) -> Words {
             };
             Words {
                 title,
-                allow: "Allow",
+                allow: match name.as_str() {
+                    "Bash" => "Run command",
+                    "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "FileChange" => {
+                        "Apply change"
+                    }
+                    _ => "Allow",
+                },
                 deny: "Deny",
                 deny_with: if codex {
                     "Deny"
@@ -347,6 +353,7 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
             on_resize(&parts.iter().collect::<Vec<_>>(), measure);
         }
     });
+    let tool = matches!(about, About::Tool { .. });
     let is_choice = matches!(about, About::Choices { .. });
     let exiting_plan = !codex
         && elsewhere.is_none()
@@ -366,6 +373,7 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
         <section class="ask" role="group" aria-label=heading>
             <div class="ask-head">
                 <h2 class="ask-title" role="status">{heading}</h2>
+                {tool.then(||view!{<span class="ask-from">{move ||cockpit.route.with(|r|r.folder.clone())}</span>})}
                 {agent.as_ref().map(|agent| view! { <span class="ask-from">{asker(agent)}</span> })}
                 {move || count().map(|text| view! { <span class="ask-count">{text}</span> })}
             </div>
@@ -437,7 +445,7 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
                     // box ends on the no.
                     <button
                         type="button"
-                        class="button is-primary"
+                        class="button" class:is-primary=!tool
                         // What is written would be lost.
                         disabled=move || !ready() || has_text() || !is_answered()
                         title=move || {

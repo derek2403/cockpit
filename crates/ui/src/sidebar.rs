@@ -426,7 +426,7 @@ fn ChatRow(
                 </span>
             </button>
             <button class="icon-button chat-more" aria-label="Chat actions" aria-expanded=move ||tools.get().to_string()
-                on:click=move |_|tools.update(|open|*open=!*open)><Icon glyph=Glyph::More/></button>
+                on:click=move |_|tools.update(|open|*open = !*open)><Icon glyph=Glyph::More/></button>
             <span class="chat-tools" class:expanded=tools on:click=move |_|tools.set(false)>
                 <crate::library::Tools session=id.get_value() />
                 <button

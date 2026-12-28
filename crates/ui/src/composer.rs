@@ -423,6 +423,7 @@ pub fn Composer(
         }
     };
     let has_draft = move || draft.with(|text| !text.trim().is_empty()) || !images.is_empty();
+    let tools = RwSignal::new(false);
     let no_images = Signal::derive(move || blocked() || untrusted.get());
 
     let agent = Memo::new(move |_| {
@@ -540,12 +541,19 @@ pub fn Composer(
                         on:blur=move |_| { mentions.close(); menu.close(); }
                     ></textarea>
                     <div class="composer-foot">
+                        <button type="button" class="icon-button prompt-more" aria-label="Prompt tools"
+                            aria-expanded=move ||tools.get().to_string() on:click=move |_|tools.update(|open| *open = !*open)>
+                            <Icon glyph=Glyph::Plus/>
+                        </button>
+                        <div class="prompt-tools" class:expanded=tools role="group" aria-label="Attachments, mentions and side questions"
+                            on:click=move |_|tools.set(false)>
                         <AttachButton images=images disabled=no_images />
                         <MentionButton
                             mentions=mentions
                             disabled=Signal::derive(move || blocked() || chat.sending.get())
                         />
                         <BtwButton on_click=open_btw />
+                        </div>
                         <button
                             type="button"
                             class="run-options"
