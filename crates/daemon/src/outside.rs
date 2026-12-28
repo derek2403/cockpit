@@ -398,13 +398,15 @@ struct Shown {
 impl Drop for Shown {
     fn drop(&mut self) {
         let outcome = QuestionOutcome::Withdrawn;
-        let closed = lock(&self.state.outside.0).close(&self.id, outcome);
-        if closed.is_some() {
+        let mut book = lock(&self.state.outside.0);
+        if book.close(&self.id, outcome).is_some() {
             announce_closed(&self.state, self.session, &self.folder, &self.id, outcome);
         }
     }
 }
 
+/// To be called before the book is let go: a daemon that stops waits for the clients of a chat
+/// only as long as it has a question open.
 fn announce_closed(
     state: &Shared,
     session: Uuid,
@@ -435,7 +437,7 @@ pub fn answer(
     id: &str,
     answer: &Answer,
 ) -> Option<Result<(), String>> {
-    let (outcome, question) = {
+    let question = {
         let mut book = lock(&state.outside.0);
         let at = book.position(id);
         let Some(at) = at.filter(|at| book.open[*at].session_id == session) else {
@@ -453,11 +455,12 @@ pub fn answer(
                 }
                 // Whoever waits for it only stops after having closed the question.
                 let _ = open.decision.send(reply);
-                (outcome, open.asked.question)
+                let question = open.asked.question;
+                announce_closed(state, session, &question.folder, id, outcome);
+                question
             }
         }
     };
-    announce_closed(state, session, &question.folder, id, outcome);
     if question.elsewhere.is_some_and(|there| there.asks_too) {
         tokio::spawn(check_effect(Shared::clone(state), session));
     }
