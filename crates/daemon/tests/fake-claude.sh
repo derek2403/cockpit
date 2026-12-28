@@ -38,8 +38,14 @@ case " $* " in *" --fork-session "*)
     env > "$HOME/$name.env"
     mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
     live="$CLAUDE_CONFIG_DIR/sessions/$$.json"
-    printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"busy","startedAt":%s000}' \
-        $$ "$3" "$(pwd -P)" "$(date +%s)" > "$live"
+    marks=
+    if [ -e /proc/$$/stat ]; then
+        # As Claude Code does on Linux: the start in clock ticks, and where the number counts.
+        marks=$(printf ',"procStart":"%s","pidDomain":"linux::%s"' \
+            "$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f20)" "$(readlink /proc/$$/ns/pid)")
+    fi
+    printf '{"pid":%s,"sessionId":"%s","cwd":"%s","status":"busy","startedAt":%s000%s}' \
+        $$ "$3" "$(pwd -P)" "$(date +%s)" "$marks" > "$live"
     case $name in
     btw-crash)
         echo "something broke" >&2

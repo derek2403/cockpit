@@ -22,6 +22,13 @@ pub struct LiveSession {
     status_updated_at: Option<u64>,
     #[serde(default)]
     started_at: Option<u64>,
+    /// Where `pid` counts: `darwin`, or on Linux the namespace. Older versions do not say.
+    #[serde(default)]
+    pid_domain: Option<String>,
+    /// On Linux the start of the process in clock ticks since boot.
+    #[cfg(target_os = "linux")]
+    #[serde(default)]
+    proc_start: Option<String>,
 }
 
 /// What the CLI says about itself.
@@ -66,11 +73,37 @@ impl LiveSession {
     /// The file outlives a crash, and the pid may since have gone to another program,
     /// which then started later than the file says.
     fn is_alive(&self) -> bool {
-        match (process_start_ms(self.pid), self.started_at) {
-            (Some(process), Some(session)) => process <= session + START_SLACK_MS,
-            (Some(_), None) => true,
-            (None, _) => false,
-        }
+        self.is_from_here()
+            && match (process_start_ms(self.pid), self.started_at) {
+                (Some(process), Some(session)) => process <= session + START_SLACK_MS,
+                (Some(_), None) => true,
+                (None, _) => false,
+            }
+    }
+
+    /// Whether the file is about a process of this machine. One that was copied from another
+    /// has the number of some process there, which may well be in use here.
+    #[cfg(target_os = "macos")]
+    fn is_from_here(&self) -> bool {
+        self.pid_domain
+            .as_deref()
+            .is_none_or(|domain| domain == "darwin")
+    }
+
+    /// Whether the file is about this very process. The standby server has files of the Mac
+    /// and numbers its processes from 1 in each container, so without proof it is not.
+    #[cfg(target_os = "linux")]
+    fn is_from_here(&self) -> bool {
+        let is_domain = |domain: &str| {
+            fs::read_link("/proc/self/ns/pid")
+                .is_ok_and(|own| domain.strip_prefix("linux::").map(Path::new) == Some(&own))
+        };
+        let is_start = |start: &str| {
+            fs::read(format!("/proc/{}/stat", self.pid))
+                .is_ok_and(|stat| start.parse().ok() == parse_start_ticks(&stat))
+        };
+        self.pid_domain.as_deref().is_some_and(is_domain)
+            && self.proc_start.as_deref().is_some_and(is_start)
     }
 }
 
@@ -168,6 +201,12 @@ fn parse_boot_ms(stat: &str) -> Option<u64> {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_start_ms(stat: &[u8], boot_ms: u64, hz: u64) -> Option<u64> {
+    let ticks = parse_start_ticks(stat)?;
+    boot_ms.checked_add(ticks.checked_mul(1000)?.checked_div(hz)?)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_start_ticks(stat: &[u8]) -> Option<u64> {
     // Field 2 (comm) can contain spaces, parentheses and arbitrary bytes.
     let end = stat.iter().rposition(|&b| b == b')')?;
     let mut fields = std::str::from_utf8(&stat[end + 1..])
@@ -177,8 +216,7 @@ fn parse_start_ms(stat: &[u8], boot_ms: u64, hz: u64) -> Option<u64> {
         return None;
     }
     // Field 22 is the number of clock ticks since boot. The next field is 4.
-    let ticks = fields.nth(22 - 4)?.parse::<u64>().ok()?;
-    boot_ms.checked_add(ticks.checked_mul(1000)?.checked_div(hz)?)
+    fields.nth(22 - 4)?.parse().ok()
 }
 
 #[cfg(test)]
@@ -199,15 +237,32 @@ mod tests {
         assert_eq!(parse_boot_ms("btime 18446744073709551615"), None);
     }
 
+    /// What Claude Code writes about this process.
+    #[cfg(target_os = "linux")]
+    fn marks() -> (String, String) {
+        let stat = fs::read_to_string("/proc/self/stat").unwrap();
+        let (_, after) = stat.rsplit_once(')').unwrap();
+        let start = after.split_whitespace().nth(19).unwrap();
+        let space = fs::read_link("/proc/self/ns/pid").unwrap();
+        (start.to_owned(), format!("linux::{}", space.display()))
+    }
+
     #[test]
     fn dead_and_recycled_pids_are_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let me = std::process::id() as i32;
         let now = crate::state::now_ms();
         let write = |name: &str, pid: i32, started: u64| {
-            let body = serde_json::json!({
+            #[allow(unused_mut)]
+            let mut body = serde_json::json!({
                 "pid": pid, "sessionId": name, "cwd": "/x", "status": "busy", "startedAt": started
             });
+            #[cfg(target_os = "linux")]
+            {
+                let (start, domain) = marks();
+                body["procStart"] = start.into();
+                body["pidDomain"] = domain.into();
+            }
             fs::write(dir.path().join(name), body.to_string()).unwrap();
         };
         write("1.json", me, now);
@@ -219,5 +274,48 @@ mod tests {
         assert_eq!(live[0].session_id, "1.json");
         assert!(live[0].is_busy());
         assert!(list(dir.path(), &[group_of(me)]).is_empty());
+    }
+
+    /// Files of another machine or container say nothing about the processes here, even if
+    /// one has the same number.
+    #[test]
+    fn copied_files_open_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = std::process::id() as i32;
+        let is_open = |marks: serde_json::Value| {
+            let mut body = serde_json::json!({
+                "pid": me, "sessionId": "a", "status": "busy",
+                "startedAt": crate::state::now_ms()
+            });
+            let marks = marks.as_object().unwrap().clone();
+            body.as_object_mut().unwrap().extend(marks);
+            fs::write(dir.path().join("1.json"), body.to_string()).unwrap();
+            !list(dir.path(), &[]).is_empty()
+        };
+        let there = "Mon Dec 28 20:02:20 2026";
+        #[cfg(target_os = "macos")]
+        {
+            assert!(is_open(
+                serde_json::json!({"procStart": there, "pidDomain": "darwin"})
+            ));
+            let other = serde_json::json!({"procStart": "123", "pidDomain": "linux::pid:[1]"});
+            assert!(!is_open(other));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let (start, here) = &marks();
+            let open = |start: &str, domain: &str| {
+                is_open(serde_json::json!({"procStart": start, "pidDomain": domain}))
+            };
+            assert!(open(start, here));
+            assert!(!open(there, "darwin"));
+            assert!(!open(start, "darwin"));
+            assert!(!open(start, "linux::pid:[1]"));
+            assert!(!open(there, here));
+            assert!(!open("1", here));
+            assert!(!is_open(serde_json::json!({})));
+            assert!(!is_open(serde_json::json!({"procStart": start})));
+            assert!(!is_open(serde_json::json!({"pidDomain": here})));
+        }
     }
 }

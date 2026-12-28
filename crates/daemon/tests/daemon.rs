@@ -395,9 +395,10 @@ async fn folders_and_sessions() {
     fs::create_dir(cockpit.path("cc/sessions")).unwrap();
     fs::write(
         cockpit.path(&format!("cc/sessions/{me}.json")),
-        json!({"pid":me,"sessionId":ID,"cwd":cockpit.path("Developer/my_app"),"status":"busy",
-               "startedAt":now.as_millis() as u64})
-        .to_string(),
+        session_file(
+            json!({"pid":me,"sessionId":ID,"cwd":cockpit.path("Developer/my_app"),"status":"busy",
+                   "startedAt":now.as_millis() as u64}),
+        ),
     )
     .unwrap();
     cockpit.write_transcript(
@@ -1761,7 +1762,7 @@ impl Elsewhere {
             "status": "busy", "startedAt": ms.as_millis() as u64 - 5000});
         let file = cockpit.path(&format!("cc/sessions/{}.json", std::process::id()));
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, process.to_string()).unwrap();
+        fs::write(&file, session_file(process)).unwrap();
         Self {
             transcript: cockpit.write_transcript("app", ID, &[cockpit.user("app", "hi")]),
             process: file,
@@ -2084,6 +2085,19 @@ async fn messages_reach_a_running_claude() {
     assert!(refusal(&mut ws).await.contains("new prompt"));
 }
 
+/// The file of a process, with what Claude Code says on Linux to tell it from another one
+/// with the same number.
+fn session_file(mut session: Value) -> String {
+    if cfg!(target_os = "linux") {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", session["pid"])).unwrap();
+        let (_, after) = stat.rsplit_once(')').unwrap();
+        session["procStart"] = after.split_whitespace().nth(19).unwrap().into();
+        let space = fs::read_link("/proc/self/ns/pid").unwrap();
+        session["pidDomain"] = format!("linux::{}", space.display()).into();
+    }
+    session.to_string()
+}
+
 fn now_ms() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.unwrap().as_millis() as u64
@@ -2164,7 +2178,7 @@ async fn work_elsewhere_is_followed() {
     let status = |status: &str| {
         let content = json!({"pid":process.id(),"sessionId":ID,"cwd":cockpit.path("Developer/app"),
             "status":status,"startedAt":started,"statusUpdatedAt":now_ms()});
-        fs::write(&session, content.to_string()).unwrap();
+        fs::write(&session, session_file(content)).unwrap();
     };
     let stamp = |second: u64| format!("2026-12-20T00:00:{second:02}.000Z");
     let mut user = cockpit.user("app", "Fix it");
@@ -3181,7 +3195,7 @@ impl Cockpit {
         let session = json!({"pid":me,"sessionId":ID,"cwd":self.path("Developer/app"),
                              "status":status,"startedAt":now});
         let file = self.path(&format!("cc/sessions/{me}.json"));
-        fs::write(file, session.to_string()).unwrap();
+        fs::write(file, session_file(session)).unwrap();
     }
 }
 
@@ -3931,7 +3945,7 @@ async fn deleted_chats_go_to_the_trash() {
     fs::create_dir_all(cockpit.path("cc/sessions")).unwrap();
     let live = json!({"pid": me, "sessionId": ID, "cwd": cockpit.path("Developer/app"),
                       "status": "idle", "startedAt": 4_000_000_000_000_u64});
-    fs::write(&held, live.to_string()).unwrap();
+    fs::write(&held, session_file(live)).unwrap();
     assert_eq!(delete(ID).await, StatusCode::UNPROCESSABLE_ENTITY);
     fs::remove_file(held).unwrap();
 
@@ -5159,8 +5173,9 @@ async fn side_questions_while_claude_works() {
     fs::create_dir_all(cockpit.path("cc/sessions")).unwrap();
     fs::write(
         cockpit.path(&format!("cc/sessions/{me}.json")),
-        json!({"pid":me,"sessionId":other,"cwd":cockpit.path("Developer/app"),"status":"idle"})
-            .to_string(),
+        session_file(
+            json!({"pid":me,"sessionId":other,"cwd":cockpit.path("Developer/app"),"status":"idle"}),
+        ),
     )
     .unwrap();
     assert_eq!(cockpit.btw("app", &other, "Really").await.0, StatusCode::OK);
