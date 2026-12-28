@@ -1454,8 +1454,11 @@ pub struct MacStatus {
 /// In degrees Celsius.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Temperature {
-    /// The hottest place of the processor.
+    /// The average of the processor's cores. Without `hottest` it is a sensor near them.
     pub chip: f32,
+    /// The hottest place of the cores.
+    #[serde(default)]
+    pub hottest: Option<f32>,
     pub disk: Option<f32>,
     pub battery: Option<f32>,
 }

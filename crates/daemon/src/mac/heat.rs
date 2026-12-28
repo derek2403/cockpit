@@ -2,6 +2,10 @@
 //! that show it do. What it needs is looked up while running: a macOS without it costs the
 //! number, and not the daemon.
 
+#[cfg(target_os = "macos")]
+#[path = "smc.rs"]
+mod smc;
+
 use protocol::Temperature;
 
 /// Sensors that are not in use answer with thousands below zero.
@@ -9,8 +13,17 @@ fn is_plausible(degrees: f64) -> bool {
     degrees > 0.0 && degrees < 150.0
 }
 
-/// The hottest of each kind. The chip has many sensors, under names that differ by model.
-fn summary(readings: &[(String, f64)]) -> Option<Temperature> {
+/// The average and the hottest of the cores.
+fn cores(readings: &[f32]) -> Option<(f32, f32)> {
+    let readings = readings.iter().copied();
+    let good: Vec<f32> = readings.filter(|&at| is_plausible(at.into())).collect();
+    let hottest = good.iter().copied().reduce(f32::max)?;
+    Some((good.iter().sum::<f32>() / good.len() as f32, hottest))
+}
+
+/// The hottest of each kind. The sensors that are called dies here are only near the cores:
+/// under load they are tens of degrees behind, so they are used only without `cores`.
+fn summary(readings: &[(String, f64)], cores: Option<(f32, f32)>) -> Option<Temperature> {
     let hottest = |is_one: fn(&str) -> bool| {
         let all = readings.iter().filter(|(name, _)| is_one(name));
         let all = all.map(|(_, degrees)| *degrees);
@@ -19,8 +32,10 @@ fn summary(readings: &[(String, f64)]) -> Option<Temperature> {
             .reduce(f64::max);
         hottest.map(|degrees| degrees as f32)
     };
+    let near = || hottest(|name| name.starts_with("PMU tdie") || name.contains(" MTR Temp"));
     Some(Temperature {
-        chip: hottest(|name| name.starts_with("PMU tdie") || name.contains(" MTR Temp"))?,
+        chip: cores.map(|(average, _)| average).or_else(near)?,
+        hottest: cores.map(|(_, hottest)| hottest),
         disk: hottest(|name| name.starts_with("NAND")),
         battery: hottest(|name| name.contains("battery")),
     })
@@ -45,7 +60,8 @@ pub fn read() -> Option<Temperature> {
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    summary(&sensors::read()?)
+    let cores = cores(&smc::cores());
+    summary(&sensors::read().unwrap_or_default(), cores)
 }
 
 #[cfg(target_os = "macos")]
@@ -222,7 +238,7 @@ mod tests {
     fn the_hottest_of_each_kind() {
         let of = |readings: &[(&str, f64)]| {
             let readings = readings.iter().map(|(name, at)| ((*name).to_owned(), *at));
-            summary(&readings.collect::<Vec<_>>())
+            summary(&readings.collect::<Vec<_>>(), None)
         };
         let found = of(&[
             ("PMU tdie1", 61.5),
@@ -235,6 +251,7 @@ mod tests {
         ]);
         let expected = Temperature {
             chip: 67.5,
+            hottest: None,
             disk: Some(47.0),
             battery: Some(37.0),
         };
@@ -242,6 +259,15 @@ mod tests {
         let older = of(&[("pACC MTR Temp Sensor2", 55.0)]).unwrap();
         assert_eq!((older.chip, older.disk), (55.0, None));
         assert_eq!(of(&[("NAND CH0 temp", 47.0)]), None);
+    }
+
+    #[test]
+    fn the_cores_go_before_what_is_near_them() {
+        let near = [("PMU tdie1".to_owned(), 60.0)];
+        let found = summary(&near, cores(&[70.0, 0.0, 90.0, -5.0])).unwrap();
+        assert_eq!((found.chip, found.hottest), (80.0, Some(90.0)));
+        assert_eq!(cores(&[0.0]), None);
+        assert!(summary(&[], Some((80.0, 90.0))).is_some());
     }
 
     /// Machines in the cloud have no sensors, but asking must do no harm.
