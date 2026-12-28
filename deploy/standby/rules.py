@@ -5,7 +5,7 @@ import re
 import sqlite3
 import stat
 
-VERSION = 1  # Raise this when a rule changes, so that every file is read again.
+VERSION = 2  # Raise this when a rule changes, so that every file is read again.
 
 PROJECT_ROOTS = ("Developer", "Cockpit Worktrees", "Cockpit Returned")
 SKIP_NAMES = {"node_modules", "target", ".next", ".venv", "__pycache__"}
@@ -301,9 +301,15 @@ def mask(data, secrets, patterns=True):
 
 def is_wallet(data):
     """A whole file that is a Solana keypair or an encrypted Ethereum keystore."""
-    if len(data) > 20000:
+    if len(data) > 20000 or data.strip()[:1] not in (b"[", b"{"):
         return False
-    return bool(ARRAY.fullmatch(data.strip())) or (b'"ciphertext"' in data and b'"kdf' in data and b'"mac"' in data)
+    if ARRAY.fullmatch(data.strip()):
+        return True
+    try:
+        box = json.loads(data)
+        return isinstance(box, dict) and "ciphertext" in {k.lower(): v for k, v in box.items()}.get("crypto", ())
+    except (ValueError, TypeError):
+        return False
 
 
 TOML_KEY = re.compile(r"\s*((?:[\w-]+|\"[^\"]*\"|'[^']*')(?:\s*\.\s*(?:[\w-]+|\"[^\"]*\"|'[^']*'))*)\s*=\s*(.*)$")

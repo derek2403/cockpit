@@ -149,6 +149,12 @@ class Standby(unittest.TestCase):
         self.assertIn('command = "c"', open(self.in_home(".codex/config.toml")).read())
         self.assertEqual(self.status()["withheld"]["Developer/app/.env"], ["DEPLOYER_PRIVATE_KEY"])
 
+    def test_whole_wallet_files(self):
+        self.assertTrue(rules.is_wallet(ARRAY.encode() + b"\n"))
+        self.assertTrue(rules.is_wallet(b'{"crypto": {"ciphertext": "00", "kdf": "scrypt", "mac": "00"}, "version": 3}'))
+        for text in (b'{"crypto": "library"}', b"[1, 2]", b"[]", b'x = ["ciphertext", "kdf", "mac"]', open(os.path.join(HERE, "rules.py"), "rb").read()):
+            self.assertFalse(rules.is_wallet(text), text[:40])
+
     def test_receiver_refuses_forbidden_names(self):
         for rel in [r for r in FORBIDDEN if not r.startswith("Developer/")] + ["../x", "/etc/x", "Developer/../.ssh/x", "Developer//x"]:
             self.assertFalse(rules.allowed(rel), rel)
