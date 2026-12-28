@@ -118,11 +118,11 @@ async fn cards_wait_for_manual_review_and_acceptance_unlocks_dependents() {
         request(
             &task,
             saved["revision"].as_u64().unwrap(),
-            json!({"type":"settings","commands":["printf OK"],"max_parallel":2}),
+            json!({"type":"settings","commands":checks("printf OK"),"max_parallel":2}),
         ),
     )
     .await;
-    assert_eq!(saved["commands"][0], "printf OK");
+    assert_eq!(saved["commands"], checks("printf OK"));
     assert_eq!(saved["max_parallel"], 2);
 
     let mut chat = cockpit.chat(ID).await;
@@ -174,6 +174,7 @@ async fn cards_wait_for_manual_review_and_acceptance_unlocks_dependents() {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "macos"), ignore = "checks run only on macOS")]
 async fn failed_check_retries_once_then_stays_failed_for_review() {
     let cockpit = Cockpit::start();
     init_repo(&cockpit);
@@ -276,6 +277,7 @@ async fn server_checks_stop_the_step_even_with_the_mac_opt_out() {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "macos"), ignore = "checks run only on macOS")]
 async fn checks_are_confined_until_the_user_says_otherwise() {
     let c = Cockpit::start();
     let id = create(&c).await;
@@ -451,11 +453,19 @@ async fn ready(c: &Cockpit, id: &str, session: &str, title: &str) -> String {
         .to_owned()
 }
 
+/// Checks run only on macOS. Elsewhere a step has to do without, or it would stop at them.
+fn checks(command: &str) -> Value {
+    match cfg!(target_os = "macos") {
+        true => json!([command]),
+        false => json!([]),
+    }
+}
+
 async fn configure(c: &Cockpit, id: &str) {
     apply_latest(
         c,
         id,
-        json!({"type":"settings","commands":["printf verified"],"max_parallel":2}),
+        json!({"type":"settings","commands":checks("printf verified"),"max_parallel":2}),
     )
     .await;
 }
@@ -595,7 +605,9 @@ async fn independent_managed_checkouts_run_together_and_later_steps_pick_up_thei
     wait_state(&c, &id, &second, "review").await;
     apply_latest(&c, &id, json!({"type":"accept","card":first})).await;
     let completed = wait_state(&c, &id, last, "review").await;
-    assert_eq!(completed["cards"][2]["check_result"], "verified");
+    if cfg!(target_os = "macos") {
+        assert_eq!(completed["cards"][2]["check_result"], "verified");
+    }
     assert!(c.path("Developer/app/feature.txt").exists());
 }
 
@@ -711,6 +723,7 @@ async fn steps_run_one_after_the_other_and_their_work_is_committed() {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "macos"), ignore = "checks run only on macOS")]
 async fn stopping_project_checks_interrupts_the_card_without_a_repair_turn() {
     let c = Cockpit::start();
     let id = create(&c).await;
@@ -730,6 +743,7 @@ async fn stopping_project_checks_interrupts_the_card_without_a_repair_turn() {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "macos"), ignore = "checks run only on macOS")]
 async fn one_repair_in_the_original_chat_can_pass_a_real_project_check() {
     let c = Cockpit::start();
     let id = create(&c).await;
@@ -814,6 +828,7 @@ async fn whoever_helps_with_a_card_has_its_limits_too() {
 }
 
 #[tokio::test]
+#[cfg_attr(not(target_os = "macos"), ignore = "checks run only on macOS")]
 async fn a_check_cannot_make_later_git_run_programs_from_an_inner_repository() {
     let c = Cockpit::start();
     init_repo(&c);

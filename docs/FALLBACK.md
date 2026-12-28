@@ -182,7 +182,8 @@ user there the right to use it.
 
 At the end it lists each check as `ok` or `FAILED`, then the compiler errors with their places and
 the names of failed tests. The exit status is 0 only if everything passed. While a crate does not
-build, its tests cannot run, and fixing the listed errors may bring up more.
+build, its tests cannot run, and fixing the listed errors may bring up more. Tests of what only macOS has,
+such as running the checks of a step, count as `ignored`.
 
 It all happens in a container `cockpit-standby-test` with Rust 1.98.1 on x86_64, a normal user, at
 most 4 CPUs and 6 GB, Docker's default security settings and no published ports. Afterwards, also
