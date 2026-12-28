@@ -140,8 +140,15 @@ impl Cockpit {
         self.refresh_agents();
     }
 
+    /// For a page that shows what the agents do.
+    pub fn refresh_brain_agents(self) {
+        self.refresh_agents();
+    }
+
     pub(super) fn refresh_agents(self) {
-        if (self.left.get_untracked() != Page::Brain && !self.panel_open.get_untracked())
+        if (self.left.get_untracked() != Page::Brain
+            && !self.panel_open.get_untracked()
+            && !self.brain.planning.get_untracked())
             || is_hidden()
         {
             return;

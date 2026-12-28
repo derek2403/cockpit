@@ -263,10 +263,10 @@ fn Room(folder: String) -> impl IntoView {
                         on:click=move |_| whole.update(|on| *on = !*on)>{task.goal.clone()}</button>
                 })}
                 <button class="brain-link brain-plan" aria-pressed=move || is_page(Tab::Chat) on:click=move |_| page(Tab::Chat)>
-                    <Icon glyph=Glyph::Chats/>"Planning chat"
+                    <Icon glyph=Glyph::Chats/>"Plan"
                 </button>
                 <button class="brain-link brain-plan" aria-pressed=move || is_page(Tab::Board) on:click=move |_| page(Tab::Board)>
-                    <Icon glyph=Glyph::Columns/>"Board"
+                    <Icon glyph=Glyph::Play/>"Run"
                 </button>
                 <AgentTree task=task configure=configure />
                 <div class="brain-actions">
@@ -774,7 +774,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                     <p class="muted">{move||list.with(|tasks| {
                         tasks.iter().find(|task|task.id == task_id.get()).map(|task| if task.members.is_empty(){
                             "The first cluster can edit the project. Those you add later plan, or work in their own copy.".to_string()
-                        }else{format!("Shares the folder with {}. Claude edits once you approve its plan. Codex edits in its own copy, or for a card on the board.",task.members[0].name)})
+                        }else{format!("Shares the folder with {}. Claude edits once you approve its plan. Codex edits in its own copy, or in a step under Run.",task.members[0].name)})
                     })}</p>
                 })}
                 {matches!(edit,Edit::Cluster(_) | Edit::Configure(..)).then(||view!{

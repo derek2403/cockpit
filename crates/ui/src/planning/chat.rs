@@ -67,53 +67,23 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
     });
     let selected = Memo::new(move |_| members.with(|ms| excluded.with(|off| recipients(ms, off))));
     let busy = move || room.busy.get() || room.pending();
-    let draft_cards = move |_| {
-        let Some(lead) = selected.get_untracked().into_iter().next() else {
-            return;
-        };
-        excluded.set(
-            members
-                .get_untracked()
-                .into_iter()
-                .map(|m| m.session_id)
-                .filter(|id| id != &lead)
-                .collect(),
-        );
-        suggest.run(
-            "Propose cards for our agreed plan. Use one numbered line per card and four fields separated by |. Use exact cluster names, short titles, self-contained instructions and earlier prerequisite numbers separated by commas (- for none). Do not execute the work. Example\n1. Backend | Define API | Specify response fields | -\n2. Frontend | Connect UI | Use the agreed API | 1",
-        );
-    };
-    let combine = move |_| {
-        // Draft a follow-up to a single lead. The user still chooses who sends
-        // the final answer, and can change the wording before spending a turn.
-        let Some(lead) = selected.get_untracked().into_iter().next() else {
-            return;
-        };
-        excluded.set(
-            members
-                .get_untracked()
-                .into_iter()
-                .map(|m| m.session_id)
-                .filter(|id| id != &lead)
-                .collect(),
-        );
-        suggest.run("Combine the leads’ replies into one project plan. List owners, handoffs and checks. Flag unresolved choices and save agreed decisions to project memory.");
-    };
-    let can_combine = move || {
+    let can_lay_out = move || {
         // First, as the rest is gone when the task is deleted.
         !done()
             && !busy()
-            && draft.with(String::is_empty)
-            && !selected.with(Vec::is_empty)
+            && !empty()
             && messages.with(|ms| {
                 ms.iter()
-                    .rev()
-                    .take_while(|m| m.session_id.is_some())
-                    .filter(|m| m.state == PlanState::Done)
-                    .take(2)
-                    .count()
-                    == 2
+                    .any(|m| m.session_id.is_some() && m.state == PlanState::Done)
             })
+    };
+    // By the first of those that are asked, or whoever comes first.
+    let start_layout = move |_| {
+        let lead = selected.get_untracked().into_iter().next();
+        let first = || members.with_untracked(|ms| ms.first().map(|m| m.session_id.clone()));
+        if let Some(lead) = lead.or_else(first) {
+            lay_out(room, lead);
+        }
     };
     let disabled = move || {
         busy()
@@ -173,10 +143,13 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
                         <For each=move ||messages.get() key=|m|(m.id.clone(),m.state as u8) let:message>
                             <Message room=room message=message />
                         </For>
-                        <Show when=can_combine>
-                            <button class="button" type="button" on:click=combine>
-                                <Icon glyph=Glyph::Rows/>"Combine into one plan"
-                            </button>
+                        <Show when=can_lay_out>
+                            <div class="plan-next">
+                                <button class="button is-primary" type="button" on:click=start_layout>
+                                    <Icon glyph=Glyph::Columns/>"Lay out the steps"
+                                </button>
+                                <span>"One cluster merges the plan and splits it up. Nothing runs yet."</span>
+                            </div>
                         </Show>
                     </div>
                 </Show>
@@ -223,7 +196,6 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
                             }
                         }></textarea>
                     <div class="plan-send">
-                        <button type="button" class="button draft-cards" disabled=move ||busy() || selected.with(Vec::is_empty) || !draft.with(String::is_empty) title="Ask the first cluster to turn the plan into cards for the board" on:click=draft_cards><Icon glyph=Glyph::Columns/>"Make cards"</button>
                         <span>{move || if room.pending(){
                             "Waiting for replies…".to_owned()
                         }else{match selected.with(Vec::len){
@@ -275,13 +247,8 @@ pub(super) fn Message(room: Room, message: PlanMessage) -> impl IntoView {
     };
     let at = message.at_ms as u64;
     let text = StoredValue::new(message.text);
-    let message_id = message.id.clone();
     let name = message.author;
     let failed = message.state == PlanState::Failed;
-    // The board of a finished task takes no cards.
-    let is_over = room
-        .task
-        .with_untracked(|t| t.as_ref().is_none_or(|t| t.done));
     let save = move |_| {
         room.scope.set("project".into());
         room.note_id.set(None);
@@ -315,11 +282,6 @@ pub(super) fn Message(room: Room, message: PlanMessage) -> impl IntoView {
                 _ if user || failed=>view!{ <p>{text.get_value()}</p> }.into_any(),
                 _=>view!{ <div class="markdown" inner_html=markdown::to_html(&text.get_value())></div> }.into_any(),
             }}
-            {(!user && message.state==PlanState::Done && !is_over).then(||view!{
-                <button class="plan-keep" type="button" disabled=room.busy on:click=move |_|super::board::import_message(room,message_id.clone())>
-                    <Icon glyph=Glyph::Rows/>"Add to board"
-                </button>
-            })}
             {(!user && message.state==PlanState::Done).then(||view!{
                 <button class="plan-keep" type="button" on:click=save disabled=move || room.editing.get() || room.busy.get()>
                     <Icon glyph=Glyph::Pin/>"Save to project memory"

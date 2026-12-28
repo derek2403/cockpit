@@ -371,7 +371,7 @@ fn CheckoutForMember(task: BrainTask, member: BrainMember) -> impl IntoView {
             <div class="brain-fields">
                 {move||match checkout.get(){
                     None=>view!{
-                        <p>"It then edits files on a branch of its own. Clusters that each have a copy can run cards at the same time. You review and merge that branch later."</p>
+                        <p>"It then edits files on a branch of its own. Clusters that each have a copy can run steps at the same time. You review and merge that branch later."</p>
                         <label>"Branch name"<input bind:value=branch maxlength="80" /></label>
                         <p class="muted">"Starts from the last commit. Changes you have not committed stay in the project."</p>
                     }.into_any(),

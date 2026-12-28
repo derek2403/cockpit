@@ -1,7 +1,7 @@
 //! A planning round sends one turn to each selected lead. The conversation
 //! belongs to the task, while notes are shared across the whole project.
-mod board;
 mod chat;
+mod flow;
 mod memory;
 mod summary;
 mod usage;
@@ -125,6 +125,15 @@ impl Room {
     }
 }
 
+/// Has one cluster split the plan into steps, and shows where they appear.
+fn lay_out(room: Room, session_id: String) {
+    let action = PlanAction::Layout {
+        id: room.id.get_value(),
+        session_id,
+    };
+    room.submit(action, move || room.tab.set(Tab::Board));
+}
+
 #[component]
 pub fn PlanningPage() -> impl IntoView {
     let cockpit = use_cockpit();
@@ -168,8 +177,8 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
     Effect::new(move |_| remember_tab(&key.get_value(), tab.get()));
     let tabs = [
         (Tab::Summary, "Summary", NodeRef::<html::Button>::new()),
-        (Tab::Chat, "Planning chat", NodeRef::new()),
-        (Tab::Board, "Board", NodeRef::new()),
+        (Tab::Chat, "1 Plan", NodeRef::new()),
+        (Tab::Board, "2 Run", NodeRef::new()),
     ];
     let switch = move |event: leptos::ev::KeyboardEvent| {
         let shown = if done.get_untracked() {
@@ -246,7 +255,7 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
                 </div>
                 <div class="plan-chat-wrap" class:plan-tab-hidden=move ||room.tab.get() != Tab::Chat><chat::Conversation room=room /></div>
                 <Show when=move ||room.tab.get() == Tab::Summary><summary::Summary room=room /></Show>
-                <Show when=move ||room.tab.get() == Tab::Board><board::BoardView room=room /></Show>
+                <Show when=move ||room.tab.get() == Tab::Board><flow::BoardView room=room /></Show>
             </section>
             <memory::Memory room=room />
             {move || room.error.get().or_else(||room.load_error.get()).map(|e|view!{
