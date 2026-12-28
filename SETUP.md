@@ -103,7 +103,7 @@ or a dollar sign in single quotes.
 | `WATCH_ROOT` | Where the dialog for opening a folder starts. |
 | `CLAUDE_DIR` | Claude Code's data folder, usually `~/.claude`. |
 | `BIND_ADDR` | Address to listen on. Keep the default, `127.0.0.1:4123`. |
-| `AGENT_AUTH_TOKEN` | The access token, at least 32 characters. |
+| `AGENT_AUTH_TOKEN` | The access token, at least 32 characters. A new one signs out [every device](#signed-in-devices). |
 | `CLAUDE_BIN` | Full path of `claude`. |
 | `CODEX_BIN` | Path of `codex`, if it is not found by itself. |
 | `TAILSCALE_BIN` | Path of `tailscale`, if it is not found by itself. |
@@ -137,6 +137,24 @@ Leave `BIND_ADDR` on loopback. The Mac has to be awake and logged in to be reach
 awake** in cockpit helps, but closing the lid still puts it to sleep.
 
 To install cockpit as an app on an iPad or iPhone, add it to the home screen.
+
+### Signed-in devices
+
+- Each browser or app exchanges the access token for a sign-in of its own and keeps only that.
+  Devices from before do so by themselves the next time cockpit loads there.
+- **Settings → Devices** lists them. **Sign out** ends that device at once: its chats, terminals,
+  screen, notifications and previews. What runs on the Mac goes on.
+- Scripts, the permission hook and the installer keep using the access token itself.
+
+If a device is lost:
+
+1. On another device, open **Settings → Devices** and sign it out. Remove it from your tailnet
+   too.
+2. If somebody could have used it unlocked, or it is not in the list, also replace the access
+   token: whoever has a shell on the Mac can read it. Set `AGENT_AUTH_TOKEN` in
+   `~/.cockpit/env` to the output of `openssl rand -hex 32` and restart cockpit
+   ([section 5](#5-settings)). This signs out every device; sign in again with
+   `cockpit-login`.
 
 ### Dev site previews
 
