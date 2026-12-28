@@ -1,0 +1,74 @@
+# A stand-in for the Mac on a home server. Set up with container.sh; see docs/FALLBACK.md
+# Reached over Tailscale only: no published ports, no proxy network.
+name: cockpit-standby
+
+services:
+  tailscale:
+    image: tailscale/tailscale:v1.106.6@sha256:b6f00ab1c0a8423591e587847c58ac21f64c043fc644a161a7f85791dbd94f45
+    container_name: cockpit-standby-tailscale
+    hostname: cockpit-standby
+    restart: unless-stopped
+    environment:
+      TS_HOSTNAME: cockpit-standby
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /var/run/tailscale/tailscaled.sock
+      TS_USERSPACE: "false"
+      TS_ACCEPT_DNS: "true"
+      TS_AUTH_ONCE: "true"
+      # Without this it gives up after a minute, before anybody can approve the node.
+      TS_BOOT_TIMEOUT: 24h
+    volumes:
+      # The key of this node. No other container may mount it.
+      - ./tailscale:/var/lib/tailscale
+    devices:
+      - /dev/net/tun
+    cap_drop: [ALL]
+    # NET_RAW for its own iptables rules, the last two as its state folder belongs to user 1000.
+    cap_add: [NET_ADMIN, NET_RAW, DAC_OVERRIDE, FOWNER]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    healthcheck:
+      # Healthy means signed in and in touch with Tailscale.
+      test: ["CMD-SHELL", "tailscale status --json --peers=false | grep -q '\"Online\": true'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  work:
+    build:
+      context: .
+      args:
+        STANDBY_USER: ${STANDBY_USER:?set it in .env}
+        STANDBY_HOME: ${STANDBY_HOME:?set it in .env}
+    image: cockpit-standby-work:1
+    container_name: cockpit-standby-work
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    network_mode: service:tailscale
+    depends_on:
+      tailscale:
+        condition: service_started
+        restart: true
+    environment:
+      TZ: ${STANDBY_TZ:?set it in .env}
+      CLAUDE_PERMISSION_MODE: bypassPermissions
+    volumes:
+      # One mount, so that files can be renamed anywhere below it.
+      - ./home:${STANDBY_HOME}
+      - ./control:/control
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 8g
+    cpus: 6
+    pids_limit: 4096
+    healthcheck:
+      test: ["CMD-SHELL", "test -e /sys/class/net/eth0 && test -w \"$$HOME/.claude\" && test -w /control && claude --version && codex --version"]
+      interval: 60s
+      timeout: 20s
+      retries: 3
+      start_period: 20s
