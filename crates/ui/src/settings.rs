@@ -111,6 +111,11 @@ impl Settings {
         self.token.starts_with(DEVICE_TOKEN_PREFIX)
     }
 
+    /// Whether an event of the storage is about the token, which another tab has changed.
+    pub fn is_token_event(event: &web_sys::StorageEvent) -> bool {
+        event.key().is_none_or(|key| key == TOKEN_KEY)
+    }
+
     pub fn forget_token(&mut self) {
         self.token.clear();
         storage::set(TOKEN_KEY, "");

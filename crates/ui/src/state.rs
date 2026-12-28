@@ -11,6 +11,7 @@ use leptos::prelude::*;
 use protocol::{
     DashboardEvent, FolderInfo, PromptOptions, RunOptions, SessionSummary, UsageSnapshot,
 };
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure, Link, LinkEvent};
@@ -18,7 +19,7 @@ use crate::changes::Review;
 use crate::chat::Chat;
 use crate::chime;
 use crate::composer::drafts;
-use crate::dom::{TRUSTED_MS, fragment, is_hidden, now_ms, on_wake, set_fragment, sleep};
+use crate::dom::{TRUSTED_MS, fragment, is_hidden, listen, now_ms, on_wake, set_fragment, sleep};
 use crate::left::Page;
 use crate::mac::MacSection;
 use crate::opener::{Opener, Standing, standing};
@@ -28,6 +29,7 @@ use crate::route::Route;
 use crate::schedule::Schedule;
 use crate::seen;
 use crate::settings::Settings;
+use crate::signin;
 use crate::tabs::{Tabs, drawer_at_start};
 use crate::terminal;
 use crate::terminals::Terminals;
@@ -300,7 +302,13 @@ impl Cockpit {
         let link = StoredValue::new_local(link);
         seen::report(self, link);
         on_cleanup(move || link.with_value(Link::close));
+        listen(&window(), "storage", move |event| {
+            if Settings::is_token_event(event.unchecked_ref()) {
+                self.trade_token();
+            }
+        });
         on_wake(move |force| {
+            self.trade_token();
             self.refresh_agents();
             watch.borrow_mut().woke(now_ms());
             self.now.set(now_ms());
@@ -398,6 +406,7 @@ impl Cockpit {
             LinkEvent::Text(text) => match serde_json::from_str(&text) {
                 Ok(DashboardEvent::Hello { usage, .. }) => {
                     self.connection.set(Connection::Online);
+                    self.trade_token();
                     self.usage.set(usage);
                     self.refresh_all();
                     self.load_options();
@@ -532,6 +541,30 @@ impl Cockpit {
             Gate::SignedOut
         } else {
             Gate::Rejected
+        });
+    }
+
+    /// A page that still has the main token would outlive the sign-out of its device. So it
+    /// takes the token that another tab has got, or tries again to exchange its own.
+    fn trade_token(self) {
+        let used = self.settings.get_value();
+        if used.is_device() {
+            return;
+        }
+        spawn_local(async move {
+            if Settings::load().token == used.token {
+                signin::trade_again(&used).await;
+            }
+            let stored = Settings::load().token;
+            // Another attempt may have been faster.
+            if stored == used.token || self.settings.try_get_value().is_none() {
+                return;
+            }
+            self.gate.set(if stored.is_empty() {
+                Gate::SignedOut
+            } else {
+                Gate::Ready
+            });
         });
     }
 

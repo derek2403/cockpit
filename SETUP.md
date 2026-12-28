@@ -141,7 +141,9 @@ To install cockpit as an app on an iPad or iPhone, add it to the home screen.
 ### Signed-in devices
 
 - Each browser or app exchanges the access token for a sign-in of its own and keeps only that.
-  Devices from before do so by themselves the next time cockpit loads there.
+  Devices from before do so by themselves the next time cockpit loads there. Reload pages that
+  were open during that update: until then they use the access token, and signing out does not
+  reach them.
 - **Settings → Devices** lists them. **Sign out** ends that device at once: its chats, terminals,
   screen, notifications and previews. What runs on the Mac goes on.
 - Scripts, the permission hook and the installer keep using the access token itself.

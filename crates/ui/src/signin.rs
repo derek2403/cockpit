@@ -66,6 +66,14 @@ pub async fn submit(settings: &Settings, timeout_ms: u32) -> Result<Settings, Fa
     }
 }
 
+/// While the app is open, after an exchange that has failed.
+pub async fn trade_again(settings: &Settings) {
+    let before = Settings::load();
+    if let Ok(new) = trade(settings, HEALTH_TIMEOUT_MS).await {
+        keep(&before, &new).await;
+    }
+}
+
 /// Saves what came of it, unless another tab has changed the token since `before`. Whichever
 /// token is not needed any more is signed out.
 pub async fn keep(before: &Settings, new: &Settings) {
@@ -155,8 +163,10 @@ pub fn fall_back(token: String, gate: RwSignal<Gate>) {
     });
 }
 
-/// Tells the Mac, if it can be reached, that this device is leaving. Its token may be on its way.
+/// Tells the Mac, if it can be reached, that this device is leaving. Its token may be known
+/// only to another tab, or be on its way.
 pub fn leave(settings: Settings) {
+    let stored = Settings::load();
     let wanted = storage::get(WANTED_KEY).map(|token| Settings {
         token,
         ..settings.clone()
@@ -165,6 +175,9 @@ pub fn leave(settings: Settings) {
     spawn_local(async move {
         push::leave(&settings).await;
         drop_device(&settings).await;
+        if stored != settings {
+            drop_device(&stored).await;
+        }
         if let Some(wanted) = wanted {
             drop_device(&wanted).await;
         }

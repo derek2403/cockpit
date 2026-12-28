@@ -95,6 +95,7 @@ features = [
   "ServiceWorkerContainer",
   "ServiceWorkerRegistration",
   "Storage",
+  "StorageEvent",
   "SubmitEvent",
   "Url",
   "VisibilityState",
