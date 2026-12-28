@@ -38,6 +38,9 @@ use crate::{
 
 const SHELL: &str = "/bin/zsh";
 const READ_SIZE: usize = 16 << 10;
+/// Between two tries on a terminal that has been hung up.
+#[cfg(any(target_os = "linux", test))]
+const HUNG_UP_PAUSE: Duration = Duration::from_millis(20);
 /// Most output sent in one message, apart from a replay.
 const SEND_SIZE: usize = 64 << 10;
 /// How much typed or pasted input may wait for a program that is not reading.
@@ -342,6 +345,27 @@ fn register_io(file: File) -> std::io::Result<tokio::io::unix::AsyncFd<File>> {
     unsafe { tokio::io::unix::AsyncFd::register(file) }.map_err(Into::into)
 }
 
+/// Like `AsyncFd::async_io`, which never gives its thread back once the last program has closed
+/// the terminal: the hang-up counts as ready for good, but Linux may go on answering a write
+/// with `WouldBlock`.
+#[cfg(any(target_os = "linux", test))]
+async fn when_ready<R>(
+    io: &tokio::io::unix::AsyncFd<File>,
+    interest: tokio::io::Interest,
+    mut act: impl FnMut(&File) -> std::io::Result<R>,
+) -> std::io::Result<R> {
+    loop {
+        let mut guard = io.ready(interest).await?;
+        let ready = guard.ready();
+        if let Ok(result) = guard.try_io(|io| act(io.get_ref())) {
+            return result;
+        }
+        if ready.is_read_closed() || ready.is_write_closed() {
+            sleep(HUNG_UP_PAUSE).await;
+        }
+    }
+}
+
 #[cfg(any(target_os = "linux", test))]
 async fn linux_io(
     io: tokio::io::unix::AsyncFd<File>,
@@ -356,9 +380,7 @@ async fn linux_io(
         while let Some(bytes) = typed.recv().await {
             let mut rest = &bytes[..];
             while !rest.is_empty() {
-                let written = io
-                    .async_io(Interest::WRITABLE, |mut fd| fd.write(rest))
-                    .await;
+                let written = when_ready(&io, Interest::WRITABLE, |mut fd| fd.write(rest)).await;
                 let Ok(n @ 1..) = written else { return };
                 rest = &rest[n..];
             }
@@ -371,7 +393,7 @@ async fn linux_io(
         tokio::select! {
             () = shell_done.cancelled() => break,
             () = &mut write => break,
-            read = io.async_io(Interest::READABLE, |mut fd| fd.read(&mut chunk)) => {
+            read = when_ready(&io, Interest::READABLE, |mut fd| fd.read(&mut chunk)) => {
                 let Ok(n @ 1..) = read else { return };
                 print(&chunk[..n]);
             }
@@ -419,6 +441,56 @@ async fn shell_exit_interrupts_pending_io_and_drains_the_last_output() {
     .await
     .unwrap();
     assert_eq!(output, b"last line");
+}
+
+/// Input that nobody reads any more must not keep a thread busy, and with it the daemon.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_hung_up_terminal_with_pending_input_ends_with_its_shell() {
+    let (ended, end) = std::sync::mpsc::channel();
+    // On a thread of its own, as a loop that never waits cannot be timed out from within.
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+            use std::os::fd::AsRawFd;
+            let pair = native_pty_system().openpty(size(80, 24)).unwrap();
+            let fd = pair.master.as_raw_fd().unwrap();
+            // SAFETY: `pair.master` keeps the descriptor open during this call.
+            let fd = unsafe { BorrowedFd::borrow_raw(fd) }
+                .try_clone_to_owned()
+                .unwrap();
+            let flags = fcntl_getfl(&fd).unwrap();
+            fcntl_setfl(&fd, flags | OFlags::NONBLOCK).unwrap();
+            // Like the line editor of a shell. Else Linux takes any input and drops it.
+            let mut modes = std::mem::MaybeUninit::uninit();
+            // SAFETY: the descriptor is open, and `modes` is read only once it is filled.
+            unsafe {
+                assert_eq!(libc::tcgetattr(fd.as_raw_fd(), modes.as_mut_ptr()), 0);
+                let mut modes: libc::termios = modes.assume_init();
+                libc::cfmakeraw(&mut modes);
+                assert_eq!(libc::tcsetattr(fd.as_raw_fd(), libc::TCSANOW, &modes), 0);
+            }
+            let io = register_io(File::from(fd)).unwrap();
+            let (input, typed) = mpsc::unbounded_channel();
+            input.send(Bytes::from(vec![b'z'; MAX_INPUT])).unwrap();
+            let waiting = AtomicUsize::new(MAX_INPUT);
+            let done = CancellationToken::new();
+            let session = linux_io(io, typed, &waiting, done.clone(), |_| ());
+            let exit = async {
+                sleep(Duration::from_millis(50)).await;
+                drop(pair.slave);
+                sleep(Duration::from_millis(100)).await;
+                done.cancel();
+            };
+            tokio::join!(session, exit);
+        });
+        ended.send(()).unwrap();
+    });
+    end.recv_timeout(Duration::from_secs(5)).unwrap();
 }
 
 /// A command to run in the place of a plain shell.
