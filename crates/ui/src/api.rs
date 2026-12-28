@@ -76,7 +76,7 @@ pub async fn exchange<T: DeserializeOwned>(
 }
 
 /// Ends early, as [`Failure::Unreachable`], when `signal` says so.
-async fn exchange_until<T: DeserializeOwned>(
+pub async fn exchange_until<T: DeserializeOwned>(
     settings: &Settings,
     method: &str,
     path: &str,

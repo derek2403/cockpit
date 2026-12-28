@@ -363,7 +363,7 @@ impl Files {
         });
     }
 
-    fn open_at(self, path: String, line: Option<usize>) {
+    pub fn open_at(self, path: String, line: Option<usize>) {
         self.page_taps.update_value(|taps| *taps += 1);
         self.line.set_value(line);
         self.cockpit.sidebar_open.set(false);

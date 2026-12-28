@@ -60,6 +60,7 @@ mod tabs;
 mod tasks;
 mod terminal;
 mod terminals;
+mod textsearch;
 mod theme;
 mod timeline;
 mod tools;

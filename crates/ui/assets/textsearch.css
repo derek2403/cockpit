@@ -1,0 +1,178 @@
+/* Search in files, in the Explorer. Loaded after left.css and files.css. */
+
+.text-options {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 8px;
+}
+
+.text-options .file-switch {
+  margin: 0;
+}
+
+.text-options .file-switch button {
+  height: 22px;
+}
+
+.text-toggles {
+  display: flex;
+  gap: 2px;
+}
+
+.text-option {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  font: 600 var(--size-label) var(--mono);
+}
+
+.text-option[aria-label="Whole word"] {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.text-option[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--strong);
+}
+
+.text-within {
+  padding-top: 0;
+}
+
+.text-within .icon {
+  transform: translateY(calc(-50% - 2px));
+}
+
+.text-hits {
+  flex: 1;
+  min-height: 0;
+  padding: 0 0 calc(16px + var(--bottom));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.text-hits[aria-busy="true"] .text-file {
+  opacity: 0.55;
+}
+
+.text-note {
+  padding: 4px 12px 6px;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  overflow-wrap: anywhere;
+}
+
+/* Hundreds of them are only drawn once they come on screen. */
+.text-file {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 88px;
+}
+
+.text-count {
+  flex: none;
+  min-width: 18px;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--selected);
+  color: var(--muted);
+  font-size: var(--size-label);
+  line-height: 16px;
+  text-align: center;
+}
+
+.text-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  min-height: 22px;
+  padding: 0 8px 0 22px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.text-line:hover {
+  background: var(--hover);
+}
+
+.text-line:focus-visible {
+  outline-offset: -2px;
+}
+
+.text-number {
+  flex: none;
+  min-width: 3ch;
+  color: var(--muted);
+  font: var(--size-label) / 22px var(--mono);
+  text-align: right;
+}
+
+.text-part {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: var(--size-meta) / 22px var(--mono);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.text-part mark,
+.text-found {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--high-fill) 38%, transparent);
+  color: inherit;
+  font-weight: inherit;
+}
+
+.text-found {
+  scroll-margin-inline: 48px;
+}
+
+.text-more {
+  padding-left: 22px;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .text-options .file-switch button {
+    min-width: 58px;
+    height: 40px;
+  }
+
+  .text-option {
+    width: 40px;
+    height: 44px;
+    font-size: var(--size-ui);
+  }
+
+  .text-hits .tree-open {
+    height: 40px;
+  }
+
+  /* Two lines, as a narrow one shows little around the match. */
+  .text-line {
+    align-items: center;
+    padding-block: 6px;
+    min-height: 44px;
+  }
+
+  .text-part {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-height: 18px;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+
+  .text-number {
+    line-height: 18px;
+  }
+}

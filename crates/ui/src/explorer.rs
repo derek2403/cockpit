@@ -18,6 +18,7 @@ use crate::files::{Files, UnsavedFiles, new_file};
 use crate::filetypes::TypeIcon;
 use crate::icons::{Glyph, Icon};
 use crate::state::{Cockpit, Connection, use_cockpit};
+use crate::textsearch::{TextResults, TextSearch, TextSwitch};
 
 /// Rows of one folder at first.
 const ROWS: usize = 200;
@@ -343,7 +344,8 @@ pub fn ExplorerPage() -> impl IntoView {
     let marks = Memo::new(move |_| marks(cockpit));
     provide_context(marks);
 
-    let query = RwSignal::new(String::new());
+    let search: TextSearch = expect_context();
+    let query = search.text;
     let found = RwSignal::new(None::<Vec<FileMatch>>);
     let latest = StoredValue::new(0_u32);
     Effect::new(move || {
@@ -351,7 +353,7 @@ pub fn ExplorerPage() -> impl IntoView {
         let folder = folder_on_screen(cockpit);
         latest.update_value(|n| *n += 1);
         let ask = latest.get_value();
-        let Some(folder) = folder.filter(|_| !text.is_empty()) else {
+        let Some(folder) = folder.filter(|_| !text.is_empty() && !search.on.get()) else {
             found.set(None);
             return;
         };
@@ -468,7 +470,7 @@ pub fn ExplorerPage() -> impl IntoView {
                 <Icon glyph=Glyph::Search />
                 <input
                     type="search"
-                    placeholder="Search files"
+                    placeholder=move || search.placeholder()
                     aria-label="Search the files of this project"
                     autocomplete="off"
                     autocapitalize="off"
@@ -478,9 +480,12 @@ pub fn ExplorerPage() -> impl IntoView {
                     on:keydown=move |event| if event.key() == "Escape" && !query.with_untracked(String::is_empty) {
                         event.stop_propagation();
                         query.set(String::new());
+                    } else {
+                        search.on_key(&event);
                     }
                 />
             </div>
+            <TextSwitch />
             {move || explorer.error.get().map(|error| view! {
                 <div class="error-box left-error" role="alert">
                     <span>{error}</span>
@@ -490,7 +495,8 @@ pub fn ExplorerPage() -> impl IntoView {
                 </div>
             })}
             <UnsavedFiles root=root />
-            <div class="tree" node_ref=list role="region" aria-label="Files of the project" on:keydown=on_key>
+            <TextResults />
+            <div class="tree" hidden=move || search.is_shown() node_ref=list role="region" aria-label="Files of the project" on:keydown=on_key>
                 <Show when=move || found.with(Option::is_none) fallback=move || view! {
                     <ul>
                         <For each=move || found.get().unwrap_or_default() key=|file| file.path.clone() let:file>

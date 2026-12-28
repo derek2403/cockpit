@@ -318,6 +318,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     provide_context(files);
     provide_context(Explorer::new(cockpit));
     provide_context(Previews::new());
+    provide_context(crate::textsearch::TextSearch::new(cockpit));
 
     listen(&window(), "popstate", move |_| {
         let route = Route::parse(&fragment());
