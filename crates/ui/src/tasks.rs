@@ -145,7 +145,11 @@ pub fn StopTask(task: Signal<TaskInfo>) -> impl IntoView {
 
 /// One task in the panel.
 #[component]
-pub fn TaskRow(#[prop(into)] task: Signal<TaskInfo>, can_stop: Signal<bool>) -> impl IntoView {
+pub fn TaskRow(
+    depth: usize,
+    #[prop(into)] task: Signal<TaskInfo>,
+    can_stop: Signal<bool>,
+) -> impl IntoView {
     let state = move || mark(task.with(|task| task.state));
     let activity = move || {
         task.with(|task| {
@@ -154,7 +158,7 @@ pub fn TaskRow(#[prop(into)] task: Signal<TaskInfo>, can_stop: Signal<bool>) -> 
         })
     };
     view! {
-        <li class="task">
+        <li class="task" class:nested=depth!=0 style:margin-left=format!("{}px",depth.min(4)*12)>
             <i class=move || format!("dot {}", state().0) aria-hidden="true"></i>
             <span class="task-title" title=move || task.with(|task| task.title.clone())>
                 {move || task.with(|task| task.title.clone())}

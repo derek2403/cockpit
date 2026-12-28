@@ -111,11 +111,37 @@ pub fn Working() -> impl IntoView {
 
 #[component]
 fn Rows(#[prop(into)] tasks: Signal<Vec<WorkingTask>>) -> impl IntoView {
-    let keys = move || tasks.with(|all| all.iter().map(|t| t.task.key.clone()).collect::<Vec<_>>());
+    let cockpit = crate::state::use_cockpit();
+    let keys = move || {
+        let session = cockpit.route.with(|r| r.session.clone());
+        let children = tasks.with(|all| {
+            cockpit.brain.agents.with(|a| {
+                let tree = a
+                    .value
+                    .iter()
+                    .flatten()
+                    .find(|s| Some(&s.session_id) == session.as_ref());
+                all.iter()
+                    .map(|w| protocol::AgentChild {
+                        task: w.task.clone(),
+                        waiting: false,
+                        parent: tree
+                            .and_then(|t| t.children.iter().find(|c| c.task.key == w.task.key))
+                            .and_then(|c| c.parent.clone()),
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        crate::brain_tree::order(&children)
+            .into_iter()
+            .map(|(idx, depth)| (children[idx].task.key.clone(), depth))
+            .collect::<Vec<_>>()
+    };
     view! {
         <ul class="tasks">
-            <For each=keys key=String::clone let:key>
+            <For each=keys key=Clone::clone let:row>
                 {
+                    let (key,depth)=row;
                     // A row is still there for a moment when its task has gone.
                     let at_work = Memo::new(move |last: Option<&Option<WorkingTask>>| {
                         let found = tasks.with(|all| all.iter().find(|t| t.task.key == key).cloned());
@@ -128,7 +154,7 @@ fn Rows(#[prop(into)] tasks: Signal<Vec<WorkingTask>>) -> impl IntoView {
                         if is_workflow {
                             view! { <Workflow task=task agents=Signal::derive(move || at_work.with(agents_of)) /> }.into_any()
                         } else {
-                            view! { <TaskRow task=task can_stop=Signal::derive(move || at_work.with(|work| work.can_stop)) /> }.into_any()
+                            view! { <TaskRow depth=depth task=task can_stop=Signal::derive(move || at_work.with(|work| work.can_stop)) /> }.into_any()
                         }
                     })
                 }

@@ -277,7 +277,7 @@ impl Cockpit {
         push::watch(self);
         self.changes.watch(self);
         Effect::new(move || {
-            if self.left.get() == Page::Brain {
+            if self.left.get() == Page::Brain || self.panel_open.get() {
                 self.refresh_agents();
             }
         });

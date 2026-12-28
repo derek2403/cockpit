@@ -17,7 +17,7 @@ use wasm_bindgen_futures::spawn_local;
 
 /// Put children below their parent even if the CLI reported them out of order.
 /// If a parent is missing (e.g. evicted), keep the remaining branch reachable.
-fn order(children: &[AgentChild]) -> Vec<(usize, usize)> {
+pub(crate) fn order(children: &[AgentChild]) -> Vec<(usize, usize)> {
     let mut branches = HashMap::<&str, Vec<usize>>::new();
     let keys: HashSet<_> = children.iter().map(|c| c.task.key.as_str()).collect();
     let mut roots = vec![];
@@ -140,7 +140,20 @@ fn Member(
     };
     let show = RwSignal::new(true);
     let name = member.name.clone();
-    let model = member.options.model.clone();
+    let model = member
+        .options
+        .model
+        .clone()
+        .or_else(|| Some("Default".into()));
+    let branch = move || {
+        cockpit.folders.with(|f| {
+            f.value
+                .iter()
+                .flatten()
+                .find(|f| f.name == folder.get_value())
+                .and_then(|f| f.git_branch.clone())
+        })
+    };
     let info = move || {
         snapshot.with(|row| {
             let row = row.as_ref();
@@ -199,6 +212,7 @@ fn Member(
                 </button>
                 <div class="cluster-stats">
                     <span>{if can_edit {"Can edit"}else if plans_first {"Plans first"}else{"Plan only"}}</span>
+                    {move ||branch().map(|b|view!{<span title=folder.get_value()><Icon glyph=Glyph::Branch/>{b}</span>})}
                     {own_checkout.then(||view!{<span>{folder.get_value()}</span>})}
                     {own_checkout.then(||view!{<button type="button" class="button is-quiet" on:click=move |_|{
                         cockpit.navigate(base_folder.clone(),None,false);

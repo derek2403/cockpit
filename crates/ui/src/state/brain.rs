@@ -127,7 +127,9 @@ impl Cockpit {
     }
 
     pub(super) fn refresh_agents(self) {
-        if self.left.get_untracked() != Page::Brain || is_hidden() {
+        if (self.left.get_untracked() != Page::Brain && !self.panel_open.get_untracked())
+            || is_hidden()
+        {
             return;
         }
         self.brain.live.get_value().run(move || async move {
