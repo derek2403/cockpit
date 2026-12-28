@@ -465,6 +465,8 @@ echo '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_
 delta "Hel"
 delta "lo "
 if [ "$prompt" = hold ]; then
+    # The sh of macOS ignores an interrupt that comes just as a command in it ends.
+    trap 'trap - INT; kill -INT $$' INT
     touch "$HOME/started"
     wait_for go
 fi
