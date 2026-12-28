@@ -160,10 +160,9 @@ pub(super) fn Memory(room: Room) -> impl IntoView {
         <aside class="plan-notes" aria-label="Memory and rules">
             <div class="plan-bar">
                 <h2><Icon glyph=Glyph::Pin/>"Memory and rules"</h2>
-                <button class="icon-button plan-return" aria-label="Close memory" on:click=move |_|room.memory.set(false)><Icon glyph=Glyph::Close/></button>
+                <button class="icon-button plan-return" aria-label="Close memory" title="Close memory" on:click=move |_|room.show_memory(false)><Icon glyph=Glyph::Close/></button>
             </div>
             <div class="plan-list" node_ref=scroll>
-
                 <div class="plan-memory-tabs" role="group" aria-label="Memory scope">
                     <button class:active=move||room.scope.get()=="project" on:click=move |_|change_scope(room,"project")>"Project"</button>
                     <button class:active=move||room.scope.get()=="task" on:click=move |_|change_scope(room,"task")>"Task"</button>
@@ -190,13 +189,13 @@ pub(super) fn Memory(room: Room) -> impl IntoView {
                             }).collect_view()}
                         </div>
                         <textarea aria-label="Memory entry" placeholder="What should agents know?" rows="5" node_ref=field bind:value=room.note readonly=room.busy></textarea>
-                        <span class:over=move||{ length() > 1500 }>{length}" / 1500"</span>
+                        <span class:over=move||{ length() > 1500 }>{move || (length() > 1200).then(|| format!("{} / 1500", length()))}</span>
                         <button class="button is-quiet" disabled=room.busy on:click=move |_|cancel()>"Cancel"</button>
                         <button class="button is-primary" disabled=disabled on:click=save>{move ||match room.scope.get().as_str(){"project"=>"Save to project","task"=>"Save to task",_=>"Save rule"}}</button>
                     </div>
                 </Show>
                 <Show when=move||room.scope.get()=="project" && !editing.get()>
-                    <button class="plan-review-import" disabled=importing on:click=load_claude_notes>{move||if importing.get() {"Loading…"} else if imported.with(Option::is_some) {"Close Claude notes"} else {"Review Claude project notes"}}</button>
+                    <button class="plan-review-import" disabled=importing on:click=load_claude_notes>{move||if importing.get() {"Loading…"} else if imported.with(Option::is_some) {"Close Claude’s notes"} else {"Add from Claude’s own notes"}}</button>
                     {move||imported.get().map(|rows|view!{
                         <div class="plan-import-list">
                             <p>{if rows.is_empty(){"No Claude notes to review."}else{"Check each note for sensitive information before sharing it."}}</p>
@@ -212,12 +211,15 @@ pub(super) fn Memory(room: Room) -> impl IntoView {
                                         <b>{candidate.name}</b>
                                         <p>{preview}</p>
                                         {candidate.truncated.then_some("Only the first 1500 characters will be shared.")}
-                                        <button class="button" disabled=room.busy on:click=approve>"Approve into project memory"</button>
+                                        <button class="button" disabled=room.busy on:click=approve>"Add to project memory"</button>
                                     </article>
                                 }
                             }).collect_view()}
                         </div>
                     })}
+                </Show>
+                <Show when=move||room.plan.with(Option::is_some) && notes.with(Vec::is_empty) && !editing.get()>
+                    <p class="plan-none">{move||if room.scope.get()=="rules" {"No rules yet."} else {"No notes yet. Agents add what they decide, and “Save to project memory” under a reply keeps it here."}}</p>
                 </Show>
                 <For each=move||notes.get().into_iter().rev() key=|n|(n.id.clone(),n.at_ms,n.unread,n.history.len()) let:note>
                     <Note room=room note=note/>

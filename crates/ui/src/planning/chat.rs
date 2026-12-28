@@ -150,7 +150,7 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
                             ().into_any()
                         }else if empty() {
                             view!{
-                                <p>"Choose a lead and the subagent roles it can delegate to. You can add more clusters anytime."</p>
+                                <p>"A cluster is one Claude or Codex chat with its own part of the work. You can add more anytime."</p>
                                 {move ||task.get().map(|t|view!{<NewCluster task=t/>})}
                             }.into_any()
                         }else{
@@ -186,7 +186,7 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
             <Show when=move ||started.get()>
                 <div class="plan-closed">
                     {move ||if done(){
-                        view!{<span>"This task is done. Reopen it in Task details to continue."</span>}.into_any()
+                        view!{<span>"This task is done. Reopen it in the Brain panel to continue."</span>}.into_any()
                     }else{
                         task.get().map(|t|view!{<NewCluster task=t/>}).into_any()
                     }}
@@ -195,7 +195,7 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
         }>
             <div class="plan-compose">
                 <div class="plan-input">
-                    <div class="plan-audience" role="group" aria-label="Choose leads to reply">
+                    <div class="plan-audience" role="group" aria-label="Choose who replies">
                         <span>"To"</span>
                         {move || members.get().into_iter().map(|m|{
                             let id=StoredValue::new(m.session_id);
@@ -212,8 +212,8 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
                             }
                         }).collect_view()}
                     </div>
-                    <textarea rows="2" node_ref=field aria-label="Message cluster leads"
-                        placeholder="Ask your leads to plan together…" maxlength="8000" prop:value=move ||draft.get()
+                    <textarea rows="2" node_ref=field aria-label="Message the clusters"
+                        placeholder="Ask your clusters to plan together…" maxlength="8000" prop:value=move ||draft.get()
                         readonly=room.busy
                         on:input=move |e|write(event_target_value(&e))
                         on:keydown=move |ev|{
@@ -223,15 +223,15 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
                             }
                         }></textarea>
                     <div class="plan-send">
-                        <button type="button" class="button draft-cards" disabled=move ||busy() || selected.with(Vec::is_empty) || !draft.with(String::is_empty) title="Prefill a card drafting prompt for the first selected lead" on:click=draft_cards>"Ask one lead for cards"</button>
+                        <button type="button" class="button draft-cards" disabled=move ||busy() || selected.with(Vec::is_empty) || !draft.with(String::is_empty) title="Ask the first cluster to turn the plan into cards for the board" on:click=draft_cards><Icon glyph=Glyph::Columns/>"Make cards"</button>
                         <span>{move || if room.pending(){
-                            "Waiting for leads…".to_owned()
+                            "Waiting for replies…".to_owned()
                         }else{match selected.with(Vec::len){
-                            0 => "Select at least one lead".to_owned(),
-                            1 => "Plan mode · 1 turn".to_owned(),
-                            n => format!("Plan mode · {n} turns"),
+                            0 => "Choose who replies".to_owned(),
+                            1 => "Plans only".to_owned(),
+                            n => format!("{n} replies · Plans only"),
                         }}}</span>
-                        <button type="button" class="button is-primary" aria-label="Send to leads" disabled=disabled on:click=move |_|send()>
+                        <button type="button" class="button is-primary" aria-label="Send" disabled=disabled on:click=move |_|send()>
                             <Icon glyph=Glyph::Send/>
                         </button>
                     </div>
@@ -289,7 +289,7 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
         room.note.set(text.get_value());
         room.source.set(Some(message.id.clone()));
         room.editing.set(true);
-        room.memory.set(true);
+        room.show_memory(true);
     };
     view! {
         <article class="plan-message" class:from-user=user class:failed=failed>
@@ -297,7 +297,7 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
                 {if user {
                     view!{<b>"You"</b><span>{format!("to {}",message.recipients.join(", "))}</span>}.into_any()
                 } else {
-                    view!{<button type="button" title="Open lead chat" disabled=move ||lead.with(Option::is_none) on:click=open>
+                    view!{<button type="button" title="Open this chat" disabled=move ||lead.with(Option::is_none) on:click=open>
                         {move ||lead.get().map(|m|view!{ <AgentMark agent=m.agent/> })}
                         <b>{name}</b>
                         <Show when=has_lead><Icon glyph=Glyph::Chevron/></Show>
@@ -317,7 +317,7 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
             }}
             {(!user && message.state==PlanState::Done && !is_over).then(||view!{
                 <button class="plan-keep" type="button" disabled=room.busy on:click=move |_|super::board::import_message(room,message_id.clone())>
-                    <Icon glyph=Glyph::Rows/>"Import drafts"
+                    <Icon glyph=Glyph::Rows/>"Add to board"
                 </button>
             })}
             {(!user && message.state==PlanState::Done).then(||view!{
