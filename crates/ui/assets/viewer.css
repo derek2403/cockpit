@@ -1,0 +1,214 @@
+/* Diagrams in Markdown, and the kinds of files that have a view of their own. */
+
+.diagram {
+  display: none;
+  width: 100%;
+  padding: 16px 12px;
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.diagram img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.diagram.is-large {
+  max-height: 80vh;
+  cursor: zoom-out;
+}
+
+.diagram.is-large img {
+  max-width: none;
+  zoom: 1.4;
+}
+
+.code.is-drawn:not(.shows-code) .diagram { display: block; }
+.code.is-drawn:not(.shows-code) pre { display: none; }
+.code-head .copy + .copy { margin-left: 0; }
+.code-head span:first-child { margin-right: auto; }
+
+.beside-picture {
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  vertical-align: middle;
+}
+
+.beside-picture:not([src]) { display: none; }
+
+/* Tables */
+
+.file-body:has(> .file-table) {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.file-body:has(> .file-table) > .file-cut { margin: 0; padding: 10px 16px; }
+
+.file-table {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.file-view.is-alone .file-body:has(> .file-table) { padding-bottom: 0; }
+.file-view.is-alone .file-table { padding-bottom: var(--room); }
+
+.file-table table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--size-meta);
+  line-height: 18px;
+}
+
+.file-table :is(th, td) {
+  max-width: 360px;
+  padding: 5px 10px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Narrow enough to break words, but not to one letter per line. */
+.file-table table { width: max-content; }
+
+.file-table th {
+  position: sticky;
+  background: var(--side);
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.file-table thead th { z-index: 1; top: 0; }
+
+.file-table :is(tbody th, thead th:first-child) {
+  left: 0;
+  color: var(--muted);
+  font-weight: 400;
+  text-align: right;
+}
+
+.file-table thead th:first-child { z-index: 2; }
+.file-table .is-number { text-align: right; font-variant-numeric: tabular-nums; }
+
+.file-sheets {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 6px 10px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+
+.file-sheets button {
+  flex: none;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.file-sheets button:hover { color: var(--strong); }
+.file-sheets button[aria-pressed="true"] { background: var(--selected); color: var(--strong); }
+
+/* PDF */
+
+.file-body:has(> .pdf) { padding: 0; overflow: hidden; }
+.file-view.is-alone .file-body:has(> .pdf) { padding-bottom: 0; }
+
+.pdf { position: relative; height: 100%; min-height: 260px; }
+
+.pdf-scroll {
+  height: 100%;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+}
+
+.pdf-scroll:focus { outline: 0; }
+.file-view.is-alone .pdf-scroll { padding-bottom: calc(64px + var(--room)); }
+.pdf-pages { width: 100%; }
+
+.pdf-page {
+  position: relative;
+  margin: 0 auto 12px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 20%);
+}
+
+.pdf-page canvas { display: block; width: 100%; height: 100%; }
+
+.pdf-bar {
+  position: absolute;
+  bottom: calc(12px + var(--room));
+  left: 50%;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  transform: translateX(-50%);
+}
+
+.pdf-bar[hidden] { display: none; }
+
+.pdf-place {
+  min-width: 64px;
+  min-height: 32px;
+  border: 0;
+  background: none;
+  font-size: var(--size-meta);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The words of a page over its picture, to be selected. After web/pdf_viewer.css of pdf.js. */
+.pdf-words {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  color-scheme: only light;
+  line-height: 1;
+  text-align: initial;
+  text-size-adjust: none;
+  transform-origin: 0 0;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.pdf-words :is(span, br) {
+  position: absolute;
+  color: transparent;
+  cursor: text;
+  white-space: pre;
+  transform-origin: 0% 0%;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pdf-words > :not(.markedContent),
+.pdf-words .markedContent span:not(.markedContent) {
+  font-size: calc(var(--text-scale-factor) * var(--font-height, 0));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(var(--min-font-size-inv));
+}
+
+.pdf-words .markedContent { display: contents; }
+.pdf-words ::selection { background: rgb(0 90 255 / 28%); }

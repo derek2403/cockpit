@@ -126,7 +126,7 @@ fn ProseView(entry_key: Option<u64>, prose: Prose, at_ms: Option<u64>) -> impl I
         <article id=entry_key.map(|key|format!("message-{key}")) class="entry is-step is-claude" aria-label="Reply" title=at_ms.map(local_time)>
             <i class="dot" aria-hidden="true"></i>
             <div class="markdown" node_ref=settled inner_html=initial></div>
-            <div class="markdown" node_ref=tail></div>
+            <div class="markdown" node_ref=tail data-arriving></div>
             <Show when=move || !is_live.get()>
                 <CopyReply text=written.clone() />
                 {entry_key.map(|key|view!{<crate::library::Fork key=key />})}

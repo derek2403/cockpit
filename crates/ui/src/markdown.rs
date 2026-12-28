@@ -113,11 +113,143 @@ fn file_button(path: &str) -> String {
     )
 }
 
+/// Where the text is from, which decides what a path in it means.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Other,
+    /// Paths are of the project, or wherever the agent works.
+    Chat,
+    /// Paths begin at the folder of the file.
+    File,
+}
+
+/// A path from a Markdown file to one beside it, without what the web adds to it.
+fn neighbour(url: &str) -> Option<String> {
+    let path = url.split(['#', '?']).next()?;
+    let path = unescape(path);
+    let is_path = !path.is_empty()
+        && !path.starts_with("//")
+        && !path.contains([':', '\\'])
+        && !path.chars().any(char::is_control)
+        && path.rsplit('/').next()?.contains('.');
+    (is_path && !path.ends_with('.')).then_some(path)
+}
+
+/// `%20` and the like.
+fn unescape(text: &str) -> String {
+    let mut out = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let code = after.get(..2).filter(|_| first == b'%');
+        let code = code.and_then(|c| std::str::from_utf8(c).ok());
+        match code.and_then(|c| u8::from_str_radix(c, 16).ok()) {
+            Some(byte) => {
+                out.push(byte);
+                rest = &after[2..];
+            }
+            None => {
+                out.push(first);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
+/// `path` as seen from the folder of `file`.
+pub fn beside(file: &str, path: &str) -> String {
+    let mut parts: Vec<&str> = if path.starts_with('/') {
+        Vec::new()
+    } else {
+        let folder = file.rsplit_once('/').map_or("", |(folder, _)| folder);
+        folder.split('/').filter(|part| !part.is_empty()).collect()
+    };
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// Has no address yet, so nothing loads. The viewer gives it one.
+fn local_picture(path: &str, alt: &str) -> String {
+    format!(
+        r#"<img class="beside-picture" data-picture="{}" alt="{}">"#,
+        escape(path),
+        escape(alt)
+    )
+}
+
+/// The pictures and the text of HTML in a file, as most README files have a little.
+fn text_of_html(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(at) = rest.find('<') {
+        out += &escape(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.split_once("-->").map_or("", |(_, after)| after);
+            continue;
+        }
+        let is_tag = rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c));
+        let Some(end) = rest.find('>').filter(|_| is_tag) else {
+            out += "&lt;";
+            rest = &rest[1..];
+            continue;
+        };
+        let tag = &rest[1..end];
+        rest = &rest[end + 1..];
+        let name = tag.split([' ', '\n', '\t', '/']).next().unwrap_or("");
+        if name.eq_ignore_ascii_case("br") {
+            out += "<br>";
+        } else if name.eq_ignore_ascii_case("img") {
+            let source = attribute(tag, "src").unwrap_or_default();
+            let alt = attribute(tag, "alt").unwrap_or_default();
+            if let Some(path) = neighbour(source) {
+                out += &local_picture(&path, alt);
+            } else if let Some(url) = safe_url(source, LinkType::Inline) {
+                let alt = if alt.is_empty() { "image" } else { alt };
+                out += &anchor(&url, "", r#" class="image-link""#);
+                out += &escape(alt);
+                out += "</a>";
+            }
+        }
+    }
+    out + &escape(rest)
+}
+
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    // ASCII lowering keeps all offsets.
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(name).map(|at| from + at) {
+        from = at + name.len();
+        let is_whole = tag[..at].ends_with(char::is_whitespace);
+        let Some(value) = tag[from..].trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let value = value.trim_start();
+        if !is_whole {
+            continue;
+        }
+        return match value.chars().next()? {
+            quote @ ('"' | '\'') => value[1..].split(quote).next(),
+            _ => value.split(char::is_whitespace).next(),
+        };
+    }
+    None
+}
+
 struct Sanitize<'a, I> {
     events: I,
     /// One flag per open link or image: whether it wrote an anchor.
     anchors: Vec<&'static str>,
-    chat: bool,
+    origin: Origin,
     image_text: Vec<bool>,
     queued: Option<Event<'a>>,
 }
@@ -146,6 +278,52 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
             return Some(event);
         }
         let event = self.events.next()?;
+        if self.origin == Origin::File {
+            match event {
+                Event::Start(Tag::HtmlBlock) => {
+                    let mut raw = String::new();
+                    for event in self.events.by_ref() {
+                        match event {
+                            Event::End(TagEnd::HtmlBlock) => break,
+                            Event::Html(part) | Event::Text(part) => raw += &part,
+                            _ => {}
+                        }
+                    }
+                    let text = text_of_html(&raw);
+                    return Some(Event::Html(match text.trim() {
+                        "" => "".into(),
+                        text => format!("<p>{text}</p>\n").into(),
+                    }));
+                }
+                Event::InlineHtml(raw) => {
+                    return Some(Event::InlineHtml(text_of_html(&raw).into()));
+                }
+                Event::Start(Tag::Image { ref dest_url, .. })
+                    if let Some(path) = neighbour(dest_url) =>
+                {
+                    let (mut alt, mut depth) = (String::new(), 0);
+                    for event in self.events.by_ref() {
+                        match event {
+                            Event::Start(Tag::Image { .. }) => depth += 1,
+                            Event::End(TagEnd::Image) if depth == 0 => break,
+                            Event::End(TagEnd::Image) => depth -= 1,
+                            Event::Text(text) | Event::Code(text) => alt += &text,
+                            _ => {}
+                        }
+                    }
+                    return Some(Event::InlineHtml(local_picture(&path, &alt).into()));
+                }
+                Event::Start(Tag::Link { ref dest_url, .. })
+                    if self.anchors.is_empty()
+                        && let Some(path) = neighbour(dest_url) =>
+                {
+                    self.anchors.push("</button>");
+                    return Some(Event::InlineHtml(file_button(&path).into()));
+                }
+                _ => {}
+            }
+        }
+        let is_chat = self.origin == Origin::Chat;
         if let Some(seen) = self.image_text.last_mut()
             && matches!(event, Event::Text(_) | Event::Code(_))
         {
@@ -161,7 +339,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
                 title,
                 ..
             }) => {
-                if self.chat && self.anchors.is_empty() && file_reference(&dest_url).is_some() {
+                if is_chat && self.anchors.is_empty() && file_reference(&dest_url).is_some() {
                     self.anchors.push("</button>");
                     Event::InlineHtml(file_button(&dest_url).into())
                 } else {
@@ -169,7 +347,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
                 }
             }
             Event::Code(code)
-                if self.chat && self.anchors.is_empty() && file_reference(&code).is_some() =>
+                if is_chat && self.anchors.is_empty() && file_reference(&code).is_some() =>
             {
                 Event::InlineHtml(
                     format!(
@@ -180,7 +358,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
                     .into(),
                 )
             }
-            Event::Text(text) if self.chat && self.anchors.is_empty() && text.contains('.') => {
+            Event::Text(text) if is_chat && self.anchors.is_empty() && text.contains('.') => {
                 let mut html = String::new();
                 for word in text.split_inclusive(char::is_whitespace) {
                     let candidate = word.trim_end().trim_matches(['(', ')', ',', '.', ';']);
@@ -209,7 +387,7 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
                 ..
             }) => {
                 self.image_text.push(false);
-                if self.chat && self.anchors.is_empty() && file_reference(&dest_url).is_some() {
+                if is_chat && self.anchors.is_empty() && file_reference(&dest_url).is_some() {
                     self.anchors.push("</button>");
                     return Some(Event::InlineHtml(file_button(&dest_url).into()));
                 }
@@ -250,10 +428,14 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
                 };
                 let head = format!(
                     concat!(
-                        r#"<div class="code"><div class="code-head"><span>{}</span>"#,
+                        r#"<div class="code"{}><div class="code-head"><span>{}</span>"#,
                         r#"<button type="button" class="copy" data-copy>Copy</button></div>"#,
                         r#"<pre tabindex="0"><code>"#
                     ),
+                    match language {
+                        "mermaid" => " data-diagram",
+                        _ => "",
+                    },
                     escape(language)
                 );
                 let mut code = String::new();
@@ -274,16 +456,21 @@ impl<'a, I: Iterator<Item = Event<'a>>> Iterator for Sanitize<'a, I> {
 }
 
 pub fn to_html(text: &str) -> String {
-    render(text, false)
+    render(text, Origin::Other)
 }
 
 pub fn reply_html(text: &str) -> String {
-    render(text, true)
+    render(text, Origin::Chat)
 }
 
-fn render(text: &str, chat: bool) -> String {
+/// A Markdown file. See [`beside`] for the paths in `data-picture` and `data-file`.
+pub fn file_html(text: &str) -> String {
+    render(text, Origin::File)
+}
+
+fn render(text: &str, origin: Origin) -> String {
     let events = Sanitize {
-        chat,
+        origin,
         events: Parser::new_ext(text, options()),
         anchors: Vec::new(),
         image_text: Vec::new(),
@@ -350,6 +537,7 @@ mod tests {
             "hr",
             "br",
             "input",
+            "img",
         ];
         for tag in html.split('<').skip(1) {
             let tag = &tag[..tag.find('>').expect("closed tag")];
@@ -374,6 +562,50 @@ mod tests {
                 "unsafe href in {html}"
             );
         }
+    }
+
+    #[test]
+    fn a_file_shows_what_lies_beside_it() {
+        let html = file_html(concat!(
+            "![A *plan*](img/a%20b.png) [guide](../GUIDE.md#top) [web](https://e.com/a.md)\n\n",
+            "![far](https://e.com/x.png) [here](#top) ![x](javascript:a.png)\n\n",
+            "<p align=\"center\">\n  <img width=20 data-src=\"no.png\" src='logo.svg' alt=\"L\">\n</p>\n\n",
+            "<!-- hidden -->\n\na<br>b <script>alert(1)</script> 1 < 2\n",
+        ));
+        assert!(html.contains(r#"data-picture="img/a b.png" alt="A plan""#));
+        assert!(html.contains(r#"data-picture="logo.svg" alt="L""#));
+        assert_eq!(html.matches("<img").count(), 2);
+        assert!(html.contains(r#"data-file="../GUIDE.md""#) && !html.contains("hidden"));
+        assert!(html.contains("a<br>b") && html.contains("1 &lt; 2"));
+        assert!(!html.contains(" src=") && !html.contains("<script"));
+        assert_inert(&html);
+        for source in [
+            "<img src=x.png onerror=alert(1)>",
+            "<img src='a.png\" onerror=\"x'>",
+            "![\"><b onload=x>](a.png)",
+            "<img alt='<' src=\"a.png\"><svg/onload=x>",
+        ] {
+            assert_inert(&file_html(source));
+        }
+    }
+
+    #[test]
+    fn paths_begin_at_the_folder_of_the_file() {
+        for (path, whole) in [
+            ("a.png", "/x/docs/a.png"),
+            ("./img/a.png", "/x/docs/img/a.png"),
+            ("../../../a.png", "/a.png"),
+            ("/y/a.png", "/y/a.png"),
+        ] {
+            assert_eq!(beside("/x/docs/README.md", path), whole);
+        }
+    }
+
+    #[test]
+    fn diagrams_are_marked() {
+        let html = reply_html("```mermaid\ngraph TD; A-->B\n```\n\n```rust\nx\n```");
+        assert_eq!(html.matches("data-diagram").count(), 1);
+        assert_inert(&html);
     }
 
     #[test]
