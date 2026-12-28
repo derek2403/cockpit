@@ -185,10 +185,15 @@ fn sniff(head: &[u8]) -> Option<(FileContent, &'static str)> {
     }
 }
 
+/// Sent as bytes to be saved nonetheless: the app draws it by itself.
+fn is_pdf(head: &[u8]) -> bool {
+    head.starts_with(b"%PDF-")
+}
+
 /// The text at the beginning of a file, or `None` if it does not look like text.
 fn text(mut bytes: Vec<u8>, cut: bool) -> Option<String> {
     let is_odd = |b: &u8| b.is_ascii_control() && !b"\t\n\r\x08\x0c\x1b".contains(b);
-    if bytes.starts_with(b"%PDF-") || bytes.iter().any(is_odd) {
+    if is_pdf(&bytes) || bytes.iter().any(is_odd) {
         return None;
     }
     if cut {
@@ -225,6 +230,10 @@ pub async fn preview(
         let known = sniff(&head(&file).map_err(|e| failed(&e))?);
         let content = match known {
             Some((content, _)) => content,
+            None if is_pdf(&head(&file).map_err(|e| failed(&e))?) => FileContent::Pdf,
+            None if super::sheets::is_workbook(&path) => {
+                super::sheets::read(&file, meta.len()).unwrap_or(FileContent::Other)
+            }
             None => {
                 let mut start = Vec::new();
                 let mut limited = (&file).take(PREVIEW as u64);

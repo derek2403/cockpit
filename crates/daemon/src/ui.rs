@@ -35,6 +35,7 @@ pub async fn serve(State(state): State<Shared>, req: Request) -> Response {
     }
     let immutable = path.split('/').any(has_content_hash);
     let is_worker = path == "/sw.js";
+    let is_pdf_worker = path == "/vendor/pdfjs/pdf.worker.min.mjs";
     let files = ServeDir::new(&state.config.ui_dir)
         .append_index_html_on_directories(false)
         .precompressed_br()
@@ -51,6 +52,16 @@ pub async fn serve(State(state): State<Shared>, req: Request) -> Response {
         };
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static(caching));
+    if is_pdf_worker {
+        // It takes PDF files apart, away from the page. Pictures in them need its wasm.
+        res.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; \
+                 frame-ancestors 'none'",
+            ),
+        );
+    }
     if is_worker {
         // The service worker has a policy of its own; it only loads the notification icon.
         res.headers_mut().insert(

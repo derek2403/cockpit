@@ -363,7 +363,24 @@ async fn previews_go_by_content() {
     assert_eq!(content("a.txt", PNG).await, FileContent::Image);
     assert_eq!(content("a.png", b"text").await, whole("text"));
     assert_eq!(content("film.mp4", MP4).await, FileContent::Video);
-    assert_eq!(content("a.pdf", b"%PDF-1.7\n").await, FileContent::Other);
+    assert_eq!(content("a.pdf", b"%PDF-1.7\n").await, FileContent::Pdf);
+    assert_eq!(content("a.xlsx", b"PK\x03\x04").await, FileContent::Other);
+    let book = include_bytes!("book.xlsx");
+    let FileContent::Sheets { sheets } = content("book.xlsx", book).await else {
+        panic!("not a workbook");
+    };
+    assert_eq!(sheets.len(), 2);
+    assert_eq!((sheets[0].name.as_str(), sheets[0].cut), ("Sales", false));
+    let rows = [
+        vec!["Item", "Price", "Date", "Paid"],
+        vec!["Tea & cake", "4.3", "2026-12-28", "TRUE"],
+        vec![],
+        vec!["", "0.3", "2026-12-28 15:30"],
+    ];
+    assert_eq!(sheets[0].rows, rows);
+    // One cell far away must not take the memory for all those before it.
+    assert_eq!(sheets[1].rows, [["near"]]);
+    assert!(sheets[1].cut);
     assert_eq!(content("a.bin", b"a\0b").await, FileContent::Other);
     let long = "\u{e9}".repeat(300 << 10);
     let FileContent::Text { text, cut } = content("long.txt", long.as_bytes()).await else {

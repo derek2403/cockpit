@@ -18,6 +18,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 base64 = "0.22"
+calamine = "0.41"
 dotenvy = "0.15"
 futures-util = { version = "0.3", default-features = false }
 hyper = { version = "1", features = ["client", "http1", "server"] }
@@ -37,6 +38,7 @@ tower-http = { version = "0.6", features = ["compression-gzip", "cors", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 futures-util = { version = "0.3", features = ["sink"] }

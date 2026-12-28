@@ -1,4 +1,4 @@
-//! Pictures and pages that an agent names in a chat. Most of them lie in a temporary folder outside
+//! Pictures and documents that an agent names in a chat. Most of them lie in a temporary folder outside
 //! the home folder, or are named without their folder, so they have to be looked for.
 
 use super::*;
@@ -45,22 +45,22 @@ pub async fn picture(
     .map(Json)
 }
 
-/// `GET /api/sessions/{id}/page`: where the page is, which is then opened as other files are.
+/// `GET /api/sessions/{id}/page`: where a page or another document is, which is then opened as other files are.
 pub async fn page(
     State(state): State<Shared>,
     axum::extract::Path(id): axum::extract::Path<String>,
     query: Result<Query<PictureQuery>, QueryRejection>,
 ) -> Reply<String> {
     let PictureQuery { folder, name } = parsed(query)?;
-    if !is_page(&name) {
-        return Err(bad_request("This file is not a page"));
+    if !is_document(&name) {
+        return Err(bad_request("This is no document to look for"));
     }
     let id = session_id(&id)?;
     let cwd = crate::routes::resolve(&state, &folder).await?;
     work(move || {
         let found = find(&state, &cwd, id, &name).ok_or_else(|| {
             bad_request(
-                "This page is no longer on the Mac, or it was never saved. The Mac clears \
+                "This file is no longer on the Mac, or it was never saved. The Mac clears \
                  temporary files after a while.",
             )
         })?;

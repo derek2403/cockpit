@@ -171,7 +171,21 @@ pub enum FileContent {
     Image,
     Video,
     Audio,
+    Pdf,
+    /// The beginning of each sheet of a workbook.
+    Sheets {
+        sheets: Vec<Sheet>,
+    },
     Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sheet {
+    pub name: String,
+    /// As text. Empty rows are there, empty cells at their ends are not.
+    pub rows: Vec<Vec<String>>,
+    /// Whether there are more rows or columns.
+    pub cut: bool,
 }
 
 /// `POST /api/files/ticket`: an address for one file that needs no token, for a few minutes.
@@ -198,10 +212,20 @@ pub struct FileTicket {
     pub page: bool,
 }
 
+fn ends_with_one_of(name: &str, endings: &[&str]) -> bool {
+    let ending = name.rsplit_once('.').map(|(_, ending)| ending);
+    ending.is_some_and(|e| endings.iter().any(|known| e.eq_ignore_ascii_case(known)))
+}
+
 /// Whether a file with this name is a web page.
 pub fn is_page(name: &str) -> bool {
-    let ending = name.rsplit_once('.').map(|(_, ending)| ending);
-    ending.is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+    ends_with_one_of(name, &["html", "htm"])
+}
+
+/// Whether it is something that agents hand over to be read: a page, a table or a text. These
+/// are looked for if a chat names one without its folder, also in temporary folders.
+pub fn is_document(name: &str) -> bool {
+    is_page(name) || ends_with_one_of(name, &["pdf", "md", "csv", "tsv", "xlsx", "xlsm"])
 }
 
 /// `POST /api/files/folder` makes the folder `name` in `path`, `POST /api/files/rename` gives
