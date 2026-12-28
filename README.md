@@ -129,6 +129,10 @@ How to use it: [docs/BRAIN.md](docs/BRAIN.md#board-v1)
 - Stay open after you leave the page, for 30 minutes unless you change it
 - Move a terminal from one device to another
 - Extra keys for touch screens
+- Save a project's commands on the Run page, or pick from those found in its files
+- Start and stop them with one tap, and see whether they passed
+- Errors and warnings in a list by file, each a tap away from its line
+- **Fix this** puts the error into the prompt box for you to check and send
 
 ## Your Mac
 
