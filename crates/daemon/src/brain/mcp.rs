@@ -43,6 +43,8 @@ struct Grant {
     abort: CancellationToken,
     options: RunOptions,
     helper: bool,
+    /// For a card of the board, which nobody may merge or push.
+    on_board: bool,
     calls: calls::Calls,
 }
 
@@ -98,6 +100,7 @@ impl Access {
         options: &RunOptions,
         abort: &CancellationToken,
         helper: bool,
+        on_board: bool,
     ) -> Result<Option<Self>, String> {
         let rooms = &state.brain;
         let Some(task) = rooms.task_for(session).filter(|t| !t.done) else {
@@ -138,6 +141,7 @@ impl Access {
                 abort: abort.clone(),
                 options: options.clone(),
                 helper,
+                on_board,
                 calls: Default::default(),
             }),
         );

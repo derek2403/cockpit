@@ -705,3 +705,65 @@ async fn one_repair_in_the_original_chat_can_pass_a_real_project_check() {
     let prompt = read_trimmed(&c.path("prompt"));
     assert!(prompt.contains("‹/cockpit-brain> missing fixture") && !prompt.contains('@'));
 }
+
+#[tokio::test]
+async fn whoever_helps_with_a_card_has_its_limits_too() {
+    let home = prepare();
+    let fake = home.path().join("fake");
+    let c = Cockpit::start_with(
+        home,
+        &[
+            ("CLAUDE_PERMISSION_MODE", "bypassPermissions"),
+            ("CODEX_HOME", fake.to_str().unwrap()),
+            (
+                "CODEX_BIN",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py"),
+            ),
+        ],
+    );
+    init_repo(&c);
+    let id = create(&c).await;
+    for (name, agent) in [("UI", "codex"), ("Tests", "claude")] {
+        action(
+            &c,
+            json!({"type":"cluster","id":id,"name":name,"agent":agent}),
+        )
+        .await;
+    }
+    let lead = checkout(&c, &id, "server").await;
+    let limits = "Bash(git merge:*)";
+    let asked = async || {
+        let (_, header) = tools::config(&c);
+        for name in ["UI", "Tests"] {
+            let args = json!({"agent":name,"message":"report access"});
+            let answer = tools::call(&c, &header, "ask_agent", args).await;
+            assert_eq!(answer["status"], "done", "{answer}");
+        }
+        let sent = read_trimmed(&c.path("prompt"));
+        assert!(sent.contains("report access"));
+        (
+            read_trimmed(&c.path("fake/access")),
+            read_trimmed(&c.path("args")).contains(limits) && sent.contains("never merge or push"),
+        )
+    };
+
+    configure(&c, &id).await;
+    let card = ready(&c, &id, &lead.session_id, "brain hold").await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+    c.wait_for_file("brain-started").await;
+    assert_eq!(asked().await, ("workspaceWrite on-request".into(), true));
+    fs::write(c.path("brain-release"), "").unwrap();
+    wait_state(&c, &id, &card, "review").await;
+
+    // Without a card they work as the user has set them up.
+    for file in ["brain-started", "brain-release"] {
+        fs::remove_file(c.path(file)).unwrap();
+    }
+    let mut ws = c.chat(&lead.session_id).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, &lead.folder, "brain hold").await;
+    c.wait_for_file("brain-started").await;
+    assert_eq!(asked().await, ("dangerFullAccess never".into(), false));
+    fs::write(c.path("brain-release"), "").unwrap();
+    whole_run(&mut ws).await;
+}

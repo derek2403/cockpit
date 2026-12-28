@@ -302,6 +302,8 @@ for line in sys.stdin:
             assert 'sandbox_mode = "read-only"' in definition
             assert "Check the tests" in definition
             (home / "roles-seen").touch()
+        if "report access" in text:
+            (home / "access").write_text(p["sandboxPolicy"]["type"] + " " + p["approvalPolicy"])
         if text == "brain review":
             assert read_only and p["sandboxPolicy"]["type"] == "readOnly"
             assert (p["model"], p["effort"]) == ("large", "xhigh")

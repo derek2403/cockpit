@@ -1,7 +1,7 @@
 // Exercise the same HTTP transport and temporary file as a member CLI, in the test home.
 use super::*;
 
-fn config(c: &Cockpit) -> (PathBuf, String) {
+pub(super) fn config(c: &Cockpit) -> (PathBuf, String) {
     let args = read_trimmed(&c.path("args"));
     let path = PathBuf::from(
         args.split_whitespace()
@@ -32,7 +32,7 @@ async fn rpc(c: &Cockpit, header: &str, method: &str, params: Value) -> reqwest:
         .await
         .unwrap()
 }
-async fn call(c: &Cockpit, header: &str, name: &str, args: Value) -> Value {
+pub(super) async fn call(c: &Cockpit, header: &str, name: &str, args: Value) -> Value {
     let body: Value = rpc(
         c,
         header,

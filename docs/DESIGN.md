@@ -250,7 +250,7 @@ told why it asks, nor the id of the call.
   `ask_agent`, as the other agent may read more than it could. `quote.rs` takes
   cockpit's own tags and `@` mentions out of what one agent passes to another, and
   the text says that it is not from the user. A delegated turn inherits plan
-  and ask-first restrictions and uses the target's model and effort. The tool
+  and ask-first restrictions, and those of a card, and uses the target's model and effort. The tool
   waits up to 15 seconds, then gives a call id for polling. Only the user can
   resolve a pending question. Stopping the caller cancels its delegated work.
   Delegated runs and the reviewer, researcher and advisor presets stay quiet

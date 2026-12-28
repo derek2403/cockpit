@@ -532,6 +532,7 @@ pub async fn start(
     let (text, review) = match prompt {
         Prompt::Text(text) | Prompt::Scheduled(text) | Prompt::Followup(text) => (text, None),
         Prompt::Delegated(text, reply) => {
+            options.ask_first |= reply.on_board && state.chats.is_codex(session.id);
             delegated = Some(reply);
             (text, None)
         }
@@ -644,7 +645,9 @@ pub async fn start(
     if abort.is_cancelled() {
         return Err("Caller stopped".into());
     }
-    let access = mcp::Access::open(state, session.id, &options, &abort, quiet)?;
+    // Also for whoever helps with it.
+    let has_card_limits = on_board || delegated.as_ref().is_some_and(|reply| reply.on_board);
+    let access = mcp::Access::open(state, session.id, &options, &abort, quiet, has_card_limits)?;
     let started_ms = now_ms();
     let (turns, activity) = Turns::begin(started_ms);
     let (sender, inbox) = mpsc::channel(1);
@@ -754,7 +757,7 @@ pub async fn start(
     if let Some(access) = &run.access {
         access.claude(&mut command);
     }
-    if on_board {
+    if has_card_limits {
         command.args([
             "--disallowedTools",
             "Bash(git push:*),Bash(git -C * push:*),Bash(git merge:*),Bash(git -C * merge:*)",

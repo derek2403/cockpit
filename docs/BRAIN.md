@@ -58,7 +58,8 @@ can use another route to publish. Other written rules are instructions for the a
 
 **When agents ask each other.** Another agent sees who is asking, and that it is not
 you. Its words cannot pass for your rules or attach a file with `@`. A Claude chat that
-plans or asks first needs your yes before it sends another agent to work.
+plans or asks first needs your yes before it sends another agent to work. Whoever helps
+with a card cannot merge or push either.
 
 **Using separate checkouts.** Choose *Give it its own copy* below a cluster. Review the
 branch name and create the copy, then trust the new folder to use it. The lead
