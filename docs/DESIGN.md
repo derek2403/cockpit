@@ -264,7 +264,9 @@ told why it asks, nor the id of the call.
   approves its plan. Dedicated checkouts use the existing managed worktree
   registry. Assignment requires the exact registered folder and chat, explicit
   trust and an idle member. Its former chat stays available. Helper
-  turns stay in plan mode in every folder. Planning turns begin in it too. Plans can be made while a card has
+  turns stay in plan mode in every folder. Planning turns stay in it too, and
+  so do turns that another agent asked for from one. In these, requests for permission and for the
+  approval of a plan are refused at once; only questions to the user are shown. Plans can be made while a card has
   the checkout, but edits wait for it. The existing Worktrees preview owns
   the user-confirmed merge.
 - **Names and lists.** A member's chat is called by its name in the task, also in

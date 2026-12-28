@@ -102,7 +102,9 @@ sketch below shows this detail view and the planned memory layers.
 ## From plan to run
 
 A task has two halves: **1 Plan** and **2 Run**. Agents only read files while they plan.
-They can change files once you press **Run**.
+They can change files once you press **Run**. A planning turn never waits for your
+permission: what it may not do is refused at once, and it goes on without it. Only a real
+question from an agent waits for you.
 
 1. Under **Plan**, tell your clusters what you want and let them reply.
 2. Press **Lay out the steps**. One cluster, the first you selected, merges the plan and
