@@ -111,7 +111,8 @@ fn Member(
         member.agent == protocol::Agent::Claude && member.helper.is_none() && !member.options.plan;
     let can_edit = !member.options.plan && (editor || own_checkout);
     let base_folder = task.folder.clone();
-    let show_checkout = member.folder.is_none();
+    // One cluster has nobody to stay out of the way of, and a helper only plans.
+    let can_split = task.members.len() > 1 && !own_checkout && member.helper.is_none();
     let member_for_configure = member.clone();
     let snapshot = Memo::new(move |_| {
         cockpit.brain.agents.with(|a| {
@@ -199,8 +200,8 @@ fn Member(
         }).collect_view().into_any()
     })
     };
-    let label = format!("Configure {name}");
-    let toggle = format!("Toggle {name}");
+    let label = format!("Settings of {name}");
+    let toggle = format!("Show or hide {name}");
     let direct = format!("Open {name} chat");
     let lead = member.agent;
     let subagents = move || snapshot.with(|row| row.as_ref().map_or(0, |s| s.children.len()));
@@ -214,7 +215,6 @@ fn Member(
                 </button>
                 <button class="icon-button" type="button" title=label.clone() aria-label=label.clone()
                     on:click=move |_|configure.run(member_for_configure.clone())><Icon glyph=Glyph::Settings/></button>
-                {show_checkout.then(||view!{<CheckoutForMember task=task.clone() member=member.clone()/>})}
             </div>
             <div hidden=move || !show.get()>
                 <button type="button" class="brain-node brain-lead" class:is-current=current
@@ -223,18 +223,19 @@ fn Member(
                     {info}
                 </button>
                 <div class="cluster-stats">
-                    <span>{if can_edit {"Can edit"}else if plans_first {"Plans first"}else{"Plan only"}}</span>
+                    <span>{if can_edit {"Can edit"}else if plans_first {"Edits after you approve"}else{"Only plans"}}</span>
                     {move ||branch().map(|b|view!{<span title=folder.get_value()><Icon glyph=Glyph::Branch/>{b}</span>})}
-                    {own_checkout.then(||view!{<span>{folder.get_value()}</span>})}
+                    {own_checkout.then(||view!{<span title=folder.get_value()>"Own copy"</span>})}
                     {own_checkout.then(||view!{<button type="button" class="button is-quiet" on:click=move |_|{
                         cockpit.navigate(base_folder.clone(),None,false);
                         crate::left::show(cockpit,crate::left::Page::Git);
-                    }>{"Review merge preview"}</button>})}
+                    }>"Review and merge"</button>})}
                     {move ||match subagents(){
                         0 if role_count>0=>Some(plural(role_count as u32,"role")),
                         0=>None,
                         count=>Some(plural(count as u32,"subagent"))
                     }.map(|text|view!{<span>{text}</span>})}
+                    {can_split.then(||view!{<CheckoutForMember task=task.clone() member=member.clone()/>})}
                 </div>
                 <ul>{child_rows}</ul>
             </div>
@@ -254,12 +255,11 @@ fn CheckoutForMember(task: BrainTask, member: BrainMember) -> impl IntoView {
         member.name.to_ascii_lowercase().replace(' ', "-")
     ));
     let checkout = RwSignal::new(None::<NewSession>);
-    let trusted = RwSignal::new(false);
     Effect::new(move || {
         if open.get()
             && let Some(d) = dialog.get()
         {
-            let _ = d.show_modal();
+            crate::dom::show_modal(&d);
         }
     });
     let close = move || {
@@ -306,7 +306,7 @@ fn CheckoutForMember(task: BrainTask, member: BrainMember) -> impl IntoView {
                         .await
                     }
                     _ => Err(api::Failure::Refused(
-                        "Switch to a branch with a commit before creating a checkout.".into(),
+                        "Switch to a branch with a commit before making a copy.".into(),
                     )),
                 },
                 Err(e) => Err(e),
@@ -317,46 +317,17 @@ fn CheckoutForMember(task: BrainTask, member: BrainMember) -> impl IntoView {
                     checkout.set(Some(chat));
                     cockpit.refresh_folders();
                 }
-                Ok(None) => {
-                    error.set("The worktree backend did not return a checkout chat.".into())
-                }
+                Ok(None) => error.set("The Mac made no chat for the copy.".into()),
                 Err(e) => error.set(e.message()),
             }
         });
     });
-    let trust = Callback::new(move |_: leptos::ev::MouseEvent| {
-        let Some(chat) = checkout.get_untracked() else {
-            return;
-        };
-        let settings = cockpit.settings.get_value();
-        let folder = chat.folder.clone();
-        busy.set(true);
-        error.set(String::new());
-        spawn_local(async move {
-            match api::trust(&settings, &folder).await {
-                Ok(info) => {
-                    cockpit.folders.try_update(|folders| {
-                        if let Some(row) = folders
-                            .value
-                            .iter_mut()
-                            .flatten()
-                            .find(|row| row.name == info.name)
-                        {
-                            *row = info;
-                        }
-                    });
-                    cockpit.refresh_folders();
-                    trusted.set(true);
-                }
-                Err(e) => error.set(e.message()),
-            }
-            busy.set(false);
-        });
-    });
+    // Trusted only now that the folder exists and its name is on screen.
     let assign = Callback::new(move |_: leptos::ev::MouseEvent| {
         let Some(chat) = checkout.get_untracked() else {
             return;
         };
+        let folder = chat.folder.clone();
         let wanted = BrainAction::AssignCheckout {
             id: task.id.clone(),
             session_id: member.session_id.clone(),
@@ -367,54 +338,56 @@ fn CheckoutForMember(task: BrainTask, member: BrainMember) -> impl IntoView {
         busy.set(true);
         error.set(String::new());
         spawn_local(async move {
-            match api::exchange::<BrainTask>(
-                &settings,
-                "POST",
-                "/api/brain",
-                serde_json::to_string(&wanted).ok(),
-                60_000,
-            )
-            .await
-            {
+            let result = match api::trust(&settings, &folder).await {
+                Ok(_) => {
+                    let body = serde_json::to_string(&wanted).ok();
+                    api::exchange::<BrainTask>(&settings, "POST", "/api/brain", body, 60_000).await
+                }
+                Err(e) => Err(e),
+            };
+            cockpit.refresh_folders();
+            if busy.try_set(false).is_some() {
+                return;
+            }
+            match result {
                 Ok(saved) => {
-                    cockpit.brain.saved(saved);
-                    busy.set(false);
                     close();
+                    cockpit.brain.saved(saved);
                 }
-                Err(e) => {
-                    busy.set(false);
-                    error.set(e.message());
-                }
+                Err(e) => error.set(e.message()),
             }
         });
     });
+    let title = format!("A copy of the project for {}", member.name);
     view! {
-        <button type="button" class="icon-button" title=format!("Create a dedicated checkout for {}",member.name)
-            aria-label=format!("Create a dedicated checkout for {}",member.name) on:click=move |_|{open.set(true);checkout.set(None);trusted.set(false);error.set(String::new());}>
-            <Icon glyph=Glyph::Branch/>
+        <button type="button" class="button cluster-split"
+            on:click=move |_|{open.set(true);checkout.set(None);error.set(String::new());}>
+            <Icon glyph=Glyph::Branch/>"Give it its own copy"
         </button>
-        <dialog class="dialog brain-dialog" node_ref=dialog aria-label="Dedicated checkout" on:close=move |_|open.set(false)>
-            <div class="dialog-head"><h2>"Dedicated checkout for "{member.name}</h2>
+        <dialog class="dialog brain-dialog" node_ref=dialog aria-label=title.clone() on:close=move |_|open.set(false)>
+            <div class="dialog-head"><h2>{title.clone()}</h2>
                 <button type="button" class="icon-button" aria-label="Close" on:click=move |_|close()><Icon glyph=Glyph::Close/></button>
             </div>
             <div class="brain-fields">
-                <Show when=move||checkout.with(Option::is_none)>
-                    <p class="muted">"Create a managed worktree and chat for this lead. It starts from the current commit; uncommitted files stay in the project checkout."</p>
-                    <label>"Branch name"<input bind:value=branch maxlength="80" /></label>
-                    <button type="button" class="button is-primary" disabled=move||busy.get() on:click=move |event|create.run(event)>{move||if busy.get(){"Creating…"}else{"Create checkout"}}</button>
-                </Show>
-                {move||checkout.get().map(|chat|view!{
-                    <p class="muted">"Checkout created: "{chat.folder}</p>
-                    <Show when=move||!trusted.get()>
-                        <p>"Trust this exact folder before assigning it. Cockpit never trusts a new checkout automatically."</p>
-                        <button type="button" class="button is-primary" disabled=busy on:click=move |event|trust.run(event)>"Trust this checkout"</button>
-                    </Show>
-                    <Show when=move||trusted.get()>
-                        <button type="button" class="button is-primary" disabled=busy on:click=move |event|assign.run(event)>"Assign checkout to this lead"</button>
-                    </Show>
-                })}
+                {move||match checkout.get(){
+                    None=>view!{
+                        <p>"It then edits files on a branch of its own. Clusters that each have a copy can run cards at the same time. You review and merge that branch later."</p>
+                        <label>"Branch name"<input bind:value=branch maxlength="80" /></label>
+                        <p class="muted">"Starts from the last commit. Changes you have not committed stay in the project."</p>
+                    }.into_any(),
+                    Some(chat)=>view!{
+                        <p>"The copy is ready in "<b>{chat.folder}</b>". Trust this folder, so that the cluster can work in it?"</p>
+                    }.into_any(),
+                }}
                 <Show when=move||!error.with(String::is_empty)><p class="error-box" role="alert">{error}</p></Show>
-                <button type="button" class="button" disabled=busy on:click=move |_|close()>"Close"</button>
+            </div>
+            <div class="brain-buttons">
+                <button type="button" class="button" disabled=busy on:click=move |_|close()>"Cancel"</button>
+                {move||if checkout.with(Option::is_some){
+                    view!{<button type="button" class="button is-primary" disabled=busy on:click=move |event|assign.run(event)>"Trust and use it"</button>}.into_any()
+                }else{
+                    view!{<button type="button" class="button is-primary" disabled=busy on:click=move |event|create.run(event)>{move||if busy.get(){"Creating…"}else{"Create copy"}}</button>}.into_any()
+                }}
             </div>
         </dialog>
     }

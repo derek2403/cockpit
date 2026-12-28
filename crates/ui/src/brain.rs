@@ -97,6 +97,16 @@ pub fn active_task(cockpit: Cockpit) -> Option<BrainTask> {
     .cloned()
 }
 
+/// Whether a task was last left on its board.
+pub fn had_board(id: &str) -> bool {
+    storage::get(&format!("cockpit.board.{id}")).is_some()
+}
+
+pub fn remember_board(id: &str, board: bool) {
+    let value = if board { "board" } else { "" };
+    storage::set(&format!("cockpit.board.{id}"), value);
+}
+
 fn planning(cockpit: Cockpit) {
     left::show(cockpit, Page::Brain);
     cockpit.brain.open_child.set(None);
@@ -130,6 +140,19 @@ fn Room(folder: String) -> impl IntoView {
     };
     let open = move |edit: fn(BrainTask) -> Edit| editing.set(active.get_untracked().map(edit));
     let can_add = move || trusted(cockpit, &folder.get_value());
+    let page = move |board: bool| {
+        if let Some(task) = active.get_untracked() {
+            remember_board(&task.id, board);
+        }
+        cockpit.brain.board.set(board);
+        planning(cockpit);
+    };
+    let is_page = move |board: bool| {
+        let is_on = cockpit.brain.planning.get() && cockpit.brain.board.get() == board;
+        is_on.to_string()
+    };
+    // The page beside it has the same button, where there is room for both.
+    let is_twin = move || cockpit.brain.planning.get() && !cockpit.brain.board.get();
     view! {
         <div class="brain-switch">
             <button type="button" title="All tasks" disabled=move || active.with(Option::is_none)
@@ -166,33 +189,30 @@ fn Room(folder: String) -> impl IntoView {
                     <Show when=ready fallback=||view!{<p class="left-note">"Loading tasks…"</p>}>
                         <div class="brain-empty">
                             <p>"Start a task to plan with your agents and follow their work."</p>
-                            <button type="button" class="button is-primary" on:click=new_task>"Create task"</button>
+                            <button type="button" class="button is-primary" class:is-twin=cockpit.brain.planning on:click=new_task>"New task"</button>
                         </div>
                     </Show>
                 }.into_any();
             };
             let done = task.done;
             let has_clusters = !task.members.is_empty();
+            let whole = RwSignal::new(false);
             view!{
-                <button class="brain-link brain-plan" aria-pressed=move ||cockpit.brain.planning.get().to_string()
-                    on:click=move |_|planning(cockpit)>
-                    <Icon glyph=Glyph::Chats/>"Task workspace"
+                {(!task.goal.is_empty()).then(|| view!{
+                    <button type="button" class="brain-about" title="Show all of the goal" aria-expanded=move || whole.get().to_string()
+                        on:click=move |_| whole.update(|on| *on = !*on)>{task.goal.clone()}</button>
+                })}
+                <button class="brain-link brain-plan" aria-pressed=move || is_page(false) on:click=move |_| page(false)>
+                    <Icon glyph=Glyph::Chats/>"Planning chat"
                 </button>
-                <details class="brain-goal">
-                    <summary class="brain-link"><Icon glyph=Glyph::File/>"Task details"
-                        {done.then_some(" · Done")}<span class="spacer"></span><Icon glyph=Glyph::Chevron/>
-                    </summary>
-                    <div>
-                        <b>{task.title.clone()}</b><p>{task.goal.clone()}</p>
-                        <button class="button" on:click=move |_| open(Edit::SetDone)>
-                            {if done {"Reopen task"}else{"Mark done"}}
-                        </button>
-                    </div>
-                </details>
+                <button class="brain-link brain-plan" aria-pressed=move || is_page(true) on:click=move |_| page(true)>
+                    <Icon glyph=Glyph::Columns/>"Board"
+                </button>
                 <AgentTree task=task configure=configure />
                 {done.then(move || view!{
                     <div class="brain-finished">
                         <p>"This task is done."</p>
+                        <button class="button" on:click=move |_| open(Edit::SetDone)>"Reopen task"</button>
                         {has_clusters.then(|| view!{
                             <button class="button" on:click=move |_| open(Edit::DeleteClusters)>"Delete clusters"</button>
                         })}
@@ -201,17 +221,19 @@ fn Room(folder: String) -> impl IntoView {
                 })}
                 {(!done).then(move || view!{
                     <div class="brain-actions">
-                        <button class="button" disabled=move || !can_add() on:click=move |_| open(Edit::Cluster)>
+                        <button class="button" class:is-twin=move || !has_clusters && is_twin() disabled=move || !can_add() on:click=move |_| open(Edit::Cluster)>
                             <Icon glyph=Glyph::Plus />"New cluster"
                         </button>
                         <button class="button is-quiet" disabled=move || !can_add() on:click=move |_| open(Edit::Attach)>
                             "Use existing chat"
                         </button>
+                        <button class="button is-quiet" on:click=move |_| open(Edit::SetDone)>
+                            <Icon glyph=Glyph::Check />"Mark task done"
+                        </button>
                     </div>
                     <Show when=move || !can_add()>
                         <p class="left-note">"Trust this project in Chats before adding clusters."</p>
                     </Show>
-                    <p class="left-note">"Use the branch icon on a lead to give it a separate checkout."</p>
                 })}
             }.into_any()
         }}
@@ -317,7 +339,7 @@ fn deleted_chats(task: &BrainTask) -> String {
         _ => "Their chats go to the Trash of the Mac.",
     };
     let trees = if task.members.iter().any(|m| m.folder.is_some()) {
-        " Separate checkouts stay, under Source control."
+        " Separate copies of the project stay, under Source control."
     } else {
         ""
     };
@@ -361,7 +383,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     let (title, confirm, task) = match &edit {
         Edit::Create(_) => ("New task", "Create task", None),
         Edit::Cluster(task) => ("New cluster", "Create cluster", Some(task)),
-        Edit::Configure(task, _) => ("Configure cluster", "Save changes", Some(task)),
+        Edit::Configure(task, _) => ("Cluster settings", "Save changes", Some(task)),
         Edit::Attach(task) => ("Use existing chat", "Add cluster", Some(task)),
         Edit::Remove(task, _) => ("Remove cluster", "Remove", Some(task)),
         Edit::SetDone(task) if task.done => ("Reopen task", "Reopen", Some(task)),
@@ -477,7 +499,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     Effect::new(move || {
         if let Some(d) = dialog.get() {
-            let _ = d.show_modal();
+            crate::dom::show_modal(&d);
         }
     });
     let edited = StoredValue::new(edit.clone());
@@ -664,10 +686,10 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                     {move || chosen_chat.get().filter(|row|!row.trusted).map(|row| {
                         let folder=row.folder.clone();
                         view!{<button type="button" class="button" on:click=move |_|cockpit.trust_folder(folder.clone())>
-                            "Trust "{row.folder}" for this checkout"
-                        </button>}
+                            "Trust "{row.folder}
+                        </button>
+                        <p class="muted">"This chat is in a separate copy of the project. Trust that folder before you add the chat."</p>}
                     })}
-                    <p class="muted">"Checkout folders are never trusted automatically. Trust the exact folder before attaching its chat."</p>
                 })}
                 {matches!(edit, Edit::Create(_)).then(||view!{
                     <label>"Title"<input required maxlength="120" bind:value=name /></label>
@@ -679,8 +701,8 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 {matches!(edit,Edit::Cluster(_) | Edit::Attach(_)).then(||view!{
                     <p class="muted">{move||list.with(|tasks| {
                         tasks.iter().find(|task|task.id == task_id.get()).map(|task| if task.members.is_empty(){
-                            "The first lead can edit this checkout. Planning rounds begin with a plan, and helpers only plan.".to_string()
-                        }else{format!("Claude edits here once you approve its plan. Codex needs a separate checkout, or a card on the board. It shares this folder with {}.",task.members[0].name)})
+                            "The first cluster can edit the project. Those you add later plan, or work in their own copy.".to_string()
+                        }else{format!("Shares the folder with {}. Claude edits once you approve its plan. Codex edits in its own copy, or for a card on the board.",task.members[0].name)})
                     })}</p>
                 })}
                 {matches!(edit,Edit::Cluster(_) | Edit::Configure(..)).then(||view!{
@@ -696,7 +718,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                             {format!("Ask for summaries first ({})",crate::format::plural(task.members.len() as u32,"turn"))}
                         </label>
                         <p class="muted">{move || if with_summary.get() {
-                            "Each lead sends one final reply. A chat stays if its summary fails."
+                            "Each cluster sends one last reply in the planning chat. A chat stays if its summary fails."
                         } else {
                             "No summaries will be requested. Reopening the task will not restore deleted chats."
                         }}</p>
@@ -791,14 +813,18 @@ fn ClusterOptions(
         });
     };
     let lead = move || agent.get_untracked();
+    let is_set = roles.with_untracked(|roles| !roles.is_empty())
+        || [helper, max_subagents, max_depth]
+            .iter()
+            .any(|field| field.with_untracked(|text| !text.is_empty()));
     view! {
         <div class="cluster-section">
             <div class="cluster-heading">
-                <h3>"Main agent"</h3>
+                <h3>"Agent"</h3>
                 <Show when=move ||creating && cockpit.has_codex() fallback=move||view!{
                     <b><AgentMark agent=lead()/>{agent_name(lead())}</b>
                 }>
-                    <div class="cluster-provider" role="group" aria-label="Main agent">
+                    <div class="cluster-provider" role="group" aria-label="Agent">
                         {[Agent::Claude,Agent::Codex].into_iter().map(move |target|view!{
                             <button type="button" aria-pressed=move ||(target==agent.get()).to_string()
                                 on:click=move |_|change(target)>
@@ -810,19 +836,20 @@ fn ClusterOptions(
             </div>
             <AgentOptions agent=agent options=options />
         </div>
+        <details class="cluster-more" open=is_set>
+            <summary><Icon glyph=Glyph::Chevron/>"Subagents and more"</summary>
         <div class="cluster-section">
-            <label>"Helper preset"<select bind:value=helper>
-                <option value="">"None"</option>
-                <option value="reviewer">"Reviewer"</option>
-                <option value="advisor">"Advisor"</option>
-                <option value="researcher">"Researcher"</option>
+            <label>"What it does"<select bind:value=helper>
+                <option value="">"Plans and works"</option>
+                <option value="reviewer">"Helps as a reviewer"</option>
+                <option value="advisor">"Helps as an advisor"</option>
+                <option value="researcher">"Helps as a researcher"</option>
             </select></label>
             <Show when=move||agent.get()==Agent::Codex>
                 <div class="brain-options">
-                    <label>"Most subagents at once"<input type="number" min="1" max="32" placeholder="CLI default" bind:value=max_subagents /></label>
-                    <label>"Maximum nesting depth"<input type="number" min="1" max="5" placeholder="CLI default" bind:value=max_depth /></label>
+                    <label>"Most subagents at once"<input type="number" min="1" max="32" placeholder="Default" bind:value=max_subagents /></label>
+                    <label>"Subagents within subagents"<input type="number" min="1" max="5" placeholder="Default" bind:value=max_depth /></label>
                 </div>
-                <p class="muted">"Leave these blank to use the Codex defaults."</p>
             </Show>
         </div>
         <div class="cluster-section">
@@ -833,13 +860,14 @@ fn ClusterOptions(
                 </button>
             </div>
             <p class="muted">{move ||match agent.get(){
-                Agent::Claude=>"Claude decides when to delegate. Roles use the selected model and suggest an effort level.",
-                Agent::Codex=>"Codex chooses when to delegate. Each role supplies a model, effort and access settings.",
+                Agent::Claude=>"Subagents Claude can hand work to. It decides when.",
+                Agent::Codex=>"Subagents Codex can hand work to. It decides when.",
             }}</p>
             <For each=move ||roles.get() key=|role| role.name let:role>
                 <RoleForm role=role agent=agent roles=roles />
             </For>
         </div>
+        </details>
     }
 }
 

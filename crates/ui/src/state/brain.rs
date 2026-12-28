@@ -11,6 +11,8 @@ pub struct Brain {
     pub agents: RwSignal<Remote<Vec<AgentSnapshot>>>,
     pub planning: RwSignal<bool>,
     pub active_cards: RwSignal<Vec<(String, String)>>,
+    /// The board of the task instead of its planning chat.
+    pub board: RwSignal<bool>,
     pub plan_changes: RwSignal<()>,
     pub selected: RwSignal<Option<String>>,
     pub open_child: RwSignal<Option<(String, Vec<TaskInfo>)>>,
@@ -26,6 +28,7 @@ impl Brain {
             agents: RwSignal::default(),
             planning: RwSignal::new(storage::get(PLAN_ROUTE).as_deref() == Some(&fragment())),
             active_cards: RwSignal::default(),
+            board: RwSignal::default(),
             plan_changes: RwSignal::default(),
             selected: RwSignal::default(),
             open_child: RwSignal::default(),
