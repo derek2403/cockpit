@@ -402,9 +402,15 @@ enum Edit {
 fn deleted_chats(task: &BrainTask) -> String {
     let has = |agent| task.members.iter().any(|m| m.agent == agent);
     let fate = match (has(Agent::Claude), has(Agent::Codex)) {
-        (true, true) => "Claude chats go to the Trash of the Mac, and Codex archives its own.",
-        (_, true) => "Codex archives their chats.",
-        _ => "Their chats go to the Trash of the Mac.",
+        (true, true) => format!(
+            "Claude chats go to the Trash of {}, and Codex archives its own.",
+            crate::host::current().name
+        ),
+        (_, true) => "Codex archives their chats.".into(),
+        _ => format!(
+            "Their chats go to the Trash of {}.",
+            crate::host::current().name
+        ),
     };
     let trees = if task.members.iter().any(|m| m.folder.is_some()) {
         " Separate copies of the project stay, under Source control."

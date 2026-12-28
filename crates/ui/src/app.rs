@@ -33,6 +33,13 @@ const NARROW: &str = "(max-width: 800px)";
 
 #[component]
 pub fn App() -> impl IntoView {
+    // Resolve the host alongside sign-in. Until then neither the form nor
+    // the dashboard should show Mac controls or guess the daemon's name.
+    let identified = RwSignal::new(false);
+    wasm_bindgen_futures::spawn_local(async move {
+        crate::host::select(crate::host::detect(&Settings::load()).await);
+        identified.set(true);
+    });
     let offered = RwSignal::new(None);
     let gate = RwSignal::new(Gate::SignIn);
     let sign_in = move |token| {
@@ -69,7 +76,7 @@ pub fn App() -> impl IntoView {
     key_row.quiet_fields();
 
     view! {
-        {move || match gate.get() {
+        {move || match if identified.get() { gate.get() } else { Gate::Entering } {
             Gate::Ready => view! { <Dashboard gate=gate on_change=on_change /> }.into_any(),
             Gate::Entering => view! {
                 <main class="connect"><p class="muted" role="status">"Connecting\u{2026}"</p></main>
@@ -433,14 +440,18 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
                             <div class="empty is-page">
                                 {move || if unreachable() {
                                     view! {
-                                        <h2>"The Mac is not answering"</h2>
-                                        <p>"Check that it is awake, that cockpit is running and that Tailscale is connected. This page keeps trying."</p>
+                                        <h2>{format!("{} is not answering", crate::host::current().subject)}</h2>
+                                        <p>{if crate::host::is_mac() {
+                                            "Check that it is awake, that cockpit is running and that Tailscale is connected. This page keeps trying."
+                                        } else {
+                                            "Check that cockpit is running and Tailscale is connected. This page keeps trying."
+                                        }}</p>
                                         <button type="button" class="button" on:click=move |_| settings_open.set(true)>"Connection settings"</button>
                                     }.into_any()
                                 } else if no_folders() {
                                     view! {
                                         <h2>"Open a folder to start"</h2>
-                                        <p>"Choose a project folder on your Mac. Its chats with Claude and Codex appear here, also those from the terminal and your editor."</p>
+                                        <p>{format!("Choose a project folder on {}. Its chats with Claude and Codex appear here, also those from the terminal and your editor.", crate::host::current().yours)}</p>
                                         <button type="button" class="button is-primary" on:click=move |_| cockpit.opener.show()>"Open folder\u{2026}"</button>
                                     }.into_any()
                                 } else {
@@ -497,10 +508,10 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <crate::rewind::Dialog />
             <crate::palette::Palette />
             <PreviewsDialog />
-            <UpdateDialog />
+            {crate::host::is_mac().then(|| view! { <UpdateDialog /> })}
             <ScheduleDialog />
         </div>
-        <Show when=move || cockpit.mac.screen_open.get()>
+        <Show when=move || crate::host::is_mac() && cockpit.mac.screen_open.get()>
             <ScreenLayer />
         </Show>
     }

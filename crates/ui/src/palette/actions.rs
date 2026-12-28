@@ -1,7 +1,7 @@
 //! What can be done from the palette. A new action is one more entry in [`ACTIONS`].
 
 use leptos::prelude::*;
-use protocol::Agent;
+use protocol::{Agent, HostKind};
 use wasm_bindgen::JsCast;
 use web_sys::HtmlElement;
 
@@ -59,6 +59,28 @@ fn has_folder(doors: Doors) -> bool {
 fn start(doors: Doors, agent: Agent) {
     doors.cockpit.sidebar_open.set(false);
     doors.cockpit.new_chat(agent);
+}
+
+const fn files(kind: HostKind) -> Action {
+    action(
+        crate::host::labels(kind).files,
+        "finder",
+        Glyph::Folder,
+        Run::Press(".topbar .files-button"),
+    )
+}
+
+const fn status(kind: HostKind) -> Action {
+    let keywords = match kind {
+        HostKind::Mac => "awake clipboard processes temperature screen",
+        HostKind::Server => "processes",
+    };
+    action(
+        crate::host::labels(kind).title,
+        keywords,
+        Glyph::Laptop,
+        Run::Press(".topbar .host-button"),
+    )
 }
 
 pub static ACTIONS: &[Action] = &[
@@ -143,18 +165,22 @@ pub static ACTIONS: &[Action] = &[
         Glyph::Brain,
         Run::Do(|doors| left::show(doors.cockpit, Page::Brain)),
     ),
-    action(
-        "Files on the Mac",
-        "finder",
-        Glyph::Folder,
-        Run::Press(".topbar .files-button"),
-    ),
-    action(
-        "Mac",
-        "awake clipboard processes temperature screen",
-        Glyph::Laptop,
-        Run::Press(".topbar .icon-button[aria-label^=\"Mac\"]"),
-    ),
+    Action {
+        when: |_| crate::host::is_mac(),
+        ..files(HostKind::Mac)
+    },
+    Action {
+        when: |_| !crate::host::is_mac(),
+        ..files(HostKind::Server)
+    },
+    Action {
+        when: |_| crate::host::is_mac(),
+        ..status(HostKind::Mac)
+    },
+    Action {
+        when: |_| !crate::host::is_mac(),
+        ..status(HostKind::Server)
+    },
     action(
         "Scheduled prompts",
         "cron later repeat",

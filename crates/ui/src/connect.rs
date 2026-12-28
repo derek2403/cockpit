@@ -19,11 +19,12 @@ use crate::update::VersionRow;
 #[component]
 pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) -> impl IntoView {
     let trouble = match gate {
-        Gate::Rejected => {
-            Some("The Mac did not accept the saved access token. It may have been changed there.")
-        }
+        Gate::Rejected => Some(format!(
+            "{} did not accept the saved access token. It may have been changed there.",
+            crate::host::current().subject
+        )),
         Gate::SignedOut => {
-            Some("This device was signed out. Enter the access token to sign in again.")
+            Some("This device was signed out. Enter the access token to sign in again.".into())
         }
         _ => None,
     };
@@ -41,7 +42,7 @@ pub fn ConnectScreen(gate: Gate, #[prop(into)] on_change: Callback<Settings>) ->
                     }.into_any()
                 } else {
                     view! {
-                        <p>"Connect to cockpit on your Mac. The access token is the " <code>"AGENT_AUTH_TOKEN"</code> " in its configuration."</p>
+                        <p>{format!("Connect to cockpit on {}. The access token is the ", crate::host::current().yours)} <code>"AGENT_AUTH_TOKEN"</code> " in its configuration."</p>
                     }.into_any()
                 }}
                 <ConnectForm on_change=on_change />
@@ -104,6 +105,7 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
         busy.set(true);
         spawn_local(async move {
             let before = Settings::load();
+            let kind = crate::host::detect(&settings).await;
             let result = signin::submit(&settings, REQUEST_TIMEOUT_MS).await;
             if let Ok(new) = &result {
                 signin::keep(&before, new).await;
@@ -112,11 +114,15 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
                 return;
             }
             match result {
-                Ok(_) => on_change.run(Settings::load()),
-                Err(Failure::Unauthorized) => error.set(Some("The Mac did not accept this access token.".into())),
+                Ok(_) => {
+                    crate::host::select(kind);
+                    on_change.run(Settings::load());
+                }
+                Err(Failure::Unauthorized) => error.set(Some(format!("{} did not accept this access token.", crate::host::labels(kind).subject))),
                 Err(Failure::Unreachable) => error.set(Some(format!(
-                    "No answer from {}. Check that the Mac is awake with cockpit running, that Tailscale is connected, and that cockpit allows this page as ALLOWED_ORIGIN.",
+                    "No answer from {}. Check that {}, that Tailscale is connected, and that cockpit allows this page as ALLOWED_ORIGIN.",
                     settings.origin(&page_origin()),
+                    crate::host::labels(kind).connection_check,
                 ))),
                 Err(failure) => error.set(Some(failure.message())),
             }
@@ -130,10 +136,10 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
                 fallback=move || view! {
                     <div class="connect-mac">
                         <p>
-                            <span class="muted">"Your Mac"</span>
+                            <span class="muted">{crate::host::current().possessive}</span>
                             <strong>{known.strip_prefix("https://").unwrap_or(&known).to_owned()}</strong>
                         </p>
-                        <button type="button" class="button is-small" aria-label="Change the address of the Mac"
+                        <button type="button" class="button is-small" aria-label=format!("Change the address of {}", crate::host::current().name)
                             on:click=move |_| editing.set(true)
                         >
                             "Change"
@@ -142,7 +148,7 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
                 }
             >
                 <label>
-                    <span>"Address of the Mac"</span>
+                    <span>{format!("Address of {}", crate::host::current().name)}</span>
                     <input
                         type="text"
                         inputmode="url"
@@ -160,8 +166,8 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
                 <div class="note">
                     <p>"This page is served over https, so the browser blocks requests to a plain http address."</p>
                     <p>
-                        "On the Mac, run " <code>"tailscale serve --bg 4123"</code>
-                        " and use the https address it prints, such as " <code>"https://mac.tailnet.ts.net"</code> "."
+                        {format!("On {}, run ", crate::host::current().name)} <code>"tailscale serve --bg 4123"</code>
+                        " and use the https address it prints, such as " <code>{crate::host::current().example}</code> "."
                     </p>
                 </div>
             </Show>
@@ -223,7 +229,7 @@ pub fn SettingsDialog(
                 <crate::theme::WrapCode words=true />
                 <SoundChoice />
                 <PushChoice />
-                <VersionRow leave=open />
+                {crate::host::is_mac().then(|| view! { <VersionRow leave=open /> })}
                 <Devices on_leave=move |()| disconnect() />
                 <details class="settings-group"><summary>"Diagnostics"</summary><KeyTest /></details>
                 <details class="settings-group"><summary>"Manage connection"</summary>

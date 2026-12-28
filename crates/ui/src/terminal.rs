@@ -756,7 +756,10 @@ fn connect(cockpit: Cockpit, tab: &Tab, shell: &Rc<Shell>, want: Want) -> Link {
                         link.retarget(&daemon, &path);
                         tab.state.set(State::Reconnecting);
                     }
-                    None => end("The Mac did not open a shell.".into()),
+                    None => end(format!(
+                        "{} did not open a shell.",
+                        crate::host::current().subject
+                    )),
                 }
             }
         }

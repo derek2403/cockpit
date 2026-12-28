@@ -368,7 +368,10 @@ fn Servers(page: Page) -> impl IntoView {
                 Agent::Claude => "claude",
                 Agent::Codex => "codex",
             };
-            format!("On the Mac: {cli} mcp login \"{name}\"")
+            format!(
+                "On {}: {cli} mcp login \"{name}\"",
+                crate::host::current().name
+            )
         });
         view! {
             <li>

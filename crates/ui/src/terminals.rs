@@ -234,7 +234,7 @@ pub fn TerminalList() -> impl IntoView {
     };
     view! {
         <Show when=move || terminals.list.with(Option::is_some)>
-            <button type="button" class="icon-button" aria-label="Open terminals" title="All terminals on the Mac"
+            <button type="button" class="icon-button" aria-label="Open terminals" title=format!("All terminals on {}", crate::host::current().name)
                 aria-haspopup="dialog" on:click=show
             >
                 <Icon glyph=Glyph::Windows />
@@ -242,7 +242,7 @@ pub fn TerminalList() -> impl IntoView {
         </Show>
         <dialog class="dialog" node_ref=dialog aria-labelledby="terminals-title">
             <div class="dialog-head">
-                <h2 id="terminals-title">"Terminals on the Mac"</h2>
+                <h2 id="terminals-title">{format!("Terminals on {}", crate::host::current().name)}</h2>
                 <button type="button" class="icon-button" aria-label="Close" on:click=move |_| close()>
                     <Icon glyph=Glyph::Close />
                 </button>
@@ -255,7 +255,7 @@ pub fn TerminalList() -> impl IntoView {
             </Show>
             <Show when=move || cockpit.tabs.is_full(cockpit)>
                 <p class="terminals-full" role="status">
-                    {format!("{MAX_TERMINALS} terminals are open, and the Mac allows no more. End one to open another.")}
+                    {format!("{MAX_TERMINALS} terminals are open, and {} allows no more. End one to open another.", crate::host::current().name)}
                 </p>
             </Show>
             <ul class="terminals">

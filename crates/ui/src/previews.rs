@@ -37,7 +37,7 @@ pub fn PreviewsButton() -> impl IntoView {
         open.set(true);
     };
     view! {
-        <button type="button" class="rail-button previews-button" aria-label="Previews" title="Previews: open a dev site of the Mac, such as localhost:3000, on this device" on:click=show>
+        <button type="button" class="rail-button previews-button" aria-label="Previews" title=format!("Previews: open a dev site of {}, such as localhost:3000, on this device", crate::host::current().name) on:click=show>
             <Icon glyph=Glyph::Globe />
         </button>
     }
@@ -113,7 +113,7 @@ fn Sites() -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(None::<Request>);
     let typed = RwSignal::new(String::new());
-    let is_mac = cockpit
+    let is_local = cockpit
         .settings
         .with_value(|settings| is_this_device(settings.origin(&page_origin())));
 
@@ -146,9 +146,10 @@ fn Sites() -> impl IntoView {
                         request_animation_frame(move || focus_site(&port));
                     }
                 }
-                Err(Failure::NotFound) => error.set(Some(
-                    "cockpit on the Mac is too old for this. Update it there.".into(),
-                )),
+                Err(Failure::NotFound) => error.set(Some(format!(
+                    "cockpit on {} is too old for this. Update it there.",
+                    crate::host::current().name
+                ))),
                 Err(failure) => {
                     error.set(Some(failure.message()));
                     cockpit.check(&failure);
@@ -170,7 +171,7 @@ fn Sites() -> impl IntoView {
     };
 
     let port = move || typed.with(|text| parse_port(text));
-    let problem = move || listing.with(|l| l.as_ref()?.problem.clone().filter(|_| !is_mac));
+    let problem = move || listing.with(|l| l.as_ref()?.problem.clone().filter(|_| !is_local));
     let sites = move || listing.with(|l| l.as_ref().map_or(vec![], |l| l.sites.clone()));
     let is_empty = move || listing.with(|l| l.as_ref().is_some_and(|l| l.sites.is_empty()));
 
@@ -181,11 +182,11 @@ fn Sites() -> impl IntoView {
         let about = match (&site.folder, &site.program) {
             (Some(_), Some(program)) => format!("{address} \u{b7} {program}"),
             (Some(_), None) => address,
-            (None, _) if site.share.is_some() => "On the Mac".into(),
+            (None, _) if site.share.is_some() => format!("On {}", crate::host::current().name),
             (None, _) => String::new(),
         };
         let is_shared = site.share.is_some();
-        let link = if is_mac {
+        let link = if is_local {
             Some(format!("http://localhost:{port}"))
         } else {
             site.share.map(|share| share.link)
@@ -233,17 +234,17 @@ fn Sites() -> impl IntoView {
                 <span>{move || error.get()}</span>
             </div>
         </Show>
-        <ul class="preview-list" aria-label="Web servers on the Mac">
+        <ul class="preview-list" aria-label=format!("Web servers on {}", crate::host::current().name)>
             {move || sites().into_iter().map(row).collect_view()}
         </ul>
         {move || match listing.with(Option::is_none) {
-            true if error.with(Option::is_none) => Some("Looking for web servers\u{2026}"),
-            false if is_empty() => Some("No dev server of a project was found. Start one on the Mac, or enter its port."),
+            true if error.with(Option::is_none) => Some("Looking for web servers\u{2026}".to_owned()),
+            false if is_empty() => Some(format!("No dev server of a project was found. Start one on {}, or enter its port.", crate::host::current().name)),
             _ => None,
         }.map(|text| view! { <p class="preview-note" role="status">{text}</p> })}
         <form class="preview-port" on:submit=move |event| {
             event.prevent_default();
-            if let Some(port) = port().filter(|_| !is_mac && problem().is_none()) {
+            if let Some(port) = port().filter(|_| !is_local && problem().is_none()) {
                 send(Request::Share(port));
             }
         }>
@@ -259,7 +260,7 @@ fn Sites() -> impl IntoView {
                 prop:value=typed
                 on:input=move |event| typed.set(event_target_value(&event))
             />
-            {if is_mac {
+            {if is_local {
                 view! {
                     <a class="button" class:is-off=move || port().is_none() aria-disabled=move || port().is_none().then_some("true")
                         href=move || port().map(|port| format!("http://localhost:{port}")) target="_blank" rel="noopener noreferrer"
@@ -274,10 +275,10 @@ fn Sites() -> impl IntoView {
             }}
         </form>
         <p class="preview-note">
-            {if is_mac {
-                "On this Mac, sites open at localhost. To see one on another device, open cockpit there and share it."
+            {if is_local {
+                format!("On {}, sites open at localhost. To see one on another device, open cockpit there and share it.", crate::host::current().this)
             } else {
-                "A shared site gets an address in your tailnet. Only devices that open it from here get in, each with its own link. Sharing ends after 12 hours."
+                "A shared site gets an address in your tailnet. Only devices that open it from here get in, each with its own link. Sharing ends after 12 hours.".to_owned()
             }}
         </p>
     }

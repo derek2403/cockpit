@@ -48,6 +48,9 @@ impl MacSection {
 
     /// Whether the Mac is kept awake, which the button shows even while the section is closed.
     pub fn refresh(self, cockpit: Cockpit) {
+        if !crate::host::is_mac() {
+            return;
+        }
         spawn_local(async move {
             if let Ok(awake) = call::<()>(cockpit, "GET", "/awake", None).await {
                 self.awake.try_set(Some(awake));
@@ -84,8 +87,14 @@ async fn ask<B: Serialize, T: DeserializeOwned>(
 
 fn message(failure: &Failure) -> String {
     match failure {
-        Failure::NotFound => "cockpit on the Mac is too old for this. Update it there.".into(),
-        Failure::Conflict => "The Mac's clipboard has just changed. Try again.".into(),
+        Failure::NotFound => format!(
+            "cockpit on {} is too old for this. Update it there.",
+            crate::host::current().name
+        ),
+        Failure::Conflict => format!(
+            "{}'s clipboard has just changed. Try again.",
+            crate::host::current().subject
+        ),
         other => other.message(),
     }
 }
@@ -120,8 +129,8 @@ pub fn MacButton() -> impl IntoView {
     let cockpit = use_cockpit();
     let words = move || awake_words(cockpit.mac.awake.get(), cockpit.now.get());
     let label = Memo::new(move |_| match words() {
-        Some(words) => format!("Mac. {words}"),
-        None => "Mac".into(),
+        Some(words) => format!("{}. {words}", crate::host::current().title),
+        None => crate::host::current().title.into(),
     });
     let is_awake = move || {
         cockpit
@@ -133,7 +142,7 @@ pub fn MacButton() -> impl IntoView {
     view! {
         <button
             type="button"
-            class="icon-button"
+            class="icon-button host-button"
             class:has-shell=is_awake
             aria-label=label
             title=label
@@ -167,7 +176,7 @@ pub fn MacDialog() -> impl IntoView {
     view! {
         <dialog class="dialog mac" node_ref=dialog aria-labelledby="mac-title" on:keydown=on_keydown on:close=move |_| open.set(false)>
             <div class="dialog-head">
-                <h2 id="mac-title">"Mac"<span class="mac-uptime">{move || uptime.get().map(|since| format!("Running for {since}"))}</span></h2>
+                <h2 id="mac-title">{crate::host::current().title}<span class="mac-uptime">{move || uptime.get().map(|since| format!("Running for {since}"))}</span></h2>
                 <button type="button" class="icon-button" aria-label="Close" on:click=move |_| open.set(false)>
                     <Icon glyph=Glyph::Close />
                 </button>
@@ -201,7 +210,9 @@ fn Section(uptime: RwSignal<Option<String>>) -> impl IntoView {
             match result {
                 Ok(new) => {
                     error.set(None);
-                    cockpit.mac.awake.set(Some(new.awake));
+                    if crate::host::is_mac() {
+                        cockpit.mac.awake.set(Some(new.awake));
+                    }
                     let now = cockpit.now.get_untracked();
                     uptime.set(new.booted_ms.map(|at| countdown(now.saturating_sub(at))));
                     status.set(Some(new));
@@ -230,12 +241,12 @@ fn Section(uptime: RwSignal<Option<String>>) -> impl IntoView {
                 <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}</span></div>
             })}
             {move || match status.with(|s| s.as_ref().map(|s| s.temperature)) {
+                _ if !crate::host::is_mac() => None,
                 None => Some(heat(None)),
                 Some(temperature) => temperature.map(|temperature| heat(Some(temperature))),
             }}
             <dl class="mac-facts">
-                {move || status.with(|s| s.as_ref().map(facts))
-                    .unwrap_or_else(|| ["Battery", "Storage used", "Memory used", "Processor"].map(Fact::unknown).into())
+                {move || status.with(|s| facts(s.as_ref()))
                     .into_iter()
                     .map(|fact| view! {
                         <div class:is-high=fact.is_high>
@@ -250,6 +261,7 @@ fn Section(uptime: RwSignal<Option<String>>) -> impl IntoView {
                     .collect_view()}
             </dl>
         </section>
+        {crate::host::is_mac().then(|| view! {
         <section class="group" aria-label="Control">
             <h3>"Control"</h3>
             <div class="mac-card">
@@ -264,6 +276,7 @@ fn Section(uptime: RwSignal<Option<String>>) -> impl IntoView {
                 <Clipboard />
             </div>
         </section>
+        })}
         <Processes title="Servers" none="None of your programs listens on a port." list=servers step=step refresh=refresh />
         <Processes title="Busiest" none="Nothing is busy." list=busiest step=step refresh=refresh />
     }
@@ -441,7 +454,15 @@ fn size(bytes: u64, unit: u64) -> String {
     }
 }
 
-fn facts(status: &MacStatus) -> Vec<Fact> {
+fn facts(status: Option<&MacStatus>) -> Vec<Fact> {
+    let Some(status) = status else {
+        let mut pending = Vec::new();
+        if crate::host::is_mac() {
+            pending.push(Fact::unknown("Battery"));
+        }
+        pending.extend(["Storage used", "Memory used", "Processor"].map(Fact::unknown));
+        return pending;
+    };
     let mut facts = Vec::new();
     let mut add = |name, percent: u32, note: String, is_high| {
         facts.push(Fact {
@@ -451,7 +472,9 @@ fn facts(status: &MacStatus) -> Vec<Fact> {
             is_high,
         });
     };
-    if let Some(battery) = status.battery {
+    if crate::host::is_mac()
+        && let Some(battery) = status.battery
+    {
         let note = match (battery.charging, battery.on_power) {
             (true, _) => "Charging",
             (_, true) => "On power",
@@ -842,7 +865,7 @@ mod tests {
 
     #[test]
     fn all_facts_are_shares() {
-        let status = MacStatus {
+        let mut status = MacStatus {
             awake: KeepAwake {
                 choice: AwakeFor::Off,
                 until_ms: None,
@@ -861,7 +884,7 @@ mod tests {
             servers: vec![],
             busiest: vec![],
         };
-        let shown: Vec<_> = facts(&status)
+        let shown: Vec<_> = facts(Some(&status))
             .into_iter()
             .map(|fact| (fact.percent.unwrap(), fact.note, fact.is_high))
             .collect();
@@ -873,6 +896,22 @@ mod tests {
                 (150, "18.0 of 12 cores".to_owned(), false),
             ]
         );
+        status.battery = Some(Battery {
+            percent: 85,
+            charging: false,
+            on_power: false,
+        });
+        for kind in [protocol::HostKind::Server, protocol::HostKind::Mac] {
+            crate::host::select(kind);
+            for loaded in [None, Some(&status)] {
+                let shown = facts(loaded);
+                assert_eq!(
+                    shown.iter().any(|fact| fact.name == "Battery"),
+                    kind == protocol::HostKind::Mac
+                );
+                assert!(shown.iter().any(|fact| fact.name == "Processor"));
+            }
+        }
     }
 
     #[test]

@@ -581,7 +581,10 @@ fn reason(failure: &Failure, doing: Doing) -> String {
              what is there now."
         ),
         Failure::Unreachable => {
-            format!("The Mac did not answer. It may still have {done}; refresh to see.")
+            format!(
+                "{} did not answer. It may still have {done}; refresh to see.",
+                crate::host::current().subject
+            )
         }
         failure => strip_ansi(&failure.message()),
     }

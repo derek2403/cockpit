@@ -170,7 +170,7 @@ pub fn Checkpoint() -> impl IntoView {
             history.reset();
             history.request(cockpit,"save");
         }>"Save file checkpoint"</button>
-        <p class="group-note">"Save tracked text files privately on this Mac before the next prompt. Skips hidden, ignored, known sensitive and large files."</p>
+        <p class="group-note">{format!("Save tracked text files privately on {} before the next prompt. Skips hidden, ignored, known sensitive and large files.", crate::host::current().this)}</p>
         <UndoButton />
     }
 }

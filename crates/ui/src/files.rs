@@ -1005,7 +1005,10 @@ enum Task {
 
 fn explain(failure: &Failure) -> String {
     match failure {
-        Failure::NotFound => "cockpit on the Mac is too old for this. Update it there.".into(),
+        Failure::NotFound => format!(
+            "cockpit on {} is too old for this. Update it there.",
+            crate::host::current().name
+        ),
         other => other.message(),
     }
 }
@@ -1026,7 +1029,7 @@ pub fn FilesButton() -> impl IntoView {
             type="button"
             class="icon-button files-button"
             aria-label=move || if files.uploads.is_busy() { "Files, uploading" } else { "Files" }
-            title="Files on the Mac"
+            title=crate::host::current().files
             aria-pressed=move || is_open().to_string()
             class:has-shell=move || has_more() && !is_open()
             on:click=move |_| {

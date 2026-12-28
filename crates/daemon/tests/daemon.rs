@@ -955,6 +955,60 @@ async fn cross_origin_access() {
 }
 
 #[tokio::test]
+async fn manifest_and_home_screen_follow_the_host() {
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui");
+    for (kind, name, prefix) in [
+        ("mac", "cockpit", ""),
+        ("server", "cockpit Server", "server-"),
+    ] {
+        let home = prepare();
+        let root = home.path().join("ui");
+        fs::copy(ui.join("index.html"), root.join("index.html")).unwrap();
+        let assets = ui.join("assets");
+        fs::copy(
+            assets.join("manifest.webmanifest"),
+            root.join("manifest.webmanifest"),
+        )
+        .unwrap();
+        fs::create_dir(root.join("icons")).unwrap();
+        for entry in fs::read_dir(assets.join("icons")).unwrap() {
+            let entry = entry.unwrap();
+            fs::copy(entry.path(), root.join("icons").join(entry.file_name())).unwrap();
+        }
+        let cockpit = Cockpit::start_with(home, &[("COCKPIT_HOST", kind)]);
+        let manifest: Value = cockpit.json("/manifest.webmanifest").await;
+        assert_eq!(manifest["name"], name);
+        assert_eq!(manifest["short_name"], name);
+        assert_eq!(
+            manifest["description"].as_str().unwrap().contains("Mac"),
+            kind == "mac"
+        );
+        for icon in manifest["icons"].as_array().unwrap() {
+            let src = icon["src"].as_str().unwrap();
+            assert!(src.starts_with(&format!("/icons/{prefix}icon-")));
+            assert_eq!(cockpit.get(src).await.status(), StatusCode::OK);
+        }
+        let html = cockpit.get("/").await.text().await.unwrap();
+        assert!(html.contains(&format!(
+            r#"name="apple-mobile-web-app-title" content="{name}""#
+        )));
+        let touch = format!("/icons/{prefix}apple-touch-icon.png");
+        assert!(html.contains(&touch));
+        let png = cockpit.get(&touch).await.bytes().await.unwrap();
+        assert_eq!(&png[..], fs::read(assets.join(&touch[1..])).unwrap());
+        assert_eq!(
+            cockpit
+                .get("/icons/apple-touch-icon.png")
+                .await
+                .bytes()
+                .await
+                .unwrap(),
+            png
+        );
+    }
+}
+
+#[tokio::test]
 async fn static_ui() {
     let cockpit = Cockpit::start();
     let get = async |path: &str| {

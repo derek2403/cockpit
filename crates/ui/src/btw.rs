@@ -245,9 +245,10 @@ impl Btw {
             let answer = api::side_question(&settings, &session, &question, &signal).await;
             let stage = match answer {
                 Ok(answer) => Stage::Answered(answer.text),
-                Err(Failure::NotFound) => {
-                    Stage::Failed("cockpit on this Mac is too old for side questions.".into())
-                }
+                Err(Failure::NotFound) => Stage::Failed(format!(
+                    "cockpit on {} is too old for side questions.",
+                    crate::host::current().this
+                )),
                 Err(failure) => Stage::Failed(failure.message()),
             };
             let _ = self.threads.try_update(|threads| {

@@ -190,9 +190,15 @@ async fn send(settings: &Settings, job: &Job) -> Result<String, String> {
     match request.status().unwrap_or_default() {
         201 => Ok(serde_json::from_str(&body).map_or(job.name.clone(), |s: StoredFile| s.name)),
         0 => Err("The connection broke off, or this is a folder".into()),
-        404 => Err("cockpit on the Mac is too old for this".into()),
+        404 => Err(format!(
+            "cockpit on {} is too old for this",
+            crate::host::current().name
+        )),
         status => Err(serde_json::from_str(&body).map_or(
-            format!("The Mac answered with status {status}"),
+            format!(
+                "{} answered with status {status}",
+                crate::host::current().subject
+            ),
             |e: ApiError| e.error,
         )),
     }

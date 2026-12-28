@@ -847,7 +847,7 @@ impl Chat {
             Wanted::SendNow => ChatCommand::SendNow { id: id.clone() },
         };
         if !self.send_command(&command) {
-            self.tell("Not connected to the Mac.".into());
+            self.tell(format!("Not connected to {}.", crate::host::current().name));
             return;
         }
         self.wanted.update(|all| {
@@ -965,7 +965,10 @@ impl Chat {
     fn deliver(self, command: &ChatCommand, pending: Pending) -> bool {
         self.rejected.set(None);
         if !self.send_command(command) {
-            self.rejected.set(Some("Not connected to the Mac.".into()));
+            self.rejected.set(Some(format!(
+                "Not connected to {}.",
+                crate::host::current().name
+            )));
             return false;
         }
         self.sending.set(true);

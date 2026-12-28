@@ -285,7 +285,10 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
         if chat.answer(id.get_value(), answer) {
             sent.set(true);
         } else {
-            failed.set(Some("Not connected to the Mac.".into()));
+            failed.set(Some(format!(
+                "Not connected to {}.",
+                crate::host::current().name
+            )));
         }
     };
     let is_answered = move || choices.with_value(|c| picks.with(|p| answers(c, p).is_some()));

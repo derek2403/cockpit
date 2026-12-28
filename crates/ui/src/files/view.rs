@@ -384,9 +384,10 @@ fn Page(
             }
             other => {
                 match other {
-                    Ok(_) => files.error.set(Some(
-                        "cockpit on the Mac is too old to show pages. Update it there.".into(),
-                    )),
+                    Ok(_) => files.error.set(Some(format!(
+                        "cockpit on {} is too old to show pages. Update it there.",
+                        crate::host::current().name
+                    ))),
                     Err(failure) => files.failed(&failure),
                 }
                 if let Some(page) = page {

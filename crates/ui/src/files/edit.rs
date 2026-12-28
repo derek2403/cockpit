@@ -235,7 +235,8 @@ impl Editing {
         };
         if draft.is_none() {
             let gone = file.version.is_none();
-            let gone = gone.then(|| "This file is no longer on the Mac.".to_owned());
+            let gone =
+                gone.then(|| format!("This file is no longer on {}.", crate::host::current().name));
             if let Some(why) = gone.or(file.locked.clone()) {
                 return Err(Failure::Refused(why));
             }
@@ -830,11 +831,12 @@ fn Questions(editing: Editing) -> impl IntoView {
             </button>
         }
     };
-    let changed = move || match is_gone.get()? {
+    let changed = move || {
+        match is_gone.get()? {
         true => Some(
             view! {
                 <div class="edit-note is-question" role="alert">
-                    <span>"This file is no longer on the Mac."</span>
+                    <span>{format!("This file is no longer on {}.", crate::host::current().name)}</span>
                     {choice("Save it again", true, Editing::keep_mine)}
                 </div>
             }
@@ -843,7 +845,7 @@ fn Questions(editing: Editing) -> impl IntoView {
         false => Some(
             view! {
                 <div class="edit-note is-question" role="alert">
-                    <span>"The file on the Mac has changed while you were editing."</span>
+                    <span>{format!("The file on {} has changed while you were editing.", crate::host::current().name)}</span>
                     {both}
                     {choice("Load the new one", false, Editing::load_theirs)}
                     {choice("Keep mine", true, Editing::keep_mine)}
@@ -851,6 +853,7 @@ fn Questions(editing: Editing) -> impl IntoView {
             }
             .into_any(),
         ),
+    }
     };
     let save = |editing: Editing| {
         editing.asking.set(false);

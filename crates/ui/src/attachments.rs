@@ -258,7 +258,10 @@ fn failure(status: u16, body: &str) -> Failure {
         404 => Failure::NotFound,
         _ => Failure::Refused(match serde_json::from_str::<ApiError>(body) {
             Ok(ApiError { error }) => error,
-            Err(_) => format!("The Mac answered with status {status}."),
+            Err(_) => format!(
+                "{} answered with status {status}.",
+                crate::host::current().subject
+            ),
         }),
     }
 }
@@ -298,9 +301,10 @@ async fn upload(settings: &Settings, blob: &Blob, item: &Item) -> Result<String,
     let body = request.response_text().ok().flatten().unwrap_or_default();
     if status != 201 {
         return Err(match failure(status, &body) {
-            Failure::NotFound => {
-                Failure::Refused("cockpit on the Mac is too old to take images".into())
-            }
+            Failure::NotFound => Failure::Refused(format!(
+                "cockpit on {} is too old to take images",
+                crate::host::current().name
+            )),
             other => other,
         });
     }
@@ -1068,7 +1072,7 @@ fn Picture(id: String, label: String) -> impl IntoView {
                 </button>
             }.into_any(),
             Shown::Expired => view! {
-                <span class="shot-picture is-gone" title="Images are kept on the Mac for a week">
+                <span class="shot-picture is-gone" title=format!("Images are kept on {} for a week", crate::host::current().name)>
                     <span class="visually-hidden">{label.get_value()} ": "</span> "Expired"
                 </span>
             }.into_any(),

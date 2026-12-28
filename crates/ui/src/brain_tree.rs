@@ -317,7 +317,10 @@ fn CheckoutForMember(task: BrainTask, member: BrainMember) -> impl IntoView {
                     checkout.set(Some(chat));
                     cockpit.refresh_folders();
                 }
-                Ok(None) => error.set("The Mac made no chat for the copy.".into()),
+                Ok(None) => error.set(format!(
+                    "{} made no chat for the copy.",
+                    crate::host::current().subject
+                )),
                 Err(e) => error.set(e.message()),
             }
         });

@@ -120,7 +120,10 @@ pub fn TabBar(front: Memo<Option<Tab>>) -> impl IntoView {
     let full = move || tabs.is_full(cockpit);
     let new_title = move || {
         if full() {
-            format!("{MAX_TERMINALS} terminals are open, and the Mac allows no more")
+            format!(
+                "{MAX_TERMINALS} terminals are open, and {} allows no more",
+                crate::host::current().name
+            )
         } else {
             "New terminal (Ctrl Shift `)".to_owned()
         }
@@ -230,7 +233,7 @@ pub fn Notice(tab: Tab) -> impl IntoView {
     let tabs = cockpit.tabs;
     let tab = StoredValue::new(tab);
     let state = move || tab.with_value(|tab| tab.state.get());
-    let use_here = move |text: &'static str| {
+    let use_here = move |text: String| {
         view! {
             <div class="ended" role="status">
                 <span>{text}</span>
@@ -270,10 +273,10 @@ pub fn Notice(tab: Tab) -> impl IntoView {
         }
         .into_any(),
         State::Elsewhere => {
-            use_here("This terminal is in use on another device or in another browser tab.")
+            use_here("This terminal is in use on another device or in another browser tab.".into())
                 .into_any()
         }
-        State::Free => use_here("This terminal runs on the Mac, and no device shows it now.").into_any(),
+        State::Free => use_here(format!("This terminal runs on {}, and no device shows it now.", crate::host::current().name)).into_any(),
         State::NotLoaded => view! {
             <div class="ended" role="status">
                 <span>"The terminal could not be loaded. Your sign-in may have expired: reload the page to sign in again."</span>
@@ -321,15 +324,21 @@ pub fn NoTerminal() -> impl IntoView {
     move || {
         if cockpit.terminals.list().is_none() {
             let text = match cockpit.connection.get() {
-                Connection::Offline => "The Mac is not answering. This page keeps trying.",
-                _ => "Looking for terminals on the Mac\u{2026}",
+                Connection::Offline => format!(
+                    "{} is not answering. This page keeps trying.",
+                    crate::host::current().subject
+                ),
+                _ => format!(
+                    "Looking for terminals on {}\u{2026}",
+                    crate::host::current().name
+                ),
             };
             return view! { <div class="term-none"><p role="status">{text}</p></div> }.into_any();
         }
         if tabs.is_full(cockpit) {
             return view! {
                 <div class="term-none">
-                    <p>{move || format!("No terminal is open in {}. {MAX_TERMINALS} are open in other folders, and the Mac allows no more.", place())}</p>
+                    <p>{move || format!("No terminal is open in {}. {MAX_TERMINALS} are open in other folders, and {} allows no more.", place(), crate::host::current().name)}</p>
                     <button type="button" class="button" on:click=move |_| cockpit.terminals.show()>"Show them"</button>
                 </div>
             }

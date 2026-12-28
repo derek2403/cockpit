@@ -102,7 +102,7 @@ fn Fields(command: RunCommand) -> impl IntoView {
                 <input type="text" class="job-cron" placeholder="apps/web" autocomplete="off" autocapitalize="off" spellcheck="false"
                     prop:value=folder on:input=move |event| folder.set(event_target_value(&event)) />
             </label>
-            <p class="job-note">"Runs in your login shell on the Mac, as if you typed it into a terminal."</p>
+            <p class="job-note">{format!("Runs in your login shell on {}, as if you typed it into a terminal.", crate::host::current().name)}</p>
             <div class="job-foot">
                 <button type="button" class="button" on:click=move |_| runs.form.set(None)>"Cancel"</button>
                 <button type="submit" class="button is-primary" disabled=move || !is_ready()>"Save"</button>

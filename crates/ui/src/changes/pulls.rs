@@ -97,12 +97,15 @@ pub(super) fn PullRequests(review: Review, door: Door) -> impl IntoView {
     let pr = move || available.with(|v| v.as_ref()?.as_ref()?.first().cloned());
     let can_ask = move || available.with(|v| matches!(v, Some(Some(_))));
     let note = move || match available.get() {
-        _ if !error.with(String::is_empty) => "",
-        None => "Looking\u{2026}",
+        _ if !error.with(String::is_empty) => String::new(),
+        None => "Looking\u{2026}".into(),
         Some(None) => {
-            "Pull requests need a repository on GitHub, and its gh tool installed and signed in on the Mac."
+            format!(
+                "Pull requests need a repository on GitHub, and its gh tool installed and signed in on {}.",
+                crate::host::current().name
+            )
         }
-        Some(Some(_)) => "",
+        Some(Some(_)) => String::new(),
     };
     let disabled = move || busy.get() || !review.is_ready(cockpit);
     view! {

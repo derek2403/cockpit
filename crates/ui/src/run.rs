@@ -463,12 +463,17 @@ pub fn RunPage() -> impl IntoView {
     };
     let nothing = move || match () {
         () if folder_on_screen(cockpit).is_none() => {
-            "Open a folder under Chats to run its commands here."
+            "Open a folder under Chats to run its commands here.".to_owned()
         }
-        () if runs.is_missing.get() => "cockpit on the Mac is too old for this. Update it there.",
-        () if !is_trusted(cockpit) => "Confirm in the chat that you trust this folder first.",
-        () if runs.shown.with(|shown| shown.error.is_some()) => "",
-        () => "Looking\u{2026}",
+        () if runs.is_missing.get() => format!(
+            "cockpit on {} is too old for this. Update it there.",
+            crate::host::current().name
+        ),
+        () if !is_trusted(cockpit) => {
+            "Confirm in the chat that you trust this folder first.".into()
+        }
+        () if runs.shown.with(|shown| shown.error.is_some()) => String::new(),
+        () => "Looking\u{2026}".into(),
     };
     let add = move |_| runs.form.set(Some(RunCommand::default()));
     view! {

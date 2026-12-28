@@ -13,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, prelude::BASE64_STANDARD};
+use protocol::HostKind;
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
@@ -23,7 +24,19 @@ use crate::state::{Shared, lock};
 #[derive(Default)]
 pub struct ScriptHashes(Mutex<Option<(SystemTime, u64, String)>>);
 
-pub async fn serve(State(state): State<Shared>, req: Request) -> Response {
+pub async fn serve(State(state): State<Shared>, mut req: Request) -> Response {
+    // Select the asset before ServeDir handles compression, HEAD and validators.
+    if state.config.host == HostKind::Server {
+        let asset = match req.uri().path() {
+            "/manifest.webmanifest" => Some("/icons/server.webmanifest"),
+            "/icons/apple-touch-icon.png" => Some("/icons/server-apple-touch-icon.png"),
+            "/icons/icon-192.png" => Some("/icons/server-icon-192.png"),
+            _ => None,
+        };
+        if let Some(asset) = asset {
+            *req.uri_mut() = axum::http::Uri::from_static(asset);
+        }
+    }
     let path = req.uri().path();
     let last = path.rsplit('/').next().unwrap_or_default();
     // Anything that does not look like a file is a client-side route.
@@ -81,6 +94,23 @@ async fn index(state: &Shared, headers: &HeaderMap) -> Response {
         return (StatusCode::SERVICE_UNAVAILABLE, text).into_response();
     };
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    // iOS reads its own title and touch icon from the page. Keep inline scripts
+    // byte-for-byte identical to the ones that were hashed for the CSP.
+    let html = match state.config.host {
+        HostKind::Mac => html,
+        HostKind::Server => html
+            .replacen(
+                "<head>",
+                r#"<head><meta name="cockpit-host" content="server">"#,
+                1,
+            )
+            .replace(r#"content="cockpit""#, r#"content="cockpit Server""#)
+            .replace("<title>cockpit</title>", "<title>cockpit Server</title>")
+            .replace(
+                "/icons/apple-touch-icon.png",
+                "/icons/server-apple-touch-icon.png",
+            ),
+    };
     let mut res = html.into_response();
     let headers = res.headers_mut();
     headers.insert(

@@ -283,7 +283,7 @@ fn output(outcome: &Arc<Outcome>, lines: usize, label: &'static str) -> AnyView 
             })}
             {pictures.into_iter().map(|url| view!{<crate::attachments::ToolPicture url=url />}).collect_view()}
             {truncated.then(|| view! {
-                <p class="truncated">"Shortened. The full text is in the transcript on the Mac."</p>
+                <p class="truncated">{format!("Shortened. The full text is in the transcript on {}.", crate::host::current().name)}</p>
             })}
         </Part>
     }

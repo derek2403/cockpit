@@ -186,7 +186,7 @@ fn FolderRow(name: String) -> impl IntoView {
                 <span class="folder-meta">
                     {move || branch().map(|branch| view! { <span class="branch">{branch}</span> })}
                     <span class="folder-count">
-                        {move || if missing() { "not found on the Mac".into() } else { match count() { 0 => "no chats".into(), n => plural(n, "chat") } }}
+                        {move || if missing() { format!("not found on {}", crate::host::current().name) } else { match count() { 0 => "no chats".into(), n => plural(n, "chat") } }}
                     </span>
                 </span>
             </button>

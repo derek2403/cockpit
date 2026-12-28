@@ -16,9 +16,15 @@ use crate::update::UpdateButton;
 pub fn Header() -> impl IntoView {
     let cockpit = use_cockpit();
     let connection = move || match cockpit.connection.get() {
-        Connection::Online => ("connection is-online", "Mac online"),
-        Connection::Connecting => ("connection", "Connecting"),
-        Connection::Offline => ("connection is-offline", "Mac offline"),
+        Connection::Online => (
+            "connection is-online",
+            format!("{} online", crate::host::current().title),
+        ),
+        Connection::Connecting => ("connection", "Connecting".into()),
+        Connection::Offline => (
+            "connection is-offline",
+            format!("{} offline", crate::host::current().title),
+        ),
     };
     let has_folder = Memo::new(move |_| {
         cockpit.route.with(|route| route.folder.is_some()) && standing(cockpit) == Standing::Open
@@ -53,7 +59,7 @@ pub fn Header() -> impl IntoView {
                     </div>
                 </Show>
             </Show>
-            <UpdateButton />
+            {crate::host::is_mac().then(|| view! { <UpdateButton /> })}
             <PaletteButton />
             <FilesButton />
             <button

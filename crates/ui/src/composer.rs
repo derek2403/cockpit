@@ -380,7 +380,7 @@ pub fn Composer(
 
     let status = move || {
         if !connected() {
-            "Reconnecting to the Mac\u{2026}".to_owned()
+            format!("Reconnecting to {}\u{2026}", crate::host::current().name)
         } else if chat.stopping.get() {
             "Stopping\u{2026}".into()
         } else if chat.questions.with(|open| !open.is_empty()) {
@@ -457,7 +457,7 @@ pub fn Composer(
             </div>
             <Show when=blocked>
                 <p class="elsewhere" id="elsewhere">
-                    {move || if chat.codex.get() { "This chat is open in Codex elsewhere on the Mac." } else { "This chat is open in another Claude Code window." }}
+                    {move || if chat.codex.get() { format!("This chat is open in Codex elsewhere on {}.", crate::host::current().name) } else { "This chat is open in another Claude Code window.".to_owned() }}
                     " Close it there to continue here, or start a new chat."
                 </p>
             </Show>

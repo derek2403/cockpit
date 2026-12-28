@@ -57,7 +57,7 @@ impl Updates {
     }
 
     pub fn refresh(self, cockpit: Cockpit) {
-        if is_hidden() {
+        if !crate::host::is_mac() || is_hidden() {
             return;
         }
         spawn_local(async move {
@@ -83,6 +83,9 @@ impl Updates {
 
     /// The daemon may be a new one now.
     pub fn connected(self, cockpit: Cockpit) {
+        if !crate::host::is_mac() {
+            return;
+        }
         self.refresh(cockpit);
         spawn_local(async move {
             self.look().await;

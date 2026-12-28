@@ -170,7 +170,7 @@ pub fn ChatBar() -> impl IntoView {
     let row = move |id: String,
                     title: String,
                     meta: AnyView,
-                    busy: Option<&'static str>,
+                    busy: Option<String>,
                     is_sent: bool,
                     codex: bool| {
         let asked = Memo::new({
@@ -223,8 +223,8 @@ pub fn ChatBar() -> impl IntoView {
                     type="button"
                     class="icon-button session-delete"
                     aria-label=label
-                    title=busy.unwrap_or("Delete this chat")
                     disabled=busy.is_some()
+                    title=busy.unwrap_or_else(|| "Delete this chat".into())
                     on:click=move |_| asking.set(Some(Ask::Delete(id.get_value())))
                 >
                     <Icon glyph=Glyph::Trash />
@@ -284,12 +284,11 @@ pub fn ChatBar() -> impl IntoView {
         let rows = list.into_iter().map(|session| {
             let codex = session.agent == Agent::Codex;
             let busy = if codex && session.running {
-                Some("Codex is working in this chat.")
+                Some("Codex is working in this chat.".into())
             } else if session.running {
-                Some("Claude is working in this chat. Stop it first.")
+                Some("Claude is working in this chat. Stop it first.".into())
             } else {
-                let elsewhere = "This chat is open elsewhere on the Mac. Close it there first.";
-                session.open_elsewhere.then_some(elsewhere)
+                session.open_elsewhere.then(|| format!("This chat is open elsewhere on {}. Close it there first.", crate::host::current().name))
             };
             let meta = view! {
                             {session.waiting.then(|| view! {
@@ -425,7 +424,7 @@ pub fn DeleteChat(
             <span class:is-error=move || error.with(Option::is_some) role="status">
                 {move || match error.get() {
                     Some(error) => error.into_any(),
-                    None => view! { <b>"Delete \u{201c}"{title.clone()}"\u{201d}?"</b><small>{if codex { "Codex archives it. You can restore it in Codex." } else { "It goes to the Trash of the Mac." }}</small> }.into_any(),
+                    None => view! { <b>"Delete \u{201c}"{title.clone()}"\u{201d}?"</b><small>{if codex { "Codex archives it. You can restore it in Codex.".to_owned() } else { format!("It goes to the Trash of {}.", crate::host::current().name) }}</small> }.into_any(),
                 }}
             </span>
             <button type="button" class="button is-small is-delete" disabled=busy on:click=delete>"Delete"</button>

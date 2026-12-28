@@ -47,11 +47,14 @@ pub enum Failure {
 impl Failure {
     pub fn message(&self) -> String {
         match self {
-            Failure::Unauthorized => "The Mac did not accept the access token.".into(),
-            Failure::NotFound => "The Mac could not find it.".into(),
+            Failure::Unauthorized => format!(
+                "{} did not accept the access token.",
+                crate::host::current().subject
+            ),
+            Failure::NotFound => format!("{} could not find it.", crate::host::current().subject),
             Failure::Conflict => "It was changed on another device meanwhile.".into(),
             Failure::Refused(message) => message.clone(),
-            Failure::Unreachable => "The Mac did not answer.".into(),
+            Failure::Unreachable => format!("{} did not answer.", crate::host::current().subject),
         }
     }
 }
@@ -85,7 +88,10 @@ pub async fn exchange_until<T: DeserializeOwned>(
 ) -> Result<T, Failure> {
     let body = fetch_text(settings, method, path, json, signal).await?;
     serde_json::from_str(&body).map_err(|_| {
-        Failure::Refused("The Mac sent an answer this page does not understand.".into())
+        Failure::Refused(format!(
+            "{} sent an answer this page does not understand.",
+            crate::host::current().subject
+        ))
     })
 }
 
@@ -162,7 +168,10 @@ async fn fetch_text(
         _ => Err(Failure::Refused(
             match serde_json::from_str::<ApiError>(&body) {
                 Ok(ApiError { error }) => error,
-                Err(_) => format!("The Mac answered with status {status}."),
+                Err(_) => format!(
+                    "{} answered with status {status}.",
+                    crate::host::current().subject
+                ),
             },
         )),
     }
@@ -339,11 +348,19 @@ pub async fn sign_out_others(settings: &Settings) -> Result<Vec<DeviceInfo>, Fai
     request(settings, "DELETE", "/api/devices").await
 }
 
+/// Health is public, including when checking a new address before sign-in.
+pub async fn health(settings: &Settings) -> Result<protocol::Health, Failure> {
+    let public = Settings {
+        base: settings.base.clone(),
+        ..Settings::default()
+    };
+    exchange(&public, "GET", "/api/health", None, HEALTH_TIMEOUT_MS).await
+}
+
 /// Whether the daemon can be reached now. Any answer counts: only silence says that
 /// open sockets are dead too.
 pub async fn is_reachable(settings: &Settings) -> bool {
-    let answer: Result<serde::de::IgnoredAny, _> =
-        exchange(settings, "GET", "/api/health", None, HEALTH_TIMEOUT_MS).await;
+    let answer = health(settings).await;
     !matches!(answer, Err(Failure::Unreachable))
 }
 

@@ -199,7 +199,11 @@ pub fn AskTrash(paths: Vec<String>) -> impl IntoView {
         <div class="finder-veil is-dark"></div>
         <div class="finder-ask" role="alertdialog" aria-modal="true" aria-labelledby="finder-ask">
             <p id="finder-ask">{question}</p>
-            <p class="muted">{format!("You can put {them} back in the Finder of the Mac.")}</p>
+            <p class="muted">{if crate::host::is_mac() {
+                format!("You can put {them} back in the Finder of {}.", crate::host::current().name)
+            } else {
+                format!("You can restore {them} from ~/.Trash on {}.", crate::host::current().name)
+            }}</p>
             <div>
                 <button type="button" class="button" on:click=move |_| files.escape()>"Cancel"</button>
                 <button type="button" class="button is-primary" node_ref=confirm on:click=move |_| files.trash(paths.clone())>"Move to Trash"</button>

@@ -190,11 +190,11 @@ pub fn CloneDialog() -> impl IntoView {
                         cockpit.refresh_folders();
                     }
                 }
-                Err(Failure::Unreachable) => error.set(Some(
-                    "The connection was lost. The Mac goes on by itself: when it is done, the \
-                     folder is in the list."
-                        .into(),
-                )),
+                Err(Failure::Unreachable) => error.set(Some(format!(
+                    "The connection was lost. {} goes on by itself: when it is done, the \
+                     folder is in the list.",
+                    crate::host::current().subject
+                ))),
                 Err(failure) => {
                     cockpit.check(&failure);
                     error.set(Some(failure.message()));
@@ -227,9 +227,9 @@ pub fn CloneDialog() -> impl IntoView {
                 />
                 <p class="clone-note" role="status">
                     {move || if busy.get() {
-                        "Cloning\u{2026} You can close this. The folder is in the list when it is done."
+                        "Cloning\u{2026} You can close this. The folder is in the list when it is done.".to_owned()
                     } else {
-                        "Clones it into your projects folder on the Mac and opens a new chat there."
+                        format!("Clones it into your projects folder on {} and opens a new chat there.", crate::host::current().name)
                     }}
                 </p>
                 {move || error.get().map(|error| view! {
@@ -290,9 +290,9 @@ pub fn FolderNotice() -> impl IntoView {
         <div class="empty is-page">
             <h2>{name} {move || if missing.get() { " was not found" } else { " is not open" }}</h2>
             <p>{move || if missing.get() {
-                "The folder was moved, renamed or deleted on the Mac. Its chats are back when it is."
+                format!("The folder was moved, renamed or deleted on {}. Its chats are back when it is.", crate::host::current().name)
             } else {
-                "Open the folder to see its chats and to work in it."
+                "Open the folder to see its chats and to work in it.".to_owned()
             }}</p>
             {move || cockpit.opener.error.get().map(|error| view! { <p class="notice-error" role="alert">{error}</p> })}
             <div class="notice-actions">
@@ -409,9 +409,10 @@ fn Browser() -> impl IntoView {
                         }
                     });
                 }
-                Err(Failure::NotFound) => opener.error.set(Some(
-                    "cockpit on the Mac is too old for this. Update it there.".into(),
-                )),
+                Err(Failure::NotFound) => opener.error.set(Some(format!(
+                    "cockpit on {} is too old for this. Update it there.",
+                    crate::host::current().name
+                ))),
                 Err(failure) => opener.failed(cockpit, &failure),
             }
         });

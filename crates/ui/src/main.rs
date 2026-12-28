@@ -29,6 +29,7 @@ mod fold;
 mod format;
 mod header;
 mod highlight;
+mod host;
 mod icons;
 mod inventory;
 mod keyrow;

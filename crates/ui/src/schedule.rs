@@ -515,16 +515,18 @@ fn JobList() -> impl IntoView {
             {move || schedule.jobs.get().into_iter().flatten().map(row).collect_view()}
         </ul>
         {move || schedule.jobs.with(|jobs| match jobs {
-            None => Some("Asking the Mac\u{2026}"),
-            Some(jobs) if jobs.is_empty() => Some("Nothing is scheduled."),
+            None => Some(format!("Asking {}\u{2026}", crate::host::current().name)),
+            Some(jobs) if jobs.is_empty() => Some("Nothing is scheduled.".into()),
             _ => None,
         }).map(|text| view! { <p class="job-note" role="status">{text}</p> })}
         <button type="button" class="button is-primary" on:click=add>
             <Icon glyph=Glyph::Plus />
             "New scheduled prompt"
         </button>
+        {crate::host::is_mac().then(|| view! {
         <WakeRow />
         <p class="job-note">"Best with the Mac plugged in and its lid open. After a restart, somebody has to log in there first. A prompt that was due while the Mac slept is sent once when it wakes."</p>
+        })}
     }
 }
 

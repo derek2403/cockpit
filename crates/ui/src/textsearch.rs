@@ -142,7 +142,10 @@ impl TextSearch {
                     self.found.set(None);
                     self.error.set(Some(match failure {
                         Failure::NotFound => {
-                            "cockpit on the Mac is too old for this. Update it there.".into()
+                            format!(
+                                "cockpit on {} is too old for this. Update it there.",
+                                crate::host::current().name
+                            )
                         }
                         ref other => other.message(),
                     }));

@@ -74,7 +74,10 @@ async fn send<T: DeserializeOwned>(
     api::exchange(settings, method, path, json, REQUEST_TIMEOUT_MS)
         .await
         .map_err(|failure| match failure {
-            Failure::NotFound => "cockpit on the Mac is too old for this. Update it.".into(),
+            Failure::NotFound => format!(
+                "cockpit on {} is too old for this. Update it.",
+                crate::host::current().name
+            ),
             failure => failure.message(),
         })
 }

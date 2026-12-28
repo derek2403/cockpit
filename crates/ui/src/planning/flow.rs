@@ -540,11 +540,11 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
             <Show when=move || has_cards.get()>
                 <footer class="flow-run">
                     <p>{move || if running.get() {
-                        "The agents can change files. Nothing is pushed."
+                        "The agents can change files. Nothing is pushed.".to_owned()
                     } else if ready.get() > 0 {
-                        "Runs every step in order. The agents can then change files and commit on this Mac."
+                        format!("Runs every step in order. The agents can then change files and commit on {}.", crate::host::current().this)
                     } else {
-                        "Look at the result under Source control. Nothing is pushed."
+                        "Look at the result under Source control. Nothing is pushed.".to_owned()
                     }}</p>
                     <Show when=move || running.get()>
                         <button type="button" class="button" disabled=move || br.is_locked() on:click=move |_| br.act(BoardAction::StopAll)>
