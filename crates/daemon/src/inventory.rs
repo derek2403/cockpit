@@ -492,7 +492,7 @@ fn replace(path: &FsPath, edit: &EditInstructions) -> Result<(), ApiFailure> {
                     temporary.file_name().unwrap().to_string_lossy()
                 )));
             }
-            fs::remove_file(&temporary).map_err(failed)
+            safe_fs::remove_file(&temporary).map_err(failed)
         } else {
             if !is_prepared(&temporary) {
                 return Err(bad_request("The temporary file changed"));
@@ -501,7 +501,7 @@ fn replace(path: &FsPath, edit: &EditInstructions) -> Result<(), ApiFailure> {
         }
     })();
     if result.is_err() && is_prepared(&temporary) {
-        let _ = fs::remove_file(&temporary);
+        let _ = safe_fs::remove_file(&temporary);
     }
     result
 }

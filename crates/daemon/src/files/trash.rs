@@ -2,7 +2,7 @@
 
 use std::{
     ffi::{CStr, OsStr, c_char},
-    fs, io,
+    io,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,
@@ -12,6 +12,7 @@ use std::{
 use std::ffi::{c_int, c_long, c_void};
 
 use super::move_to_free;
+use crate::safe_fs;
 
 /// macOS picks the Trash by the user, not by `HOME`. So with another home folder, as in
 /// tests, the Trash is just the folder in there.
@@ -21,7 +22,7 @@ pub fn put(path: &Path, home: &Path) -> io::Result<()> {
         return by_system(path);
     }
     let trash = home.join(".Trash");
-    match fs::create_dir(&trash) {
+    match safe_fs::create_dir(&trash) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}
     }
@@ -138,6 +139,7 @@ fn by_system(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn a_fake_home_has_a_trash_of_its_own() {

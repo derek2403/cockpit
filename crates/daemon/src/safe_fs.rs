@@ -2,9 +2,13 @@
 //! Reads are nonblocking so a pipe cannot stall a caller before it checks the file type.
 
 use std::{
+    ffi::CString,
     fs::{File, Metadata},
-    io,
-    os::unix::fs::MetadataExt as _,
+    io::{self, Read},
+    os::{
+        fd::AsRawFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt as _},
+    },
     path::Path,
 };
 
@@ -14,6 +18,63 @@ mod linux;
 use linux as platform;
 
 pub use platform::{copy_to_free, create_new, flags, move_to, open, swap};
+
+/// All of a file. Another kind of entry, or one with more than `max` bytes, is `InvalidData`.
+pub fn read(path: &Path, max: u64) -> io::Result<Vec<u8>> {
+    // Looked at once open, so that nothing can take its place in between.
+    let file = open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > max {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut content = Vec::with_capacity(meta.len() as usize);
+    file.take(max.saturating_add(1)).read_to_end(&mut content)?;
+    if content.len() as u64 > max {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(content)
+}
+
+pub fn create_dir(path: &Path) -> io::Result<()> {
+    let (folder, name) = place(path)?;
+    // SAFETY: the folder is open, and the name outlives the call.
+    done(unsafe { libc::mkdirat(folder.as_raw_fd(), name.as_ptr(), 0o777) })
+}
+
+/// Of a link, only the link itself.
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    unlink(path, 0)
+}
+
+/// Only an empty one.
+pub fn remove_dir(path: &Path) -> io::Result<()> {
+    unlink(path, libc::AT_REMOVEDIR)
+}
+
+fn unlink(path: &Path, flags: libc::c_int) -> io::Result<()> {
+    let (folder, name) = place(path)?;
+    // SAFETY: the folder is open, and the name outlives the call.
+    done(unsafe { libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), flags) })
+}
+
+/// The folder of an entry, opened without following a link, and the name in it.
+fn place(path: &Path) -> io::Result<(File, CString)> {
+    let (folder, name) = path
+        .parent()
+        .zip(path.file_name())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    Ok((
+        platform::open_folder(folder)?,
+        CString::new(name.as_bytes())?,
+    ))
+}
+
+fn done(result: libc::c_int) -> io::Result<()> {
+    match result {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
 
 /// Preserve metadata when an edit replaces the original inode.
 pub fn copy_attributes(from: &File, meta: &Metadata, to: &File) -> io::Result<()> {
@@ -46,19 +107,19 @@ fn first_free(
 #[cfg(target_os = "macos")]
 mod platform {
     use super::*;
-    use std::{
-        ffi::CString,
-        os::{
-            fd::AsRawFd,
-            macos::fs::MetadataExt,
-            unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-        },
-    };
+    use std::os::{macos::fs::MetadataExt, unix::fs::OpenOptionsExt};
 
     pub fn open(path: &Path) -> io::Result<File> {
         File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
+            .open(path)
+    }
+
+    pub fn open_folder(path: &Path) -> io::Result<File> {
+        File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_DIRECTORY)
             .open(path)
     }
 
@@ -222,6 +283,58 @@ mod tests {
             Path::new("../missing")
         );
         assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn creating_and_removing_reject_intermediate_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let there = root.join("there");
+        fs::create_dir(&there).unwrap();
+        fs::write(there.join("file"), b"keep").unwrap();
+        fs::create_dir(there.join("folder")).unwrap();
+        symlink(&there, root.join("alias")).unwrap();
+
+        assert!(create_dir(&root.join("alias/new")).is_err());
+        assert!(remove_file(&root.join("alias/file")).is_err());
+        assert!(remove_dir(&root.join("alias/folder")).is_err());
+        assert_eq!(fs::read_dir(&there).unwrap().count(), 2);
+
+        create_dir(&there.join("new")).unwrap();
+        let again = create_dir(&there.join("new")).unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        assert!(remove_dir(&there).is_err());
+        assert!(remove_file(&there.join("new")).is_err());
+        remove_dir(&there.join("new")).unwrap();
+        remove_dir(&there.join("folder")).unwrap();
+        remove_file(&root.join("alias")).unwrap();
+        assert_eq!(fs::read(there.join("file")).unwrap(), b"keep");
+        remove_file(&there.join("file")).unwrap();
+        assert_eq!(fs::read_dir(&there).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn read_takes_only_files_of_limited_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("file");
+        fs::write(&file, b"contents").unwrap();
+        symlink(&file, root.join("link")).unwrap();
+        symlink(&root, root.join("alias")).unwrap();
+        let pipe = CString::new(root.join("pipe").as_os_str().as_bytes()).unwrap();
+        // SAFETY: the path outlives the call.
+        done(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }).unwrap();
+
+        assert_eq!(read(&file, 8).unwrap(), b"contents");
+        for (name, max) in [
+            ("file", 7),
+            ("link", 8),
+            ("alias/file", 8),
+            ("pipe", 8),
+            (".", 8),
+        ] {
+            assert!(read(&root.join(name), max).is_err(), "{name}");
+        }
     }
 
     #[test]

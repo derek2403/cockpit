@@ -34,6 +34,7 @@ use super::{
 use crate::{
     files::move_to,
     routes::{ApiFailure, bad_request, blocking},
+    safe_fs,
     state::now_ms,
 };
 
@@ -723,7 +724,7 @@ impl<'a> Exchange<'a> {
             for folder in path.ancestors().skip(1) {
                 let is_below = folder != self.floor && folder.starts_with(self.floor);
                 // Fails for one that has anything in it.
-                if !is_below || fs::remove_dir(folder).is_err() {
+                if !is_below || safe_fs::remove_dir(folder).is_err() {
                     break;
                 }
                 self.emptied.push(folder.to_path_buf());
@@ -740,7 +741,7 @@ impl<'a> Exchange<'a> {
                 .take_while(|folder| *folder != self.top && fs::symlink_metadata(folder).is_err())
                 .collect();
             while let Some(folder) = missing.pop() {
-                fs::create_dir(folder).map_err(cannot)?;
+                safe_fs::create_dir(folder).map_err(cannot)?;
                 self.made.push(folder.to_path_buf());
             }
             // Neither replaces anything nor follows a link.
@@ -761,10 +762,10 @@ impl<'a> Exchange<'a> {
             let _ = move_to(path, &self.staging.path(&format!("new-{n}")));
         }
         for folder in self.made.iter().rev() {
-            let _ = fs::remove_dir(folder);
+            let _ = safe_fs::remove_dir(folder);
         }
         for folder in self.emptied.iter().rev() {
-            let _ = fs::create_dir(folder);
+            let _ = safe_fs::create_dir(folder);
         }
         for (from, to) in self.out.iter().rev() {
             if move_to(to, from).is_err() {

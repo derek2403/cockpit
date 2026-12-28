@@ -46,7 +46,7 @@ pub(super) struct Temporary(pub(super) PathBuf);
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = safe_fs::remove_file(&self.0);
     }
 }
 
@@ -131,7 +131,7 @@ fn clean_up(folder: &Path) {
     };
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         if entry.file_name().to_str().is_some_and(is_temporary) && old(&entry) == Some(true) {
-            let _ = fs::remove_file(entry.path());
+            let _ = safe_fs::remove_file(&entry.path());
         }
     }
 }

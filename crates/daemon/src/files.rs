@@ -112,7 +112,7 @@ pub async fn new_folder(
     work(state.config.host, move || {
         check_name(&name)?;
         let folder = Area::new(&state).folder(Path::new(&path))?;
-        fs::create_dir(folder.join(&name)).map_err(|e| failed(&e))?;
+        safe_fs::create_dir(&folder.join(&name)).map_err(|e| failed(&e))?;
         Ok(Json(StoredFile { name }))
     })
     .await
