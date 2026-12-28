@@ -402,8 +402,8 @@ impl Editing {
             let done = save_text(&settings, &wanted).await;
             if self.saving.is_disposed() {
                 // The draft of a view that was closed meanwhile.
-                if done.is_ok() {
-                    self.files.forget_saved(&wanted);
+                if let Ok(saved) = done {
+                    self.files.forget_saved(&wanted, saved.version);
                 }
                 return;
             }
@@ -417,7 +417,7 @@ impl Editing {
             match done {
                 Ok(saved) => {
                     if !self.on.get_untracked() {
-                        return self.files.forget_saved(&wanted);
+                        return self.files.forget_saved(&wanted, saved.version);
                     }
                     self.version.set_value(Some(saved.version));
                     self.with(|editor| editor.saved(&wanted.text));
@@ -545,11 +545,16 @@ impl Editing {
 }
 
 impl Files {
-    /// Lets the draft go that has just been saved, unless it has changed since.
-    fn forget_saved(self, saved: &SaveText) {
-        let draft = self.drafts.get(&saved.path);
-        if draft.is_some_and(|draft| draft.text == saved.text) {
+    /// Lets the draft go that has just been saved. What was typed since goes on from there.
+    fn forget_saved(self, saved: &SaveText, version: String) {
+        let Some(draft) = self.drafts.get(&saved.path) else {
+            return;
+        };
+        if draft.text == saved.text {
             self.drafts.forget(&saved.path);
+        } else if draft.version == saved.version {
+            let version = Some(version);
+            self.drafts.keep(&saved.path, Draft { version, ..draft });
         }
     }
 }
