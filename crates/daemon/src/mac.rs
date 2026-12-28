@@ -309,6 +309,10 @@ fn parse_battery(text: &str) -> Option<Battery> {
 }
 
 /// Free and total bytes of the volume with the home folder.
+#[allow(
+    clippy::useless_conversion,
+    reason = "blocks are counted in 32 bits on macOS and in 64 on Linux"
+)]
 fn disk(home: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(home.as_os_str().as_bytes()).ok()?;

@@ -9,11 +9,13 @@ mod smc;
 use protocol::Temperature;
 
 /// Sensors that are not in use answer with thousands below zero.
+#[cfg(any(target_os = "macos", test))]
 fn is_plausible(degrees: f64) -> bool {
     degrees > 0.0 && degrees < 150.0
 }
 
 /// The average and the hottest of the cores.
+#[cfg(any(target_os = "macos", test))]
 fn cores(readings: &[f32]) -> Option<(f32, f32)> {
     let readings = readings.iter().copied();
     let good: Vec<f32> = readings.filter(|&at| is_plausible(at.into())).collect();
@@ -23,6 +25,7 @@ fn cores(readings: &[f32]) -> Option<(f32, f32)> {
 
 /// The hottest of each kind. The sensors that are called dies here are only near the cores:
 /// under load they are tens of degrees behind, so they are used only without `cores`.
+#[cfg(any(target_os = "macos", test))]
 fn summary(readings: &[(String, f64)], cores: Option<(f32, f32)>) -> Option<Temperature> {
     let hottest = |is_one: fn(&str) -> bool| {
         let all = readings.iter().filter(|(name, _)| is_one(name));
