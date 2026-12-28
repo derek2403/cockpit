@@ -255,11 +255,13 @@ async fn cherry_picks_and_reverts() {
     let shown = cockpit.changes().await;
     assert_eq!(merging(&shown).kind, MergeKind::Revert);
     // With this branch's side everywhere, nothing is left of it.
+    app.write("b.txt", "not staged\n");
     let file = in_conflict(&shown, "a.txt");
     let done = cockpit.solve(file, Solution::File(Side::This)).await;
     let done = cockpit.finish(&done.unwrap().changes, false).await.unwrap();
     assert_eq!(done.changes.merging, None);
     assert_eq!(done.changes.head, shown.head);
+    assert_eq!(app.read("b.txt"), "not staged\n");
 }
 
 #[tokio::test]
@@ -310,4 +312,136 @@ async fn merges_what_the_remote_has() {
     let merged = merged.unwrap();
     assert_eq!(merging(&merged).incoming, "origin/main");
     assert_eq!(merging(&merged).files.len(), 1);
+}
+
+#[tokio::test]
+async fn going_on_never_drops_what_is_not_staged() {
+    let (cockpit, app) = apart();
+    // Stopped by the user, with nothing in conflict and nothing staged.
+    app.git(&[
+        "-c",
+        "sequence.editor=sed -i '' 's/^pick/edit/'",
+        "rebase",
+        "-qi",
+        "HEAD~1",
+    ]);
+    app.write("b.txt", "not staged\n");
+    let shown = cockpit.changes().await;
+    assert_eq!(merging(&shown).kind, MergeKind::Rebase);
+    let refused = cockpit.finish(&shown, false).await;
+    assert_eq!(app.read("b.txt"), "not staged\n");
+    assert!(refused.is_err());
+    app.git(&["checkout", "-q", "b.txt"]);
+    let done = cockpit.finish(&shown, false).await.unwrap();
+    assert_eq!(done.changes.merging, None);
+    assert_eq!(app.git(&["log", "-1", "--format=%s"]), "Main\n");
+}
+
+#[tokio::test]
+async fn nothing_left_of_a_commit_in_a_rebase() {
+    let (cockpit, app) = apart();
+    app.git(&["checkout", "-q", "side"]);
+    app.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    app.write("a.txt", "side 1\n2\n3\n4\n5\n6\n7\n");
+    app.git(&["commit", "-qam", "Only a"]);
+    app.try_git(&["rebase", "main"]);
+    let shown = cockpit.changes().await;
+    let file = in_conflict(&shown, "a.txt");
+    let done = cockpit.solve(file, Solution::File(Side::Incoming)).await;
+    let done = cockpit.finish(&done.unwrap().changes, false).await.unwrap();
+    assert_eq!(done.changes.merging, None);
+    assert_eq!(app.git(&["log", "-1", "--format=%s"]), "Main\n");
+}
+
+#[tokio::test]
+async fn staged_with_marks_is_not_committed() {
+    let (cockpit, app) = apart();
+    app.try_git(&["merge", "side"]);
+    app.git(&["add", "a.txt"]);
+    let shown = cockpit.changes().await;
+    let refused = cockpit.finish(&shown, false).await.unwrap_err();
+    assert!(refused.1.contains("a.txt still has marks"));
+    app.write("a.txt", "solved\n");
+    app.git(&["add", "a.txt"]);
+    cockpit.finish(&shown, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_deleted_file_that_was_edited_can_stay() {
+    let (cockpit, app) = apart();
+    app.git(&["rm", "-q", "a.txt"]);
+    app.git(&["commit", "-qm", "Without a"]);
+    app.try_git(&["merge", "side"]);
+    assert!(!cockpit.conflict("a.txt").await.unwrap().edited);
+    app.write("a.txt", "put together by hand\n");
+    let conflict = cockpit.conflict("a.txt").await.unwrap();
+    assert!(conflict.edited);
+    let done = cockpit.solve(&conflict.file, Solution::AsItIs).await;
+    cockpit.finish(&done.unwrap().changes, false).await.unwrap();
+    assert_eq!(app.git(&["show", "HEAD:a.txt"]), "put together by hand\n");
+}
+
+#[tokio::test]
+async fn solving_much_does_not_push_out_what_was_discarded() {
+    let (cockpit, app) = apart();
+    app.write("b.txt", "discarded\n");
+    let shown = cockpit.changes().await;
+    let files = request(&shown, &["b.txt"]).files;
+    let wanted = json!({"branch": shown.branch, "head": shown.head, "files": files});
+    let done = cockpit
+        .post::<Discarding>("app/changes/discard", &wanted)
+        .await
+        .unwrap();
+    app.try_git(&["merge", "side"]);
+    for _ in 0..32 {
+        let shown = cockpit.changes().await;
+        let file = in_conflict(&shown, "a.txt");
+        let how = Solution::File(Side::This);
+        cockpit.solve(file, how).await.unwrap();
+        app.git(&["checkout", "-q", "--merge", "a.txt"]);
+    }
+    let kept = cockpit.kept().await;
+    assert!(kept.iter().any(|kept| Some(&kept.id) == done.id.as_ref()));
+}
+
+#[tokio::test]
+async fn lines_that_look_like_marks_are_not_split_wrongly() {
+    let (cockpit, app) = apart();
+    app.write("a.txt", "Title here\n=======\ntext\n");
+    app.git(&["commit", "-qam", "A heading"]);
+    app.try_git(&["merge", "side"]);
+    let conflict = cockpit.conflict("a.txt").await.unwrap();
+    assert!(conflict.broken, "{conflict:?}");
+}
+
+#[tokio::test]
+async fn a_large_file_with_marks_is_not_solved() {
+    let (cockpit, app) = apart();
+    app.try_git(&["merge", "side"]);
+    let large = app.read("a.txt") + &"a line\n".repeat(200_000);
+    app.write("a.txt", &large);
+    let conflict = cockpit.conflict("a.txt").await.unwrap();
+    assert!(conflict.whole_only);
+    let refused = cockpit.solve(&conflict.file, Solution::AsItIs).await;
+    assert!(refused.unwrap_err().1.contains("marks"));
+}
+
+#[tokio::test]
+async fn names_with_accents_in_either_form() {
+    let (cockpit, app) = Cockpit::with_commit();
+    let name = "u\u{308}ber.txt";
+    app.write(name, "1\n");
+    app.git(&["add", "."]);
+    app.git(&["commit", "-qm", "Base"]);
+    app.git(&["checkout", "-qb", "side"]);
+    app.write(name, "side\n");
+    app.git(&["commit", "-qam", "Side"]);
+    app.git(&["checkout", "-q", "main"]);
+    app.write(name, "main\n");
+    app.git(&["commit", "-qam", "Main"]);
+    app.try_git(&["merge", "side"]);
+    let shown = cockpit.changes().await;
+    let path = merging(&shown).files[0].path.clone();
+    let conflict = cockpit.conflict(&path).await.unwrap();
+    assert_eq!(conflict.pieces.len(), 1, "{conflict:?}");
 }

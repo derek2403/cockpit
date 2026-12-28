@@ -30,8 +30,12 @@ use crate::{
 
 /// A larger file is only shown by its name.
 const MAX_BYTES: u64 = 1 << 20;
+/// One that is taken as it is.
+const MAX_CHECKED: u64 = 64 << 20;
 const MAX_LINES: usize = 3000;
 const MAX_LINE: usize = 1000;
+/// Of each file that is about to be committed.
+const MAX_READ: usize = 8 << 20;
 const AROUND: usize = 3;
 
 pub fn router() -> Router<Shared> {
@@ -148,13 +152,8 @@ pub async fn merging(repo: &Repo, place: &Place) -> Result<Option<Merging>, ApiF
         None if all.is_empty() => return Ok(None),
         None => (MergeKind::Loose, None),
     };
-    let args = ["ls-files", "--resolve-undo", "-z"];
-    let solved = repo.git.read(None, args, Vec::new()).await?;
-    let solved = parts(&solved).filter_map(|line| line.splitn(2, |&b| b == b'\t').nth(1));
-    let mut solved: Vec<&[u8]> = solved
-        .filter(|path| !all.iter().any(|(other, _)| other == path))
-        .collect();
-    solved.dedup();
+    let mut solved = were_in_conflict(repo).await?;
+    solved.retain(|path| !all.iter().any(|(other, _)| other == path));
     let (inside, outside): (Vec<_>, Vec<_>) = all
         .iter()
         .partition(|(path, _)| path.starts_with(repo.prefix.as_bytes()));
@@ -277,6 +276,10 @@ fn read_marks(lines: &[&[u8]]) -> Option<Vec<Part>> {
         let find = |from: usize, sign: u8| (from..lines.len()).find(|&n| is_mark(lines[n], sign));
         let middle = find(at + 1, b'=')?;
         let end = find(middle + 1, b'>')?;
+        // One of them is a line of the text, and nothing tells which.
+        if find(middle + 1, b'=').is_some_and(|other| other < end) {
+            return None;
+        }
         // With `merge.conflictStyle` the common version stands between them.
         let ours_end = find(at + 1, b'|').filter(|&n| n < middle).unwrap_or(middle);
         if find(at + 1, b'<').is_some_and(|next| next < end) {
@@ -323,6 +326,39 @@ async fn find(repo: &Repo, path: &str) -> Result<(MergeKind, Vec<u8>, Staged), A
     Ok((kind, path, stages))
 }
 
+/// Whether nothing speaks against taking a file as it is on the disk, however large it is.
+fn check_marks(repo: &Repo, path: &[u8]) -> Result<(), ApiFailure> {
+    let on_disk = repo.top.join(os(path));
+    let Some(meta) = fs::symlink_metadata(&on_disk).ok().filter(|m| m.is_file()) else {
+        return Ok(());
+    };
+    if meta.len() > MAX_CHECKED {
+        return Err(bad_request(
+            "This file is too large to look for marks of a conflict in it",
+        ));
+    }
+    let text = fs::read(on_disk).map_err(|_| stale())?;
+    if !text.contains(&0) && has_conflicts(&read_marks(&lines_of(&text))) {
+        return Err(bad_request("The file still has marks of a conflict in it"));
+    }
+    Ok(())
+}
+
+/// Whether somebody has worked on a file, so that it is like none of the sides.
+async fn is_edited(repo: &Repo, path: &[u8], stages: &Staged) -> Result<bool, ApiFailure> {
+    let on_disk = fs::symlink_metadata(repo.top.join(os(path)));
+    if !on_disk.is_ok_and(|meta| meta.is_file()) || check_marks(repo, path).is_err() {
+        return Ok(false);
+    }
+    let args = ["hash-object", "--"].map(OsStr::new);
+    let object = repo
+        .git
+        .read(None, args.into_iter().chain([os(path)]), Vec::new());
+    let object = object.await?;
+    let object = String::from_utf8_lossy(&object).trim().to_owned();
+    Ok(!stages.iter().any(|(_, side, _)| *side == object))
+}
+
 /// The text of a file in conflict; `None` if it cannot be shown.
 fn text_of(repo: &Repo, path: &[u8]) -> Option<Vec<u8>> {
     let path = repo.top.join(os(path));
@@ -347,24 +383,37 @@ async fn show(
     let (kind, path, stages) = find(&repo, &wanted.path).await?;
     // Older than what is read now, so that solving it notices a change.
     let file = conflicted(&repo, kind, &path, &stages);
+    let mut shown = look_at(&repo, kind, &path, file).await?;
+    let is_by_side = shown.whole_only || !(shown.file.this && shown.file.incoming);
+    shown.edited = is_by_side && is_edited(&repo, &path, &stages).await?;
+    Ok(Json(shown))
+}
+
+async fn look_at(
+    repo: &Repo,
+    kind: MergeKind,
+    path: &[u8],
+    file: Conflicted,
+) -> Result<Conflict, ApiFailure> {
     let mut shown = Conflict {
         file,
+        edited: false,
         pieces: Vec::new(),
         whole_only: false,
         broken: false,
         cut: false,
     };
-    let Some(text) = text_of(&repo, &path) else {
+    let Some(text) = text_of(repo, path) else {
         shown.whole_only = true;
-        return Ok(Json(shown));
+        return Ok(shown);
     };
     let lines = lines_of(&text);
     let Some(parts) = read_marks(&lines) else {
         shown.broken = true;
-        return Ok(Json(shown));
+        return Ok(shown);
     };
     // git gives a file that it takes for binary no marks.
-    shown.whole_only = parts.len() == 1 && is_binary(&repo, &path).await?;
+    shown.whole_only = parts.len() == 1 && is_binary(repo, path).await?;
     let cut = &mut shown.cut;
     for window in parts.windows(3) {
         let [
@@ -393,7 +442,7 @@ async fn show(
             after: in_words(&lines[after.start..end], cut),
         });
     }
-    Ok(Json(shown))
+    Ok(shown)
 }
 
 async fn is_binary(repo: &Repo, path: &[u8]) -> Result<bool, ApiFailure> {
@@ -470,12 +519,7 @@ async fn make_solve(repo: &Repo, wanted: &SolveRequest) -> Result<String, ApiFai
     // `Some` if the file is to be replaced, with what.
     let new = match &wanted.how {
         Solution::AsItIs => {
-            // One that cannot be read as text is never taken as it is by mistake.
-            if let Some(text) = text_of(repo, &path)
-                && has_conflicts(&read_marks(&lines_of(&text)))
-            {
-                return Err(bad_request("The file still has marks of a conflict in it"));
-            }
+            check_marks(repo, &path)?;
             None
         }
         Solution::Pieces(choices) => {
@@ -583,12 +627,62 @@ async fn end(
     finish(&state, work).await.map(Json)
 }
 
+/// Those that were in conflict in this merge, as long as nobody has cleared that.
+async fn were_in_conflict(repo: &Repo) -> Result<Vec<Vec<u8>>, ApiFailure> {
+    let args = ["ls-files", "--resolve-undo", "-z"];
+    let out = repo.git.read(None, args, Vec::new()).await?;
+    let paths = parts(&out).filter_map(|line| line.splitn(2, |&b| b == b'\t').nth(1));
+    let mut paths: Vec<_> = paths.map(<[u8]>::to_vec).collect();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// `git add` takes a file with marks for solved, and an agent may have used it too early.
+async fn check_staged(repo: &Repo) -> Result<(), ApiFailure> {
+    let paths = were_in_conflict(repo).await?.into_iter();
+    let paths: Vec<String> = paths.filter_map(|p| String::from_utf8(p).ok()).collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let staged = keep::staged(repo, &paths).await?;
+    for (path, staged) in paths.iter().zip(staged) {
+        let [(mode, object, _)] = &staged[..] else {
+            continue;
+        };
+        if mode == "160000" {
+            continue;
+        }
+        // The rest of a larger one is not worth the wait.
+        let args = ["cat-file", "blob", object];
+        let text = repo.git.read_some(None, args, MAX_READ).await?.out;
+        let marks = read_marks(&lines_of(&text));
+        if !text.contains(&0) && marks.is_some_and(|parts| parts.len() > 1) {
+            return Err(bad_request(&format!(
+                "{path} still has marks of a conflict in it, though it was marked as solved. \
+                 Edit it and use git add in the terminal, or ask the agent."
+            )));
+        }
+    }
+    Ok(())
+}
+
 async fn go_on(repo: &Repo, kind: MergeKind, command: &str) -> Result<(), ApiFailure> {
     if !unmerged(repo).await?.is_empty() {
         return Err(bad_request("Some files are still in conflict"));
     }
-    // Nothing is left of this commit, and git would only ask what to do about it.
-    let is_empty = kind != MergeKind::Merge && {
+    check_staged(repo).await?;
+    // Nothing is left of this commit, and git would only ask what to do about it. Skipping it in a
+    // rebase resets all files, but most rebases go on by themselves.
+    let may_skip = match kind {
+        MergeKind::Merge => false,
+        MergeKind::CherryPick | MergeKind::Revert => true,
+        _ => {
+            let args = ["diff-files", "--quiet", "--ignore-submodules", "--"];
+            !repo.git_dir.join("rebase-merge").exists()
+                && repo.git.read_some(None, args, 1024).await?.is_ok()
+        }
+    };
+    let is_empty = may_skip && {
         let args = ["diff-index", "--cached", "--quiet", "HEAD", "--"];
         repo.git.read_some(None, args, 1024).await?.is_ok()
     };
@@ -615,12 +709,24 @@ async fn stop(
         true => None,
         false => Some(keep::keep(repo, paths, KeptWhen::Stopped, digest(repo)).await?),
     };
+    let before = digest(repo);
+    if keeping.as_ref().is_some_and(|kept| !kept.is_fresh(repo)) {
+        if let Some(keeping) = keeping {
+            keeping.forget(repo).await;
+        }
+        return Err(stale());
+    }
     let mut git = repo.git.plain();
     git.args([command, "--abort"]);
     let ran = run(git, Vec::new(), COMMIT_LIMIT, 0).await?;
     if !ran.is_ok() {
         if let Some(keeping) = keeping {
-            keeping.forget(repo).await;
+            // It may have come halfway.
+            if keeping.is_fresh(repo) && digest(repo) == before {
+                keeping.forget(repo).await;
+            } else {
+                keeping.seal(repo).await?;
+            }
         }
         return Err(failure(ran.words()));
     }
@@ -731,6 +837,7 @@ mod tests {
         assert!(is_ok("Title\n=======\ntext\n<<<<<<<<< x\n"));
         assert!(!is_ok("<<<<<<< a\nx\n"));
         assert!(!is_ok("x\n>>>>>>> a\n"));
+        assert!(!is_ok("<<<<<<< a\nT\n=======\n=======\nx\n>>>>>>> b\n"));
         assert!(!is_ok("<<<<<<< a\n<<<<<<< b\n=======\n>>>>>>> b\n"));
     }
 }

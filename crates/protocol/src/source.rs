@@ -116,8 +116,12 @@ pub struct Conflict {
     pub pieces: Vec<Piece>,
     /// Without marks: it is binary, a link or too large, so that only one side can be taken.
     pub whole_only: bool,
-    /// Has marks that make no sense any more.
+    /// Has marks that make no sense, or not only one.
     pub broken: bool,
+    /// Where a side has to be taken: the file on the disk is like neither of them, so somebody has
+    /// worked on it, and it can be taken as it is.
+    #[serde(default)]
+    pub edited: bool,
     /// The ends of long lines, or lines, were left out.
     pub cut: bool,
 }

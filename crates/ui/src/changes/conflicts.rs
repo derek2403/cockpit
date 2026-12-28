@@ -425,7 +425,13 @@ fn OneConflict(
 
 /// For a file of which one side has to be taken as it is, or none.
 #[component]
-fn WholeFile(review: Review, file: Conflicted, note: &'static str) -> impl IntoView {
+fn WholeFile(
+    review: Review,
+    file: Conflicted,
+    note: &'static str,
+    /// Somebody has already put it right by hand.
+    is_edited: bool,
+) -> impl IntoView {
     let cockpit = use_cockpit();
     let words = match (file.this, file.incoming) {
         (true, true) => note,
@@ -445,16 +451,21 @@ fn WholeFile(review: Review, file: Conflicted, note: &'static str) -> impl IntoV
         ],
     };
     let file = StoredValue::new(file);
-    let button = |(side, label): (Side, String)| {
+    let edited = "Keep the file as it is now".to_owned();
+    let edited = is_edited.then_some((Solution::AsItIs, edited));
+    let choices = choices
+        .into_iter()
+        .map(|(side, label)| (Solution::File(side), label));
+    let button = |(how, label): (Solution, String)| {
         view! {
             <button type="button" class="button" disabled=move || !review.is_ready(cockpit)
-                on:click=move |_| file.with_value(|file| review.solve(cockpit, file, Solution::File(side)))>{label}</button>
+                on:click=move |_| file.with_value(|file| review.solve(cockpit, file, how.clone()))>{label}</button>
         }
     };
     view! {
         <div class="conflict-whole">
             <p>{words}</p>
-            <div class="merge-acts">{choices.into_iter().map(button).collect_view()}</div>
+            <div class="merge-acts">{edited.into_iter().chain(choices).map(button).collect_view()}</div>
         </div>
     }
 }
@@ -542,12 +553,14 @@ pub fn ConflictView(review: Review, path: String) -> impl IntoView {
         let is_one_sided = !(shown.file.this && shown.file.incoming);
         if is_one_sided || shown.whole_only {
             let note = "This file cannot be shown line by line, so take it from one side.";
-            return view! { <WholeFile review=review file=shown.file note=note /> }.into_any();
+            let is_edited = shown.edited;
+            return view! { <WholeFile review=review file=shown.file note=note is_edited=is_edited /> }.into_any();
         }
         if shown.broken {
-            let note = "The marks of the conflict in this file are damaged. Take the whole file \
+            let note = "The marks of the conflict in this file cannot be read. Take the whole file \
                         from one side, edit it, or ask the agent.";
-            return view! { <WholeFile review=review file=shown.file note=note /> }.into_any();
+            return view! { <WholeFile review=review file=shown.file note=note is_edited=false /> }
+                .into_any();
         }
         if shown.pieces.is_empty() {
             return view! {
