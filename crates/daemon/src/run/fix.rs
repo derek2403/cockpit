@@ -68,8 +68,11 @@ pub fn line(problem: &Problem) -> String {
 }
 
 pub fn of_problem(command: &RunCommand, problem: &Problem, detail: &str) -> String {
+    // Most tools begin with the place, but rustc and Python do not.
+    let is_told = detail.starts_with(&problem.path);
     let text = match detail {
         "" => one_line(&line(problem)),
+        detail if is_told => detail.to_owned(),
         detail => format!("{}\n\n{detail}", one_line(&line(problem))),
     };
     format!(
@@ -140,6 +143,9 @@ mod tests {
         let wanted = "core/src/a.rs:3:5: error[E0308]: mismatched types";
         assert_eq!(line(&problem), wanted);
         assert!(of_problem(&command(), &problem, "").contains(wanted));
+        let told = format!("{wanted}\n  3 | x");
+        let text = of_problem(&command(), &problem, &told);
+        assert_eq!(text.matches(wanted).count(), 1, "{text}");
         let many = vec![problem; MAX_LISTED + 2];
         assert!(of_all(&[&command()], &many).ends_with("[... 2 more ...]\n```"));
     }

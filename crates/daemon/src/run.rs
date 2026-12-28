@@ -8,7 +8,7 @@ mod problems;
 mod suggest;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -489,14 +489,11 @@ impl Watched {
 fn read(printed: &[u8], root: &Path, cwd: &Path, command: u64, has_failed: bool) -> Seen {
     let lines = output::lines(printed);
     let found = problems::parse(&lines, has_failed);
-    let first_error = found
-        .iter()
-        .filter(|found| found.severity == protocol::Severity::Error)
-        .map(|found| found.at)
-        .min();
+    let redacted = output::redacted(&lines);
+    let begins: BTreeSet<_> = found.iter().map(|found| found.at).collect();
+    let mut first_error = None::<usize>;
     let mut seen = Seen {
         port: output::local_port(&lines),
-        excerpt: output::excerpt(&output::redacted(&lines), first_error, MAX_EXCERPT),
         ..Default::default()
     };
     let mut files = Files {
@@ -526,13 +523,19 @@ fn read(printed: &[u8], root: &Path, cwd: &Path, command: u64, has_failed: bool)
             place,
             file,
         ));
-        let detail = lines[found.at..].iter().take(MAX_DETAIL);
+        if found.severity == protocol::Severity::Error {
+            first_error = Some(first_error.map_or(found.at, |first| first.min(found.at)));
+        }
+        let next = begins.range(found.at + 1..).next();
+        let end = *next.unwrap_or(&redacted.len());
+        let detail = redacted[found.at..end].iter().take(MAX_DETAIL);
         let detail: Vec<_> = detail
             .take_while(|line| !line.is_empty())
-            .cloned()
+            .map(String::as_str)
             .collect();
-        seen.details.push(output::redacted(&detail).join("\n"));
+        seen.details.push(detail.join("\n"));
     }
+    seen.excerpt = output::excerpt(&redacted, first_error, MAX_EXCERPT);
     seen
 }
 
@@ -576,7 +579,9 @@ impl Files<'_> {
             return known.clone();
         }
         // Tools name files from where they run, or from the top of a workspace around that.
-        let found = [self.cwd, self.root].iter().find_map(|base| {
+        let around = self.cwd.ancestors();
+        let mut bases = around.take_while(|base| base.starts_with(self.root));
+        let found = bases.find_map(|base| {
             let file = base.join(name).canonicalize().ok()?;
             (file.starts_with(self.root) && file.is_file()).then_some(file)
         });
@@ -672,6 +677,46 @@ mod tests {
             ]
         );
         assert_eq!(seen.details.len(), 5);
+    }
+
+    #[test]
+    fn only_what_is_shown_is_news() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RunStore::load(dir.path());
+        let (key, terminal) = (("app".to_owned(), 1), Uuid::new_v4());
+        let live = Live {
+            terminal,
+            started: None,
+            is_stopping: false,
+            seen: Seen::default(),
+        };
+        lock(&store.live).insert(key.clone(), live);
+        let seen = |excerpt: &str, port| Seen {
+            excerpt: excerpt.to_owned(),
+            port,
+            ..Default::default()
+        };
+        assert!(!store.saw(&key, terminal, seen("a request", None)));
+        assert!(store.saw(&key, terminal, seen("another", Some(1))));
+        assert_eq!(lock(&store.live)[&key].seen.excerpt, "another");
+    }
+
+    #[test]
+    fn a_problem_has_its_own_lines_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("back/core/src")).unwrap();
+        fs::write(root.join("back/core/src/a.rs"), "").unwrap();
+        let log = "app.server:7: a request\n".to_owned() + &"other\n".repeat(2_000);
+        let printed = log
+            + "core/src/a.rs:1:2: error: x\n  1 | x\ncore/src/a.rs:3:4: error: y\n"
+            + &"after\n".repeat(2_000);
+        // The top of the workspace is between the project and where it runs.
+        let seen = read(printed.as_bytes(), &root, &root.join("back/core"), 1, true);
+        assert_eq!(seen.problems.len(), 2);
+        assert!(seen.problems.iter().all(|p| p.path == "back/core/src/a.rs"));
+        assert_eq!(seen.details[0], "core/src/a.rs:1:2: error: x\n  1 | x");
+        assert!(seen.excerpt.contains("error: x"), "{}", seen.excerpt);
     }
 
     #[test]
