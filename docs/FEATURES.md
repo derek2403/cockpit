@@ -129,6 +129,8 @@ The user does not want it. The number stays, so that the others keep theirs.
 - Show images that a tool returns; today they become `[image]`.
 - Tap a file name in a reply or a tool row to open it, at its line if there is one.
 - HTML files open as pages, kept apart from the app, with a switch to the source.
+- Markdown files show the pictures beside them, and CSV and Excel files are tables. PDF files
+  open with all their pages. Mermaid diagrams are drawn, in chats too.
 
 ### 13. Comment on changes (sample first) ✓
 

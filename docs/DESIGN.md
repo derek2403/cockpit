@@ -559,9 +559,18 @@ told why it asks, nor the id of the call.
     fonts from there. A ticket is for one file, so pictures or styles in files beside it do not load, and
     there is no `localStorage`. A small script at the end opens links to other sites in a tab.
     `publish.sh` allows the frame of the daemon in the policy of the server.
-  - *Temporary folders*: agents leave many reports in `/private/tmp`, so HTML files there can be
-    read (`Area::readable`), but nothing else but pictures. A page that a chat names without its
-    folder is looked for as pictures are.
+  - *Temporary folders*: agents leave many reports in `/private/tmp`, so documents there (by their
+    ending, `protocol::is_document`) can be read (`Area::readable`), but nothing else but pictures.
+    One that a chat names without its folder is looked for as pictures are.
+  - *Diagrams and PDF*: `assets/viewer.js` draws both. It loads the vendored Mermaid and pdf.js with
+    the first of them. Mermaid runs with `securityLevel: strict`, and its result is only used as the
+    address of a picture, in which nothing can run. PDF files are taken apart in a worker with a
+    policy of its own, and only pages near the screen have a canvas, as Safari gives them little
+    memory. The daemon still sends PDF as bytes to be saved.
+  - *Workbooks*: `files/sheets.rs` reads `.xlsx` cell by cell up to fixed limits, never into a grid
+    of the size that the file states, which could take all memory. Values only, without formats.
+  - *Markdown files*: a picture beside the file gets a ticket, or for SVG a `data:` address. HTML in
+    them gives its pictures and text and nothing else.
   - *Privacy settings of macOS*: Documents and the like answer `EPERM` until the user has
     allowed them, and calls hang while macOS asks. So they get 12 s and 8 threads at most, and
     the message says where to allow it.
