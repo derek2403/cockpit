@@ -108,6 +108,12 @@ Clusters that share a checkout run one card at a time. Give each its own checkou
 icon beside it, to run them in parallel. A card with prerequisites waits until those are accepted and
 their commits are in its branch. Cards are told never to merge or push, so both stay with you.
 
+### Finishing a task
+
+*Mark done* asks each cluster for a short summary in the planning chat, then deletes its chat. Claude
+chats go to the Trash and Codex archives its own. A chat without a saved summary stays, and so do the
+changed files. Untick the box to keep the clusters.
+
 Read more in [docs/BRAIN.md](docs/BRAIN.md).
 
 ## Schedules
