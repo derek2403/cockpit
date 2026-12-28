@@ -644,7 +644,14 @@ class Store:
                 self.prune(role)
             return status
 
+    def no_links(self):
+        """The top folders must be real, or a change to home would land where a link leads."""
+        for top in (*rules.PROJECT_ROOTS, ".claude", ".codex", ".cockpit", ".cockpit/standby"):
+            if os.path.islink(os.path.join(self.home, top)):
+                raise Stop("%s in home is a link" % top)
+
     def apply(self, meta, entries):
+        self.no_links()
         note = os.path.join(self.control, "home.json")
         was = read_json(note) or {}
         done = was.get("state") == "complete" and self.path(was.get("copy") or "")
@@ -690,7 +697,7 @@ class Store:
                 os.unlink(p)
         files = os.path.join(self.path(meta["id"]), "files")
         for rel in sorted(entries):
-            e, p = entries[rel], os.path.join(self.home, rel)
+            e, p, new = entries[rel], os.path.join(self.home, rel), os.path.join(tmp, "new")
             if same(rel, e) and (e[0] != "f" or (before and before.get(rel) == e) or file_hash(p) == e[4]):
                 continue
             try:
@@ -699,7 +706,6 @@ class Store:
                         os.mkdir(p)
                     os.chmod(p, e[1])
                     continue
-                new = os.path.join(tmp, "new")
                 place(tmp, "new", e, lambda q: shutil.copyfile(os.path.join(files, rel), q))
                 os.replace(new, p)
                 if rel.endswith(".sqlite") and rel.startswith(".codex/"):
@@ -720,6 +726,7 @@ class Store:
 
     def keep(self, homes=(), extra=None):
         """Puts home itself into the history, by the same rules. Cockpit may hold control/lock meanwhile."""
+        self.no_links()
         base_id = self.newest("server") or self.newest("mac")
         base = read_json(os.path.join(self.path(base_id), "manifest.json")) if base_id else {"files": {}}
         homes = [*homes, *([base["home"]] if base.get("home") else [])]

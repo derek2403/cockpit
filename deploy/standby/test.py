@@ -312,6 +312,22 @@ class Standby(unittest.TestCase):
         self.assertEqual(manifest["projects"]["Developer/app"][".git"]["stashes"][0], signed)
         self.assertIn("showSignature", open(self.in_home("Developer/app/.git/config")).read())
 
+    def test_a_link_in_place_of_a_top_folder(self):
+        self.run_()
+        away = os.path.join(self.tmp, "away")
+        for top in (".claude", "Developer"):
+            os.rename(self.in_home(top), away)
+            os.symlink(away, self.in_home(top))
+            before = tree(away)
+            write(self.home, ".claude/plans/p.md", "new " + top)
+            self.run_()
+            self.assertIn("not updated", engine.read_json(os.path.join(self.base, "control/status.json"))["home"])
+            self.assertEqual(tree(away), before)
+            os.unlink(self.in_home(top))
+            os.rename(away, self.in_home(top))
+        self.run_()
+        self.assertEqual(open(self.in_home(".claude/plans/p.md")).read(), "new Developer")
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
