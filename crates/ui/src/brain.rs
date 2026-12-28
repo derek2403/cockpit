@@ -14,7 +14,7 @@ use crate::{
     icons::{Glyph, Icon},
     left::{self, Page},
     panel::{Setup, use_side},
-    state::{Cockpit, use_cockpit},
+    state::{Cockpit, Tab, use_cockpit},
 };
 
 fn storage_key(folder: &str) -> String {
@@ -97,14 +97,31 @@ pub fn active_task(cockpit: Cockpit) -> Option<BrainTask> {
     .cloned()
 }
 
-/// Whether a task was last left on its board.
-pub fn had_board(id: &str) -> bool {
-    storage::get(&format!("cockpit.board.{id}")).is_some()
+/// What a task opens with: its summary once it is done, before that what it was left on.
+pub fn first_tab(id: &str, done: bool) -> Tab {
+    if done {
+        Tab::Summary
+    } else if storage::get(&format!("cockpit.board.{id}")).is_some() {
+        Tab::Board
+    } else {
+        Tab::Chat
+    }
 }
 
-pub fn remember_board(id: &str, board: bool) {
-    let value = if board { "board" } else { "" };
+pub fn remember_tab(id: &str, tab: Tab) {
+    let value = match tab {
+        Tab::Chat => "",
+        Tab::Board => "board",
+        Tab::Summary => return,
+    };
     storage::set(&format!("cockpit.board.{id}"), value);
+}
+
+/// The latest first. Those from before the time was kept come last.
+fn finished(list: &[BrainTask]) -> Vec<BrainTask> {
+    let mut done: Vec<_> = list.iter().rev().filter(|t| t.done).cloned().collect();
+    done.sort_by_key(|t| std::cmp::Reverse(t.done_at_ms));
+    done
 }
 
 fn planning(cockpit: Cockpit) {
@@ -125,6 +142,8 @@ fn Room(folder: String) -> impl IntoView {
     let folder = StoredValue::new(folder);
     let list = Memo::new(move |_| tasks(cockpit, &folder.get_value()));
     let active = Memo::new(move |_| active_task(cockpit));
+    // Those that are done have a list of their own.
+    let current = Memo::new(move |_| active.get().filter(|t| !t.done));
     let editing = RwSignal::new(None::<Edit>);
     let new_task = move |_| editing.set(Some(Edit::Create(folder.get_value())));
     let configure = Callback::new(move |member| {
@@ -140,28 +159,71 @@ fn Room(folder: String) -> impl IntoView {
     };
     let open = move |edit: fn(BrainTask) -> Edit| editing.set(active.get_untracked().map(edit));
     let can_add = move || trusted(cockpit, &folder.get_value());
-    let page = move |board: bool| {
+    let page = move |tab: Tab| {
         if let Some(task) = active.get_untracked() {
-            remember_board(&task.id, board);
+            remember_tab(&task.id, tab);
         }
-        cockpit.brain.board.set(board);
+        cockpit.brain.tab.set(tab);
         planning(cockpit);
     };
-    let is_page = move |board: bool| {
-        let is_on = cockpit.brain.planning.get() && cockpit.brain.board.get() == board;
+    let is_page = move |tab: Tab| {
+        let is_on = cockpit.brain.planning.get() && cockpit.brain.tab.get() == tab;
         is_on.to_string()
     };
+    // Which tasks the panel is about. It goes along when a task is done or opened again.
+    let archive = RwSignal::new(false);
+    let is_done = Memo::new(move |_| active.with(|t| t.as_ref().map(|t| (t.id.clone(), t.done))));
+    Effect::new(move || archive.set(is_done.get().is_some_and(|(_, done)| done)));
+    let show_open = move |_| {
+        archive.set(false);
+        let is_done = active.with_untracked(|t| t.as_ref().is_some_and(|t| t.done));
+        if is_done && let Some(task) = list.get_untracked().into_iter().find(|t| !t.done) {
+            select(cockpit, &task);
+        }
+    };
+    let old = Memo::new(move |_| list.with(|list| finished(list)));
     // The page beside it has the same button, where there is room for both.
-    let is_twin = move || cockpit.brain.planning.get() && !cockpit.brain.board.get();
+    let is_twin = move || cockpit.brain.planning.get() && cockpit.brain.tab.get() == Tab::Chat;
     view! {
+        <Show when=move || old.with(|old| !old.is_empty())>
+            <div class="cluster-provider brain-scope" role="group" aria-label="Tasks">
+                <button type="button" aria-pressed=move || (!archive.get()).to_string() on:click=show_open>"Active"</button>
+                <button type="button" aria-pressed=move || archive.get().to_string() on:click=move |_| {
+                    listing.set(false);
+                    archive.set(true);
+                }>"Finished "<small>{move || old.with(Vec::len)}</small></button>
+            </div>
+        </Show>
+        <Show when=move || archive.get()>
+            <div class="brain-archive">
+                {move || old.get().into_iter().map(|task| {
+                    let id = StoredValue::new(task.id.clone());
+                    let title = task.title.clone();
+                    let day = task.done_at_ms.map_or_else(|| "Done".into(), |at| {
+                        format!("Done {}", crate::format::age_words(crate::dom::now_ms(), at as u64))
+                    });
+                    let left = task.members.len() as u32;
+                    let left = (left > 0).then(|| format!(" · {} left", plural(left, "chat")));
+                    let is_shown = move || cockpit.brain.planning.get()
+                        && active.with(|t| t.as_ref().is_some_and(|t| t.id == id.get_value()));
+                    view! {
+                        <button class="brain-link brain-item" aria-pressed=move || is_shown().to_string() on:click=move |_| choose(&task)>
+                            <Icon glyph=Glyph::Check/>
+                            <span><b>{title}</b><small>{day}{left}</small></span>
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
+        </Show>
+        <div hidden=archive>
         <div class="brain-switch">
-            <button type="button" title="All tasks" disabled=move || active.with(Option::is_none)
+            <button type="button" title="All tasks" disabled=move || current.with(Option::is_none)
                 aria-expanded=move ||listing.get().to_string() on:click=move |_|listing.update(|b|*b = !*b)>
                 <span>
                     <small>{folder.get_value()}</small>
-                    <b>{move || active.with(|t| t.as_ref().map_or_else(|| "Brain".into(), |t| t.title.clone()))}</b>
+                    <b>{move || current.with(|t| t.as_ref().map_or_else(|| "Brain".into(), |t| t.title.clone()))}</b>
                 </span>
-                <Show when=move ||active.with(Option::is_some)><Icon glyph=Glyph::Chevron /></Show>
+                <Show when=move ||current.with(Option::is_some)><Icon glyph=Glyph::Chevron /></Show>
             </button>
             <button class="icon-button" title="New task" aria-label="New task" disabled=move || !ready() on:click=new_task>
                 <Icon glyph=Glyph::Plus />
@@ -169,14 +231,13 @@ fn Room(folder: String) -> impl IntoView {
         </div>
         <Show when=move ||listing.get()>
             <div class="brain-tasks">
-                {move || list.get().into_iter().map(move |task| {
+                {move || list.get().into_iter().filter(|t| !t.done).map(move |task| {
                     let selected = active.with_untracked(|current| current.as_ref().is_some_and(|t| t.id == task.id));
                     let title = task.title.clone();
-                    let state = if task.done { "Done" } else { "Open" };
                     let count = plural(task.members.len() as u32, "cluster");
                     view! {
                         <button class="brain-link brain-item" aria-pressed=selected.to_string() on:click=move |_| choose(&task)>
-                            <span><b>{title}</b><small>{state}" · "{count}</small></span>
+                            <span><b>{title}</b><small>{count}</small></span>
                             {selected.then(||view!{<Icon glyph=Glyph::Check/>})}
                         </button>
                     }
@@ -184,17 +245,16 @@ fn Room(folder: String) -> impl IntoView {
             </div>
         </Show>
         {move || {
-            let Some(task) = active.get() else {
+            let Some(task) = current.get() else {
                 return view!{
                     <Show when=ready fallback=||view!{<p class="left-note">"Loading tasks…"</p>}>
                         <div class="brain-empty">
                             <p>"Start a task to plan with your agents and follow their work."</p>
-                            <button type="button" class="button is-primary" class:is-twin=cockpit.brain.planning on:click=new_task>"New task"</button>
+                            <button type="button" class="button is-primary" class:is-twin=move || cockpit.brain.planning.get() && active.with(Option::is_none) on:click=new_task>"New task"</button>
                         </div>
                     </Show>
                 }.into_any();
             };
-            let done = task.done;
             let has_clusters = !task.members.is_empty();
             let whole = RwSignal::new(false);
             view!{
@@ -202,25 +262,14 @@ fn Room(folder: String) -> impl IntoView {
                     <button type="button" class="brain-about" title="Show all of the goal" aria-expanded=move || whole.get().to_string()
                         on:click=move |_| whole.update(|on| *on = !*on)>{task.goal.clone()}</button>
                 })}
-                <button class="brain-link brain-plan" aria-pressed=move || is_page(false) on:click=move |_| page(false)>
+                <button class="brain-link brain-plan" aria-pressed=move || is_page(Tab::Chat) on:click=move |_| page(Tab::Chat)>
                     <Icon glyph=Glyph::Chats/>"Planning chat"
                 </button>
-                <button class="brain-link brain-plan" aria-pressed=move || is_page(true) on:click=move |_| page(true)>
+                <button class="brain-link brain-plan" aria-pressed=move || is_page(Tab::Board) on:click=move |_| page(Tab::Board)>
                     <Icon glyph=Glyph::Columns/>"Board"
                 </button>
                 <AgentTree task=task configure=configure />
-                {done.then(move || view!{
-                    <div class="brain-finished">
-                        <p>"This task is done."</p>
-                        <button class="button" on:click=move |_| open(Edit::SetDone)>"Reopen task"</button>
-                        {has_clusters.then(|| view!{
-                            <button class="button" on:click=move |_| open(Edit::DeleteClusters)>"Delete clusters"</button>
-                        })}
-                        <button class="button is-delete" on:click=move |_| open(Edit::Delete)>"Delete task"</button>
-                    </div>
-                })}
-                {(!done).then(move || view!{
-                    <div class="brain-actions">
+                <div class="brain-actions">
                         <button class="button" class:is-twin=move || !has_clusters && is_twin() disabled=move || !can_add() on:click=move |_| open(Edit::Cluster)>
                             <Icon glyph=Glyph::Plus />"New cluster"
                         </button>
@@ -230,13 +279,13 @@ fn Room(folder: String) -> impl IntoView {
                         <button class="button is-quiet" on:click=move |_| open(Edit::SetDone)>
                             <Icon glyph=Glyph::Check />"Mark task done"
                         </button>
-                    </div>
-                    <Show when=move || !can_add()>
-                        <p class="left-note">"Trust this project in Chats before adding clusters."</p>
-                    </Show>
-                })}
+                </div>
+                <Show when=move || !can_add()>
+                    <p class="left-note">"Trust this project in Chats before adding clusters."</p>
+                </Show>
             }.into_any()
         }}
+        </div>
         {move || editing.get().map(|edit| {
             listing.set(false);
             view! { <TaskDialog edit=edit editing=editing /> }
@@ -266,6 +315,25 @@ pub fn NewCluster(task: BrainTask) -> impl IntoView {
             <Icon glyph=Glyph::Plus/>"New cluster"
         </button>
         {move ||editing.get().map(|edit|view!{<TaskDialog edit=edit editing=editing/>})}
+    }
+}
+
+/// What can still be done with a task that is done.
+#[component]
+pub fn AfterTask(task: BrainTask, #[prop(into)] busy: Signal<bool>) -> impl IntoView {
+    let editing = RwSignal::new(None);
+    let has_chats = !task.members.is_empty();
+    let task = StoredValue::new(task);
+    let open = move |edit: fn(BrainTask) -> Edit| editing.set(Some(edit(task.get_value())));
+    view! {
+        <div class="brain-after">
+            {has_chats.then(|| view!{
+                <button type="button" class="button is-primary" disabled=busy on:click=move |_| open(Edit::DeleteClusters)>"Delete its chats"</button>
+            })}
+            <button type="button" class="button" on:click=move |_| open(Edit::SetDone)>"Reopen task"</button>
+            <button type="button" class="button is-delete" disabled=busy on:click=move |_| open(Edit::Delete)>"Delete task"</button>
+        </div>
+        {move || editing.get().map(|edit| view!{ <TaskDialog edit=edit editing=editing /> })}
     }
 }
 
@@ -388,7 +456,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
         Edit::Remove(task, _) => ("Remove cluster", "Remove", Some(task)),
         Edit::SetDone(task) if task.done => ("Reopen task", "Reopen", Some(task)),
         Edit::SetDone(task) => ("Mark task done", "Mark done", Some(task)),
-        Edit::DeleteClusters(task) => ("Delete clusters", "Delete", Some(task)),
+        Edit::DeleteClusters(task) => ("Delete chats", "Delete", Some(task)),
         Edit::Delete(task) => ("Delete task", "Delete", Some(task)),
     };
     let before = cockpit.route.get_untracked();
@@ -483,7 +551,8 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     );
     let read_roles = move || roles.get().into_iter().map(RoleDraft::read).collect();
     let busy = RwSignal::new(false);
-    let with_summary = RwSignal::new(false);
+    let with_summary = RwSignal::new(true);
+    let keep = RwSignal::new(false);
     let is_deletion = matches!(edit, Edit::DeleteClusters(_) | Edit::Delete(_));
     let remove = member.map(|_| {
         let remove = edit.clone();
@@ -548,6 +617,9 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 goal: text,
             },
             Edit::DeleteClusters(_) if with_summary.get() => BrainAction::Close { id },
+            Edit::SetDone(task) if !task.done && !task.members.is_empty() && !keep.get() => {
+                BrainAction::Close { id }
+            }
             Edit::SetDone(task) => BrainAction::SetDone {
                 id,
                 done: !task.done,
@@ -711,14 +783,24 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 })}
                 {match edit.clone() {
                     Edit::SetDone(task) if !task.done && !task.members.is_empty() => Some(view!{
-                        <p>"Keep all clusters and chats. No new turns will start. Active chats can finish."</p>
+                        <p>{move || if keep.get() {
+                            "No summaries are written, and all chats stay. You can delete them later."
+                        } else {
+                            "Each cluster writes a short summary, then its chat is deleted. You find the summaries under Finished."
+                        }}</p>
+                        <label class="brain-role-edit"><input type="checkbox" bind:checked=keep />"Keep the chats, without summaries"</label>
+                        <p class="muted">{
+                            let turns = plural(task.members.len() as u32, "prompt");
+                            let fate = deleted_chats(&task);
+                            move || (!keep.get()).then(|| format!("Uses {turns}. {fate} A chat stays if its summary fails."))
+                        }</p>
                     }.into_any()),
                     Edit::DeleteClusters(task) => Some(view!{
                         <label class="brain-role-edit"><input type="checkbox" bind:checked=with_summary />
-                            {format!("Ask for summaries first ({})",crate::format::plural(task.members.len() as u32,"turn"))}
+                            {format!("Ask for summaries first ({})",plural(task.members.len() as u32,"prompt"))}
                         </label>
                         <p class="muted">{move || if with_summary.get() {
-                            "Each cluster sends one last reply in the planning chat. A chat stays if its summary fails."
+                            "A chat stays if its summary fails."
                         } else {
                             "No summaries will be requested. Reopening the task will not restore deleted chats."
                         }}</p>
@@ -729,7 +811,11 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                     Edit::DeleteClusters(task) => Some(format!("Delete {}? {}", clusters(&task), deleted_chats(&task))),
                     Edit::Delete(task) if task.members.is_empty() => Some("Its planning chat and board are gone for good. Project memory stays.".into()),
                     Edit::Delete(task) => Some(format!("Its planning chat and board are gone for good. Project memory stays. This also deletes {}. {}", clusters(&task), deleted_chats(&task))),
-                    Edit::SetDone(task) => Some(if task.done {"Agents can join again.".into()}else{"You can reopen this task later.".into()}),
+                    Edit::SetDone(task) => Some(if task.done {
+                        "Agents can join again. Deleted chats do not come back.".into()
+                    } else {
+                        "You can reopen the task later.".into()
+                    }),
                     Edit::Remove(task,member) => {
                         let next = task.members.first().filter(|m|m.session_id==member.session_id)
                             .and(task.members.get(1)).map(|m|format!(" {} can then edit files.",m.name)).unwrap_or_default();
@@ -964,6 +1050,7 @@ mod tests {
             title: id.into(),
             goal: "Check the diff".into(),
             done,
+            done_at_ms: None,
             members: Vec::new(),
         }
     }
@@ -979,6 +1066,23 @@ mod tests {
         assert_eq!(preferred(&list, None, Some("old")), Some(&list[1]));
         assert_eq!(preferred(&list[..1], None, None), Some(&list[0]));
         assert_eq!(preferred(&[], None, None), None);
+    }
+
+    #[test]
+    fn finished_tasks_begin_with_the_latest() {
+        let at = |id: &str, at| BrainTask {
+            done_at_ms: at,
+            ..room(id, true)
+        };
+        let list = [
+            at("oldest", None),
+            at("late", Some(9)),
+            room("open", false),
+            at("old", None),
+            at("early", Some(2)),
+        ];
+        let ids: Vec<_> = finished(&list).into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["late", "early", "old", "oldest"]);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 mod board;
 mod chat;
 mod memory;
+mod summary;
 mod usage;
 
 use leptos::{html, prelude::*};
@@ -11,11 +12,11 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::{
     api,
-    brain::{NewCluster, NewTask, active_task, had_board, remember_board},
+    brain::{NewCluster, NewTask, active_task, first_tab, remember_tab},
     dom::{self, storage},
     icons::{Glyph, Icon},
     route::encode,
-    state::{Cockpit, use_cockpit},
+    state::{Cockpit, Tab, use_cockpit},
 };
 
 #[derive(Clone, Copy)]
@@ -35,7 +36,7 @@ struct Room {
     scope: RwSignal<String>,
     editing: RwSignal<bool>,
     revision: StoredValue<u64>,
-    tab: RwSignal<bool>,
+    tab: RwSignal<Tab>,
     /// Memory is out of the way, on a window with room for it.
     folded: RwSignal<bool>,
 }
@@ -153,23 +154,41 @@ pub fn PlanningPage() -> impl IntoView {
 fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
     let cockpit = use_cockpit();
     // The Brain panel shows the tab as well.
-    let tab = cockpit.brain.board;
-    tab.set(had_board(&id));
+    let tab = cockpit.brain.tab;
     let key = StoredValue::new(id.clone());
-    Effect::new(move |_| remember_board(&key.get_value(), tab.get()));
-    let chat_tab = NodeRef::<html::Button>::new();
-    let board_tab = NodeRef::<html::Button>::new();
+    let done = Memo::new(move |_| task.with(|t| t.as_ref().is_some_and(|t| t.done)));
+    tab.set(first_tab(&id, done.get_untracked()));
+    Effect::new(move |before: Option<bool>| {
+        let done = done.get();
+        if before.is_some_and(|before| before != done) {
+            tab.set(first_tab(&key.get_value(), done));
+        }
+        done
+    });
+    Effect::new(move |_| remember_tab(&key.get_value(), tab.get()));
+    let tabs = [
+        (Tab::Summary, "Summary", NodeRef::<html::Button>::new()),
+        (Tab::Chat, "Planning chat", NodeRef::new()),
+        (Tab::Board, "Board", NodeRef::new()),
+    ];
     let switch = move |event: leptos::ev::KeyboardEvent| {
+        let shown = if done.get_untracked() {
+            &tabs[..]
+        } else {
+            &tabs[1..]
+        };
+        let at = shown.iter().position(|t| t.0 == tab.get_untracked());
+        let (at, last) = (at.unwrap_or_default(), shown.len() - 1);
         let next = match event.key().as_str() {
-            "Home" => false,
-            "End" => true,
-            "ArrowLeft" | "ArrowRight" => !tab.get_untracked(),
+            "Home" => 0,
+            "End" => last,
+            "ArrowLeft" => at.checked_sub(1).unwrap_or(last),
+            "ArrowRight" => (at + 1) % shown.len(),
             _ => return,
         };
         event.prevent_default();
-        tab.set(next);
-        let button = if next { board_tab } else { chat_tab };
-        if let Some(button) = button.get() {
+        tab.set(shown[next].0);
+        if let Some(button) = shown[next].2.get() {
             let _ = button.focus();
         }
     };
@@ -189,7 +208,7 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
         scope: RwSignal::new("project".into()),
         editing: RwSignal::default(),
         revision: StoredValue::default(),
-        tab: cockpit.brain.board,
+        tab,
         folded: RwSignal::new(storage::get(NOTES_KEY).is_some()),
     };
     Effect::new(move || {
@@ -212,15 +231,22 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
                     </div>
                     <usage::Usage room=room />
                     <div class="plan-tabs" role="tablist" on:keydown=switch aria-label="Task workspace">
-                        <button node_ref=chat_tab role="tab" tabindex=move ||if tab.get(){-1}else{0} aria-selected=move ||(!room.tab.get()).to_string() class:active=move ||!room.tab.get() on:click=move |_|room.tab.set(false)>"Planning chat"</button>
-                        <button node_ref=board_tab role="tab" tabindex=move ||if tab.get(){0}else{-1} aria-selected=move ||room.tab.get().to_string() class:active=room.tab on:click=move |_|room.tab.set(true)>"Board"</button>
+                        {tabs.map(|(which, label, node)| {
+                            let is_on = move || tab.get() == which;
+                            view!{
+                                <button node_ref=node role="tab" hidden=move || which == Tab::Summary && !done.get()
+                                    tabindex=move || if is_on() {0} else {-1} aria-selected=move || is_on().to_string()
+                                    class:active=is_on on:click=move |_| tab.set(which)>{label}</button>
+                            }
+                        }).collect_view()}
                     </div>
                     <button type="button" class="button plan-open-notes" on:click=move |_|room.show_memory(true)>
                         <Icon glyph=Glyph::Pin />"Memory" <span>{notes}</span>
                     </button>
                 </div>
-                <div class="plan-chat-wrap" class:plan-tab-hidden=move ||room.tab.get()><chat::Conversation room=room /></div>
-                <Show when=move ||room.tab.get()><board::BoardView room=room /></Show>
+                <div class="plan-chat-wrap" class:plan-tab-hidden=move ||room.tab.get() != Tab::Chat><chat::Conversation room=room /></div>
+                <Show when=move ||room.tab.get() == Tab::Summary><summary::Summary room=room /></Show>
+                <Show when=move ||room.tab.get() == Tab::Board><board::BoardView room=room /></Show>
             </section>
             <memory::Memory room=room />
             {move || room.error.get().or_else(||room.load_error.get()).map(|e|view!{

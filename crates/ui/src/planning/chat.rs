@@ -186,7 +186,7 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
             <Show when=move ||started.get()>
                 <div class="plan-closed">
                     {move ||if done(){
-                        view!{<span>"This task is done. Reopen it in the Brain panel to continue."</span>}.into_any()
+                        view!{<span>"This task is done. Reopen it under Summary to continue."</span>}.into_any()
                     }else{
                         task.get().map(|t|view!{<NewCluster task=t/>}).into_any()
                     }}
@@ -242,7 +242,7 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
 }
 
 #[component]
-fn Message(room: Room, message: PlanMessage) -> impl IntoView {
+pub(super) fn Message(room: Room, message: PlanMessage) -> impl IntoView {
     let user = message.session_id.is_none();
     let source = StoredValue::new(message.session_id);
     let lead = Memo::new(move |_| {

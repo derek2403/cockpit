@@ -128,7 +128,7 @@ pub(super) fn import_message(room: Room, message_id: String) {
                             return;
                         }
                         room.cockpit.brain.plan_changes.set(());
-                        room.tab.set(true);
+                        room.tab.set(crate::state::Tab::Board);
                     }
                     Err(e) => {
                         room.error.try_set(Some(e.message()));

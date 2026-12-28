@@ -600,3 +600,10 @@
   margin-top: 20px;
   text-align: center;
 }
+.plan-tabs [hidden] { display: none; }
+.plan-summary .plan-objective { padding: 0 8px; margin-bottom: 20px; color: var(--muted); white-space: pre-wrap; }
+.plan-summary > .muted { padding: 0 8px; color: var(--muted); }
+.plan-summary > .muted:empty { display: none; }
+.plan-summary .plan-message + .plan-message { padding-top: 18px; border-top: 1px solid var(--line); }
+.brain-after { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 24px; padding: 0 8px; }
+.brain-after .button { min-height: 40px; }

@@ -2,6 +2,7 @@
 
 mod brain;
 use brain::Brain;
+pub use brain::Tab;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

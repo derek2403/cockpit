@@ -5,14 +5,23 @@ use protocol::{AgentSnapshot, BrainMember, BrainTask, TaskInfo};
 
 const PLAN_ROUTE: &str = "cockpit.planning";
 
+/// What the workspace of a task shows.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Chat,
+    Board,
+    /// Of a task that is done.
+    Summary,
+}
+
 #[derive(Clone, Copy)]
 pub struct Brain {
     pub tasks: RwSignal<Remote<Vec<BrainTask>>>,
     pub agents: RwSignal<Remote<Vec<AgentSnapshot>>>,
     pub planning: RwSignal<bool>,
     pub active_cards: RwSignal<Vec<(String, String)>>,
-    /// The board of the task instead of its planning chat.
-    pub board: RwSignal<bool>,
+    pub tab: RwSignal<Tab>,
     pub plan_changes: RwSignal<()>,
     pub selected: RwSignal<Option<String>>,
     pub open_child: RwSignal<Option<(String, Vec<TaskInfo>)>>,
@@ -28,7 +37,7 @@ impl Brain {
             agents: RwSignal::default(),
             planning: RwSignal::new(storage::get(PLAN_ROUTE).as_deref() == Some(&fragment())),
             active_cards: RwSignal::default(),
-            board: RwSignal::default(),
+            tab: RwSignal::default(),
             plan_changes: RwSignal::default(),
             selected: RwSignal::default(),
             open_child: RwSignal::default(),

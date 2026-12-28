@@ -204,8 +204,9 @@
 .brain-dialog label.brain-role-edit { display: flex; align-items: center; gap: 9px; }
 .brain-dialog .brain-role-edit input { width: 17px; height: 17px; min-height: 0; }
 
-.brain-finished { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.brain-finished p { width: 100%; color: var(--muted); }
+.brain-scope { margin-bottom: 10px; }
+.brain-scope button { flex: 1; justify-content: center; }
+.brain-scope small { color: var(--muted); font-weight: 400; }
 
 @media (min-width: 801px) {
   .brain-page .is-twin { display: none; }
