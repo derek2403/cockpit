@@ -11,7 +11,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlElement;
 
 use crate::api::{self, Failure};
-use crate::changes::{folder_on_screen, is_running};
+use crate::changes::{folder_on_screen, is_running, marks};
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::sleep;
 use crate::files::Files;
@@ -319,6 +319,9 @@ pub fn ExplorerPage() -> impl IntoView {
         now
     });
 
+    let marks = Memo::new(move |_| marks(cockpit));
+    provide_context(marks);
+
     let query = RwSignal::new(String::new());
     let found = RwSignal::new(None::<Vec<FileMatch>>);
     let latest = StoredValue::new(0_u32);
@@ -424,10 +427,10 @@ pub fn ExplorerPage() -> impl IntoView {
         <Show when=move || root.get().is_some() fallback=|| view! {
             <p class="left-note">"Open a folder under Chats to see its files here."</p>
         }>
-            <div class="left-head">
+            <div class="left-head tree-head">
                 <h2 title=move || root.get()>{title}</h2>
                 <button type="button" class="icon-button" aria-label="New folder" title="New folder" on:click=move |_| at_root(Act::NewFolder)>
-                    <Icon glyph=Glyph::Plus />
+                    <Icon glyph=Glyph::FolderPlus />
                 </button>
                 <button type="button" class="icon-button" aria-label="Refresh" title="Refresh" on:click=move |_| { explorer.error.set(None); explorer.refresh() }>
                     <Icon glyph=Glyph::Restart />
@@ -517,7 +520,7 @@ pub fn ExplorerPage() -> impl IntoView {
 }
 
 fn indent(depth: usize) -> String {
-    format!("{}px", 6 + 12 * depth.min(12))
+    format!("{}px", 8 + 12 * depth.min(12))
 }
 
 #[component]
@@ -544,6 +547,9 @@ fn Row(path: String, entry: FileEntry, depth: usize) -> impl IntoView {
             path.with_value(|path| of == path).then_some(*act)
         })
     });
+    let marks: Memo<HashMap<String, &'static str>> = expect_context();
+    let mark =
+        Memo::new(move |_| marks.with(|marks| path.with_value(|path| marks.get(path).copied())));
     let set = move |act: Act| path.with_value(|path| explorer.set_act(path, act));
     let copier = Copier::new();
     let press = move |_| {
@@ -559,7 +565,7 @@ fn Row(path: String, entry: FileEntry, depth: usize) -> impl IntoView {
         Act::Choose => view! {
             <div class="tree-acts">
                 {is_folder.then(|| view! {
-                    <button type="button" on:click=move |_| set(Act::NewFolder)><Icon glyph=Glyph::Plus />"New folder in here"</button>
+                    <button type="button" on:click=move |_| set(Act::NewFolder)><Icon glyph=Glyph::FolderPlus />"New folder in here"</button>
                 })}
                 <button type="button" on:click=move |_| set(Act::Rename)><Icon glyph=Glyph::Pencil />"Rename"</button>
                 <button type="button" on:click=move |_| copier.copy(path.get_value())>
@@ -586,8 +592,8 @@ fn Row(path: String, entry: FileEntry, depth: usize) -> impl IntoView {
     }
     };
     view! {
-        <li class="tree-item" class:is-dim=entry.hidden>
-            <div class="tree-row" class:is-shown=is_shown>
+        <li class="tree-item" data-mark=mark>
+            <div class="tree-row" class:is-shown=is_shown style=("--depth", depth.min(12).to_string())>
                 <button
                     type="button"
                     class="tree-open"
@@ -602,6 +608,9 @@ fn Row(path: String, entry: FileEntry, depth: usize) -> impl IntoView {
                     <span class="tree-turn" class:is-open=is_open>{is_folder.then(|| view! { <Icon glyph=Glyph::Chevron /> })}</span>
                     <TypeIcon name=name.get_value() is_folder=is_folder open=is_open />
                     <span class="tree-name">{name.get_value()}</span>
+                    {move || mark.get().map(|letter| view! {
+                        <span class="tree-mark" class:is-folder=is_folder role="img" aria-label="Changed">{if is_folder { "\u{25cf}" } else { letter }}</span>
+                    })}
                 </button>
                 <button
                     type="button"

@@ -139,7 +139,21 @@
   margin: 4px 8px;
 }
 
-/* Explorer */
+/* Explorer, as in VS Code */
+
+.tree-head {
+  min-height: 35px;
+}
+
+.tree-head h2 {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.tree-head + .filter {
+  margin-bottom: 0;
+}
 
 .tree {
   flex: 1;
@@ -153,6 +167,18 @@
   position: relative;
   display: flex;
   align-items: center;
+}
+
+/* A line down from each open folder. */
+.tree-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 14px;
+  width: calc(var(--depth, 0) * 12px);
+  background: repeating-linear-gradient(to right, var(--line-strong) 0 1px, transparent 1px 12px);
+  pointer-events: none;
 }
 
 .tree-row:hover {
@@ -169,7 +195,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  height: 24px;
+  height: 22px;
   padding: 0 8px;
   border: 0;
   background: none;
@@ -220,19 +246,45 @@
   white-space: nowrap;
 }
 
-.tree-item.is-dim .tree-name,
 .tree-open:disabled .tree-name {
   color: var(--muted);
 }
 
-.tree-item.is-dim .type-icon,
 .tree-open:disabled .type-icon {
   opacity: 0.55;
 }
 
+/* What git says: a letter for a file, a dot for a folder with changes in it. */
+.tree-item {
+  --mark: var(--high);
+}
+
+.tree-item:is([data-mark="U"], [data-mark="A"], [data-mark="R"]) {
+  --mark: var(--ok);
+}
+
+.tree-item[data-mark] .tree-name,
+.tree-mark {
+  color: var(--mark);
+}
+
+.tree-mark {
+  flex: none;
+  width: 14px;
+  margin-left: auto;
+  font-size: var(--size-meta);
+  font-weight: 600;
+  text-align: center;
+}
+
+.tree-mark.is-folder {
+  font-size: 8px;
+  opacity: 0.7;
+}
+
 .tree-dots {
-  width: 28px;
-  height: 24px;
+  width: 24px;
+  height: 22px;
 }
 
 .tree-dots .icon {
@@ -243,7 +295,7 @@
 .tree-more {
   color: var(--muted);
   font-size: var(--size-meta);
-  line-height: 24px;
+  line-height: 22px;
 }
 
 .tree-more {
@@ -318,13 +370,8 @@
 
 /* With a mouse the button waits for the pointer. */
 @media (min-width: 801px) and (pointer: fine) {
-  .tree-dots {
-    opacity: 0;
-  }
-
-  .tree-row:is(:hover, :focus-within) .tree-dots,
-  .tree-dots[aria-expanded="true"] {
-    opacity: 1;
+  .tree-row:not(:hover, :focus-within) .tree-dots:not([aria-expanded="true"]) {
+    display: none;
   }
 }
 
@@ -337,21 +384,36 @@
     height: 46px;
   }
 
+  .tree-head .icon-button {
+    width: 36px;
+  }
+
   .tree-open {
-    height: 40px;
+    height: 32px;
+    padding-right: 4px;
+  }
+
+  .tree-open .type-icon {
+    width: 16px;
+    height: 16px;
   }
 
   .tree-dots {
     width: 40px;
-    height: 40px;
+    min-height: 0;
+    height: 32px;
+  }
+
+  .tree-dots:not([aria-expanded="true"]) .icon {
+    opacity: 0.55;
   }
 
   .tree-note,
   .tree-more {
-    line-height: 36px;
+    line-height: 32px;
   }
 
   .tree-acts button {
-    min-height: 44px;
+    min-height: 40px;
   }
 }

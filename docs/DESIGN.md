@@ -770,6 +770,9 @@ told why it asks, nor the id of the call.
   - *Explorer* (`explorer.rs`) reads a folder when it is opened, and the open ones again after a
     run and a reconnect. It shows 200 rows of a folder until asked for more, as one of 5,000
     files is slow to lay out. The search is that of the mentions. A file opens over the chat.
+    Letters and colours of changed files come from the changes that the page has anyway, and a
+    folder has a dot for what is below it. The numbers of the lines are a column of their own,
+    so that they are not copied with the text.
     The icons (`filetypes.rs`) are chosen by name alone, and are data URIs in
     `assets/filetypes.css`, taken once from Material Icon Theme (MIT). A test finds an icon
     without a picture and a picture without a use.

@@ -3,6 +3,8 @@
 //! What is staged here is only a choice of this page. git's own index stays as it is, and a
 //! commit takes a file as it is by then.
 
+use std::collections::HashMap;
+
 use leptos::prelude::*;
 use protocol::{ChangeKind, ChangedFile};
 
@@ -28,6 +30,38 @@ fn mark(kind: ChangeKind, is_past: bool) -> (&'static str, &'static str) {
 fn on_disk(folder: &str, within: &str, path: &str) -> String {
     let top = folder.strip_suffix(within).unwrap_or(folder);
     format!("{}/{path}", top.trim_end_matches('/'))
+}
+
+/// The letters of the changed files by their place on the Mac, and `M` or `U` for each folder
+/// above them.
+pub fn marks(cockpit: Cockpit) -> HashMap<String, &'static str> {
+    let Some(folder) = folder_path(cockpit) else {
+        return HashMap::new();
+    };
+    cockpit
+        .changes
+        .read(|changes| marks_below(&folder, &changes.within, &changes.files))
+}
+
+fn marks_below(folder: &str, within: &str, files: &[ChangedFile]) -> HashMap<String, &'static str> {
+    let mut marks = HashMap::new();
+    for file in files {
+        let path = on_disk(folder, within, &file.path);
+        let letter = mark(file.kind, false).0;
+        let mut above = path.as_str();
+        while let Some((parent, _)) = above.rsplit_once('/') {
+            if parent.len() <= folder.len() {
+                break;
+            }
+            let of_folder = marks.entry(parent.to_owned()).or_insert("U");
+            if letter != "U" {
+                *of_folder = "M";
+            }
+            above = parent;
+        }
+        marks.insert(path, letter);
+    }
+    marks
 }
 
 fn folder_path(cockpit: Cockpit) -> Option<String> {
@@ -184,6 +218,33 @@ mod tests {
         assert_eq!(on_disk("/a/app", "", "src/x"), "/a/app/src/x");
         assert_eq!(on_disk("/a/app/web", "web", "src/x"), "/a/app/src/x");
         assert_eq!(on_disk("/a/app/p/web", "p/web", "x"), "/a/app/x");
+    }
+
+    #[test]
+    fn folders_show_what_is_below_them() {
+        let file = |path: &str, kind| ChangedFile {
+            path: path.into(),
+            from: None,
+            kind,
+            added: None,
+            removed: None,
+            note: None,
+            secret: false,
+            blocked: None,
+            fingerprint: String::new(),
+        };
+        let files = [
+            file("web/src/new.rs", ChangeKind::Added),
+            file("web/src/ui/old.rs", ChangeKind::Modified),
+            file("web/docs/a.md", ChangeKind::Added),
+        ];
+        let marks = marks_below("/h/shop/web", "web", &files);
+        let of = |path: &str| marks.get(path).copied();
+        assert_eq!(of("/h/shop/web/src/new.rs"), Some("U"));
+        assert_eq!(of("/h/shop/web/src/ui"), Some("M"));
+        assert_eq!(of("/h/shop/web/src"), Some("M"));
+        assert_eq!(of("/h/shop/web/docs"), Some("U"));
+        assert_eq!(of("/h/shop/web"), None);
     }
 
     #[test]

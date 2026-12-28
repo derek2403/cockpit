@@ -12,6 +12,8 @@ mod section;
 mod sync;
 mod worktrees;
 
+pub use files::marks;
+
 use std::collections::{HashMap, HashSet};
 
 use leptos::ev;
