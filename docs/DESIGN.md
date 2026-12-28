@@ -139,9 +139,12 @@ told why it asks, nor the id of the call.
   Built-ins come first so a large skill list cannot hide them. Claude uses the last
   init for the folder during the daemon's lifetime, excluding terminal commands.
   Codex loads enabled skills in the background. If that fails, type `/` again to
-  retry. In Codex, submitting `/model`, `/effort`, `/fast`, `/plan` or `/status` on
+  retry. Submitting `/model`, `/effort`, `/fast`, `/plan`, `/status` or `/usage` on
   its own opens the corresponding setting or usage limits locally. The menu shows
   only supported settings. Unknown names pass through. `/clear` opens a fresh chat.
+  `/docx` also finds `office:docx`. In Claude chats, skills are offered within a
+  sentence too. Beside the text there is only the button that attaches files: `@` and
+  `/btw` are typed.
   Claude can report a breakdown with `/context` and take compaction instructions.
   Codex exposes token counts and accepts only the thread id for explicit compaction.
   Fast mode appears below Effort for supported Codex models. Recheck the model at

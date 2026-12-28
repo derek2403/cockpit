@@ -309,12 +309,10 @@ pub fn Composer(
             }
             return;
         }
-        if chat.codex.get_untracked()
-            && let Some(section) = draft.with_untracked(|text| crate::commands::setting(text))
-        {
+        if let Some(section) = menu.setting() {
             if !untrack(|| setup.offers(section)) {
                 chat.note.set(Some(
-                    "This setting is unavailable for the current Codex model.".into(),
+                    "This setting is not available for the current model.".into(),
                 ));
                 return;
             }
