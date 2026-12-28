@@ -62,7 +62,7 @@ struct Live {
     seen: Seen,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Default)]
 struct Seen {
     problems: Vec<Problem>,
     /// Of each problem.
@@ -136,13 +136,14 @@ impl RunStore {
         lock(&self.live).get(key)?.started.clone()
     }
 
-    /// True if it is news.
+    /// True if the page shows something else now. A server that prints a line for each request
+    /// is no reason to fetch it again and again.
     fn saw(&self, key: &Key, terminal: Uuid, seen: Seen) -> bool {
         let mut live = lock(&self.live);
         let Some(run) = live.get_mut(key).filter(|run| run.terminal == terminal) else {
             return false;
         };
-        let is_news = run.seen != seen;
+        let is_news = (&run.seen.problems, run.seen.port) != (&seen.problems, seen.port);
         run.seen = seen;
         is_news
     }
