@@ -79,7 +79,7 @@ pub struct RunStore {
     /// By the path of the project. Held while the file is written.
     projects: Mutex<BTreeMap<String, Project>>,
     live: Mutex<HashMap<Key, Live>>,
-    /// So that two devices cannot start the same command at once.
+    /// So that two devices cannot start the same command at once, or delete one that starts.
     starting: AsyncMutex<()>,
 }
 
@@ -240,6 +240,7 @@ async fn save(
     let wanted = body(wanted)?;
     let (root, key) = project(&state, &name).await?;
     let (shared, place, text) = (Shared::clone(&state), root.clone(), key.clone());
+    let alone = state.runs.starting.lock().await;
     let gone = blocking(move || {
         shared.runs.change(&text, |project| {
             if wanted.revision != project.revision {
@@ -268,6 +269,7 @@ async fn save(
             state.terminals.end(run.terminal);
         }
     }
+    drop(alone);
     changed(&state, &name);
     page(&state, root, key).await
 }
