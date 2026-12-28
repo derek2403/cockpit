@@ -34,7 +34,7 @@ use crate::{
     flags, folders, live,
     messages::{self, Address, TakenBack},
     options, prompts, push,
-    questions::{self, NOT_OPEN, Questions, Request},
+    questions::{self, NOT_OPEN, Questions, Refuse, Request},
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
     transcript::{self, IMAGE_TITLE, OpenTask, title_from_prompt},
@@ -588,8 +588,14 @@ pub async fn start(
         .brain
         .configure_turn(session.id, &mut options, on_board);
     options.plan |= duty != Duty::Edits || in_planning;
-    // Any other plan is the user's to approve, also in the planning chat.
-    let plan_only = duty == Duty::PlansOnly || (delegated.is_some() && options.plan);
+    // Any other plan is the user's to approve, in the chat it was made in.
+    let refuse = if in_planning || (delegated.is_some() && options.plan) {
+        Refuse::Permissions
+    } else if duty == Duty::PlansOnly {
+        Refuse::Plans
+    } else {
+        Refuse::Nothing
+    };
     if !on_board && !options.plan && state.brain.checkout_in_use(&folder) {
         return Err(CHECKOUT_IN_USE.into());
     }
@@ -647,7 +653,15 @@ pub async fn start(
     }
     // Also for whoever helps with it.
     let has_card_limits = on_board || delegated.as_ref().is_some_and(|reply| reply.on_board);
-    let access = mcp::Access::open(state, session.id, &options, &abort, quiet, has_card_limits)?;
+    let mut access =
+        mcp::Access::open(state, session.id, &options, &abort, quiet, has_card_limits)?;
+    if refuse == Refuse::Permissions
+        && !options.ask_first
+        && let Some(access) = &mut access
+    {
+        let mode = state.config.permission_mode.as_deref();
+        access.only_plans(state.settings.bypass(mode));
+    }
     let started_ms = now_ms();
     let (turns, activity) = Turns::begin(started_ms);
     let (sender, inbox) = mpsc::channel(1);
@@ -702,7 +716,7 @@ pub async fn start(
         translator: Translator::default(),
         context: None,
         input: None,
-        questions: Questions::new(plan_only),
+        questions: Questions::new(refuse),
         requests: Default::default(),
         unread: Vec::new(),
         dropped: Vec::new(),
@@ -1381,7 +1395,7 @@ impl Run {
             Ok(Some(question)) => self.show_question(question),
             Ok(None) => {}
             Err(refusal) => {
-                tracing::warn!(session = %self.session.id, "refused an unknown request of claude");
+                tracing::warn!(session = %self.session.id, "refused a request of claude");
                 let _ = input.send(refusal);
             }
         }

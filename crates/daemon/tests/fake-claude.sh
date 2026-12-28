@@ -162,6 +162,7 @@ case "$prompt" in
     "helper ask"*) prompt=ask ;;
     "Planning: ask agent"*"<cockpit-brain>"*) prompt="ask agent" ;;
     "Planning: ask plan"*"<cockpit-brain>"*) prompt="ask plan" ;;
+    "Planning: ask edit"*"<cockpit-brain>"*) prompt="ask edit" ;;
     *"Brain planning chat."*)
         case "$prompt" in
             "Planning: hold planning"*) touch "$HOME/planning"; wait_for release ;;

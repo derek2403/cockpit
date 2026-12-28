@@ -284,8 +284,8 @@ async fn a_chat_that_asks_first_also_asks_before_it_sends_another_agent() {
         whole_run(&mut ws).await;
         assert_eq!(allowed(&c), free);
     }
-    // In the planning chat the question waits for the user and then goes on.
-    let round = json!({"type":"send","id":id,"sessions":[ID],"text":"ask agent"});
+    // In the planning chat nobody is asked, as whoever it asks only reads too.
+    let round = json!({"type":"send","id":id,"sessions":[ID],"text":"normal"});
     let sent = c
         .http
         .post(c.url("/api/brain/plan"))
@@ -295,22 +295,8 @@ async fn a_chat_that_asks_first_also_asks_before_it_sends_another_agent() {
         .await
         .unwrap();
     assert!(sent.status().is_success());
-    let asked = question(&mut ws).await;
-    assert_eq!(allowed(&c), free);
-    let protocol::About::Tool { name, input, .. } = &asked.about else {
-        panic!("{asked:?}")
-    };
-    assert_eq!(name, "mcp__cockpit_brain__ask_agent");
-    assert_eq!(*input, json!({"agent":"Check","message":"Read the notes"}));
-    assert!(
-        c.json::<Vec<protocol::AgentSnapshot>>("/api/agents")
-            .await
-            .iter()
-            .any(|agent| agent.session_id == ID && agent.waiting)
-    );
-    answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
     assert_eq!(done(&whole_run(&mut ws).await), (false, false));
-    assert!(read_trimmed(&c.path("answers")).contains("allow"));
+    assert_eq!(allowed(&c), [&free[..], &["ask_agent"]].concat());
 }
 
 #[tokio::test]

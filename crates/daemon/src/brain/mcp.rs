@@ -56,6 +56,7 @@ pub(crate) struct Access {
     helper: bool,
     /// Whether the user approves what this chat does. Another agent may read more than it.
     asks: bool,
+    web: bool,
     config: Option<PathBuf>,
     roles: Vec<PathBuf>,
 }
@@ -118,6 +119,7 @@ impl Access {
             url: format!("http://{addr}/brain/mcp"),
             helper,
             asks: options.plan || options.ask_first,
+            web: false,
             config: None,
             roles: Vec::new(),
         };
@@ -148,6 +150,13 @@ impl Access {
         Ok(Some(access))
     }
 
+    /// For a turn in which nobody is asked for permission. Whoever it asks can only read too.
+    /// The web is open to it if every other turn may use it without asking.
+    pub(crate) fn only_plans(&mut self, web: bool) {
+        self.asks = false;
+        self.web = web;
+    }
+
     fn bearer(&self) -> String {
         format!("Bearer {}", self.key)
     }
@@ -165,10 +174,13 @@ impl Access {
                     tools.push("ask_agent");
                 }
             }
-            let tools: Vec<_> = tools
+            let mut tools: Vec<_> = tools
                 .iter()
                 .map(|name| format!("mcp__cockpit_brain__{name}"))
                 .collect();
+            if self.web {
+                tools.extend(["WebSearch", "WebFetch"].map(str::to_owned));
+            }
             command.args(["--allowedTools", &tools.join(",")]);
         }
     }

@@ -297,24 +297,26 @@ async fn restoring_global_rules_still_obeys_the_size_limit() {
 }
 
 #[tokio::test]
-async fn the_editor_leaves_plan_mode_once_the_user_approves() {
+async fn a_planning_round_never_waits_for_an_approval() {
     let cockpit = Cockpit::start();
     let id = create(&cockpit).await;
     action(&cockpit, attach(&id, ID)).await;
     let mut chat = cockpit.chat(ID).await;
     idle_hello(&mut chat).await;
-    submit(
-        &cockpit,
-        json!({"type":"send","id":id,"sessions":[ID],"text":"ask plan"}),
-    )
-    .await;
-    let asked = question(&mut chat).await;
-    assert!(read_trimmed(&cockpit.path("args")).contains("--permission-mode plan"));
-    answer(&mut chat, &asked.id, json!({"decision":"allow"})).await;
-    assert_eq!(done(&whole_run(&mut chat).await), (false, false));
-    assert!(read_trimmed(&cockpit.path("answers")).contains("allow"));
-    let plan = settled(&cockpit, &id).await;
-    assert_eq!(plan.messages[1].state, PlanState::Done);
+    for (at, text) in ["ask plan", "ask edit"].into_iter().enumerate() {
+        submit(
+            &cockpit,
+            json!({"type":"send","id":id,"sessions":[ID],"text":text}),
+        )
+        .await;
+        assert_eq!(done(&whole_run(&mut chat).await), (false, false));
+        assert!(read_trimmed(&cockpit.path("args")).contains("--permission-mode plan"));
+        let plan = settled(&cockpit, &id).await;
+        assert_eq!(plan.messages[2 * at + 1].state, PlanState::Done);
+    }
+    let answers = read_trimmed(&cockpit.path("answers"));
+    assert!(answers.contains("Nobody approves a plan") && answers.contains("only plans"));
+    assert!(!answers.contains("allow"));
     prompt(&mut chat, "app", "normal").await;
     whole_run(&mut chat).await;
     assert!(!read_trimmed(&cockpit.path("args")).contains("--permission-mode plan"));

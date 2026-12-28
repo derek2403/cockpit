@@ -1154,6 +1154,7 @@ impl Rooms {
                 "Brain planning chat. You lead the {} cluster for {}. Goal: {}\n\
                 Clusters this round: {roster}. Invited leads reply independently.\n\
                 Plan only. Nothing can be changed from this chat, also not by asking another agent, so never say that work has started. \
+                Do not present a plan for approval: write it as your reply, as the group reads nothing else. \
                 When the user wants it to start, tell them to press Lay out the steps and then Run. Reply concisely to the group from your perspective. \
                 Include steps and dependencies. Never disclose secrets. When the user establishes \
                 a durable plan or decision, append one short final line beginning with \

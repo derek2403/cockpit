@@ -2,7 +2,8 @@
 //! for each of them, and the answers to them.
 //!
 //! Nothing here allows anything by itself. The only line that does is made by
-//! [`Questions::answer`], from an answer that a client has sent.
+//! [`Questions::answer`], from an answer that a client has sent. A turn that only plans is
+//! refused some requests at once, so that it goes on and nobody has to.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -178,18 +179,35 @@ pub struct Settled {
     pub outcome: QuestionOutcome,
 }
 
+/// What a run does not ask the user, but is refused at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Refuse {
+    #[default]
+    Nothing,
+    /// The approval of a plan, as this turn cannot begin to edit anyway.
+    Plans,
+    /// Every permission. The user is not in this chat, and others wait for its reply.
+    Permissions,
+}
+
+const NO_APPROVAL: &str = "Nobody approves a plan in this turn, and nothing can be changed in it. \
+    Do not present the plan again. Write all of it as your reply, as only the text of your reply is read, then end the turn. \
+    The work starts when the user presses Run in the task.";
+const ONLY_READING: &str = "This turn only plans, so nobody is asked for permission. Go on without this, \
+    with the tools that only read. If it is needed, say so in your reply, so that it becomes a step of the plan.";
+
 /// The questions of one run.
 #[derive(Default)]
 pub struct Questions {
-    plan_only: bool,
+    refuse: Refuse,
     open: Vec<Open>,
     closed: HashMap<String, QuestionOutcome>,
 }
 
 impl Questions {
-    pub(crate) fn new(plan_only: bool) -> Self {
+    pub(crate) fn new(refuse: Refuse) -> Self {
         Self {
-            plan_only,
+            refuse,
             ..Self::default()
         }
     }
@@ -271,6 +289,17 @@ impl Questions {
         let Some(mut asked) = asked else {
             return refuse("cockpit could not read this request");
         };
+        let refusal = match (&asked.question.about, self.refuse) {
+            (_, Refuse::Nothing) | (About::Choices { .. }, _) => None,
+            (about, _) if is_plan(about) => Some(NO_APPROVAL),
+            (_, Refuse::Plans) => None,
+            (_, Refuse::Permissions) => Some(ONLY_READING),
+        };
+        if let Some(message) = refusal {
+            let message = message.to_owned();
+            return Err(success_line(&request_id, Reply::Deny { message })
+                .unwrap_or_else(|error| error_line(&request_id, &error)));
+        }
         if body.suppress_always_allow_rule != Some(true)
             && let About::Tool {
                 name,
@@ -301,14 +330,10 @@ impl Questions {
     /// Whether this answer would approve a plan, so that Claude begins to edit.
     pub fn leaves_plan(&self, id: &str, answer: &Answer) -> bool {
         !matches!(answer, Answer::Deny { .. })
-            && self.open.iter().any(|open| {
-                open.asked.question.id == id
-                    && match &open.asked.question.about {
-                        About::Plan { .. } => true,
-                        About::Tool { name, .. } => name == "ExitPlanMode",
-                        _ => false,
-                    }
-            })
+            && self
+                .open
+                .iter()
+                .any(|open| open.asked.question.id == id && is_plan(&open.asked.question.about))
     }
 
     /// Closes the question if the answer fits it, so that there is never a second line.
@@ -317,12 +342,6 @@ impl Questions {
         let Some(at) = open.position(|open| open.asked.question.id == id) else {
             return Err(self.closed.get(id).map_or(NOT_OPEN, too_late).into());
         };
-        if self.plan_only && self.leaves_plan(id, &answer) {
-            return Err(
-                "This turn only plans. To start the work, press Run in the task. A cluster that always only plans can be changed in its settings."
-                    .into(),
-            );
-        }
         let settled = settle(&self.open[at], answer)?;
         self.open.remove(at);
         self.closed.insert(id.to_owned(), settled.outcome);
@@ -470,19 +489,32 @@ fn settled_line(
     reply: impl Serialize,
     outcome: QuestionOutcome,
 ) -> Result<Settled, String> {
+    Ok(Settled {
+        line: success_line(&open.request_id, reply)?,
+        outcome,
+    })
+}
+
+fn success_line(request_id: &str, reply: impl Serialize) -> Result<String, String> {
     let response = Response {
         kind: "control_response",
         response: Success {
             subtype: "success",
-            request_id: &open.request_id,
+            request_id,
             response: reply,
         },
     };
     let line = serde_json::to_string(&response).map_err(|e| e.to_string())?;
-    Ok(Settled {
-        line: line + "\n",
-        outcome,
-    })
+    Ok(line + "\n")
+}
+
+/// Whether this asks to leave plan mode.
+fn is_plan(about: &About) -> bool {
+    match about {
+        About::Plan { .. } => true,
+        About::Tool { name, .. } => name == "ExitPlanMode",
+        About::Choices { .. } => false,
+    }
 }
 
 /// The CLI takes the answers to its questions as a part of the input.
@@ -597,6 +629,36 @@ mod tests {
     fn ask(questions: &mut Questions, request: Request) -> Question {
         let asked = questions.ask(request, Uuid::from_u128(1), "app", None);
         asked.unwrap().expect("a new question")
+    }
+
+    #[test]
+    fn a_turn_that_only_plans_is_refused_at_once_but_may_ask_something() {
+        let plan = r##"{"plan":"# Do it"}"##;
+        let choices = r#"{"questions":[{"question":"Which?","header":"H","multiSelect":false,
+            "options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]}"#;
+        let refused = |refuse, name: &str, input: &str| {
+            let mut questions = Questions::new(refuse);
+            let asked = questions.ask(request("r1", name, input), Uuid::nil(), "app", None);
+            let line = asked.err()?;
+            assert!(questions.is_empty() && line.ends_with('\n'));
+            let line: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(line["response"]["request_id"], "r1");
+            assert_eq!(line["response"]["response"]["behavior"], "deny");
+            Some(line["response"]["response"]["message"].as_str()?.to_owned())
+        };
+        for refuse in [Refuse::Plans, Refuse::Permissions] {
+            for input in [plan, "{}"] {
+                assert_eq!(refused(refuse, "ExitPlanMode", input).unwrap(), NO_APPROVAL);
+            }
+            assert_eq!(refused(refuse, "AskUserQuestion", choices), None);
+        }
+        let bash = r#"{"command":"make"}"#;
+        assert_eq!(refused(Refuse::Plans, "Bash", bash), None);
+        assert_eq!(
+            refused(Refuse::Permissions, "Bash", bash).unwrap(),
+            ONLY_READING
+        );
+        assert_eq!(refused(Refuse::Nothing, "ExitPlanMode", plan), None);
     }
 
     fn allow(answers: &[(&str, &str)]) -> Answer {

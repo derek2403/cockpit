@@ -161,12 +161,10 @@ async fn claude_members_start_in_plan_and_cannot_leak_into_editing() {
     let configured = json!({"type":"configure","id":id,"session_id":child,"name":"Tests",
         "options":{"plan":true},"roles":[]});
     action(&cockpit, configured).await;
+    // One that only plans has nothing to approve, so it does not wait for that.
     prompt(&mut ws, "app", "ask plan").await;
-    let asked = question(&mut ws).await;
-    answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
-    assert!(refused(&mut ws).await.1.contains("only plans"));
-    answer(&mut ws, &asked.id, json!({"decision":"deny"})).await;
-    whole_run(&mut ws).await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    assert!(read_trimmed(&cockpit.path("answers")).contains("Nobody approves a plan"));
     let configured = json!({"type":"configure","id":id,"session_id":child,"name":"Tests",
         "options":{},"roles":[]});
     action(&cockpit, configured).await;
