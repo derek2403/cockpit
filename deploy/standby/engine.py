@@ -1,5 +1,6 @@
 """Reads a home folder into a copy, and keeps copies. docs/FALLBACK.md describes the formats."""
 import calendar
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -306,37 +307,67 @@ def check_names(entries):
             raise Stop("this name has no folder: %s" % rel)
 
 
-def git(git_dir, *args):
+@contextlib.contextmanager
+def without_config(git_dir):
+    """The shared part of a git folder with a config of our own. The repository's config can name
+    programs that git runs, and whoever works in home can write it."""
+
+    def setting(key):
+        cmd = ["git", "config", "--no-includes", "--file", os.path.join(git_dir, "config"), "--get", key]
+        return subprocess.run(cmd, cwd="/", stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60).stdout.strip()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("objects", "reftable", "logs", "shallow", "worktrees"):
+            if os.path.lexists(os.path.join(git_dir, name)):
+                os.symlink(os.path.join(git_dir, name), os.path.join(tmp, name))
+        # Copied, as git fsck does not accept links for these.
+        if rules.kind_of(os.path.join(git_dir, "refs")) == "d":
+            shutil.copytree(os.path.join(git_dir, "refs"), os.path.join(tmp, "refs"), symlinks=True)
+        if rules.kind_of(os.path.join(git_dir, "packed-refs")) == "f":
+            shutil.copyfile(os.path.join(git_dir, "packed-refs"), os.path.join(tmp, "packed-refs"))
+        lines = ["[core]", "repositoryformatversion = 1", "bare = false", "[extensions]"]
+        for key, known in (("objectFormat", ("sha1", "sha256")), ("refStorage", ("files", "reftable"))):
+            if setting("extensions." + key) in known:
+                lines.append("%s = %s" % (key, setting("extensions." + key)))
+        if setting("extensions.partialClone"):  # Objects may be missing; the remote has no address here.
+            lines.append("partialClone = none")
+        with open(os.path.join(tmp, "config"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+        yield tmp
+
+
+def git(git_dir, common, *args):
+    """common comes from without_config()."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_DIR=git_dir, GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", LC_ALL="C")
-    cmd = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args]
+    env.update(GIT_DIR=git_dir, GIT_COMMON_DIR=common, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", GIT_CONFIG_NOSYSTEM="1", LC_ALL="C")
+    cmd = ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", *args]
     p = subprocess.run(cmd, env=env, cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600)
     return p.returncode, p.stdout.decode("utf-8", "surrogateescape"), p.stderr.decode("utf-8", "replace")
 
 
-def staged(git_dir, has_head):
+def staged(git_dir, common, has_head):
     if has_head:
-        _, out, _ = git(git_dir, "diff-index", "--cached", "--raw", "--no-renames", "--abbrev=64", "-z", "HEAD")
+        _, out, _ = git(git_dir, common, "diff-index", "--cached", "--raw", "--no-renames", "--abbrev=64", "-z", "HEAD")
         a = out.split("\0")
         return [a[i][1:] + "\t" + a[i + 1] for i in range(0, len(a) - 1, 2)]
-    return [x for x in git(git_dir, "ls-files", "-s", "-z")[1].split("\0") if x]
+    return [x for x in git(git_dir, common, "ls-files", "-s", "-z")[1].split("\0") if x]
 
 
-def describe_repo(git_dir):
+def describe_repo(git_dir, common):
     def head(d):
-        code, out, _ = git(d, "rev-parse", "--verify", "-q", "HEAD")
+        code, out, _ = git(d, common, "rev-parse", "--verify", "-q", "HEAD")
         return out.strip() if code == 0 else None
 
     def refs(prefix):
-        lines = git(git_dir, "for-each-ref", "--format=%(objectname) %(refname)", prefix)[1].splitlines()
+        lines = git(git_dir, common, "for-each-ref", "--format=%(objectname) %(refname)", prefix)[1].splitlines()
         return {x.split(" ", 1)[1][len(prefix) :]: x.split(" ", 1)[0] for x in lines}
 
     with open(os.path.join(git_dir, "HEAD")) as f:
         info = {"head": head(git_dir), "head_ref": f.read().strip()}
     info["branches"], info["tags"] = refs("refs/heads/"), refs("refs/tags/")
-    code, out, _ = git(git_dir, "log", "-g", "--format=%H", "refs/stash", "--")
+    code, out, _ = git(git_dir, common, "log", "-g", "--format=%H", "refs/stash", "--")
     info["stashes"] = out.split() if code == 0 else []
-    info["staged"] = staged(git_dir, info["head"])
+    info["staged"] = staged(git_dir, common, info["head"])
     info["worktrees"] = {}
     base = os.path.join(git_dir, "worktrees")
     for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
@@ -349,7 +380,7 @@ def describe_repo(git_dir):
         except OSError:
             continue
         h = head(d)
-        info["worktrees"][name] = {"path": where, "head": h, "head_ref": ref, "staged": staged(d, h)}
+        info["worktrees"][name] = {"path": where, "head": h, "head_ref": ref, "staged": staged(d, common, h)}
     return info
 
 
@@ -566,10 +597,12 @@ class Store:
             return None, known
 
         def look(d):
-            code, _, err = git(os.path.join(tree, d), "fsck", "--connectivity-only", "--no-dangling", "--no-progress")
-            if code:
-                return "%s: git fsck: %s" % (d, (err.strip().splitlines() or ["exit %d" % code])[0]), None
-            return None, describe_repo(os.path.join(tree, d))
+            path = os.path.join(tree, d)
+            with without_config(path) as common:
+                code, _, err = git(path, common, "fsck", "--connectivity-only", "--no-dangling", "--no-progress")
+                if code:
+                    return "%s: git fsck: %s" % (d, (err.strip().splitlines() or ["exit %d" % code])[0]), None
+                return None, describe_repo(path, common)
 
         with ThreadPoolExecutor(4) as pool:
             answers = list(pool.map(look, dirs))

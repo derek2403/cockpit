@@ -291,6 +291,27 @@ class Standby(unittest.TestCase):
         self.assertEqual(open(b + "/.claude/projects/p/chat.jsonl").read(), '{"a":1}\n' * 5)
         self.assertEqual(open(a + "/.claude/projects/p/chat.jsonl").read(), '{"a":1}\n' * 4)
 
+    def test_a_repository_cannot_run_commands(self):
+        marker = os.path.join(self.tmp, "ran")
+        run = write(self.tmp, "run.sh", "#!/bin/sh\ntouch '%s'\nexit 1\n" % marker)
+        os.chmod(run, 0o755)
+        g = os.path.join(self.app, ".git")
+        raw = git(self.app, "cat-file", "commit", "HEAD")
+        head, _, text = raw.partition("\n\n")
+        sig = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----"
+        signed = subprocess.run(["git", "-C", self.app, "hash-object", "-t", "commit", "-w", "--stdin"], input="%s\n%s\n\n%s\n" % (head, sig, text), check=True, capture_output=True, text=True).stdout.strip()
+        git(self.app, "update-ref", "--create-reflog", "-m", "x", "refs/stash", signed)
+        for k, v in {"log.showSignature": "true", "gpg.program": run, "core.fsmonitor": run, "core.sshCommand": run, "core.pager": run}.items():
+            git(self.app, "config", k, v)
+        git(self.app, "log", "-g", "-1", "--format=%H", "refs/stash")
+        self.assertTrue(os.path.exists(marker), "the trap itself does not work")
+        os.unlink(marker)
+        self.run_()
+        self.assertFalse(os.path.exists(marker))
+        manifest = engine.read_json(os.path.join(self.history, "copies", self.copies()[-1], "manifest.json"))
+        self.assertEqual(manifest["projects"]["Developer/app"][".git"]["stashes"][0], signed)
+        self.assertIn("showSignature", open(self.in_home("Developer/app/.git/config")).read())
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
