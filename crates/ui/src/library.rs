@@ -135,17 +135,32 @@ struct Hit {
     agent: Agent,
     id: String,
     title: String,
-    message: Option<(String, String)>,
+    messages: Vec<(String, String)>,
 }
 
 impl Hit {
+    fn append(&self, hits: &mut Vec<Hit>, messages: impl Iterator<Item = (String, String)>) {
+        let index = hits
+            .iter()
+            .position(|h| h.id == self.id && h.folder == self.folder)
+            .unwrap_or_else(|| {
+                hits.push(self.clone());
+                hits.len() - 1
+            });
+        let hit = &mut hits[index];
+        let mut seen: std::collections::HashSet<_> =
+            hit.messages.iter().map(|m| m.0.clone()).collect();
+        hit.messages
+            .extend(messages.filter(|m| seen.insert(m.0.clone())));
+    }
+
     fn new(folder: &str, s: SessionSummary) -> Self {
         Self {
             folder: folder.into(),
             agent: s.agent,
             id: s.session_id,
             title: s.title,
-            message: None,
+            messages: Vec::new(),
         }
     }
 }
@@ -194,7 +209,7 @@ impl Search {
                         id,
                         title: "This chat".into(),
                         agent: if agent { Agent::Codex } else { Agent::Claude },
-                        message: None,
+                        messages: Vec::new(),
                     });
                 }
             }
@@ -271,10 +286,10 @@ impl Search {
                     };
                     if !page.hits.is_empty() {
                         self.hits.update(|hits| {
-                            hits.extend(page.hits.into_iter().map(|hit| Hit {
-                                message: Some((hit.item, hit.excerpt)),
-                                ..chat.clone()
-                            }))
+                            chat.append(
+                                hits,
+                                page.hits.into_iter().map(|hit| (hit.item, hit.excerpt)),
+                            );
                         });
                     }
                     if page.before.is_none() || page.before == before {
@@ -458,25 +473,32 @@ pub fn Dialog() -> impl IntoView {
                         </button>
                     </div>
                     <ul class="library-hits">
-                        <For each=move ||search.hits.get() key=|hit|(hit.folder.clone(),hit.id.clone(),hit.message.as_ref().map(|m|m.0.clone())) let:hit>
-                            {let id=hit.id.clone();let item=hit.message.as_ref().map(|m|m.0.clone());let folder=hit.folder.clone();
+                        <For each=move ||search.hits.get() key=|hit|(hit.folder.clone(),hit.id.clone(),hit.messages.len()) let:hit>
+                            {let id=hit.id.clone();let folder=hit.folder.clone();
+                            let open=Callback::new(move |item:Option<String>|{
+                                if untrack(archive) {return search.restore(id.clone())}
+                                mode.set(Mode::Closed);
+                                cockpit.sidebar_open.set(false);
+                                if untrack(||side.is_covering()){side.close();}
+                                cockpit.changes.close();
+                                cockpit.navigate(folder.clone(),Some(id.clone()),false);
+                                library.jump.set(item.map(|item|(id.clone(),item)));
+                            });
+                            let count=hit.messages.len();
+                            let first=hit.messages.first().map(|m|m.0.clone());
+                            let title=hit.title.clone();
                             view!{
                                 <li>
-                                    <button type="button" class="session" disabled=search.busy on:click=move |_|{
-                                        if untrack(archive) {return search.restore(id.clone())}
-                                        mode.set(Mode::Closed);
-                                        cockpit.sidebar_open.set(false);
-                                        if untrack(||side.is_covering()){side.close();}
-                                        cockpit.changes.close();
-                                        cockpit.navigate(folder.clone(),Some(id.clone()),false);
-                                        library.jump.set(item.clone().map(|item|(id.clone(),item)));
-                                    }>
+                                    <button type="button" class="session" disabled=search.busy on:click=move |_|open.run(first.clone())>
                                         <span class="session-title">{hit.title}</span>
                                         <span class="session-meta"><AgentMark agent=hit.agent />{agent_name(hit.agent)}" · "{hit.folder}
+                                            {(count>0).then(||format!(" · {}",crate::format::plural(count as u32,"message")))}
                                             {move ||archive().then_some(" · Restore")}
                                         </span>
-                                        {hit.message.map(|(_,text)|view!{<span class="excerpt">{text}</span>})}
                                     </button>
+                                    {hit.messages.into_iter().enumerate().filter(|(i,(_,text))|*i!=0||text.trim()!=title.trim()).map(|(_, (item,text))|view!{
+                                        <button class="session result-message" type="button" on:click=move |_|open.run(Some(item.clone()))><span class="excerpt">{text}</span></button>
+                                    }).collect_view()}
                                 </li>
                             }}
                         </For>
@@ -487,4 +509,24 @@ pub fn Dialog() -> impl IntoView {
             {move || search.error.get().map(|text|view!{<p class="error-box" role="alert">{text}</p>})}
         </dialog>
     }
+}
+
+#[test]
+fn combine_hits_per_conversation_and_keep_distinct_jumps() {
+    let mut chat = Hit {
+        folder: "shop".into(),
+        agent: Agent::Codex,
+        id: "one".into(),
+        title: "Title".into(),
+        messages: vec![],
+    };
+    let mut hits = vec![chat.clone()];
+    for id in ["a", "b", "a"] {
+        chat.append(&mut hits, std::iter::once((id.into(), "Title".into())));
+    }
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].messages.len(), 2);
+    chat.folder = "other".into();
+    chat.append(&mut hits, std::iter::once(("a".into(), "Title".into())));
+    assert_eq!(hits.len(), 2);
 }

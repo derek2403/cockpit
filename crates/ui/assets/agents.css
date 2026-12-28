@@ -131,25 +131,6 @@
   }
 }
 
-/* Without a mouse, only the chat on screen has them: the others need the room. */
-@media (pointer: coarse) {
-  .chat-item.is-current .chat-tools {
-    display: flex;
-  }
-
-  .chat-item.is-current .chat-tools .icon-button {
-    width: 36px;
-  }
-
-  .chat-item.is-current .chat-row {
-    padding-right: 76px;
-  }
-
-  .chat-item.is-current .chat-row-end {
-    display: none;
-  }
-}
-
 .chat-item .session-ask {
   position: static;
   flex-wrap: wrap;
@@ -391,14 +372,22 @@
   }
 }
 
-@media (pointer: coarse) {
-  .chat-item.is-current .chat-row {
-    padding-right: 136px;
+.library-hits .result-message { margin-left:10px; width:calc(100% - 10px); border-left:2px solid var(--line); }
+.chat-item .chat-more { display:none; }
+@media (pointer:coarse) {
+  .chat-item.is-current .chat-more {
+    display:flex; position:absolute; right:0; top:0; width:44px; height:44px;
   }
-
-  .chat-item.is-current .chat-tools .icon-button {
-    width: 33px;
+  .chat-item.is-current .chat-row { padding-right:46px; min-height:44px; }
+  .chat-item.is-current .chat-row-end { display:none; }
+  .chat-item.is-current .chat-row-title {
+    display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal;
+    overflow-wrap:anywhere; line-height:1.4;
   }
+  .chat-item.is-current .chat-tools.expanded {
+    display:flex; position:static; justify-content:flex-end; height:44px; gap:4px;
+  }
+  .chat-item.is-current .chat-tools .icon-button { width:44px; }
 }
 
 .foot-button.search-chats {

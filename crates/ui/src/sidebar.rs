@@ -386,7 +386,13 @@ fn ChatRow(
             .into_any(),
         })
     };
+    let tools = RwSignal::new(false);
     let on_keydown = move |event: leptos::ev::KeyboardEvent| {
+        if event.key() == "Escape" && tools.get_untracked() {
+            event.stop_propagation();
+            tools.set(false);
+            return;
+        }
         if event.key() == "Escape" && asked.with_untracked(Option::is_some) {
             event.stop_propagation();
             asking.set(None);
@@ -419,7 +425,9 @@ fn ChatRow(
                     }))}
                 </span>
             </button>
-            <span class="chat-tools">
+            <button class="icon-button chat-more" aria-label="Chat actions" aria-expanded=move ||tools.get().to_string()
+                on:click=move |_|tools.update(|open|*open=!*open)><Icon glyph=Glyph::More/></button>
+            <span class="chat-tools" class:expanded=tools on:click=move |_|tools.set(false)>
                 <crate::library::Tools session=id.get_value() />
                 <button
                     type="button"
