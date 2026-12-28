@@ -269,7 +269,7 @@ button:disabled {
 .time,
 .size,
 .count,
-.rings,
+.limit-indicators,
 .gauge-line,
 .folder-age,
 .session-meta,
@@ -2410,7 +2410,7 @@ b.state-word {
 }
 
 /* How much of the session and of the week is used up. */
-.rings {
+.limit-indicators {
   --fill: var(--claude);
   display: flex;
   flex: none;
@@ -2424,50 +2424,56 @@ b.state-word {
   background: none;
 }
 
-.rings.is-codex {
+.limit-indicators.is-codex {
   --fill: var(--codex);
 }
 
-.ring {
-  --diameter: 33px;
+.limit-indicators > span {
   display: grid;
   place-items: center;
+  color: var(--fill);
 }
 
-.ring.is-session {
-  --diameter: 27px;
-}
-
-.ring svg,
-.ring b {
+.limit-indicators svg,
+.limit-indicators b {
   grid-area: 1 / 1;
 }
 
-.ring svg {
-  width: var(--diameter);
-  height: var(--diameter);
+.limit-indicators svg {
   fill: none;
-  stroke: color-mix(in srgb, var(--fill) 20%, var(--field));
+  stroke: var(--fill);
+}
+
+.session-ring svg {
+  width: 27px;
+  height: 27px;
   stroke-width: 2;
   transform: rotate(-90deg);
 }
 
-.ring .ring-fill {
-  stroke: var(--fill);
+.session-ring circle:first-child {
+  stroke: color-mix(in srgb, var(--fill) 20%, var(--field));
 }
 
-.ring b {
-  color: var(--fill);
+.week-calendar svg {
+  width: 33px;
+  height: 32px;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+
+.limit-indicators b {
   font-size: 9px;
   font-weight: 600;
   line-height: 1;
 }
 
-.ring.is-critical {
-  --fill: var(--critical-fill);
+.week-calendar b {
+  padding-top: 10px;
 }
 
-.ring.is-critical b {
+.limit-indicators .is-critical {
+  --fill: var(--critical-fill);
   color: var(--critical);
 }
 
@@ -3278,7 +3284,7 @@ kbd {
     display: none;
   }
 
-  .composer-foot > :not(.send, .rings) {
+  .composer-foot > :not(.send, .limit-indicators) {
     flex: 0 1 44px;
     min-width: 30px;
     margin: 0;
@@ -3298,7 +3304,7 @@ kbd {
     gap: 0;
   }
 
-  .composer-foot:has(.is-message) .rings {
+  .composer-foot:has(.is-message) .limit-indicators {
     display: none;
   }
 }

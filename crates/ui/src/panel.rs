@@ -806,15 +806,12 @@ fn Limit(
     }
 }
 
-/// Both limits as small rings, for the prompt box. They lead to the panel, which says more.
+/// Session ring and weekly calendar in the prompt box. Both open the limits panel.
 #[component]
-pub fn LimitRings() -> impl IntoView {
+pub fn LimitIndicators() -> impl IntoView {
     let cockpit = use_cockpit();
     let side = use_side();
     let codex = move || side.read(|c| c.codex.try_get()) == Some(true);
-    // Not every Codex plan has a 5-hour limit.
-    let has_session =
-        Memo::new(move |_| !codex() || cockpit.codex_usage.with(|u| u.five_hour.is_some()));
     let meters = Memo::new(move |_| {
         let now = cockpit.now.get();
         let usage = if codex() {
@@ -829,45 +826,45 @@ pub fn LimitRings() -> impl IntoView {
             ]
         })
     });
-    let is_known = move |at: usize| meters.with(|meters| meters[at].level != Level::Unknown);
+    let has_session = move || meters.with(|[session, _]| session.level != Level::Unknown);
+    let has_week = move || meters.with(|[_, week]| week.level != Level::Unknown);
     let title = move || {
-        meters.with(|[session, week]| {
-            if has_session.get() {
-                format!("{}\n{}", session.title, week.title)
-            } else {
-                week.title.clone()
-            }
+        meters.with(|[session, week]| match (session.level, week.level) {
+            (Level::Unknown, _) => week.title.clone(),
+            (_, Level::Unknown) => session.title.clone(),
+            _ => format!("{}\n{}", session.title, week.title),
         })
     };
-    let ring = move |at: usize| {
-        let session = at == 0;
-        let read = move |f: fn(&format::Meter) -> String| meters.with(|meters| f(&meters[at]));
-        view! {
-            <span class="ring" class:is-session=session aria-hidden="true"
-                class:is-critical=move || meters.with(|m| m[at].level == Level::Critical)>
-                <svg viewBox="0 0 30 30">
-                    <circle cx="15" cy="15" r="13.5" />
-                    // A length of 100, so that the dash is the percentage.
-                    <circle class="ring-fill" cx="15" cy="15" r="13.5" pathLength="100"
-                        stroke-dasharray=move || read(|m| format!("{} 100", m.fill)) />
-                </svg>
-                // Nothing has been used since the window rolled over.
-                <b>{move || read(|m| match m.level {
-                    Level::Reset => "0%".into(),
-                    // The sign would touch the ring.
-                    _ if m.fill == 100 => "100".into(),
-                    _ => m.value.clone(),
-                })}</b>
-            </span>
-        }
-    };
     view! {
-        // An empty ring says nothing.
-        <Show when=move || is_known(0) || is_known(1)>
-        <button type="button" class="rings" class:is-codex=codex aria-label=title title=title on:click=move |_| side.show_limits()>
-            <Show when=move || has_session.get() && is_known(0)>{ring(0)}</Show>
-            <Show when=move || is_known(1)>{ring(1)}</Show>
-        </button>
+        <Show when=move || has_session() || has_week()>
+            <button type="button" class="limit-indicators" class:is-codex=codex
+                aria-label=title title=title on:click=move |_| side.show_limits()>
+                <Show when=has_session>
+                    <span class="session-ring" aria-hidden="true"
+                        class:is-critical=move || meters.with(|[session, _]| session.level == Level::Critical)>
+                        <svg viewBox="0 0 30 30">
+                            <circle cx="15" cy="15" r="13.5" />
+                            <circle class="ring-fill" cx="15" cy="15" r="13.5" pathLength="100"
+                                stroke-dasharray=move || meters.with(|[session, _]| format!("{} 100", session.fill)) />
+                        </svg>
+                        // At 100 the percent sign would touch the ring.
+                        <b>{move || meters.with(|[session, _]| match session.fill {
+                            100 => "100".into(),
+                            n => format!("{n}%"),
+                        })}</b>
+                    </span>
+                </Show>
+                <Show when=has_week>
+                    <span class="week-calendar" aria-hidden="true"
+                        class:is-critical=move || meters.with(|[_, week]| week.level == Level::Critical)>
+                        <svg viewBox="0 0 33 32">
+                            <rect x="1.5" y="4.5" width="30" height="26" rx="4" />
+                            <path d="M1.5 11.5h30M9 1.5v6M24 1.5v6" />
+                        </svg>
+                        <b>{move || meters.with(|[_, week]| format!("{}%", week.fill))}</b>
+                    </span>
+                </Show>
+            </button>
         </Show>
     }
 }
