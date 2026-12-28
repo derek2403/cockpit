@@ -48,6 +48,10 @@ fn choice_after(shown: bool, automatic: bool) -> Option<bool> {
     (shown == automatic).then_some(!shown)
 }
 
+/// The size of the screen, however narrow the window is.
+const TABLET: &str =
+    "(any-pointer: coarse) and (min-device-width: 600px) and (min-device-height: 600px)";
+
 /// Names what [`quiet`] has added to a field.
 const QUIET: &str = "data-quiet";
 
@@ -63,15 +67,15 @@ fn each(selector: &str, act: impl Fn(&web_sys::Element)) {
 }
 
 fn quiet() {
-    // Those of xterm and those done before have the attribute.
     each(
-        "textarea:not([autocorrect]), input:not([autocorrect])",
+        "textarea:not([data-quiet]), input:not([data-quiet])",
         |field| {
             let mut added = Vec::new();
             for (name, value) in [
                 ("autocorrect", "off"),
                 ("autocapitalize", "off"),
                 ("spellcheck", "false"),
+                ("writingsuggestions", "false"),
                 ("autocomplete", "off"),
             ] {
                 if !field.has_attribute(name) && field.set_attribute(name, value).is_ok() {
@@ -154,18 +158,20 @@ impl KeyRow {
     }
 
     /// With nothing to suggest, iPadOS has no use for the panel with words that it floats over
-    /// the bottom of the page. So no field of the app asks for suggestions while a hardware
-    /// keyboard is in use, whenever it comes. An on-screen keyboard keeps its help.
+    /// the bottom of the page. It reads this as a field gets the focus, which is too early to
+    /// know of a keyboard that has not been used yet. So no field asks for suggestions on a
+    /// tablet, ever. On a phone they only go while a hardware keyboard is in use.
     pub fn quiet_fields(self) {
+        let always = media(TABLET);
         Effect::new(move || {
-            if self.has_hardware() {
+            if self.has_hardware() || always {
                 quiet();
             } else {
                 unquiet();
             }
         });
         let on_change = Closure::<dyn Fn()>::new(move || {
-            if self.hardware.get_untracked() {
+            if always || self.hardware.get_untracked() {
                 quiet();
             }
         });
