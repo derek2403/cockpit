@@ -45,6 +45,15 @@ impl Brain {
         });
     }
 
+    pub fn deleted(self, task: &str) {
+        self.revision.update_value(|n| *n += 1);
+        self.tasks.update(|remote| {
+            if let Some(tasks) = &mut remote.value {
+                tasks.retain(|row| row.id != task);
+            }
+        });
+    }
+
     pub fn member(self, session: &str) -> Option<BrainMember> {
         self.tasks.with(|remote| {
             remote

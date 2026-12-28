@@ -166,3 +166,6 @@
 
 .brain-dialog label.brain-role-edit { display: flex; align-items: center; gap: 9px; }
 .brain-dialog .brain-role-edit input { width: 17px; height: 17px; }
+
+.brain-finished { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.brain-finished p { width: 100%; color: var(--muted); }

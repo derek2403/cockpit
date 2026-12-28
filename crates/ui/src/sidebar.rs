@@ -1,7 +1,7 @@
 //! The page of the left panel with the open folders and their chats.
 
 use leptos::prelude::*;
-use protocol::{Agent, FolderInfo, SessionSummary};
+use protocol::{Agent, BrainTask, FolderInfo, SessionSummary};
 
 use crate::agent::{AgentMark, agent_name};
 use crate::format::{age, age_words, plural};
@@ -215,7 +215,8 @@ const FEW_CHATS: usize = 6;
 fn listed(chats: &[SessionSummary], current: Option<&str>, all: bool) -> Vec<String> {
     let is_listed =
         |at: usize, id: &str| all || at < FEW_CHATS || current.is_some_and(|current| current == id);
-    let ids = chats.iter().map(|chat| chat.session_id.as_str());
+    let chats = chats.iter().filter(|chat| !chat.in_task);
+    let ids = chats.map(|chat| chat.session_id.as_str());
     let ids = ids.enumerate().filter(|(at, id)| is_listed(*at, id));
     ids.map(|(_, id)| id.to_owned()).collect()
 }
@@ -233,9 +234,17 @@ fn Chats() -> impl IntoView {
         })
     });
     let count = Memo::new(move |_| {
-        cockpit
-            .sessions
-            .with(|sessions| sessions.value.as_ref().map_or(0, Vec::len))
+        cockpit.sessions.with(|sessions| {
+            let chats = sessions.value.iter().flatten();
+            chats.filter(|chat| !chat.in_task).count()
+        })
+    });
+    // One row for each task, in place of its members.
+    let tasks = Memo::new(move |_| {
+        let folder = cockpit.route.with(|route| route.folder.clone());
+        let mut tasks = folder.map_or(Vec::new(), |folder| crate::brain::tasks(cockpit, &folder));
+        tasks.retain(|task| !task.done);
+        tasks
     });
     let side = use_side();
     let asking = RwSignal::new(None::<Ask>);
@@ -245,14 +254,18 @@ fn Chats() -> impl IntoView {
         let is_loaded = cockpit.sessions.with(|sessions| sessions.value.is_some());
         is_loaded
             && current.with(|current| {
-                current
-                    .as_ref()
-                    .is_some_and(|current| ids.with(|ids| !ids.contains(current)))
+                current.as_ref().is_some_and(|current| {
+                    ids.with(|ids| !ids.contains(current))
+                        && cockpit.brain.member(current).is_none()
+                })
             })
     });
     view! {
         <div class="chats">
             <ul>
+                <For each=move || tasks.get() key=|task| (task.id.clone(), task.title.clone(), task.members.len()) let:task>
+                    <TaskRow task=task current=current />
+                </For>
                 <Show when=move || is_new.get()>
                     <li>
                         <button type="button" class="chat-row" aria-current="true" on:click=move |_| cockpit.sidebar_open.set(false)>
@@ -271,6 +284,53 @@ fn Chats() -> impl IntoView {
                 </button>
             </Show>
         </div>
+    }
+}
+
+/// A Brain task, which opens its planning chat. Its members have no rows of their own.
+#[component]
+fn TaskRow(task: BrainTask, current: Memo<Option<String>>) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let members: Vec<String> = task.members.iter().map(|m| m.session_id.clone()).collect();
+    let members = StoredValue::new(members);
+    let is_member = move |id: &String| members.with_value(|members| members.contains(id));
+    let chats = Memo::new(move |_| {
+        cockpit.sessions.with(|sessions| {
+            let chats = sessions.value.iter().flatten();
+            let own = chats.filter(|chat| is_member(&chat.session_id));
+            own.cloned().collect::<Vec<_>>()
+        })
+    });
+    let waits = move || chats.with(|chats| chats.iter().any(|chat| chat.waiting));
+    let working = move || {
+        let mut agents: Vec<Agent> = Vec::new();
+        chats.with(|chats| {
+            for chat in chats.iter().filter(|chat| chat.running && !chat.waiting) {
+                if !agents.contains(&chat.agent) {
+                    agents.push(chat.agent);
+                }
+            }
+        });
+        agents
+    };
+    let flag = move || chats.with(|chats| chats.iter().find_map(|chat| chat.flag));
+    let last = move || chats.with(|chats| chats.iter().map(|chat| chat.updated_at_ms).max());
+    let is_current = move || current.with(|current| current.as_ref().is_some_and(is_member));
+    let title = task.title.clone();
+    let hint = format!("{title}, a Brain task. Opens its planning chat.");
+    let open = move |_| crate::brain::open(cockpit, &task);
+    view! {
+        <li class="chat-item is-task">
+            <button type="button" class="chat-row" title=hint aria-current=move || is_current().then_some("true") on:click=open>
+                <Icon glyph=Glyph::Brain />
+                <span class="chat-row-title">{title}</span>
+                <Show when=waits>
+                    <span class="needs-answer" title="One of its agents waits for your answer">"Answer"</span>
+                </Show>
+                <RunMark working=Signal::derive(working) flag=Signal::derive(move || flag().filter(|_| !waits())) />
+                <span class="chat-row-end">{move || last().map(|at| age(cockpit.now.get(), at))}</span>
+            </button>
+        </li>
     }
 }
 
@@ -397,6 +457,7 @@ mod tests {
     fn the_chat_on_screen_is_always_listed() {
         let chat = |id: usize| SessionSummary {
             pinned: false,
+            in_task: false,
             agent: Agent::Claude,
             session_id: id.to_string(),
             title: String::new(),

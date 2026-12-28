@@ -39,7 +39,7 @@ fn preferred<'a>(
         .or_else(|| list.first())
 }
 
-fn tasks(cockpit: Cockpit, folder: &str) -> Vec<BrainTask> {
+pub fn tasks(cockpit: Cockpit, folder: &str) -> Vec<BrainTask> {
     cockpit.brain.tasks.with(|remote| {
         remote
             .value
@@ -103,6 +103,12 @@ fn planning(cockpit: Cockpit) {
     cockpit.sidebar_open.set(false);
 }
 
+/// The planning chat of a task, from anywhere.
+pub fn open(cockpit: Cockpit, task: &BrainTask) {
+    select(cockpit, task);
+    planning(cockpit);
+}
+
 #[component]
 fn Room(folder: String) -> impl IntoView {
     let cockpit = use_cockpit();
@@ -119,9 +125,8 @@ fn Room(folder: String) -> impl IntoView {
     let listing = RwSignal::new(false);
     let ready = move || cockpit.brain.tasks.with(|r| r.value.is_some());
     let choose = move |task: &BrainTask| {
-        select(cockpit, task);
         listing.set(false);
-        planning(cockpit);
+        self::open(cockpit, task);
     };
     let open = move |edit: fn(BrainTask) -> Edit| editing.set(active.get_untracked().map(edit));
     let can_add = move || trusted(cockpit, &folder.get_value());
@@ -167,6 +172,7 @@ fn Room(folder: String) -> impl IntoView {
                 }.into_any();
             };
             let done = task.done;
+            let has_clusters = !task.members.is_empty();
             view!{
                 <button class="brain-link brain-plan" aria-pressed=move ||cockpit.brain.planning.get().to_string()
                     on:click=move |_|planning(cockpit)>
@@ -184,6 +190,15 @@ fn Room(folder: String) -> impl IntoView {
                     </div>
                 </details>
                 <AgentTree task=task configure=configure />
+                {done.then(move || view!{
+                    <div class="brain-finished">
+                        <p>"This task is done."</p>
+                        {has_clusters.then(|| view!{
+                            <button class="button" on:click=move |_| open(Edit::DeleteClusters)>"Delete clusters"</button>
+                        })}
+                        <button class="button is-delete" on:click=move |_| open(Edit::Delete)>"Delete task"</button>
+                    </div>
+                })}
                 {(!done).then(move || view!{
                     <div class="brain-actions">
                         <button class="button" disabled=move || !can_add() on:click=move |_| open(Edit::Cluster)>
@@ -289,6 +304,34 @@ enum Edit {
     Attach(BrainTask),
     Remove(BrainTask, BrainMember),
     SetDone(BrainTask),
+    DeleteClusters(BrainTask),
+    Delete(BrainTask),
+}
+
+/// What becomes of the chats of a task.
+fn deleted_chats(task: &BrainTask) -> String {
+    let has = |agent| task.members.iter().any(|m| m.agent == agent);
+    let fate = match (has(Agent::Claude), has(Agent::Codex)) {
+        (true, true) => "Claude chats go to the Trash of the Mac, and Codex archives its own.",
+        (_, true) => "Codex archives their chats.",
+        _ => "Their chats go to the Trash of the Mac.",
+    };
+    let trees = if task.members.iter().any(|m| m.folder.is_some()) {
+        " Separate checkouts stay, under Source control."
+    } else {
+        ""
+    };
+    format!("{fate} The files they changed stay as they are.{trees}")
+}
+
+fn ids(task: &BrainTask) -> Vec<String> {
+    let members = task.members.iter();
+    members.map(|m| m.session_id.clone()).collect()
+}
+
+fn clusters(task: &BrainTask) -> String {
+    let names: Vec<_> = task.members.iter().map(|m| m.name.as_str()).collect();
+    names.join(", ")
 }
 
 fn available(chat: &SessionSummary, tasks: &[BrainTask]) -> bool {
@@ -323,6 +366,8 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
         Edit::Remove(task, _) => ("Remove cluster", "Remove", Some(task)),
         Edit::SetDone(task) if task.done => ("Reopen task", "Reopen", Some(task)),
         Edit::SetDone(task) => ("Mark task done", "Mark done", Some(task)),
+        Edit::DeleteClusters(task) => ("Delete clusters", "Delete", Some(task)),
+        Edit::Delete(task) => ("Delete task", "Delete", Some(task)),
     };
     let before = cockpit.route.get_untracked();
     let task_id = RwSignal::new(task.map(|t| t.id.clone()).unwrap_or_default());
@@ -416,6 +461,8 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     );
     let read_roles = move || roles.get().into_iter().map(RoleDraft::read).collect();
     let busy = RwSignal::new(false);
+    let with_clusters = RwSignal::new(false);
+    let is_deletion = matches!(edit, Edit::DeleteClusters(_) | Edit::Delete(_));
     let remove = member.map(|_| {
         let remove = edit.clone();
         view! {
@@ -465,7 +512,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                     })
                     && list.with(|tasks| tasks.iter().any(|t| !t.done && t.id == task_id.get()))
             }
-            Edit::SetDone(_) | Edit::Remove(..) => true,
+            Edit::SetDone(_) | Edit::Remove(..) | Edit::DeleteClusters(_) | Edit::Delete(_) => true,
         })
     };
     let action = move || {
@@ -482,6 +529,8 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 id,
                 done: !task.done,
             },
+            Edit::DeleteClusters(_) => BrainAction::DeleteClusters { id },
+            Edit::Delete(_) => BrainAction::Delete { id },
             Edit::Remove(_, member) => BrainAction::Remove {
                 id,
                 session_id: member.session_id,
@@ -528,22 +577,44 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
         let settings = cockpit.settings.get_value();
         busy.set(true);
         error.set(String::new());
+        let then_clusters = with_clusters.get_untracked();
+        let gone: Vec<String> = edited.with_value(|edit| match edit {
+            Edit::DeleteClusters(task) | Edit::Delete(task) => ids(task),
+            Edit::SetDone(task) if then_clusters => ids(task),
+            _ => Vec::new(),
+        });
         spawn_local(async move {
-            let result = api::exchange::<BrainTask>(
-                &settings,
-                "POST",
-                "/api/brain",
-                serde_json::to_string(&wanted).ok(),
-                60_000,
-            )
-            .await;
+            let send = async |action: &BrainAction| {
+                let body = serde_json::to_string(action).ok();
+                api::exchange::<BrainTask>(&settings, "POST", "/api/brain", body, 60_000).await
+            };
+            let mut result = send(&wanted).await;
+            if let Ok(task) = &result
+                && then_clusters
+            {
+                let id = task.id.clone();
+                result = send(&BrainAction::DeleteClusters { id }).await;
+            }
             if busy.is_disposed() {
                 return;
             }
             busy.set(false);
             match result {
                 Ok(saved) => {
-                    if cockpit.route.get_untracked() == before.get_value() {
+                    // The chat behind the planning page may be one of them.
+                    let is_gone = |id: &String| gone.contains(id);
+                    let route = cockpit.route.get_untracked();
+                    if route.session.as_ref().is_some_and(is_gone)
+                        && let Some(folder) = route.folder
+                    {
+                        cockpit.navigate(folder, None, true);
+                        planning(cockpit);
+                    }
+                    if let BrainAction::Delete { id } = &wanted {
+                        cockpit.brain.deleted(id);
+                        cockpit.brain.selected.set(None);
+                        planning(cockpit);
+                    } else if cockpit.route.get_untracked() == before.get_value() {
                         select(cockpit, &saved);
                         cockpit.brain.saved(saved.clone());
                         if matches!(
@@ -622,7 +693,19 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                     <ClusterOptions agent=agent options=options roles=roles creating=member.is_none()
                         helper=helper max_subagents=max_subagents max_depth=max_depth />
                 })}
+                {match edit.clone() {
+                    Edit::SetDone(task) if !task.done && !task.members.is_empty() => Some(view!{
+                        <label class="brain-role-edit"><input type="checkbox" bind:checked=with_clusters />
+                            {format!("Delete its clusters too: {}", clusters(&task))}
+                        </label>
+                        <Show when=move || with_clusters.get()><p class="muted">{deleted_chats(&task)}</p></Show>
+                    }),
+                    _ => None,
+                }}
                 {match edit {
+                    Edit::DeleteClusters(task) => Some(format!("Delete {}? {}", clusters(&task), deleted_chats(&task))),
+                    Edit::Delete(task) if task.members.is_empty() => Some("Its planning chat and board are gone for good. Project memory stays.".into()),
+                    Edit::Delete(task) => Some(format!("Its planning chat and board are gone for good. Project memory stays. This also deletes {}. {}", clusters(&task), deleted_chats(&task))),
                     Edit::SetDone(task) => Some(if task.done {"Agents can join again.".into()}else{"Active chats will keep running. You can reopen this task later.".into()}),
                     Edit::Remove(task,member) => {
                         let next = task.members.first().filter(|m|m.session_id==member.session_id)
@@ -637,8 +720,8 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 <div class="brain-buttons">
                     {remove}
                     <button type="button" class="button" on:click=move |_|editing.set(None) disabled=busy>"Cancel"</button>
-                    <button type="submit" class="button is-primary" disabled=move ||busy.get()||!valid()>
-                        {move||if busy.get(){"Saving…"}else{confirm}}
+                    <button type="submit" class="button" class:is-primary=!is_deletion class:is-delete=is_deletion disabled=move ||busy.get()||!valid()>
+                        {move||if busy.get(){if is_deletion {"Deleting…"} else {"Saving…"}}else{confirm}}
                     </button>
                 </div>
             </form>
@@ -889,6 +972,7 @@ mod tests {
                 session_id: "other".into(),
                 agent,
                 pinned: false,
+                in_task: false,
                 title: "Code review".into(),
                 updated_at_ms: 0,
                 message_count: 1,

@@ -260,6 +260,12 @@ told why it asks, nor the id of the call.
   turns stay in plan mode in every folder. Planning turns begin in it too. Plans can be made while a card has
   the checkout, but edits wait for it. The existing Worktrees preview owns
   the user-confirmed merge.
+- **Names and lists.** A member's chat is called by its name in the task, also in
+  notifications, and renaming either renames both. `in_task` in the list of chats marks
+  it, and the UI lists the open task instead, which opens the planning chat.
+- **Deleting.** Only a task that is done can lose its clusters or be deleted, and only
+  while none of its chats runs. Chats go where a deleted chat goes. What cannot be
+  deleted stays a member. Worktrees and project memory stay.
 - **Usage.** Private `brain-usage.json` tracks cumulative counters, daily UTC
   differences, reported plan windows, provider switches and per-task limits.
   The first report for an existing chat can include earlier work. Claude's

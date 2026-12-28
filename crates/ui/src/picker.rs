@@ -265,8 +265,11 @@ pub fn ChatBar() -> impl IntoView {
                 .unwrap_or_else(|| "Loading chats\u{2026}".into());
             return view! { <p class="picker-note">{text}</p> }.into_any();
         }
-        let list = sessions.value.unwrap_or_default();
+        let mut list = sessions.value.unwrap_or_default();
         let unsent = unsent(&list, drafts::sessions(&folder()));
+        // Those of a Brain task are listed there, but the one on screen is here too.
+        let current = cockpit.route.with(|route| route.session.clone());
+        list.retain(|s| !s.in_task || Some(&s.session_id) == current.as_ref());
         if list.is_empty() && unsent.is_empty() {
             return view! { <p class="picker-note">"No earlier chats in this folder."</p> }
                 .into_any();

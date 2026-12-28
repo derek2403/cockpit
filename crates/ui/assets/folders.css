@@ -118,7 +118,9 @@
   font-size: var(--size-label);
 }
 
-.session-ask .is-delete {
+.session-ask .is-delete,
+.brain-dialog .is-delete,
+.brain-finished .is-delete {
   border-color: transparent;
   background: var(--error-soft);
   color: var(--error-text);
