@@ -52,7 +52,7 @@ async fn planning_submit(cockpit: &Cockpit, body: Value) -> protocol::Planning {
 
 fn draft(title: &str, session: &str, depends_on: Vec<&str>) -> Value {
     json!({"title":title,"details":"Use the existing project conventions.",
-        "session_id":session,"depends_on":depends_on})
+        "session_id":session,"depends_on":depends_on,"pause":true})
 }
 
 fn request(task: &str, revision: u64, action: Value) -> Value {
@@ -266,48 +266,6 @@ async fn checks_are_confined_until_the_user_says_otherwise() {
     let passed = wait_state(&c, &id, &card, "review").await;
     let words = passed["cards"][0]["check_result"].as_str().unwrap();
     assert!(words.ends_with("open") && c.path("unconfined").exists());
-}
-
-#[tokio::test]
-async fn imports_a_completed_planning_reply_as_an_unstarted_draft() {
-    let cockpit = Cockpit::start();
-    let task = create(&cockpit).await;
-    action(&cockpit, attach(&task, ID)).await;
-    planning_submit(
-        &cockpit,
-        json!({"type":"send","id":task,"sessions":[ID],"text":"Plan the API"}),
-    )
-    .await;
-    let plan = timeout(PATIENCE, async {
-        loop {
-            let current: protocol::Planning =
-                cockpit.json(&format!("/api/brain/plan?id={task}")).await;
-            if current.messages.iter().any(|message| {
-                message.state == protocol::PlanState::Done
-                    && message.session_id.as_deref() == Some(ID)
-            }) {
-                return current;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let reply = plan
-        .messages
-        .iter()
-        .find(|message| {
-            message.state == protocol::PlanState::Done && message.session_id.as_deref() == Some(ID)
-        })
-        .unwrap();
-    let imported = submit(
-        &cockpit,
-        request(&task, 0, json!({"type":"import","message":reply.id})),
-    )
-    .await;
-    assert_eq!(imported["cards"].as_array().unwrap().len(), 1);
-    assert_eq!(imported["cards"][0]["source"], reply.id);
-    assert_eq!(imported["cards"][0]["state"], "draft");
 }
 
 #[tokio::test]
@@ -544,7 +502,7 @@ async fn checkout(c: &Cockpit, task: &str, name: &str) -> protocol::NewSession {
 }
 
 #[tokio::test]
-async fn independent_managed_checkouts_run_together_but_acceptance_alone_is_not_a_merge() {
+async fn independent_managed_checkouts_run_together_and_later_steps_pick_up_their_commits() {
     let c = Cockpit::start();
     init_repo(&c);
     let id = create(&c).await;
@@ -580,38 +538,34 @@ async fn independent_managed_checkouts_run_together_but_acceptance_alone_is_not_
     wait_state(&c, &id, &first, "review").await;
     wait_state(&c, &id, &second, "review").await;
     apply_latest(&c, &id, json!({"type":"accept","card":first})).await;
+    let completed = wait_state(&c, &id, last, "review").await;
+    assert_eq!(completed["cards"][2]["check_result"], "verified");
+    assert!(c.path("Developer/app/feature.txt").exists());
+}
+
+/// Asks for the steps and waits until the reply has been dealt with.
+async fn lay_out(c: &Cockpit, id: &str, lead: &str) -> String {
+    planning_submit(c, json!({"type":"layout","id":id,"session_id":lead})).await;
     timeout(PATIENCE, async {
         loop {
-            let data = board(&c, &id).await;
-            if data["cards"][2]["error"]
-                .as_str()
-                .unwrap()
-                .contains("Merge")
-            {
-                assert_eq!(data["cards"][2]["attempts"], 0);
-                break;
+            let plan: protocol::Planning = c.json(&format!("/api/brain/plan?id={id}")).await;
+            let last = plan.messages.last().unwrap();
+            if last.state == protocol::PlanState::Done {
+                assert_eq!(
+                    plan.messages[plan.messages.len() - 2].text,
+                    "Lay out the steps."
+                );
+                break last.text.clone();
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .unwrap();
-    assert!(!c.path("Developer/app/feature.txt").exists());
-    let trees: Vec<protocol::Worktree> = c.json("/api/folders/app/changes/worktrees").await;
-    let tree = trees.iter().find(|t| t.folder == a.folder).unwrap();
-    let changes: Value = c.json("/api/folders/app/changes").await;
-    project_post(
-        &c,
-        "app/changes/worktrees",
-        json!({"action":"merge","branch":"main","head":changes["head"],"tree":tree}),
-    )
-    .await;
-    let completed = wait_state(&c, &id, last, "review").await;
-    assert_eq!(completed["cards"][2]["check_result"], "verified");
+    .unwrap()
 }
 
 #[tokio::test]
-async fn importing_numbered_cards_resolves_owners_and_links_without_starting_work() {
+async fn a_plan_is_laid_out_as_steps_without_starting_work() {
     let c = Cockpit::start();
     let id = create(&c).await;
     for name in ["Backend", "Frontend"] {
@@ -623,46 +577,81 @@ async fn importing_numbered_cards_resolves_owners_and_links_without_starting_wor
     }
     let room = &c.json::<Vec<BrainTask>>("/api/brain").await[0];
     let lead = &room.members[0].session_id;
-    planning_submit(
-        &c,
-        json!({"type":"send","id":id,"sessions":[lead],"text":"Board proposal"}),
-    )
-    .await;
-    let plan = timeout(PATIENCE, async {
-        loop {
-            let plan: protocol::Planning = c.json(&format!("/api/brain/plan?id={id}")).await;
-            if plan
-                .messages
-                .last()
-                .is_some_and(|m| m.state == protocol::PlanState::Done)
-            {
-                break plan;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let message = &plan.messages.last().unwrap().id;
-    let imported = apply_latest(&c, &id, json!({"type":"import","message":message})).await;
-    let cards = imported["cards"].as_array().unwrap();
+    let old = ready(&c, &id, lead, "From an earlier plan").await;
+    let text = lay_out(&c, &id, lead).await;
+    assert!(text.contains("2. **Connect form** · Frontend"), "{text}");
+    let laid = board(&c, &id).await;
+    let cards = laid["cards"].as_array().unwrap();
     assert_eq!(cards.len(), 2);
     for (card, member) in cards.iter().zip(&room.members) {
+        assert_ne!(card["id"], old);
         assert_eq!(card["session_id"], member.session_id);
         assert_eq!(card["state"], "draft");
         assert_eq!(card["attempts"], 0);
     }
     assert_eq!(cards[1]["depends_on"], json!([cards[0]["id"]]));
-    assert_eq!(imported["commands"], json!([]));
-    assert!(
-        change(
-            &c,
-            request(&id, 1, json!({"type":"start","cards":[cards[0]["id"]]}))
-        )
-        .await
-        .status()
-        .is_client_error()
+    assert_eq!(laid["commands"], json!([]));
+    let cleared = apply_latest(&c, &id, json!({"type":"clear"})).await;
+    assert_eq!(cleared["cards"], json!([]));
+}
+
+fn in_app(c: &Cockpit, args: &[&str]) -> String {
+    let ran = Command::new("git")
+        .env_clear()
+        .env("HOME", c.home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(c.path("Developer/app"))
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8(ran.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn steps_run_one_after_the_other_and_their_work_is_committed() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let mut before: Vec<String> = vec![];
+    for title in [
+        "brain write one.txt",
+        "brain write two.txt",
+        "brain write .env",
+    ] {
+        let mut draft = draft(title, ID, before.iter().map(String::as_str).collect());
+        draft["pause"] = json!(false);
+        let saved = apply_latest(&c, &id, json!({"type":"save","card":null,"draft":draft})).await;
+        let last = saved["cards"].as_array().unwrap().last().unwrap();
+        before = vec![last["id"].as_str().unwrap().to_owned()];
+    }
+    let cards = board(&c, &id).await["cards"].clone();
+    let ids: Vec<_> = cards
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].clone())
+        .collect();
+    // Without checks and without a look at any of them.
+    apply_latest(&c, &id, json!({"type":"start","cards":ids})).await;
+    let end = wait_state(&c, &id, &before[0], "review").await;
+    assert_eq!(end["cards"][0]["state"], "done");
+    assert_eq!(end["cards"][1]["state"], "done");
+    assert!(end["cards"][1]["ended_ms"].is_number());
+    let subjects = in_app(&c, &["log", "--format=%s"]);
+    assert_eq!(
+        subjects,
+        "brain write two.txt\nbrain write one.txt\nfixture\n"
     );
+    assert!(
+        read_trimmed(&c.path("prompt"))
+            .contains("Result of the earlier step “brain write two.txt”")
+    );
+    // Never by itself.
+    let error = end["cards"][2]["error"].as_str().unwrap();
+    assert!(error.starts_with(".env may hold secrets"), "{error}");
+    assert_eq!(in_app(&c, &["status", "--porcelain"]), "?? .env\n");
 }
 
 #[tokio::test]

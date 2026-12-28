@@ -250,7 +250,7 @@ pub fn run_finished(
 /// The second failed verification requires a decision on the board.
 pub(crate) fn card_failed(state: &Shared, folder: &str, id: Uuid, card: &str) {
     let notice = json!({
-        "title":"Brain checks failed twice. Review this card.",
+        "title":"The checks of a step failed twice",
         "body":format!("{folder} · {card}"),
         "folder":folder, "session_id":id.to_string(),
     });

@@ -152,6 +152,7 @@ record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\
 init
 case "$prompt" in
     *"brain hold"*) touch "$HOME/brain-started"; wait_for brain-release; result 'done'; exit 0 ;;
+    *"brain write "*) echo made > "$(printf '%s' "$prompt" | sed -n 's/.*brain write \([^ ]*\).*/\1/p' | head -1)"; result 'written'; exit 0 ;;
     *"Request from "*)
         case "$prompt" in
             *"helper hold"*) touch "$HOME/helper-started"; wait_for helper-release ;;
@@ -165,7 +166,7 @@ case "$prompt" in
         case "$prompt" in
             "Planning: hold planning"*) touch "$HOME/planning"; wait_for release ;;
             "Planning: failed planning"*) exit 1 ;;
-            "Planning: Propose cards"*|"Planning: Board proposal"*)
+            "Planning: Lay out the steps."*)
                 result '1. Backend | Define API | Document the guest checkout fields | -\n2. Frontend | Connect form | Use the agreed API | 1'
                 exit 0 ;;
         esac

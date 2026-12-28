@@ -38,6 +38,7 @@ use crate::{
     routes::{ApiFailure, Reply, bad_request, blocking},
     state::Shared,
 };
+pub(crate) use branches::must;
 use git::{Git, failure, redact, run};
 pub(crate) use snapshot::is_secret;
 use snapshot::{Entry, Repo, Snapshot};

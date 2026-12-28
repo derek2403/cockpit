@@ -248,6 +248,11 @@ pub enum PlanAction {
         text: String,
         sessions: Vec<String>,
     },
+    /// One lead turns the plan into steps, which take the place of those that have not run.
+    Layout {
+        id: String,
+        session_id: String,
+    },
     Remember {
         id: String,
         text: String,

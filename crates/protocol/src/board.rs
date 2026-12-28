@@ -28,6 +28,10 @@ pub struct BoardCard {
     pub error: String,
     pub attempts: u8,
     pub commit: Option<String>,
+    #[serde(default)]
+    pub started_ms: Option<u64>,
+    #[serde(default)]
+    pub ended_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +43,9 @@ pub struct CardDraft {
     pub session_id: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
+    /// The user looks at the result before what comes after it starts.
+    #[serde(default)]
+    pub pause: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,9 +76,6 @@ pub enum BoardAction {
         card: Option<String>,
         draft: CardDraft,
     },
-    Import {
-        message: String,
-    },
     Delete {
         card: String,
     },
@@ -81,6 +85,9 @@ pub enum BoardAction {
     Stop {
         card: String,
     },
+    StopAll,
+    /// Takes off everything, unless something runs.
+    Clear,
     Accept {
         card: String,
     },

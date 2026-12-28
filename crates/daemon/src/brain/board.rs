@@ -93,9 +93,7 @@ impl Store {
                 project.revision += 1;
                 for card in project.tasks.values_mut().flatten().filter(|c| reserved(c)) {
                     card.state = Interrupted;
-                    card.error =
-                        "Interrupted by a restart. Review this card before approving it again."
-                            .into();
+                    card.error = "Interrupted by a restart. Run it again.".into();
                 }
             }
         }
@@ -140,7 +138,7 @@ impl Store {
         });
         if affected {
             return Err(bad_request(
-                "Stop this task’s queued and running cards before changing their clusters or closing the task",
+                "Stop the steps that run before changing their clusters or closing the task",
             ));
         }
         Ok(())
@@ -197,14 +195,14 @@ fn find<'a>(cards: &'a mut [BoardCard], id: &str) -> Result<&'a mut BoardCard, A
     cards
         .iter_mut()
         .find(|c| c.id == id)
-        .ok_or_else(|| bad_request("Unknown card"))
+        .ok_or_else(|| bad_request("This step is gone"))
 }
 
 fn owner<'a>(task: &'a BrainTask, card: &BoardCard) -> Result<&'a BrainMember, ApiFailure> {
     task.members
         .iter()
         .find(|m| m.session_id == card.draft.session_id)
-        .ok_or_else(|| bad_request("Assign each card to a current cluster"))
+        .ok_or_else(|| bad_request("Choose a cluster for each step"))
 }
 
 fn fresh(draft: CardDraft, source: Option<String>) -> BoardCard {
@@ -215,6 +213,8 @@ fn fresh(draft: CardDraft, source: Option<String>) -> BoardCard {
         state: Draft,
         attempts: 0,
         commit: None,
+        started_ms: None,
+        ended_ms: None,
         error: String::new(),
         result: String::new(),
         check_result: String::new(),
@@ -223,7 +223,7 @@ fn fresh(draft: CardDraft, source: Option<String>) -> BoardCard {
 
 fn validate_graph(cards: &[BoardCard]) -> Result<(), ApiFailure> {
     if cards.len() > 200 {
-        return Err(bad_request("Use at most 200 cards per task"));
+        return Err(bad_request("Use at most 200 steps per task"));
     }
     let mut visited = HashSet::new();
     loop {
@@ -237,11 +237,36 @@ fn validate_graph(cards: &[BoardCard]) -> Result<(), ApiFailure> {
             return Ok(());
         }
         if visited.len() == before {
-            return Err(bad_request(
-                "Dependencies must be existing cards and cannot form a cycle",
-            ));
+            return Err(bad_request("Steps cannot wait for each other in a circle"));
         }
     }
+}
+
+/// Puts the steps of a plan in place of those that have not run. The caller holds the writer.
+pub(super) async fn lay_out(
+    state: &Shared,
+    task: &BrainTask,
+    source: &str,
+    text: &str,
+) -> Result<String, String> {
+    let steps = proposal::parse(task, source, text)?;
+    let mut project = state.brain.board.project(task);
+    let cards = project.tasks.entry(task.id.clone()).or_default();
+    if cards.iter().any(reserved) {
+        return Err("Steps are running. Stop them, then lay out the plan again.".into());
+    }
+    let shown = proposal::list(task, &steps);
+    cards.retain(|c| matches!(c.state, Done | Review));
+    let kept: HashSet<_> = cards.iter().map(|c| c.id.clone()).collect();
+    for card in cards.iter_mut() {
+        card.draft.depends_on.retain(|id| kept.contains(id));
+    }
+    cards.extend(steps);
+    validate_graph(cards).map_err(|e| e.1)?;
+    publish(state, &task.folder, project)
+        .await
+        .map_err(|e| e.1)?;
+    Ok(shown)
 }
 
 async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
@@ -254,7 +279,7 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
     }
     if project.revision != request.revision {
         return Err(bad_request(
-            "The board changed. Review the latest cards and try again.",
+            "The steps changed meanwhile. Look at them and try again.",
         ));
     }
     let cards = project.tasks.entry(task.id.clone()).or_default();
@@ -266,7 +291,7 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
         } => {
             if project.active() {
                 return Err(bad_request(
-                    "Stop or finish all approved cards in this project before changing checks",
+                    "Stop the steps that run in this project before changing the checks",
                 ));
             }
             if !(1..=8).contains(&max_parallel)
@@ -279,7 +304,7 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
                 })
             {
                 return Err(bad_request(
-                    "Choose 1–8 concurrent cards and up to 16 single-line commands without credentials",
+                    "Choose 1–8 steps at once and up to 16 single-line commands without credentials",
                 ));
             }
             project.commands = commands;
@@ -302,9 +327,7 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
             if let Some(id) = card {
                 let current = find(cards, &id)?;
                 if !matches!(current.state, Draft | Failed | Interrupted) {
-                    return Err(bad_request(
-                        "Only unapproved, failed or interrupted cards can be edited",
-                    ));
+                    return Err(bad_request("Stop this step before changing it"));
                 }
                 new.id = id;
                 new.source.clone_from(&current.source);
@@ -314,55 +337,34 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
             }
             validate_graph(cards)?;
         }
-        BoardAction::Import { message } => {
-            if cards.iter().any(|c| c.source.as_ref() == Some(&message)) {
-                return Err(bad_request("This reply is already on the board"));
-            }
-            let plan = lock(&state.brain.planning);
-            let reply = plan
-                .messages
-                .get(&task.id)
-                .into_iter()
-                .flatten()
-                .find(|m| {
-                    m.id == message
-                        && m.session_id.is_some()
-                        && m.state == protocol::PlanState::Done
-                })
-                .ok_or_else(|| bad_request("Choose a completed lead reply from this task"))?;
-            cards.extend(proposal::parse(&task, reply)?);
-            validate_graph(cards)?;
-        }
         BoardAction::Delete { card } => {
             if !matches!(find(cards, &card)?.state, Draft | Failed | Interrupted) {
-                return Err(bad_request("This card cannot be deleted"));
+                return Err(bad_request("Stop this step before deleting it"));
             }
             cards.retain(|c| c.id != card);
             validate_graph(cards)?;
         }
         BoardAction::Start { cards: ids } => {
-            if project.commands.is_empty() {
-                return Err(bad_request(
-                    "Set at least one project check before approving the plan",
-                ));
-            }
             if ids.is_empty() || ids.len() > cards.len() {
-                return Err(bad_request("Choose the draft cards to approve"));
+                return Err(bad_request("Choose the steps to run"));
             }
             for id in ids {
                 let c = find(cards, &id)?;
-                if c.state != Draft {
-                    return Err(bad_request("Approve draft cards only"));
+                if !matches!(c.state, Draft | Failed | Interrupted) {
+                    return Err(bad_request("This step runs already, or has run"));
                 }
                 owner(&task, c)?;
-                c.state = Queued;
+                let mut again = fresh(c.draft.clone(), c.source.take());
+                again.id = id;
+                again.state = Queued;
+                *c = again;
             }
         }
         BoardAction::Stop { card } => {
             let c = find(cards, &card)?;
             if c.state == Queued {
                 c.state = Interrupted;
-                c.error = "Stopped before starting. Review and approve again to resume.".into();
+                c.error = "Stopped before it started.".into();
             } else if matches!(c.state, Running | Checking) {
                 if let Some(stop) = lock(&store.stops).get(&card) {
                     stop.cancel();
@@ -371,13 +373,31 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
                 c.state = Interrupted;
                 c.error = "Stopped".into();
             } else {
-                return Err(bad_request("This card is not running"));
+                return Err(bad_request("This step is not running"));
             }
+        }
+        BoardAction::StopAll => {
+            for c in cards.iter_mut() {
+                if c.state == Queued {
+                    c.state = Interrupted;
+                    c.error = "Stopped before it started.".into();
+                } else if matches!(c.state, Running | Checking)
+                    && let Some(stop) = lock(&store.stops).get(&c.id)
+                {
+                    stop.cancel();
+                }
+            }
+        }
+        BoardAction::Clear => {
+            if cards.iter().any(reserved) {
+                return Err(bad_request("Stop the steps that run first"));
+            }
+            cards.clear();
         }
         BoardAction::Accept { card } => {
             let c = find(cards, &card)?;
             if c.state != Review {
-                return Err(bad_request("This card has not passed verification"));
+                return Err(bad_request("This step is not waiting for you"));
             }
             engine::accept(&state, &task, c).await?;
             c.state = Done;
@@ -385,7 +405,7 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
         BoardAction::Revise { card, feedback } => {
             let c = find(cards, &card)?;
             if !matches!(c.state, Review | Failed | Interrupted) {
-                return Err(bad_request("Choose a card to revise"));
+                return Err(bad_request("This step has no result to change"));
             }
             let mut draft = c.draft.clone();
             if !feedback.trim().is_empty() {

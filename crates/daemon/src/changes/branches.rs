@@ -136,7 +136,7 @@ async fn act(
     finish(&state, work).await.map(Json)
 }
 
-pub(super) async fn must(command: Command) -> Result<(), ApiFailure> {
+pub(crate) async fn must(command: Command) -> Result<(), ApiFailure> {
     let ran = run(command, Vec::new(), COMMIT_LIMIT, 0).await?;
     if !ran.is_ok() {
         return Err(failure(ran.words()));

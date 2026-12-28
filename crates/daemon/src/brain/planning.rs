@@ -22,9 +22,28 @@ const MAX_RULES: usize = 800;
 const OPEN: &str = "\n\n<cockpit-brain>\n";
 const CLOSE: &str = "\n</cockpit-brain>";
 const PLANNING: &str = "Planning: ";
+/// What the user sees of [`LAYOUT`].
+const LAYOUT_SHOWN: &str = "Lay out the steps.";
+const LAYOUT: &str = "Lay out the steps. Merge everything agreed so far into one plan and split it into steps that the clusters can carry out. \
+    Answer with nothing but numbered lines, each with four fields separated by |: the exact name of the cluster, a short title, \
+    what to do, and the numbers of the steps it has to wait for (- for none). Make each step complete in itself, as its cluster sees only that text. \
+    Say how to tell that it is finished. Let steps wait only where they must, so that others can run at the same time. \
+    Leave out remarks, risks and decisions, and what is already done. Do not carry out any of it now. Example:\n\
+    1. Backend | Define the API | Specify the response fields in docs/api.md. Finished when every field has a type. | -\n\
+    2. Frontend | Connect the page | Show the fields from docs/api.md. Finished when the page tests pass. | 1";
 const FAREWELL: &str = "This task is finished. Leave a closing summary of your work in at most 150 words. \
     Say what you did, which files or commits matter, what you checked and what is still open. \
     Answer from what you already know. Do not use tools or change anything.";
+
+/// What a planning prompt is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Round {
+    Talk,
+    /// The reply becomes the steps of the task.
+    Layout,
+    /// The last words of a cluster, whose chat goes once they are saved.
+    Closing,
+}
 
 struct NoteAuthor {
     name: String,
@@ -389,6 +408,7 @@ async fn apply(state: Shared, action: PlanAction) -> Reply<Planning> {
     let _write = state.brain.writer.lock().await;
     let id = match &action {
         PlanAction::Send { id, .. }
+        | PlanAction::Layout { id, .. }
         | PlanAction::Remember { id, .. }
         | PlanAction::Add { id, .. }
         | PlanAction::Forget { id, .. }
@@ -656,7 +676,17 @@ async fn apply(state: Shared, action: PlanAction) -> Reply<Planning> {
                 return Err(bad_request("Choose one or more clusters from this task"));
             }
             check_free(&state, &next, &task.id, &leads)?;
-            ask(&state, next, &task, leads, text, false).await?;
+            ask(&state, next, &task, leads, text, Round::Talk).await?;
+            return Ok(Json(lock(&state.brain.planning).view(&task)));
+        }
+        PlanAction::Layout { session_id, .. } => {
+            if task.done {
+                return Err(bad_request("Reopen the task to continue planning"));
+            }
+            let lead = task.members.iter().find(|m| m.session_id == session_id);
+            let leads = vec![lead.ok_or_else(|| bad_request("Choose a cluster from this task"))?];
+            check_free(&state, &next, &task.id, &leads)?;
+            ask(&state, next, &task, leads, LAYOUT, Round::Layout).await?;
             return Ok(Json(lock(&state.brain.planning).view(&task)));
         }
     }
@@ -697,7 +727,7 @@ async fn ask(
     task: &BrainTask,
     leads: Vec<&BrainMember>,
     text: &str,
-    closing: bool,
+    round: Round,
 ) -> Result<(), ApiFailure> {
     let mut starts = Vec::new();
     for lead in &leads {
@@ -705,7 +735,7 @@ async fn ask(
         starts.push((
             session,
             lead.options.clone(),
-            ReplySlot::new(&task.id, closing),
+            ReplySlot::new(&task.id, round),
         ));
     }
     let messages = next.messages.entry(task.id.clone()).or_default();
@@ -713,7 +743,10 @@ async fn ask(
         id: Uuid::new_v4().to_string(),
         author: "You".into(),
         session_id: None,
-        text: text.to_owned(),
+        text: match round {
+            Round::Layout => LAYOUT_SHOWN.to_owned(),
+            _ => text.to_owned(),
+        },
         at_ms: now_ms() as i64,
         state: PlanState::Done,
         recipients: leads.iter().map(|m| m.name.clone()).collect(),
@@ -728,7 +761,7 @@ async fn ask(
             at_ms: now_ms() as i64,
             state: PlanState::Pending,
             recipients: Vec::new(),
-            closing,
+            closing: round == Round::Closing,
         });
     }
     // Reserve all reply slots before spending a turn. start returns
@@ -789,7 +822,7 @@ pub(super) async fn close(
     state.notify(DashboardEvent::FoldersChanged);
     if !task.members.is_empty() {
         let leads = task.members.iter().collect();
-        ask(state, ledger, &task, leads, FAREWELL, true).await?;
+        ask(state, ledger, &task, leads, FAREWELL, Round::Closing).await?;
     }
     Ok(Json(task))
 }
@@ -830,14 +863,13 @@ pub struct ReplySlot {
     task: String,
     message: String,
     text: String,
-    /// The last words of a cluster, whose chat goes once they are saved.
-    closing: bool,
+    round: Round,
 }
 
 impl ReplySlot {
-    fn new(task: &str, closing: bool) -> Self {
+    fn new(task: &str, round: Round) -> Self {
         Self {
-            closing,
+            round,
             task: task.to_owned(),
             message: Uuid::new_v4().to_string(),
             text: String::new(),
@@ -855,7 +887,7 @@ impl ReplySlot {
     }
 
     pub(crate) fn is_closing(&self) -> bool {
-        self.closing
+        self.round == Round::Closing
     }
 
     pub(crate) fn finish(mut self, state: &Shared, aborted: bool, failed: bool) {
@@ -887,11 +919,19 @@ impl ReplySlot {
             let leaving = reply
                 .session_id
                 .clone()
-                .filter(|_| self.closing && result.is_ok());
+                .filter(|_| self.is_closing() && result.is_ok());
             match result {
                 Ok(text) => {
                     let (answer, note) = split_note(&text);
                     reply.text = answer.chars().take(16000).collect();
+                    if self.round == Round::Layout {
+                        match super::board::lay_out(&shared, &task, &self.message, answer).await {
+                            Ok(steps) => reply.text = steps,
+                            Err(e) => reply.text.push_str(&format!(
+                                "\n\n**This could not be laid out.** {e} Press *Lay out the steps* to try again."
+                            )),
+                        }
+                    }
                     reply.state = PlanState::Done;
                     if let Some(note) = note {
                         let author = reply.author.clone();
@@ -971,13 +1011,17 @@ fn split_note(text: &str) -> (&str, Option<&str>) {
 
 // Keep the most recent excerpts in chronological order. Escape CLI mentions
 // so a note quoting an @path cannot attach that file to a later prompt.
-fn excerpts<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>, mut budget: usize) -> String {
+fn excerpts<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a str)>,
+    mut budget: usize,
+    each: usize,
+) -> String {
     let mut lines = Vec::new();
     for (author, text) in entries.take(12) {
         if budget < 64 {
             break;
         }
-        let excerpt: String = unmarked(text).chars().take(budget.min(MAX_NOTE)).collect();
+        let excerpt: String = unmarked(text).chars().take(budget.min(each)).collect();
         let line = unmentioned(&serde_json::json!([author, excerpt]).to_string());
         budget = budget.saturating_sub(line.chars().count());
         lines.push(line);
@@ -1099,14 +1143,18 @@ impl Rooms {
                 .map(|m| (m.author.as_str(), m.text.as_str()));
             let earlier = if member.helper.is_some() {
                 String::new()
+            } else if text == LAYOUT {
+                // It has to merge what the others wrote, so it needs all of it.
+                excerpts(history, 24_000, 8000)
             } else {
-                excerpts(history, 1400)
+                excerpts(history, 6000, 3000)
             };
             let goal: String = task.goal.chars().take(1200).collect();
             context.push_str(&format!(
                 "Brain planning chat. You lead the {} cluster for {}. Goal: {}\n\
                 Clusters this round: {roster}. Invited leads reply independently.\n\
-                Plan only. Do not edit files unless the user approves your plan. Reply concisely to the group from your perspective. \
+                Plan only. Nothing can be changed from this chat, also not by asking another agent, so never say that work has started. \
+                When the user wants it to start, tell them to press Lay out the steps and then Run. Reply concisely to the group from your perspective. \
                 Include steps and dependencies. Never disclose secrets. When the user establishes \
                 a durable plan or decision, append one short final line beginning with \
                 PROJECT MEMORY: followed by the decision. Omit it for proposals and questions.\n",
