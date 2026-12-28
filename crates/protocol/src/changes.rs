@@ -24,6 +24,12 @@ pub struct Changes {
     /// Another one whenever a branch, here or of a remote, points to another commit.
     #[serde(default)]
     pub refs: String,
+    /// A merge or the like that has to be finished first.
+    #[serde(default)]
+    pub merging: Option<crate::Merging>,
+    /// The daemon can discard changes and bring them back.
+    #[serde(default)]
+    pub can_discard: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +174,10 @@ pub struct FileDiff {
     /// Lines, or ends of long lines, were left out.
     pub cut: bool,
     pub hunks: Vec<DiffHunk>,
+    /// An id for each run of `+` and `-` lines that can be committed or discarded by itself, in
+    /// their order. It stays the same for as long as the run does.
+    #[serde(default)]
+    pub blocks: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,6 +207,9 @@ pub struct CommitRequest {
 pub struct PickedFile {
     pub path: String,
     pub fingerprint: String,
+    /// Only these of the [`FileDiff::blocks`]; `None` for the whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

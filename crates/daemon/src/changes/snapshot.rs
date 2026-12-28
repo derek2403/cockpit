@@ -37,9 +37,9 @@ pub struct Repo {
     /// At the top of the repository, as all paths begin there.
     pub git: Git,
     pub(super) top: PathBuf,
-    git_dir: PathBuf,
+    pub(super) git_dir: PathBuf,
     /// Of the folder, with a slash at the end; empty at the top.
-    prefix: String,
+    pub(super) prefix: String,
 }
 
 /// Where the repository is now.
@@ -130,10 +130,18 @@ pub struct Entry {
     pub from: Option<Vec<u8>>,
     /// Mode and object in the last commit.
     before: String,
-    is_submodule: bool,
+    pub(super) is_submodule: bool,
+    /// Not a link or the like, neither before nor now.
+    pub(super) is_plain: bool,
 }
 
 impl Entry {
+    /// Mode and object in the last commit, if it is there.
+    pub(super) fn base(&self) -> Option<(&str, &str)> {
+        let base = self.before.split_once(' ')?;
+        (base.0 != "000000").then_some(base)
+    }
+
     /// Of what the last commit has and of the file on the disk. The latter by its times, size
     /// and inode, like git itself does it, as reading them all may take long.
     async fn fingerprint(&self, repo: &Repo) -> String {
@@ -147,32 +155,42 @@ impl Entry {
                 let head = git.line(&["rev-parse", "-q", "--verify", "HEAD"]).await;
                 head.ok().flatten().unwrap_or_default()
             }
-            Ok(meta) => format!(
-                "{} {} {} {}.{} {}.{}",
-                meta.ino(),
-                meta.mode(),
-                meta.size(),
-                meta.mtime(),
-                meta.mtime_nsec(),
-                meta.ctime(),
-                meta.ctime_nsec()
-            ),
+            Ok(meta) => stamp(&meta),
         };
-        let mut hash = Sha256::new();
         let from = self.from.as_deref().unwrap_or_default();
-        for part in [&self.path, from, self.before.as_bytes(), now.as_bytes()] {
-            hash.update(part.len().to_le_bytes());
-            hash.update(part);
-        }
-        hash.finalize()[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        digest(&[&self.path, from, self.before.as_bytes(), now.as_bytes()])
     }
 
     pub async fn is_unchanged(&self, repo: &Repo) -> bool {
         self.fingerprint(repo).await == self.file.fingerprint
     }
+}
+
+/// Another one for whatever changes in a file, without reading it.
+pub(super) fn stamp(meta: &fs::Metadata) -> String {
+    format!(
+        "{} {} {} {}.{} {}.{}",
+        meta.ino(),
+        meta.mode(),
+        meta.size(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec()
+    )
+}
+
+pub(super) fn digest(parts: &[&[u8]]) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part.len().to_le_bytes());
+        hash.update(part);
+    }
+    let hash = hash.finalize();
+    hash[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub struct Snapshot {
@@ -328,11 +346,11 @@ async fn reset(repo: &Repo, place: &Place, index: &Path) -> Result<(), ApiFailur
     repo.git.read(Some(index), args, Vec::new()).await.map(drop)
 }
 
-fn parts(list: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(super) fn parts(list: &[u8]) -> impl Iterator<Item = &[u8]> {
     list.split(|&b| b == 0).filter(|part| !part.is_empty())
 }
 
-fn joined<'a>(paths: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
+pub(super) fn joined<'a>(paths: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
     paths
         .flat_map(|path| [path, b"\0"])
         .flatten()
@@ -348,6 +366,7 @@ fn nested_repository(path: &[u8]) -> Entry {
         from: None,
         before: String::new(),
         is_submodule: true,
+        is_plain: false,
     };
     entry.file.secret = false;
     entry.file.blocked = Some("Is a repository of its own, inside this one".into());
@@ -404,6 +423,10 @@ pub fn parse(raw: &[u8]) -> Result<Vec<Entry>, ApiFailure> {
                 from: from.map(<[u8]>::to_vec),
                 before: format!("{old} {object}"),
                 is_submodule: [old, new].contains(&SUBMODULE),
+                is_plain: kind != ChangeKind::TypeChanged
+                    && ![old, new]
+                        .iter()
+                        .any(|mode| [SUBMODULE, LINK].contains(mode)),
             });
             continue;
         }

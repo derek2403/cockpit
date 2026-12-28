@@ -18,6 +18,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+mod discard;
 mod pulls;
 mod worktrees;
 
@@ -237,6 +238,7 @@ fn request(shown: &Changes, paths: &[&str]) -> CommitRequest {
             .map(|path| PickedFile {
                 path: (*path).to_owned(),
                 fingerprint: file(shown, path).fingerprint.clone(),
+                blocks: None,
             })
             .collect(),
         allow_secrets: false,

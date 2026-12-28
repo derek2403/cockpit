@@ -6,7 +6,7 @@ use protocol::{DiffHunk, FileDiff};
 
 use super::{
     git::failure,
-    os,
+    os, parts,
     snapshot::{DIFF, Entry, Repo, Snapshot},
 };
 use crate::routes::ApiFailure;
@@ -22,9 +22,39 @@ pub async fn of_entry(
     snapshot: &Snapshot,
     entry: &Entry,
 ) -> Result<FileDiff, ApiFailure> {
+    let mut diff = read(repo, Some(&snapshot.index()), &[], &paths_of(entry)).await?;
+    // A link or a submodule has lines only in the diff.
+    if !entry.is_plain || entry.file.blocked.is_some() {
+        diff.blocks.clear();
+    }
+    Ok(diff)
+}
+
+fn paths_of(entry: &Entry) -> Vec<&OsStr> {
     let paths = entry.from.iter().chain([&entry.path]);
-    let paths: Vec<&OsStr> = paths.map(|path| os(path)).collect();
-    read(repo, Some(&snapshot.index()), &[], &paths).await
+    paths.map(|path| os(path)).collect()
+}
+
+/// The same as git prints it, all of it.
+pub async fn patch(repo: &Repo, snapshot: &Snapshot, entry: &Entry) -> Result<Vec<u8>, ApiFailure> {
+    if !entry.is_plain {
+        return Err(failure(format!(
+            "{} can only be taken as a whole",
+            entry.file.path
+        )));
+    }
+    let args = args(&[], &paths_of(entry)).into_iter().map(OsStr::to_owned);
+    let index = snapshot.index();
+    repo.git.read(Some(&index), args, Vec::new()).await
+}
+
+fn args<'a>(commits: &'a [&'a str], paths: &[&'a OsStr]) -> Vec<&'a OsStr> {
+    let mut args: Vec<&OsStr> = DIFF.iter().map(OsStr::new).collect();
+    args.extend(["--patch", "--unified=3"].map(OsStr::new));
+    args.extend(commits.iter().map(OsStr::new));
+    args.push(OsStr::new("--"));
+    args.extend(paths);
+    args
 }
 
 /// Between two commits, or from an index to the files on the disk.
@@ -34,17 +64,19 @@ pub async fn read(
     commits: &[&str],
     paths: &[&OsStr],
 ) -> Result<FileDiff, ApiFailure> {
-    let mut args: Vec<&OsStr> = DIFF.iter().map(OsStr::new).collect();
-    args.extend(["--patch", "--unified=3"].map(OsStr::new));
-    args.extend(commits.iter().map(OsStr::new));
-    args.push(OsStr::new("--"));
-    args.extend(paths);
+    let args = args(commits, paths);
     let ran = repo.git.read_some(index, args, MAX_BYTES).await?;
     if !ran.cut && !ran.is_ok() {
         return Err(failure(ran.words()));
     }
     let mut diff = parse(&ran.out);
     diff.cut |= ran.cut;
+    if index.is_some() {
+        let blocks = parts::blocks(&ran.out).into_iter();
+        // Only what is seen to its end can be chosen.
+        let seen = blocks.take_while(|block| block.end <= MAX_LINES);
+        diff.blocks = seen.map(|block| block.id).collect();
+    }
     Ok(diff)
 }
 

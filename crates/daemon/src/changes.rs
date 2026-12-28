@@ -1,14 +1,20 @@
 //! What differs from the last commit in a folder, committing and pushing it, and its branches.
 //!
-//! Nothing here amends, forces, resets, discards or stashes. The comparison uses
+//! Nothing here amends, forces, resets or stashes. The comparison uses
 //! an index of our own, with the files of the last commit, so that it does not matter what is
 //! staged. A commit is made from such an index as well, which leaves the user's alone.
+//!
+//! Discarding first keeps the files in the repository (`keep.rs`), so that they can be brought
+//! back.
 
 mod branches;
 mod clone;
 mod diff;
+mod discard;
 pub(crate) mod git;
 mod history;
+mod keep;
+mod parts;
 mod pulls;
 mod rewind;
 mod snapshot;
@@ -69,6 +75,7 @@ pub fn router() -> Router<Shared> {
         .route("/api/folders/{name}/changes/switch", post(branches::switch))
         .route("/api/folders/{name}/changes/create", post(branches::create))
         .route("/api/folders/{name}/changes/fetch", post(branches::fetch))
+        .merge(discard::router())
         .route(
             "/api/folders/{name}/changes/worktrees",
             get(worktrees::list).post(worktrees::act),
@@ -217,6 +224,8 @@ async fn changes(repo: &Repo) -> Result<Changes, ApiFailure> {
         files: snapshot.entries.into_iter().map(|e| e.file).collect(),
         push: push?,
         refs: refs?,
+        merging: None,
+        can_discard: true,
     })
 }
 
@@ -296,11 +305,8 @@ async fn make_commit(repo: &Repo, wanted: CommitRequest) -> Result<Committed, Ap
         return Err(stale());
     }
     let snapshot = Snapshot::take(repo, &place, None).await?;
-    let picked = wanted.files.iter();
-    let picked: Vec<&Entry> = picked
-        .map(|file| snapshot.find(&file.path, &file.fingerprint))
-        .collect::<Option<_>>()
-        .ok_or_else(stale)?;
+    let choices = parts::choose(repo, &snapshot, &wanted.files).await?;
+    let picked: Vec<&Entry> = choices.iter().map(|choice| choice.entry).collect();
     if let Some(entry) = picked.iter().find(|entry| entry.file.blocked.is_some()) {
         return Err(bad_request(&format!(
             "{} cannot be committed",
@@ -316,6 +322,7 @@ async fn make_commit(repo: &Repo, wanted: CommitRequest) -> Result<Committed, Ap
         )));
     }
     snapshot.stage(repo, &place, &picked).await?;
+    parts::narrow(repo, &snapshot, &choices).await?;
     // What was staged just now is what was shown, unless something changed meanwhile.
     for entry in &picked {
         if !entry.is_unchanged(repo).await {
@@ -377,6 +384,11 @@ async fn follow_commit(repo: &Repo, before: &str, head: &str) -> Result<(), ApiF
         lines.extend_from_slice(path);
         lines.push(0);
     }
+    enter(repo, lines).await
+}
+
+/// Changes the user's index by lines for `--index-info`.
+async fn enter(repo: &Repo, lines: Vec<u8>) -> Result<(), ApiFailure> {
     let mut tries = 0;
     loop {
         let args = ["update-index", "-z", "--replace", "--index-info"];

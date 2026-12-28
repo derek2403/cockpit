@@ -42,7 +42,7 @@ const USUAL_DIRS: [&str; 5] = [
 ];
 /// For everything but commit and push. Nothing here writes into the repository by the way or
 /// runs a program that it configures, other than the filters for its files.
-const READING: [&str; 10] = [
+const READING: [&str; 12] = [
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -53,6 +53,9 @@ const READING: [&str; 10] = [
     "core.quotePath=false",
     "-c",
     "core.bigFileThreshold=5m",
+    // Empty lines keep their sign in a diff.
+    "-c",
+    "diff.suppressBlankEmpty=false",
 ];
 
 /// What git said when it was not content.

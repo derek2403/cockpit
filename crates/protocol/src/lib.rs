@@ -16,6 +16,8 @@ mod changes;
 pub use changes::*;
 mod search;
 pub use search::*;
+mod source;
+pub use source::*;
 mod worktrees;
 pub use worktrees::*;
 mod text;
