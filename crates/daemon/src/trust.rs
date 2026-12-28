@@ -170,7 +170,8 @@ impl TrustStore {
     fn change(&self, edit: impl FnOnce(&mut Confirmed) -> bool) -> io::Result<()> {
         let _writer = lock(&self.writer);
         let mut confirmed: Confirmed = match fs::read(&self.confirmed.path) {
-            Ok(raw) => parse(&raw).unwrap_or_default(),
+            // Starting over would forget what was doubted, and the CLI's trust would be back.
+            Ok(raw) => parse(&raw).ok_or_else(|| io::Error::other("the file is damaged"))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Confirmed::default(),
             Err(e) => return Err(e),
         };
@@ -303,5 +304,10 @@ mod tests {
 
         fs::write(&ours, "{").unwrap();
         assert!(!trusts("/w/a") && !trusts("/w/ab"));
+        // Nothing overwrites it, or the CLI's word would count again.
+        assert!(first.confirm(Path::new("/w/b")).is_err());
+        assert!(first.doubt(Path::new("/w/b")).is_err());
+        assert_eq!(fs::read(&ours).unwrap(), b"{");
+        assert!(!trusts("/w/a"));
     }
 }
