@@ -17,13 +17,14 @@ use crate::{
     runner::{Change, Run, Word},
     transcript::trim_output,
 };
-use protocol::ChatEvent;
+use protocol::{ChatEvent, HostKind};
 use serde_json::{Value, json};
 pub use server::Server;
 use std::{path::PathBuf, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const LOGIN: &str = "Run `codex login` on the Mac";
+const NEEDS_SANDBOX: &str = "This Codex turn needs a sandbox, which this server does not offer.";
 fn missing(reason: &str) -> bool {
     reason.to_ascii_lowercase().contains("no rollout found")
 }
@@ -129,6 +130,17 @@ pub async fn turn(
     let state = run.state.clone();
     let id = run.session.id;
     let mut chat = state.chats.get(id).ok_or("Unknown chat")?;
+    let member = state.brain.codex_member(id);
+    let server = state.config.host == HostKind::Server;
+    if server
+        && (run.options.plan
+            || run.options.ask_first
+            || member
+                .as_ref()
+                .is_some_and(|m| m.roles.iter().any(|role| !role.may_edit)))
+    {
+        return Err(NEEDS_SANDBOX.into());
+    }
     let client = state.codex.connect(&state).await?;
     let account = client
         .call("account/read", json!({"refreshToken":false}))
@@ -177,6 +189,9 @@ pub async fn turn(
             .bypass(state.config.permission_mode.as_deref())
     {
         ("never", "danger-full-access", "dangerFullAccess")
+    } else if server {
+        // The effective permission mode or the push restriction requires workspace-write.
+        return Err(NEEDS_SANDBOX.into());
     } else {
         ("on-request", "workspace-write", "workspaceWrite")
     };
@@ -185,7 +200,10 @@ pub async fn turn(
         "approvalsReviewer":"user"
     });
     if let Some(access) = &mut run.access {
-        access.codex(&mut params, state.brain.codex_agents(id));
+        let agents = member
+            .as_ref()
+            .map_or_else(|| json!({}), |m| state.brain.codex_agents(m));
+        access.codex(&mut params, agents);
     }
     if state.brain.tools.refreshing(id, run.access.is_some())
         && let Some(thread) = &chat.thread

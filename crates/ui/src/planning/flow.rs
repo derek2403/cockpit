@@ -881,7 +881,11 @@ fn Checks(br: BoardRoom) -> impl IntoView {
             </div>
             <form on:submit=move |e| {e.prevent_default(); save();}>
                 <div class="brain-fields">
-                    <p class="muted">"Optional. Commands that must pass after every step of this project, such as your tests. The agent gets one try to repair what fails."</p>
+                    <p class="muted">{if crate::host::is_mac() {
+                        "Optional. Commands that must pass after every step of this project, such as your tests. The agent gets one try to repair what fails."
+                    } else {
+                        "This server has no sandbox. Steps with check commands will stop before completion because the checks cannot run here."
+                    }}</p>
                     <label>"Commands, one per line"
                         <textarea class="flow-commands" rows="4" spellcheck="false" autocapitalize="off" placeholder="cargo test" prop:value=commands
                             on:input=move |e| commands.set(event_target_value(&e))></textarea>
@@ -890,9 +894,11 @@ fn Checks(br: BoardRoom) -> impl IntoView {
                         <input type="number" min="1" max="8" prop:value=move || parallel.get().to_string()
                             on:input=move |e| parallel.set(event_target_value(&e).parse().unwrap_or(2)) />
                     </label>
-                    <label class="flow-check"><input type="checkbox" prop:checked=unprotected on:change=move |e| unprotected.set(event_target_checked(&e)) />
-                        "Run checks without protection"</label>
-                    <p class="muted">"Protected, they can change only the folder of the cluster and cannot reach the network, or the sign-ins, hidden files and app data in your home folder. Turn this on only for projects that need more, such as Docker."</p>
+                    {crate::host::is_mac().then(|| view! {
+                        <label class="flow-check"><input type="checkbox" prop:checked=unprotected on:change=move |e| unprotected.set(event_target_checked(&e)) />
+                            "Run checks without protection"</label>
+                        <p class="muted">"Protected, they can change only the folder of the cluster and cannot reach the network, or the sign-ins, hidden files and app data in your home folder. Turn this on only for projects that need more, such as Docker."</p>
+                    })}
                 </div>
                 {move || br.error.get().map(|e| view! { <div class="error-box" role="alert">{e}</div> })}
                 <div class="brain-buttons">

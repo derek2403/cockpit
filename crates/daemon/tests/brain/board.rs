@@ -220,6 +220,62 @@ async fn failed_check_retries_once_then_stays_failed_for_review() {
 }
 
 #[tokio::test]
+async fn server_checks_stop_the_step_even_with_the_mac_opt_out() {
+    let c = Cockpit::start_with(prepare(), &[("COCKPIT_HOST", "server")]);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let saved = apply_latest(
+        &c,
+        &id,
+        json!({
+            "type":"save","card":null,
+            "draft":{"title":"Verify","session_id":ID,"pause":false}
+        }),
+    )
+    .await;
+    let card = saved["cards"][0]["id"].as_str().unwrap();
+    for unprotected in [true, false] {
+        let configured = apply_latest(
+            &c,
+            &id,
+            json!({
+                "type":"settings","max_parallel":1,"commands":["touch check-ran"],
+                "unprotected":unprotected
+            }),
+        )
+        .await;
+        assert_eq!(configured["unprotected"], unprotected);
+        apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+        let stopped = wait_state(&c, &id, card, "interrupted").await;
+        let step = &stopped["cards"][0];
+        assert!(!step["result"].as_str().unwrap().is_empty());
+        assert_eq!(step["attempts"], 1);
+        assert!(
+            step["error"]
+                .as_str()
+                .unwrap()
+                .contains("checks did not run")
+        );
+        assert!(!c.path("Developer/app/check-ran").exists());
+        let accept = request(
+            &id,
+            stopped["revision"].as_u64().unwrap(),
+            json!({"type":"accept","card":card}),
+        );
+        assert_eq!(change(&c, accept).await.status(), StatusCode::BAD_REQUEST);
+    }
+    // Only a new run with no checks required can finish here.
+    apply_latest(
+        &c,
+        &id,
+        json!({"type":"settings","max_parallel":1,"commands":[]}),
+    )
+    .await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+    wait_state(&c, &id, card, "done").await;
+}
+
+#[tokio::test]
 async fn checks_are_confined_until_the_user_says_otherwise() {
     let c = Cockpit::start();
     let id = create(&c).await;

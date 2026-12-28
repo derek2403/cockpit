@@ -5630,18 +5630,21 @@ async fn scheduled_prompts_can_be_changed() {
 
 impl Cockpit {
     fn with_codex() -> Self {
+        Self::with_codex_settings(&[])
+    }
+
+    fn with_codex_settings(settings: &[(&str, &str)]) -> Self {
         let home = prepare();
         let dir = home.path().join("fake");
-        Self::start_with(
-            home,
-            &[
-                ("CODEX_HOME", dir.to_str().unwrap()),
-                (
-                    "CODEX_BIN",
-                    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py"),
-                ),
-            ],
-        )
+        let mut options = vec![
+            ("CODEX_HOME", dir.to_str().unwrap()),
+            (
+                "CODEX_BIN",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex.py"),
+            ),
+        ];
+        options.extend_from_slice(settings);
+        Self::start_with(home, &options)
     }
 
     async fn codex_chat(&self) -> (String, Ws) {
@@ -5764,6 +5767,60 @@ async fn codex_ends_with_the_test_daemon() {
     assert!(Command::new("kill").arg(pid).status().unwrap().success());
     assert_eq!(done(&whole_run(&mut ws).await), (false, true));
     eventually(|| cockpit.process.try_wait().unwrap().is_some()).await;
+}
+
+async fn sandbox_refused(ws: &mut Ws) {
+    let frames = whole_run(ws).await;
+    assert_eq!(done(&frames), (true, false));
+    assert!(frames.iter().any(|f| match &f.event {
+        ChatEvent::Error { message } => message.contains("sandbox") && message.contains("server"),
+        _ => false,
+    }));
+}
+
+#[tokio::test]
+async fn codex_never_upgrades_a_sandboxed_turn_to_full_access() {
+    for host in ["mac", "server"] {
+        let cockpit = Cockpit::with_codex_settings(&[
+            ("COCKPIT_HOST", host),
+            ("CLAUDE_PERMISSION_MODE", "bypassPermissions"),
+        ]);
+        let (id, mut ws) = cockpit.codex_chat().await;
+        let access = cockpit.path("fake/access");
+        for (options, expected) in [
+            (json!({"plan":true}), "readOnly never"),
+            (json!({"ask_first":true}), "workspaceWrite on-request"),
+        ] {
+            send(
+                &mut ws,
+                json!({
+                    "type":"prompt","folder":"app","text":"report access","options":options
+                }),
+            )
+            .await;
+            if host == "server" {
+                sandbox_refused(&mut ws).await;
+                assert!(!access.exists());
+            } else {
+                assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+                assert_eq!(read_trimmed(&access), expected);
+            }
+        }
+        prompt(&mut ws, "app", "report access").await;
+        assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+        assert_eq!(read_trimmed(&access), "dangerFullAccess never");
+        assert_eq!(
+            cockpit.btw("app", &id, "idle").await,
+            (StatusCode::OK, "side answer".into())
+        );
+    }
+
+    // Without bypassPermissions even an ordinary turn needs workspace-write.
+    let limited = Cockpit::with_codex_settings(&[("COCKPIT_HOST", "server")]);
+    let (_, mut ws) = limited.codex_chat().await;
+    prompt(&mut ws, "app", "report access").await;
+    sandbox_refused(&mut ws).await;
+    assert!(!limited.path("fake/access").exists());
 }
 
 #[tokio::test]

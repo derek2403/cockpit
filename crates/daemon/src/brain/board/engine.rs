@@ -3,7 +3,7 @@
 use super::*;
 use crate::brain::quote::foreign;
 use crate::changes::{git::Git, must};
-use protocol::{BudgetDecision, ChatEvent, UsageProvider};
+use protocol::{BudgetDecision, ChatEvent, HostKind, UsageProvider};
 use tokio::sync::oneshot;
 
 pub struct Answer {
@@ -529,6 +529,10 @@ impl Job {
         if self.commands.is_empty() {
             return Ok(String::new());
         }
+        // The project's opt-out may have been copied from a Mac.
+        if state.config.host == HostKind::Server {
+            return Err(verify::Failure::Unprotected);
+        }
         let places = if self.unprotected {
             None
         } else {
@@ -602,8 +606,12 @@ impl Job {
             }
             // Not for the lead to repair.
             Err(verify::Failure::Unprotected) => {
+                // Review would allow acceptance without ever running the checks.
                 c.state = Interrupted;
-                c.error = confine::REFUSED.into();
+                c.error = match state.config.host {
+                    HostKind::Mac => confine::REFUSED,
+                    HostKind::Server => "The checks did not run because this server has no sandbox. Run the step again on a Mac.",
+                }.into();
             }
             Err(verify::Failure::Check(error)) => {
                 c.check_result = error;

@@ -60,6 +60,29 @@ async fn claude_roles_are_private_and_settings_survive_a_restart() {
 }
 
 #[tokio::test]
+async fn server_refuses_a_codex_lead_with_a_read_only_role() {
+    let cockpit = Cockpit::with_codex_settings(&[
+        ("COCKPIT_HOST", "server"),
+        ("CLAUDE_PERMISSION_MODE", "bypassPermissions"),
+    ]);
+    let id = create(&cockpit).await;
+    let task = action(
+        &cockpit,
+        json!({
+            "type":"cluster","id":id,"name":"Lead","agent":"codex",
+            "roles":[{"name":"Reviewer","instructions":"Check the tests","may_edit":false}]
+        }),
+    )
+    .await;
+    let mut chat = cockpit.chat(&task.members[0].session_id).await;
+    idle_hello(&mut chat).await;
+    prompt(&mut chat, "app", "report access").await;
+    sandbox_refused(&mut chat).await;
+    assert!(!cockpit.path("fake/access").exists());
+    assert!(!cockpit.path("fake/brain-tools").exists());
+}
+
+#[tokio::test]
 async fn codex_turn_uses_the_lead_defaults_and_role_preferences() {
     let cockpit = Cockpit::with_codex();
     let id = create(&cockpit).await;

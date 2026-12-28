@@ -177,18 +177,20 @@ impl Rooms {
         }
     }
 
-    /// Agent-specific Codex configuration for one member. Empty settings are
-    /// omitted so the CLI keeps its own defaults.
-    pub(crate) fn codex_agents(&self, session: Uuid) -> serde_json::Value {
+    /// Check permissions and prepare the role files from the same snapshot.
+    pub(crate) fn codex_member(&self, session: Uuid) -> Option<BrainMember> {
         let key = session.to_string();
-        let tasks = lock(&self.current);
-        let Some(member) = tasks
+        lock(&self.current)
             .iter()
             .flat_map(|task| &task.members)
             .find(|member| member.session_id == key && member.agent == Agent::Codex)
-        else {
-            return json!({});
-        };
+            .cloned()
+    }
+
+    /// Agent-specific Codex configuration for one member. Empty settings are
+    /// omitted so the CLI keeps its own defaults.
+    pub(crate) fn codex_agents(&self, member: &BrainMember) -> serde_json::Value {
+        let session = &member.session_id;
         let mut config = serde_json::Map::new();
         if let Some(max) = member.max_subagents {
             config.insert("max_threads".into(), json!(max));
@@ -392,7 +394,8 @@ mod tests {
                 }],
             }],
         });
-        let config = rooms.codex_agents(session);
+        let member = rooms.codex_member(session).unwrap();
+        let config = rooms.codex_agents(&member);
         assert_eq!(config["max_threads"], 4);
         assert_eq!(config["max_depth"], 2);
         let path = config["cockpit-role-1"]["config_file"].as_str().unwrap();
