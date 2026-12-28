@@ -40,19 +40,30 @@ struct Project {
 #[derive(Default, Serialize, Deserialize)]
 struct Confirmed {
     folders: BTreeSet<String>,
+    /// Folders made anew by cockpit. What the CLI knows of them and of what is in them is
+    /// about earlier ones at the same place.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    renewed: BTreeSet<String>,
+}
+
+impl Confirmed {
+    fn is_renewed(&self, folder: &str) -> bool {
+        let mut places = Path::new(folder).ancestors().filter_map(Path::to_str);
+        places.any(|place| self.renewed.contains(place))
+    }
 }
 
 type Stamp = (SystemTime, u64, u64);
 
-/// The trusted paths in a file, read again only when the file has changed.
-struct Source {
+/// What a file says about trust, read again only when the file has changed.
+struct Source<T> {
     path: PathBuf,
-    parse: fn(&[u8]) -> Option<HashSet<String>>,
-    cache: Mutex<Option<(Stamp, HashSet<String>)>>,
+    parse: fn(&[u8]) -> Option<T>,
+    cache: Mutex<Option<(Stamp, Option<T>)>>,
 }
 
-impl Source {
-    fn new(path: PathBuf, parse: fn(&[u8]) -> Option<HashSet<String>>) -> Self {
+impl<T: Default> Source<T> {
+    fn new(path: PathBuf, parse: fn(&[u8]) -> Option<T>) -> Self {
         Self {
             path,
             parse,
@@ -60,8 +71,8 @@ impl Source {
         }
     }
 
-    /// An unreadable file trusts nothing.
-    fn contains(&self, folder: &str) -> bool {
+    /// Asks what the file holds: nothing if there is none, `None` if it is unreadable.
+    fn ask<R>(&self, question: impl FnOnce(&T) -> R) -> Option<R> {
         let mut cache = lock(&self.cache);
         let stamp = fs::metadata(&self.path)
             .ok()
@@ -69,27 +80,26 @@ impl Source {
             .and_then(|m| Some((m.modified().ok()?, m.len(), m.ino())));
         let Some(stamp) = stamp else {
             *cache = None;
-            return false;
+            return Some(question(&T::default()));
         };
         if cache.as_ref().is_none_or(|(seen, _)| *seen != stamp) {
             // Taken before reading, so a write in between is noticed next time.
-            let folders = fs::read(&self.path).ok().and_then(|raw| (self.parse)(&raw));
-            if folders.is_none() {
+            let content = fs::read(&self.path).ok().and_then(|raw| (self.parse)(&raw));
+            if content.is_none() {
                 tracing::warn!("cannot read trusted folders from {}", self.path.display());
             }
-            *cache = Some((stamp, folders.unwrap_or_default()));
+            *cache = Some((stamp, content));
         }
-        cache
-            .as_ref()
-            .is_some_and(|(_, folders)| folders.contains(folder))
+        let (_, content) = cache.as_ref()?;
+        content.as_ref().map(question)
     }
 }
 
 pub struct TrustStore {
     /// The CLI's file, and its older name, which wins while it exists.
-    claude: Source,
-    claude_legacy: Source,
-    confirmed: Source,
+    claude: Source<HashSet<String>>,
+    claude_legacy: Source<HashSet<String>>,
+    confirmed: Source<Confirmed>,
     writer: Mutex<()>,
 }
 
@@ -98,7 +108,7 @@ impl TrustStore {
         Self {
             claude: Source::new(config.claude_json.clone(), parse_claude),
             claude_legacy: Source::new(config.claude_dir.join(".config.json"), parse_claude),
-            confirmed: Source::new(config.state_dir.join("trusted.json"), parse_confirmed),
+            confirmed: Source::new(config.state_dir.join("trusted.json"), parse),
             writer: Mutex::default(),
         }
     }
@@ -108,10 +118,21 @@ impl TrustStore {
         let Some(folder) = folder.to_str() else {
             return false;
         };
-        self.claude().contains(folder) || self.confirmed.contains(folder)
+        let ours = self
+            .confirmed
+            .ask(|ours| (ours.folders.contains(folder), ours.is_renewed(folder)));
+        match ours {
+            Some((true, _)) => true,
+            Some((false, false)) => {
+                let theirs = self.claude().ask(|trusted| trusted.contains(folder));
+                theirs == Some(true)
+            }
+            // Without our file nobody knows whether the CLI means this very folder.
+            Some((false, true)) | None => false,
+        }
     }
 
-    fn claude(&self) -> &Source {
+    fn claude(&self) -> &Source<HashSet<String>> {
         let has_legacy = fs::metadata(&self.claude_legacy.path).is_ok_and(|m| m.len() > 0);
         if has_legacy {
             &self.claude_legacy
@@ -129,20 +150,41 @@ impl TrustStore {
 
     /// Remembers that the user trusts `folder`, which must be canonical. Blocking.
     pub fn confirm(&self, folder: &Path) -> io::Result<()> {
-        let folder = folder
-            .to_str()
-            .ok_or_else(|| io::Error::other("the folder's path is not valid UTF-8"))?;
+        let folder = utf8(folder)?;
+        self.change(|ours| ours.folders.insert(folder.to_owned()))
+    }
+
+    /// Forgets that `folder` and those in it were trusted, by whomever, as something else is
+    /// about to take its place. It must be canonical but need not exist. Blocking.
+    pub fn doubt(&self, folder: &Path) -> io::Result<()> {
+        let name = utf8(folder)?;
+        self.change(|ours| {
+            let before = ours.folders.len();
+            ours.folders
+                .retain(|known| !Path::new(known).starts_with(folder));
+            ours.renewed.insert(name.to_owned()) || ours.folders.len() != before
+        })
+    }
+
+    /// Saves our file if `edit` says that it has changed something.
+    fn change(&self, edit: impl FnOnce(&mut Confirmed) -> bool) -> io::Result<()> {
         let _writer = lock(&self.writer);
         let mut confirmed: Confirmed = match fs::read(&self.confirmed.path) {
             Ok(raw) => parse(&raw).unwrap_or_default(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Confirmed::default(),
             Err(e) => return Err(e),
         };
-        if !confirmed.folders.insert(folder.to_owned()) {
+        if !edit(&mut confirmed) {
             return Ok(());
         }
         write_private(&self.confirmed.path, &serde_json::to_vec(&confirmed)?)
     }
+}
+
+fn utf8(folder: &Path) -> io::Result<&str> {
+    folder
+        .to_str()
+        .ok_or_else(|| io::Error::other("the folder's path is not valid UTF-8"))
 }
 
 fn parse<T: DeserializeOwned>(raw: &[u8]) -> Option<T> {
@@ -161,10 +203,6 @@ fn parse_claude(raw: &[u8]) -> Option<HashSet<String>> {
     )
 }
 
-fn parse_confirmed(raw: &[u8]) -> Option<HashSet<String>> {
-    Some(parse::<Confirmed>(raw)?.folders.into_iter().collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,7 +213,7 @@ mod tests {
         TrustStore {
             claude: Source::new(dir.join(".claude.json"), parse_claude),
             claude_legacy: Source::new(dir.join(".config.json"), parse_claude),
-            confirmed: Source::new(dir.join("state/trusted.json"), parse_confirmed),
+            confirmed: Source::new(dir.join("state/trusted.json"), parse),
             writer: Mutex::default(),
         }
     }
@@ -229,5 +267,41 @@ mod tests {
         assert_eq!((mode("state"), mode("state/trusted.json")), (0o700, 0o600));
         assert!(!dir.path().join(".claude.json").exists());
         assert!(!dir.path().join("state/trusted.json.tmp").exists());
+    }
+
+    #[test]
+    fn a_renewed_folder_is_trusted_by_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("state/trusted.json");
+        let trusts = |path: &str| store(dir.path()).is_trusted(Path::new(path));
+        let accepted = json!({"hasTrustDialogAccepted": true});
+        let theirs = json!({"projects": {
+            "/w/a": accepted, "/w/a/in": accepted, "/w/ab": accepted}});
+        fs::write(dir.path().join(".claude.json"), theirs.to_string()).unwrap();
+        // As written before there was `renewed`.
+        fs::create_dir(dir.path().join("state")).unwrap();
+        fs::write(&ours, r#"{"folders":["/w/a","/w/a/own","/w/b"]}"#).unwrap();
+        for path in ["/w/a", "/w/a/in", "/w/ab", "/w/a/own", "/w/b"] {
+            assert!(trusts(path), "{path}");
+        }
+
+        let first = store(dir.path());
+        first.doubt(Path::new("/w/a")).unwrap();
+        assert!(!first.is_trusted(Path::new("/w/a")));
+        for path in ["/w/a", "/w/a/in", "/w/a/own"] {
+            assert!(!trusts(path), "{path}");
+        }
+        assert!(trusts("/w/ab") && trusts("/w/b"));
+
+        // The user has the last word, until the folder is made anew once more.
+        first.confirm(Path::new("/w/a")).unwrap();
+        assert!(trusts("/w/a") && !trusts("/w/a/in"));
+        first.doubt(Path::new("/w/a")).unwrap();
+        assert!(!trusts("/w/a"));
+        let kept = fs::read(dir.path().join(".claude.json")).unwrap();
+        assert_eq!(kept, theirs.to_string().into_bytes());
+
+        fs::write(&ours, "{").unwrap();
+        assert!(!trusts("/w/a") && !trusts("/w/ab"));
     }
 }

@@ -1,4 +1,5 @@
-//! Cloning a repository into `WATCH_ROOT` and opening it. That says nothing about trust.
+//! Cloning a repository into `WATCH_ROOT` and opening it. That says nothing about trust, not
+//! even if an earlier folder of that name was trusted.
 
 use std::time::Duration;
 
@@ -64,6 +65,16 @@ async fn make(state: &Shared, source: Source) -> Reply<FolderInfo> {
     command
         .args(["clone", "--quiet", "--", &source.url])
         .arg(&target);
+    // Before anything is there, so that no failure in between leaves it trusted.
+    let shared = state.clone();
+    let name = source.name.clone();
+    blocking(move || shared.trust.doubt(&root.canonicalize()?.join(name)))
+        .await?
+        .map_err(|e| {
+            let ApiFailure(status, _) = not_saved("trusted.json", &e);
+            let words = "Nothing was cloned, as cockpit cannot save that you have yet to trust it";
+            ApiFailure(status, words.into())
+        })?;
     let ran = run(command, Vec::new(), LIMIT, 0).await?;
     if !ran.is_ok() {
         return Err(failure(ran.words()));

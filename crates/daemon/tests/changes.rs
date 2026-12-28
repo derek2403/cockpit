@@ -15,7 +15,7 @@ use protocol::{
 };
 use reqwest::StatusCode;
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod pulls;
@@ -549,6 +549,15 @@ async fn cloning_opens_the_new_folder() {
         home.display()
     );
     fs::write(home.join(".gitconfig"), config).unwrap();
+    // An earlier folder of that name was trusted by the CLI and in cockpit.
+    let tool = home.join("Developer/tool");
+    let places = [&tool, &tool.join("in")].map(|p| p.to_str().unwrap().to_owned());
+    let accepted = json!({ "hasTrustDialogAccepted": true });
+    let theirs = json!({ "projects": { &places[0]: accepted, &places[1]: accepted } }).to_string();
+    let ours = home.join("state/trusted.json");
+    let before = json!({ "folders": places }).to_string();
+    fs::write(home.join("cc/.claude.json"), &theirs).unwrap();
+    fs::write(&ours, &before).unwrap();
     let clone = |url: &str| {
         let request = cockpit
             .http
@@ -566,6 +575,10 @@ async fn cloning_opens_the_new_folder() {
     assert_eq!(info.name, "tool");
     assert!(!info.trusted && info.path.ends_with("/Developer/tool"));
     assert!(home.join("Developer/tool/a.txt").exists());
+    let saved: Value = serde_json::from_slice(&fs::read(&ours).unwrap()).unwrap();
+    assert_eq!(saved, json!({ "folders": [], "renewed": [places[0]] }));
+    let kept = fs::read_to_string(home.join("cc/.claude.json")).unwrap();
+    assert_eq!(kept, theirs);
 
     for (url, status, words) in [
         ("https://git.test/me/tool", 422, "already"),
@@ -579,6 +592,16 @@ async fn cloning_opens_the_new_folder() {
         assert!(error.contains(words), "{error}");
     }
     assert!(!home.join("Developer/none").exists());
+
+    // Nothing is cloned if that cannot be written down.
+    fs::remove_dir_all(&tool).unwrap();
+    fs::write(&ours, &before).unwrap();
+    let state = ours.parent().unwrap();
+    fs::set_permissions(state, fs::Permissions::from_mode(0o500)).unwrap();
+    let res = clone("https://git.test/me/tool.git").await.unwrap();
+    fs::set_permissions(state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!tool.exists());
 }
 
 #[tokio::test]
