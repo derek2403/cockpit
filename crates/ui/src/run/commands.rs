@@ -65,6 +65,11 @@ fn place(command: &str, folder: &str) -> String {
     }
 }
 
+/// Whose actions are out after a tap on those of `id`.
+fn toggled(chosen: Option<u64>, id: u64) -> Option<u64> {
+    (chosen != Some(id)).then_some(id)
+}
+
 #[component]
 pub fn Commands() -> impl IntoView {
     let runs = use_cockpit().runs;
@@ -106,8 +111,7 @@ fn Row(runs: Runs, id: u64, chosen: RwSignal<Option<u64>>) -> impl IntoView {
     });
     let port = Memo::new(move |_| saved.with(|saved| saved.last.as_ref()?.port));
     let is_out = Memo::new(move |_| chosen.get() == Some(id));
-    let toggle =
-        move || chosen.update(|chosen| *chosen = chosen.xor(Some(id)).filter(|c| *c == id));
+    let toggle = move || chosen.update(|chosen| *chosen = toggled(*chosen, id));
     let open = move |_| {
         let saved = saved.get_untracked();
         match saved.last.filter(|last| last.terminal.is_some()) {
@@ -232,6 +236,13 @@ pub fn Suggestions() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_tap_goes_from_one_to_another() {
+        assert_eq!(toggled(None, 1), Some(1));
+        assert_eq!(toggled(Some(2), 1), Some(1));
+        assert_eq!(toggled(Some(1), 1), None);
+    }
 
     #[test]
     fn states_in_words() {
