@@ -369,6 +369,7 @@ mod tests {
             title: "Task".into(),
             goal: "Goal".into(),
             done: false,
+            done_at_ms: None,
             members: vec![BrainMember {
                 session_id: session.to_string(),
                 name: "Lead".into(),

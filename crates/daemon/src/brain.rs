@@ -162,6 +162,13 @@ fn label(text: &str) -> Result<String, ApiFailure> {
     Ok(text)
 }
 
+fn set_done(task: &mut BrainTask, done: bool) {
+    if task.done != done {
+        task.done = done;
+        task.done_at_ms = done.then(|| crate::state::now_ms() as i64);
+    }
+}
+
 /// Whether there is anything to delete or to sum up in this chat.
 async fn was_used(state: &Shared, id: Uuid) -> Result<bool, ApiFailure> {
     if let Some(chat) = state.chats.get(id)
@@ -260,6 +267,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
                 title: label(title)?,
                 goal: goal.to_owned(),
                 done: false,
+                done_at_ms: None,
                 members: vec![],
             });
             (next.len() - 1, path)
@@ -314,7 +322,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
         | BrainAction::Close { .. }
         | BrainAction::DeleteClusters { .. }
         | BrainAction::Delete { .. } => {}
-        BrainAction::SetDone { done, .. } => next[index].done = done,
+        BrainAction::SetDone { done, .. } => set_done(&mut next[index], done),
         BrainAction::Invite {
             name,
             agent,

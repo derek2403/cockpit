@@ -76,9 +76,24 @@ pub(super) struct Ledger {
     push_blocked: bool,
 }
 
+/// Summaries from before they were marked follow the request for them.
+fn mark_summaries(messages: &mut [PlanMessage]) {
+    let mut closing = false;
+    for message in messages {
+        if message.session_id.is_none() {
+            closing = message.text == FAREWELL;
+        } else {
+            message.closing |= closing;
+        }
+    }
+}
+
 impl Ledger {
     pub(super) fn load(dir: &Path) -> Self {
         let mut saved: Self = read_private(&dir.join(FILE));
+        for messages in saved.messages.values_mut() {
+            mark_summaries(messages);
+        }
         // Restarting must never silently spend another turn.
         for message in saved.messages.values_mut().flatten() {
             if message.state == PlanState::Pending {
@@ -689,6 +704,7 @@ async fn ask(
         at_ms: now_ms() as i64,
         state: PlanState::Done,
         recipients: leads.iter().map(|m| m.name.clone()).collect(),
+        closing: false,
     });
     for (lead, (_, _, slot)) in leads.iter().zip(&starts) {
         messages.push(PlanMessage {
@@ -699,6 +715,7 @@ async fn ask(
             at_ms: now_ms() as i64,
             state: PlanState::Pending,
             recipients: Vec::new(),
+            closing,
         });
     }
     // Reserve all reply slots before spending a turn. start returns
@@ -752,7 +769,7 @@ pub(super) async fn close(
         }
     }
     task.members = used;
-    task.done = true;
+    set_done(task, true);
     let task = task.clone();
     state.brain.save(roster).await?;
     state.notify(DashboardEvent::BrainChanged);

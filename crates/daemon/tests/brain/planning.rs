@@ -391,7 +391,7 @@ async fn clusters_of_a_finished_task_leave_a_summary_and_their_chats_go() {
     }
     let close = json!({"type":"close","id":id});
     let task = action(&cockpit, close.clone()).await;
-    assert!(task.done && task.members.len() == 2);
+    assert!(task.done && task.done_at_ms.is_some() && task.members.len() == 2);
     let plan = settled(&cockpit, &id).await;
     assert_eq!(plan.messages.len(), 3);
     assert!(
@@ -431,7 +431,7 @@ async fn clusters_of_a_finished_task_leave_a_summary_and_their_chats_go() {
     assert!(
         plan.messages[4..]
             .iter()
-            .all(|m| m.state == PlanState::Done && !m.text.is_empty())
+            .all(|m| m.state == PlanState::Done && m.closing && !m.text.is_empty())
     );
     // Again, with nobody left to ask.
     action(&cockpit, close).await;

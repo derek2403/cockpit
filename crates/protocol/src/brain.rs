@@ -9,6 +9,9 @@ pub struct BrainTask {
     pub title: String,
     pub goal: String,
     pub done: bool,
+    /// When it was marked done. Unknown for tasks from before this was kept.
+    #[serde(default)]
+    pub done_at_ms: Option<i64>,
     /// The first member may edit. All others run in plan mode.
     pub members: Vec<BrainMember>,
 }
@@ -179,6 +182,9 @@ pub struct PlanMessage {
     /// Names at the time of sending, even if a cluster is later renamed.
     #[serde(default)]
     pub recipients: Vec<String>,
+    /// The summary that a cluster leaves when its task is done.
+    #[serde(default)]
+    pub closing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
