@@ -2,6 +2,7 @@ use super::Room;
 use crate::{
     agent::AgentMark,
     api,
+    format::plural,
     icons::{Glyph, Icon},
     route::encode,
 };
@@ -21,6 +22,8 @@ pub(super) struct BoardRoom {
     revision: StoredValue<u64>,
     revise: RwSignal<bool>,
     settings: RwSignal<bool>,
+    /// The id and title of a card that is about to go.
+    deleting: RwSignal<Option<(String, String)>>,
 }
 impl BoardRoom {
     fn load(self) {
@@ -121,7 +124,7 @@ pub(super) fn import_message(room: Room, message_id: String) {
                 .await
                 {
                     Ok(_) => {
-                        if room.tab.is_disposed() {
+                        if room.busy.is_disposed() {
                             return;
                         }
                         room.cockpit.brain.plan_changes.set(());
@@ -161,6 +164,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         revision: StoredValue::default(),
         revise: RwSignal::default(),
         settings: RwSignal::default(),
+        deleting: RwSignal::default(),
     };
     Effect::new(move || {
         room.cockpit.brain.plan_changes.track();
@@ -228,6 +232,10 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                 })
             })
     };
+    let no_checks = move || {
+        br.board
+            .with(|b| b.as_ref().is_some_and(|b| b.commands.is_empty()))
+    };
     let preview = RwSignal::new(false);
     let reviewed_revision = StoredValue::new(None::<u64>);
     let changed =
@@ -244,9 +252,9 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                 .count()
         });
         if n == 0 {
-            "Review plan".into()
+            "Start cards".to_owned()
         } else {
-            format!("Review {}", crate::format::plural(n as u32, "draft"))
+            format!("Start {}", plural(n as u32, "card"))
         }
     };
     let approve = move |_| {
@@ -269,7 +277,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
             {
                 preview.set(false);
                 br.error.set(Some(format!(
-                    "Assign a lead to “{}” before approving the plan.",
+                    "Choose a cluster for “{}” first.",
                     c.draft.title
                 )));
                 return;
@@ -298,7 +306,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                         .filter(|c| c.state == CardState::Done)
                         .count();
                     if b.commands.is_empty() {
-                        "Set project checks before approving cards.".into()
+                        "First set the checks that say if a card is done.".into()
                     } else {
                         format!(
                             "{accepted} of {} done · Up to {} at once",
@@ -314,7 +322,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         <section class="brain-board" aria-label="Task board" node_ref=scroller on:scroll=move |_|{
             if let Some(el)=scroller.get(){crate::dom::storage::set(&position.get_value(),&el.scroll_top().to_string());}
         }>
-            <nav class="board-filters" aria-label="Filter cards">
+            <nav class="board-filters" aria-label="Filter cards" hidden=move ||br.board.with(|b|b.as_ref().is_none_or(|b|b.cards.is_empty()))>
                 {["All", "Failed", "Interrupted", "Review", "Working", "Waiting", "Done"].into_iter().map(|name|{
                     let count=move ||br.board.with(|b|b.iter().flat_map(|b|&b.cards).filter(|c|matches_filter(name,c.state)).count());
                     view!{<button type="button" data-filter=name aria-pressed=move ||(filter.get()==name).to_string()
@@ -327,19 +335,23 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
             <header class="board-head">
                 <p>{progress}</p>
                 <div class="board-actions">
-                    <button class="button" disabled=disabled on:click=settings><Icon glyph=Glyph::Settings/>"Project checks"</button>
+                    <button class="button" class:is-primary=no_checks disabled=disabled on:click=settings><Icon glyph=Glyph::Settings/>"Checks"</button>
                     <button class="button" disabled=disabled on:click=new><Icon glyph=Glyph::Plus/>"Add card"</button>
-                    <button class="button is-primary" disabled=no_plan on:click=review>{review_label}</button>
+                    <Show when=move || !no_checks()>
+                        <button class="button is-primary" disabled=no_plan on:click=review>{review_label}</button>
+                    </Show>
                     {move ||preview.get().then(||view!{
-                        <dialog class="dialog board-modal" aria-label="Review plan" node_ref=modal() on:close=move |_|preview.set(false)>
-                            <div class="board-detail">
-                                <h3>"Review plan"</h3>
+                        <dialog class="dialog brain-dialog" aria-label="Start these cards?" node_ref=modal() on:close=move |_|preview.set(false)>
+                            <div class="dialog-head"><h2>"Start these cards?"</h2>
+                                <button type="button" class="icon-button" aria-label="Close" on:click=move |_|preview.set(false)><Icon glyph=Glyph::Close/></button>
+                            </div>
+                            <div class="brain-fields">
                                 {move || br.board.get().zip(room.task.get()).map(|(board,task)|view!{<Preview board=board task=task room=room/>})}
-                                <Show when=changed><p role="alert" class="board-error">"The board changed. Reopen the preview to confirm the updated plan."</p></Show>
-                                <footer class="board-actions">
-                                    <button class="button" on:click=move |_|preview.set(false)>"Cancel"</button>
-                                    <button class="button is-primary" disabled=move ||no_plan()||changed() on:click=approve>"Approve plan"</button>
-                                </footer>
+                                <Show when=changed><p role="alert" class="error-box">"The board changed. Close this and open it again to see the new plan."</p></Show>
+                            </div>
+                            <div class="brain-buttons">
+                                <button type="button" class="button" on:click=move |_|preview.set(false)>"Cancel"</button>
+                                <button type="button" class="button is-primary" disabled=move ||no_plan()||changed() on:click=approve>{review_label}</button>
                             </div>
                         </dialog>
                     })}
@@ -359,6 +371,9 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                             <header><h4>{label}</h4><span>{move ||cards().len()}</span></header>
                             {move ||sorted().into_iter().map(|card|view!{<Card room=br card=card />}).collect_view()}
                             {(state==CardState::Draft).then(||view!{
+                                <Show when=move ||br.board.with(|b|b.as_ref().is_some_and(|b|b.cards.is_empty()))>
+                                    <p class="board-note">"No cards yet. Add one, or press Make cards in the planning chat."</p>
+                                </Show>
                                 <button hidden=move||filter.get()!="All" class="board-add" disabled=disabled on:click=new><Icon glyph=Glyph::Plus/>"Add card"</button>
                             })}
                         </section>
@@ -369,6 +384,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                 <button class="button" on:click=move |_|filter.set("All")>"No cards left here · Show all"</button>
             </Show>
             {move || br.editing.get().map(|draft|view!{<Editor room=br draft=draft />})}
+            {move || br.deleting.get().map(|(card,title)|view!{<Delete room=br card=card title=title />})}
             {move || br.detail.get().and_then(|id|br.board.with(|b|b.as_ref()?.cards.iter().find(|c|c.id==id).cloned())).map(|card|view!{<Detail room=br card=card />})}
         </section>
     }
@@ -412,7 +428,7 @@ fn Preview(board: Board, task: protocol::BrainTask, room: Room) -> impl IntoView
     }
     let mut ready = 0;
     for card in board.cards.iter().filter(|c| c.state == CardState::Draft) {
-        let mut status = "Assign a lead".to_string();
+        let mut status = "Has no cluster".to_string();
         let mut who = String::new();
         if let Some(m) = owner(card) {
             let folder = m.folder.as_deref().unwrap_or(&task.folder);
@@ -424,30 +440,26 @@ fn Preview(board: Board, task: protocol::BrainTask, room: Room) -> impl IntoView
                 .map(|c| c.draft.title.as_str())
                 .collect::<Vec<_>>();
             status = if !needs.is_empty() {
-                format!(
-                    "Requires acceptance and merge verification · {}",
-                    needs.join(", ")
-                )
+                format!("Starts once accepted and merged: {}", needs.join(", "))
             } else if checkout_busy(&occupied, &task.folder, folder) {
-                "Waiting for checkout".into()
+                "Waits for its folder".into()
             } else if slots == 0 {
-                "Waiting for capacity".into()
+                "Waits for a free place".into()
             } else {
                 slots -= 1;
                 occupied.insert(folder);
                 ready += 1;
-                "Ready for scheduling".into()
+                "Starts now".into()
             };
         }
         rows.push(view!{<div class="preview-row"><b>{card.draft.title.clone()}</b><p>{who}</p><small>{status}</small></div>});
     }
     let n = rows.len();
     view! {
-        <p>{format!("{ready} ready before live checks · Up to {} at once across this project",board.max_parallel)}</p>
+        <p>{format!("{ready} can start now. Up to {} run at once in this project.",board.max_parallel)}</p>
         {rows}
-        <h4>"Project checks"</h4><pre>{board.commands.join("\n")}</pre>
-        <p>{format!("One lead turn per card plus one possible repair each. Up to {} lead turns.",2*n)}</p>
-        <p class="board-note">"The scheduler verifies merges, checkout availability, provider limits and budgets. You decide what to merge or push."</p>
+        <div><p class="muted">"When a card is finished, cockpit runs these checks:"</p><pre class="board-checks">{board.commands.join("\n")}</pre></div>
+        <p class="muted">{format!("One prompt per card, and one more if a check fails: up to {}. Limits and budgets still count. Nothing is merged or pushed without you.",2*n)}</p>
     }
 }
 
@@ -482,7 +494,7 @@ fn lane(group: CardState, state: CardState) -> bool {
 fn state_name(state: CardState) -> &'static str {
     match state {
         CardState::Draft => "Draft",
-        CardState::Queued => "Queued",
+        CardState::Queued => "Waiting to start",
         CardState::Running => "Running",
         CardState::Checking => "Checking",
         CardState::Review => "Review",
@@ -501,69 +513,107 @@ fn Card(room: BoardRoom, card: BoardCard) -> impl IntoView {
             .find(|member| member.session_id == card.draft.session_id)
             .cloned()
     });
-    let card_id = card.id.clone();
     let title = card.draft.title.clone();
-    let card_state = card.state;
+    let state = card.state;
     let assigned = lead.is_some();
+    // Those that are done hold nothing up any more.
     let needs = room.board.with_untracked(|b| {
-        b.as_ref()
-            .map(|b| {
-                b.cards
-                    .iter()
-                    .filter(|c| card.draft.depends_on.contains(&c.id) && c.state != CardState::Done)
-                    .map(|c| c.draft.title.clone())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default()
+        let cards = b.iter().flat_map(|b| &b.cards);
+        let open =
+            cards.filter(|c| card.draft.depends_on.contains(&c.id) && c.state != CardState::Done);
+        open.map(|c| c.draft.title.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
     });
-    let edit = move |revise: bool| {
-        room.error.set(None);
-        room.settings.set(false);
-        room.editing_id.set(Some(card_id.clone()));
-        room.revise.set(revise);
-        room.editing.set(Some(card.draft.clone()));
-    };
-    let edit = Callback::new(edit);
-    let id = StoredValue::new(card.id);
+    let is_lane = matches!(
+        state,
+        CardState::Running | CardState::Review | CardState::Done
+    );
+    let error = card.error.clone();
+    let id = StoredValue::new(card.id.clone());
     view! {
-        <article class="board-card" data-state=state_name(card_state) style:order=priority(card_state).to_string()>
+        <article class="board-card" class:needs-you=priority(state)==0 style:order=priority(state).to_string()>
             <button class="board-card-title" on:click=move |_| room.detail.set(Some(id.get_value()))>
-                <b>{title}</b><span>{state_name(card_state)}</span>
+                <b>{title}</b><span class:is-lane=is_lane>{state_name(state)}</span>
             </button>
             {lead.map(|member| {
                 let name = member.name.clone(); let agent = member.agent; let session_id = member.session_id.clone();
                 let folder = member.folder.clone().unwrap_or_else(|| room.room.task.with(|task|task.as_ref().map(|task|task.folder.clone()).unwrap_or_default()));
-                view! { <button class="board-lead" on:click=move |_| room.room.cockpit.navigate(folder.clone(), Some(session_id.clone()), false)><AgentMark agent=agent/>{name}</button> }
+                view! { <button class="board-lead" title="Open this chat" on:click=move |_| room.room.cockpit.navigate(folder.clone(), Some(session_id.clone()), false)><AgentMark agent=agent/>{name}</button> }
             })}
-            {(!assigned).then(||view!{<small class="board-blocker">"Choose a lead"</small>})}
-            {(!needs.is_empty()).then(||view!{<small>{format!("Needs {needs}")}</small>})}
-            {(!card.error.is_empty()).then(||view!{<small class="board-blocker">{card.error.clone()}</small>})}
-            {(card_state!=CardState::Done).then(||view!{
-                <div class="board-card-actions">
-                    {matches!(card_state,CardState::Running|CardState::Checking|CardState::Queued).then(||view!{
-                        <button class="button" disabled=room.busy on:click=move |_|room.act(BoardAction::Stop{card:id.get_value()})>"Stop"</button>
-                    })}
-                    {(card_state==CardState::Review).then(||view!{
-                        <button class="button is-primary" disabled=room.busy on:click=move |_|room.act(BoardAction::Accept{card:id.get_value()})>"Accept"</button>
-                    })}
-                    {matches!(card_state,CardState::Review|CardState::Failed).then(||view!{
-                        <button class="button" disabled=room.busy on:click=move |_|edit.run(true)>"Revise"</button>
-                    })}
-                    {matches!(card_state, CardState::Draft | CardState::Failed | CardState::Interrupted).then(||view!{
-                        <button class="button" disabled=room.busy on:click=move |_|edit.run(false)>"Edit card"</button>
-                        <button class="icon-button" disabled=room.busy aria-label="Delete card" on:click=move |_|{
-                            if web_sys::window().is_some_and(|w|w.confirm_with_message("Delete this card?").unwrap_or(false)){
-                                room.act(BoardAction::Delete{card:id.get_value()});
-                            }
-                        }><Icon glyph=Glyph::Trash/></button>
-                    })}
-                    {(card_state==CardState::Queued && !card.error.is_empty()).then(||view!{
-                        <button class="button" disabled=room.busy on:click=move |_|room.act(BoardAction::Refresh)>"Check merges"</button>
-                    })}
-                </div>
-            })}
+            {(!assigned).then(||view!{<small class="board-blocker">"Has no cluster"</small>})}
+            {(!needs.is_empty() && state!=CardState::Done).then(||view!{<small>{format!("After {needs}")}</small>})}
+            {(!error.is_empty()).then(||view!{<small class="board-blocker">{error}</small>})}
+            <Actions room=room card=card />
         </article>
+    }
+}
+
+/// What can be done with a card, on the board and in its details.
+#[component]
+fn Actions(room: BoardRoom, card: BoardCard) -> impl IntoView {
+    let state = card.state;
+    let is_stuck = state == CardState::Queued && !card.error.is_empty();
+    let id = StoredValue::new(card.id);
+    let draft = StoredValue::new(card.draft);
+    let edit = move |revise: bool| {
+        room.error.set(None);
+        room.settings.set(false);
+        room.editing_id.set(Some(id.get_value()));
+        room.revise.set(revise);
+        room.editing.set(Some(draft.get_value()));
+        room.detail.set(None);
+    };
+    let act = move |action: fn(String) -> BoardAction| {
+        room.act(action(id.get_value()));
+        room.detail.set(None);
+    };
+    let delete = move |_| {
+        let title = draft.with_value(|d| d.title.clone());
+        room.deleting.set(Some((id.get_value(), title)));
+        room.detail.set(None);
+    };
+    let disabled =
+        move || room.busy.get() || room.room.task.with(|t| t.as_ref().is_none_or(|t| t.done));
+    (state != CardState::Done).then(|| view! {
+        <div class="board-card-actions">
+            {matches!(state,CardState::Running|CardState::Checking|CardState::Queued).then(||view!{
+                <button class="button" disabled=disabled on:click=move |_|act(|card|BoardAction::Stop{card})>{if state==CardState::Queued {"Do not start"} else {"Stop"}}</button>
+            })}
+            {(state==CardState::Review).then(||view!{
+                <button class="button is-primary" disabled=disabled on:click=move |_|act(|card|BoardAction::Accept{card})>"Accept"</button>
+            })}
+            {matches!(state,CardState::Review|CardState::Failed).then(||view!{
+                <button class="button" class:is-primary=state==CardState::Failed disabled=disabled on:click=move |_|edit(true)>"Ask for changes"</button>
+            })}
+            {matches!(state, CardState::Draft | CardState::Failed | CardState::Interrupted).then(||view!{
+                <button class="button" disabled=disabled on:click=move |_|edit(false)>"Edit"</button>
+                <button class="icon-button" disabled=disabled aria-label="Delete card" title="Delete card" on:click=delete><Icon glyph=Glyph::Trash/></button>
+            })}
+            {is_stuck.then(||view!{
+                <button class="button" disabled=disabled on:click=move |_|{room.act(BoardAction::Refresh);room.detail.set(None)}>"Check merges"</button>
+            })}
+        </div>
+    })
+}
+
+#[component]
+fn Delete(room: BoardRoom, card: String, title: String) -> impl IntoView {
+    let dialog = modal();
+    let close = move || room.deleting.set(None);
+    let card = StoredValue::new(card);
+    view! {
+        <dialog class="dialog brain-dialog" node_ref=dialog aria-label="Delete this card?" on:close=move |_|close()>
+            <div class="dialog-head"><h2>"Delete this card?"</h2>
+                <button type="button" class="icon-button" aria-label="Close" on:click=move |_|close()><Icon glyph=Glyph::Close/></button>
+            </div>
+            <div class="brain-fields"><p>{title}</p></div>
+            <div class="brain-buttons">
+                <button type="button" class="button" on:click=move |_|close()>"Cancel"</button>
+                <button type="button" class="button is-delete" disabled=room.busy
+                    on:click=move |_|{room.act(BoardAction::Delete{card:card.get_value()});close()}>"Delete"</button>
+            </div>
+        </dialog>
     }
 }
 
@@ -586,6 +636,7 @@ fn Editor(room: BoardRoom, draft: CardDraft) -> impl IntoView {
     let id = room.editing_id.get_untracked();
     let id_exists = id.is_some();
     let excluded_id = StoredValue::new(id.clone());
+    let id_shown = id.clone();
     let feedback = RwSignal::new(String::new());
     let revising = room.revise.get_untracked();
     let leads = room.room.task.with_untracked(|task| {
@@ -642,125 +693,152 @@ fn Editor(room: BoardRoom, draft: CardDraft) -> impl IntoView {
             },
         });
     };
+    let close = move || {
+        room.editing.set(None);
+        room.error.set(None);
+    };
+    let has_others = room.board.with_untracked(|b| {
+        b.iter()
+            .flat_map(|b| &b.cards)
+            .any(|c| Some(&c.id) != id_shown.as_ref())
+    });
+    let (heading, confirm) = match (settings, revising, id_exists) {
+        (true, ..) => ("Checks", "Save"),
+        (_, true, _) => ("Ask for changes", "Save"),
+        (.., true) => ("Edit card", "Save"),
+        _ => ("New card", "Add card"),
+    };
     view! {
-       <dialog class="dialog board-modal" node_ref=dialog aria-labelledby="board-editor-title"
-           on:close=move |_|{room.editing.set(None);room.error.set(None)}>
-       <form class="board-editor" on:submit=move |e|{e.prevent_default();save(())}>
-       <h3 id="board-editor-title">{if settings{"Project checks"}else if revising{"Revise card"}else if id_exists{"Edit card"}else{"New card"}}</h3>
-    <Show when=move ||revising><label>"Feedback for the lead"<textarea required rows="4" prop:value=move||feedback.get() on:input=move|e|feedback.set(event_target_value(&e)) /></label></Show>
-       <Show when=move ||settings>
-           <label>"Commands (one per line, up to 16)"
-               <textarea rows="5" spellcheck="false" placeholder="cargo test" prop:value=move||commands.get()
-                   on:input=move|e|commands.set(event_target_value(&e)) />
-           </label>
-           <label>"Maximum parallel cards (1–8)"
-               <input type="number" min="1" max="8" required prop:value=move||parallel.get().to_string()
-                   on:input=move|e|parallel.set(event_target_value(&e).parse().unwrap_or(2)) />
-           </label>
-           <p class="board-note">"These checks apply to every task in this project. Cockpit runs each line in the lead’s checkout using /bin/sh. Only enter commands you trust. A failed check allows one repair turn."</p>
-       </Show>
-       <Show when=move ||!settings && !revising>
-           <label>"Title"
-               <input required maxlength="120" prop:value=move||title.get() on:input=move|e|title.set(event_target_value(&e)) />
-           </label>
-           <label>"Instructions"
-               <textarea rows="4" maxlength="8000" prop:value=move||details.get() on:input=move|e|details.set(event_target_value(&e)) />
-           </label>
-           <label>"Lead"
-               <select required prop:value=move||session.get() on:change=move|e|session.set(event_target_value(&e))>
-                   <option value="">"Choose a lead"</option>
-                   {leads.clone().into_iter().map(|m|{
-                       let label=if m.helper.is_some(){"helper"}else if m.options.plan{"plan only"}
-                           else if m.folder.is_some(){"managed checkout"}else{"shared checkout"};
-                       let selected = m.session_id == session.get_untracked();
-                       view!{<option value=m.session_id selected=selected>{format!("{} · {label}",m.name)}</option>}
-                   }).collect_view()}
-               </select>
-           </label>
-           <fieldset class="board-deps">
-               <legend>"Prerequisites"</legend>
-               {move||room.board.with(|b|b.as_ref().map(|b|b.cards.iter()
-                   .filter(|c|Some(c.id.as_str())!=excluded_id.get_value().as_deref())
-                   .map(|c|{
-                       let cid=StoredValue::new(c.id.clone());
-                       let label=c.draft.title.clone();
-                       view!{<label class="board-check">
-                           <input type="checkbox" prop:checked=move||deps.with(|ds|ds.contains(&cid.get_value()))
-                               on:change=move |_|deps.update(|ds|{
-                                   let key=cid.get_value();
-                                   if ds.contains(&key) {ds.retain(|d|*d!=key)} else {ds.push(key)}
-                               })/>
-                           {label}
-                       </label>}
-                   }).collect_view()).unwrap_or_default())}
-           </fieldset>
-           <p class="board-note">"Shared checkouts run one card at a time. Each parallel lead needs a separate managed checkout."</p>
-       </Show>
-       {move ||room.error.get().map(|e|view!{<div class="board-error" role="alert">{e}</div>})}
-       <footer><button type="button" class="button" on:click=move |_|{room.editing.set(None);room.error.set(None)}>"Cancel"</button><button type="submit" class="button is-primary" disabled=room.busy>{if settings{"Save settings"}else if revising{"Save revision"}else{"Save card"}}</button></footer>
-       </form></dialog>}
+    <dialog class="dialog brain-dialog" node_ref=dialog aria-labelledby="board-editor-title" on:close=move |_|close()>
+    <div class="dialog-head"><h2 id="board-editor-title">{heading}</h2>
+        <button type="button" class="icon-button" aria-label="Close" on:click=move |_|close()><Icon glyph=Glyph::Close/></button>
+    </div>
+    <form on:submit=move |e|{e.prevent_default();save(())}>
+    <div class="brain-fields">
+    <Show when=move ||revising><label>"What should change?"<textarea required rows="4" prop:value=move||feedback.get() on:input=move|e|feedback.set(event_target_value(&e)) /></label>
+           <p class="muted">"The card goes back to the backlog with this. Start it again from there."</p></Show>
+    <Show when=move ||settings>
+        <p class="muted">"Commands that must pass before a card goes to Review, for every task of this project. A cluster gets one try to repair a failed check."</p>
+        <label>"Commands, one per line"
+            <textarea class="board-commands" rows="4" spellcheck="false" autocapitalize="off" placeholder="cargo test" prop:value=move||commands.get()
+                on:input=move|e|commands.set(event_target_value(&e)) />
+        </label>
+        <label>"Cards at the same time, up to 8"
+            <input type="number" min="1" max="8" prop:value=move||parallel.get().to_string()
+                on:input=move|e|parallel.set(event_target_value(&e).parse().unwrap_or(2)) />
+        </label>
+        <p class="muted">"They run on this Mac, in the folder of the cluster. Enter only commands you trust."</p>
+    </Show>
+    <Show when=move ||!settings && !revising>
+        <label>"Title"
+            <input required maxlength="120" prop:value=move||title.get() on:input=move|e|title.set(event_target_value(&e)) />
+        </label>
+        <label>"What to do"
+            <textarea rows="4" maxlength="8000" prop:value=move||details.get() on:input=move|e|details.set(event_target_value(&e)) />
+        </label>
+        <label>"Cluster"
+            <select required prop:value=move||session.get() on:change=move|e|session.set(event_target_value(&e))>
+                <option value="">"Choose a cluster"</option>
+                {leads.clone().into_iter().map(|m|{
+                    let label=if m.helper.is_some(){"helper"}else if m.options.plan{"only plans"}
+                        else if m.folder.is_some(){"own copy"}else{"shared folder"};
+                    let selected = m.session_id == session.get_untracked();
+                    view!{<option value=m.session_id selected=selected>{format!("{} · {label}",m.name)}</option>}
+                }).collect_view()}
+            </select>
+        </label>
+        <p class="muted">"Only clusters with their own copy can run cards at the same time."</p>
+        <Show when=move ||has_others>
+        <fieldset class="board-deps">
+            <legend>"Start after"</legend>
+            {move||room.board.with(|b|b.as_ref().map(|b|b.cards.iter()
+                .filter(|c|Some(c.id.as_str())!=excluded_id.get_value().as_deref())
+                .map(|c|{
+                    let cid=StoredValue::new(c.id.clone());
+                    let label=c.draft.title.clone();
+                    view!{<label class="brain-role-edit">
+                        <input type="checkbox" prop:checked=move||deps.with(|ds|ds.contains(&cid.get_value()))
+                            on:change=move |_|deps.update(|ds|{
+                                let key=cid.get_value();
+                                if ds.contains(&key) {ds.retain(|d|*d!=key)} else {ds.push(key)}
+                            })/>
+                        {label}
+                    </label>}
+                }).collect_view()).unwrap_or_default())}
+        </fieldset>
+        </Show>
+    </Show>
+    </div>
+    {move ||room.error.get().map(|e|view!{<div class="error-box" role="alert">{e}</div>})}
+    <div class="brain-buttons">
+        <button type="button" class="button" on:click=move |_|close()>"Cancel"</button>
+        <button type="submit" class="button is-primary" disabled=room.busy>{confirm}</button>
+    </div>
+    </form></dialog>}
 }
 
 #[component]
 fn Detail(room: BoardRoom, card: BoardCard) -> impl IntoView {
     let dialog = modal();
-    let id = StoredValue::new(card.id);
-    let draft = StoredValue::new(card.draft.clone());
-    let edit = move |revise| {
-        room.detail.set(None);
-        room.error.set(None);
-        room.settings.set(false);
-        room.editing_id.set(Some(id.get_value()));
-        room.revise.set(revise);
-        room.editing.set(Some(draft.get_value()));
+    let close = move || room.detail.set(None);
+    let tries = match card.attempts {
+        0 | 1 => String::new(),
+        n => format!(" · {n} attempts"),
     };
+    let shown = card.clone();
+    let session = StoredValue::new(card.draft.session_id.clone());
     let lead = room.room.task.with_untracked(|t| {
         let task = t.as_ref()?;
         let member = task
             .members
             .iter()
             .find(|m| m.session_id == card.draft.session_id)?;
-        Some((
-            member.name.clone(),
-            member.folder.clone().unwrap_or_else(|| task.folder.clone()),
-        ))
+        let folder = member.folder.clone().unwrap_or_else(|| task.folder.clone());
+        Some((member.name.clone(), folder))
     });
-    let context = lead
+    let place = lead
         .as_ref()
-        .map(|(name, f)| format!("{name} · {}", checkout(room.room, f)));
-    let disabled =
-        move || room.busy.get() || room.room.task.with(|t| t.as_ref().is_none_or(|t| t.done));
+        .map(|(name, folder)| format!(" · {name} · {}", checkout(room.room, folder)));
+    let changes = move |folder: String| {
+        let cockpit = room.room.cockpit;
+        cockpit.navigate(folder, Some(session.get_value()), false);
+        crate::left::show(cockpit, crate::left::Page::Git);
+    };
+    let checks = move |_| {
+        room.error.set(None);
+        room.editing_id.set(None);
+        room.revise.set(false);
+        room.settings.set(true);
+        room.editing.set(Some(CardDraft::default()));
+        room.detail.set(None);
+    };
     view! {
-    <dialog class="dialog board-modal" node_ref=dialog on:close=move |_|room.detail.set(None) aria-label="Card details">
-    <section class="board-detail"><button class="button board-close" on:click=move |_|room.detail.set(None)>"Close"</button><h3>{card.draft.title}</h3><p class="board-state">{state_name(card.state)}{format!(" · {}",crate::format::plural(card.attempts.into(),"attempt"))}</p><p>{context}</p><pre>{card.draft.details}</pre>
-    {(!card.result.is_empty()).then(||view!{<section><h4>"Outcome"</h4><pre>{card.result}</pre></section>})}
-    {(!card.check_result.is_empty()).then(||view!{<section><h4>"Checks"</h4><pre>{card.check_result}</pre></section>})}
-    {(card.state==CardState::Review && card.commit.is_none()).then(||view!{<p class="board-note">"Commit any changes in Source control before accepting this card."</p>})}
-    {card.commit.as_ref().map(|commit|view!{<p>"Commit "<code>{commit.clone()}</code>" · Dependent branches must contain this commit."</p>})}
-    {(!card.error.is_empty()).then(||view!{<section class="board-error"><h4>"Error"</h4><pre>{card.error}</pre></section>})}
-    <footer class="board-actions">
-        {lead.map(|(_,folder)|view!{<button class="button" on:click=move |_|{
-            let cockpit=room.room.cockpit;
-            cockpit.navigate(folder.clone(),Some(draft.get_value().session_id),false);
-            crate::left::show(cockpit,crate::left::Page::Git);
-        }>"Source control"</button>})}
-        {(card.state==CardState::Review).then(||view!{<button class="button is-primary" disabled=disabled on:click=move |_|{
-            room.detail.set(None);room.act(BoardAction::Accept{card:id.get_value()});
-        }>"Accept"</button>})}
-        {matches!(card.state,CardState::Review|CardState::Failed).then(||view!{<button class="button" disabled=disabled on:click=move |_|edit(true)>"Revise"</button>})}
-        {matches!(card.state,CardState::Draft|CardState::Interrupted).then(||view!{<button class="button" disabled=disabled on:click=move |_|edit(false)>"Edit card"</button>})}
-        {(card.state==CardState::Failed).then(||view!{<button class="button" disabled=disabled on:click=move |_|{
-            room.detail.set(None);room.settings.set(true);room.editing_id.set(None);room.revise.set(false);room.editing.set(Some(CardDraft::default()));
-        }>"Project checks"</button>})}
-    </footer>
-    </section></dialog>}
+    <dialog class="dialog brain-dialog" node_ref=dialog on:close=move |_|close() aria-label="Card details">
+        <div class="dialog-head"><h2>{card.draft.title}</h2>
+            <button type="button" class="icon-button" aria-label="Close" on:click=move |_|close()><Icon glyph=Glyph::Close/></button>
+        </div>
+        <div class="brain-fields board-detail">
+            <p class="muted">{state_name(card.state)}{tries}{place}</p>
+            {(!card.error.is_empty()).then(||view!{<p class="error-box">{card.error}</p>})}
+            {(!card.draft.details.trim().is_empty()).then(||view!{<p>{card.draft.details}</p>})}
+            {(!card.result.is_empty()).then(||view!{<section><h4>"Result"</h4><p>{card.result}</p></section>})}
+            {(!card.check_result.is_empty()).then(||view!{<section><h4>"Checks"</h4><pre>{card.check_result}</pre></section>})}
+            {(card.state==CardState::Review && card.commit.is_none()).then(||view!{<p class="muted">"Commit its changes under Source control before you accept it."</p>})}
+            {card.commit.as_ref().map(|commit|view!{<p class="muted">"Accepted at commit "<code>{commit.chars().take(7).collect::<String>()}</code></p>})}
+            <div class="board-links">
+                {lead.filter(|_|!matches!(card.state,CardState::Draft|CardState::Queued)).map(|(_,folder)|view!{<button type="button" class="button" on:click=move |_|changes(folder.clone())>"See its changes"</button>})}
+                {(card.state==CardState::Failed).then(||view!{<button type="button" class="button" on:click=checks>"Change the checks"</button>})}
+            </div>
+            <Actions room=room card=shown />
+        </div>
+    </dialog>}
 }
 
 fn modal() -> NodeRef<html::Dialog> {
     let dialog = NodeRef::<html::Dialog>::new();
     Effect::new(move || {
         if let Some(el) = dialog.get() {
-            let _ = el.show_modal();
+            crate::dom::show_modal(&el);
         }
     });
     dialog

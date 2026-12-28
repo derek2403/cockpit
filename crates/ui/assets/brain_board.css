@@ -11,14 +11,14 @@
   overflow: auto;
   padding: 18px clamp(10px, 2vw, 24px) max(24px, var(--bottom));
 }
-.board-head, .board-actions, .board-card-actions, .board-lane > header, .board-editor footer {
+.board-head, .board-actions, .board-card-actions, .board-lane > header {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 .board-head { justify-content: space-between; margin-bottom: 18px; }
-.board-head p, .board-card small, .board-note, .board-state, .board-lane > header {
+.board-head p, .board-card small, .board-note, .board-lane > header {
   color: var(--muted);
   font-size: var(--size-meta);
   line-height: 1.5;
@@ -81,7 +81,6 @@
 }
 .board-card-title { flex-direction: column; align-items: start; width: 100%; line-height: 1.4; }
 .board-card-title span, .board-lead, .board-add { font-size: var(--size-meta); color: var(--muted); }
-.board-card[data-state="Failed"] .board-card-title span { color: var(--error-text); }
 .board-card .board-blocker { color: var(--high); }
 .board-card-title:hover b, .board-lead:hover { color: var(--link); }
 .board-card-actions { width: 100%; padding-top: 4px; }
@@ -91,28 +90,20 @@
 .board-add:hover { background: var(--hover); }
 .board-error { color: var(--error-text); margin-bottom: 12px; overflow-wrap: anywhere; }
 .board-error .button { margin-left: 8px; }
-.dialog.board-modal { padding: 20px; width: min(530px, calc(100vw - 24px)); overflow: auto; }
-.board-editor, .board-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-.board-editor h3, .board-detail h3 { font-size: var(--size-title); overflow-wrap: anywhere; }
-.board-editor label { display: flex; flex-direction: column; gap: 6px; }
-.board-editor input:not([type=checkbox]), .board-editor textarea, .board-editor select {
-  min-width: 0;
-  width: 100%;
-  min-height: 40px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  padding: 9px;
-  background: var(--field);
-  color: var(--text);
-  font: inherit;
-}
-.board-editor fieldset { display: grid; gap: 9px; border: 1px solid var(--line); padding: 10px; border-radius: var(--radius); }
-.board-editor fieldset:not(:has(label)) { display: none; }
-.board-editor .board-check { flex-direction: row; align-items: center; overflow-wrap: anywhere; }
-.board-editor footer { justify-content: flex-end; }
-.board-detail pre, .board-detail code { overflow-wrap: anywhere; white-space: pre-wrap; }
-.board-detail pre { max-height: 34vh; overflow: auto; font-size: var(--size-meta); }
-.board-close { justify-self: end; }
+.board-card.needs-you { border-color: var(--error); }
+.board-card.needs-you .board-card-title span { color: var(--error-text); }
+.board-lane > .board-note { padding: 4px 3px 10px; }
+.board-deps { display: grid; gap: 4px; min-width: 0; padding: 0; border: 0; }
+.board-deps label { min-height: 30px; }
+.board-deps legend { margin-bottom: 8px; font-weight: 500; }
+.board-deps .brain-role-edit { font-weight: 400; }
+.brain-dialog .board-commands { font-family: var(--mono); }
+.board-checks { margin-top: 10px; font: var(--size-meta) / 18px var(--mono); white-space: pre-wrap; }
+.board-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.board-links:empty { display: none; }
+.board-detail p { white-space: pre-wrap; }
+.board-detail h4 { margin-bottom: 4px; font-weight: 600; }
+.board-detail pre { max-height: 34vh; overflow: auto; font: var(--size-meta) / 18px var(--mono); white-space: pre-wrap; }
 @container (max-width: 810px) {
   .board-head { gap: 12px; }
 }
@@ -120,10 +111,6 @@
   .board-actions { width: 100%; }
   .board-actions .button { flex: 1; min-height: 38px; }
 }
-@media (max-width: 620px) {
-  .board-editor input, .board-editor select, .board-editor textarea { font-size: 16px !important; }
-}
-
 .board-filters {
   display:flex; flex-wrap:wrap; gap:6px; position:sticky; top:-18px;
   background:var(--bg); z-index:1; padding:10px 0; margin:-10px 0 6px;
@@ -139,7 +126,7 @@
 .board-filters [data-filter="Failed"] { color:var(--error-text); }
 .board-filters [data-filter="Interrupted"], .board-filters [data-filter="Review"] { color:var(--high); }
 .board-filters [aria-pressed="true"] { border-color:var(--text); color:var(--text); background:var(--hover); }
-.board-filters [hidden], .board-lane[hidden], .board-add[hidden] { display:none; }
+.board-filters[hidden], .board-filters [hidden], .board-lane[hidden], .board-add[hidden] { display:none; }
 .board-lanes.filtered { grid-template-columns:minmax(0, 1fr); }
 .board-lanes.filtered .board-lane { max-width:650px; }
 @container (max-width:810px) {
@@ -156,4 +143,8 @@
 
 .preview-row { padding:10px 12px; background:var(--side); border:1px solid var(--line); border-radius:var(--radius); overflow-wrap:anywhere; }
 .preview-row small { color:var(--muted); }
-.board-detail footer { justify-content:flex-end; }
+.preview-row p { color:var(--muted); font-size:var(--size-meta); }
+/* The lane says it already, where there are lanes. */
+@container (min-width:811px) {
+  .board-card-title .is-lane { display:none; }
+}
