@@ -10,10 +10,12 @@ use std::{
 use protocol::{MAX_COMMAND_BYTES, MAX_COMMAND_NAME, Suggestion};
 use serde_json::Value;
 
+use super::output::is_unseen;
+
 const MAX_FILE: u64 = 512 << 10;
-const MAX_SUGGESTIONS: usize = 40;
+const MAX_SUGGESTIONS: usize = 100;
 /// From one file.
-const MAX_EACH: usize = 20;
+const MAX_EACH: usize = 40;
 const MAX_FOLDERS: usize = 60;
 /// Of the folder looked at, before it is said to have too much in it.
 const MAX_ENTRIES: usize = 2_000;
@@ -54,7 +56,7 @@ fn folders(root: &Path) -> Vec<String> {
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| !name.starts_with('.') && !SKIPPED.contains(&name.as_str()))
-        .filter(|name| !name.contains(char::is_control))
+        .filter(|name| !name.contains(is_unseen))
         .collect();
     folders.sort_unstable();
     folders.truncate(MAX_FOLDERS);
@@ -80,18 +82,19 @@ impl Place<'_> {
     }
 
     fn add(&mut self, source: &str, name: &str, command: String, about: &str) {
-        let is_usable = !command.contains(char::is_control)
+        let is_usable = ![name, &command].iter().any(|text| text.contains(is_unseen))
             && command.len() <= MAX_COMMAND_BYTES
             && name.chars().count() <= MAX_COMMAND_NAME;
         let from_here = |s: &&Suggestion| s.source == source && s.folder == self.folder;
         if is_usable && self.found.iter().filter(from_here).count() < MAX_EACH {
             let about = about.split_whitespace().collect::<Vec<_>>().join(" ");
+            let about = about.chars().filter(|c| !is_unseen(*c));
             self.found.push(Suggestion {
                 name: name.to_owned(),
                 command,
                 folder: self.folder.clone(),
                 source: source.to_owned(),
-                about: about.chars().take(MAX_ABOUT).collect(),
+                about: about.take(MAX_ABOUT).collect(),
             });
         }
     }
@@ -315,6 +318,21 @@ mod tests {
             ("web/package.json", named),
         ];
         assert_eq!(found(&files), ["web: yarn run dev"]);
+    }
+
+    #[test]
+    fn many_scripts_and_hidden_characters() {
+        let scripts: Vec<_> = (10..40).map(|n| format!("\"s{n}\":\"x\"")).collect();
+        let package = format!("{{\"scripts\":{{{}}}}}", scripts.join(","));
+        let files = [("package.json", package.as_str()), ("web/go.mod", "")];
+        assert_eq!(found(&files).len(), 33);
+
+        let dir = tempfile::tempdir().unwrap();
+        let odd = "{\"scripts\":{\"a\":\"ls \u{202e}x\",\"b\u{202e}\":\"ls\"}}";
+        fs::write(dir.path().join("package.json"), odd).unwrap();
+        let found = find(dir.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].about, "ls x");
     }
 
     #[test]
