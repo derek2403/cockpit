@@ -417,9 +417,10 @@ fn heat(now: Option<Temperature>) -> impl IntoView {
         <div class="mac-heat" class:is-high=kind == Heat::Hot class:is-critical=kind == Heat::VeryHot>
             <dl>
                 <div class="mac-chip">
-                    <dt>"Temperature"</dt>
+                    <dt>{if now.is_some_and(|now| now.hottest.is_some()) { "CPU average" } else { "Temperature" }}</dt>
                     <dd>{now.map_or("\u{2013}".into(), |now| format!("{:.0} \u{b0}C", now.chip))}</dd>
                 </div>
+                {part("Hottest spot", now.and_then(|now| now.hottest))}
                 {part("SSD", now.and_then(|now| now.disk))}
                 {part("Battery", now.and_then(|now| now.battery))}
             </dl>

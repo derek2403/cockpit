@@ -730,9 +730,11 @@ told why it asks, nor the id of the call.
   - *Status and processes* are read on request, every 5 s while the section is open and in
     sight. Names come from the kernel and never from `ps`, where a process can put its
     arguments. Apps that listen are left out unless they were started in a project.
-  - *Temperature* (`mac/heat.rs`) comes from the sensors through calls of IOKit that Apple does not
-    document. They are looked up while running, so a macOS without them costs only the number.
-    It needs no root. The chip counts as hot from 80 degrees and as very hot from 95.
+  - *Temperature* comes from sensors that Apple does not document. It needs no root. That of the
+    processor is the average of its cores, `Tp..` and `Te..` of the SMC (`mac/smc.rs`), with the
+    hottest beside it. The `PMU tdie` sensors of IOKit (`mac/heat.rs`) stand in where the SMC has
+    no such names: on an M4 Pro at work they were 20 degrees below the average and 50 below the
+    hottest. The average counts as hot from 80 degrees and as very hot from 95.
   - *Stopping* is decided here: never the daemon, its ancestors, its descendants and their
     process groups, other users' processes, those of macOS, or Tailscale, which the page itself
     needs. One process is named by pid and start, checked again right before the signal.
