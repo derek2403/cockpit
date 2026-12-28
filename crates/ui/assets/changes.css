@@ -923,7 +923,7 @@
 .tree-body > p, .tree-empty { margin: 10px 0; }
 .tree-empty { color: var(--muted); line-height: 1.5; }
 .tree-body .error-box { margin: 6px 0 12px; }
-.tree-row {
+.worktree-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -931,10 +931,10 @@
   padding: 14px 0;
 }
 
-.tree-row + .tree-row { border-top: 1px solid var(--line); }
-.tree-row .tree-info { flex: 1 1 200px; }
-.tree-row .changes-note { width: 100%; }
-.tree-row .tree-actions { justify-content: flex-start; }
+.worktree-row + .worktree-row { border-top: 1px solid var(--line); }
+.worktree-row .tree-info { flex: 1 1 200px; }
+.worktree-row .changes-note { width: 100%; }
+.worktree-row .tree-actions { justify-content: flex-start; }
 .tree-create, .tree-confirm { display: grid; gap: 12px; padding-top: 8px; }
 .tree-create label { display: grid; gap: 5px; font-weight: 500; }
 .tree-create input, .tree-create select {
@@ -952,8 +952,8 @@
 .tree-confirm .is-remove { background: var(--error-text); color: var(--bg); }
 
 @media (max-width: 520px) {
-  .tree-row .tree-actions { width: 100%; }
-  .tree-row .tree-actions .button { flex: 1; padding: 0 6px; }
+  .worktree-row .tree-actions { width: 100%; }
+  .worktree-row .tree-actions .button { flex: 1; padding: 0 6px; }
   .tree-current { flex-wrap: wrap; }
   .tree-current .tree-info { flex-basis: 120px; }
   .tree-current > .button { padding: 0 8px; }

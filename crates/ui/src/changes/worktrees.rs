@@ -42,7 +42,7 @@ fn TreeRow(
         "Clean"
     };
     view! {
-        <li class="tree-row">
+        <li class="worktree-row">
             <div class="tree-info">
                 <strong>{tree.branch}</strong>
                 <span>{agent_name(tree.agent)}" · "{comparison(tree.ahead,tree.behind)}" · "{status}</span>
@@ -282,7 +282,7 @@ pub(super) fn Worktrees(review: Review, door: Door) -> impl IntoView {
                                 <ul>{page.other.into_iter().map(|checkout| {
                                     let kind=if checkout.primary{"Primary checkout"}else{"Linked checkout"};
                                     view!{
-                                        <li class="tree-row">
+                                        <li class="worktree-row">
                                             <div class="tree-info">
                                                 <strong>{checkout.branch.unwrap_or_else(||"Detached HEAD".into())}</strong>
                                                 <span>{kind}" · "{short(&checkout.head).to_owned()}</span>
