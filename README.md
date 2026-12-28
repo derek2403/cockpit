@@ -108,6 +108,7 @@ How to use it: [docs/BRAIN.md](docs/BRAIN.md#board-v1)
 
 - Project file tree and search beside the chat
 - Search inside files, with match case, whole word, regular expressions and "Only in"
+- Quick open with `Cmd P` or `Ctrl P`: files, chats of all projects and actions
 - Browse your home folder in a window like the Finder
 - Move, copy, rename, upload and download, with deleted files in the Trash
 - View code in colour, HTML, Markdown, PDF, CSV, Excel (`.xlsx`), pictures, video and sound

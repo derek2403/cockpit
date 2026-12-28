@@ -6,6 +6,7 @@ use crate::files::FilesButton;
 use crate::icons::{Glyph, Icon, Logo};
 use crate::mac::MacButton;
 use crate::opener::{Standing, standing};
+use crate::palette::PaletteButton;
 use crate::picker::ChatBar;
 use crate::state::{Connection, Drawer, use_cockpit};
 use crate::theme::ThemeButton;
@@ -53,6 +54,7 @@ pub fn Header() -> impl IntoView {
                 </Show>
             </Show>
             <UpdateButton />
+            <PaletteButton />
             <FilesButton />
             <button
                 type="button"

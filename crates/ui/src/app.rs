@@ -319,6 +319,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
     provide_context(Explorer::new(cockpit));
     provide_context(Previews::new());
     provide_context(crate::textsearch::TextSearch::new(cockpit));
+    provide_context(crate::palette::Door::new());
 
     listen(&window(), "popstate", move |_| {
         let route = Route::parse(&fragment());
@@ -494,6 +495,7 @@ fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoVi
             <MacDialog />
             <crate::library::Dialog />
             <crate::rewind::Dialog />
+            <crate::palette::Palette />
             <PreviewsDialog />
             <UpdateDialog />
             <ScheduleDialog />

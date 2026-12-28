@@ -1,0 +1,85 @@
+/* Quick open. Its rows are those of mention.css. */
+
+.palette {
+  --row: 32px;
+
+  width: min(600px, calc(100vw - 24px));
+  max-height: none;
+  margin-top: calc(var(--bar) + var(--top) + 8px);
+  padding: 0;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.palette-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.palette-field > .icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.palette-field input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  border: 0;
+  outline: 0;
+  background: none;
+  text-overflow: ellipsis;
+}
+
+/* An on-screen keyboard leaves only `--page-height` of the page. */
+.palette-list {
+  max-height: min(24rem, calc(var(--page-height, 100dvh) - var(--bar) - var(--top) - 84px));
+  padding: 4px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.palette .mention-row > :is(.type-icon, .palette-mark, .icon) {
+  flex: none;
+  width: 16px;
+}
+
+.palette-mark {
+  display: grid;
+  place-items: center;
+}
+
+.palette-row {
+  display: none;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .palette {
+    --row: 44px;
+  }
+
+  .palette-field input {
+    height: 44px;
+  }
+}
+
+@media (max-width: 800px) {
+  .palette {
+    margin-top: calc(var(--top) + 8px);
+  }
+
+  .palette-list {
+    max-height: calc(var(--page-height, 100dvh) - var(--top) - var(--bottom) - 76px);
+  }
+
+  .palette-button {
+    display: none;
+  }
+
+  .foot-button.palette-row {
+    display: flex;
+  }
+}

@@ -84,6 +84,7 @@ pub fn ChatsPage() -> impl IntoView {
                     on:input=move |event| filter.set(event_target_value(&event))
                 />
             </div>
+            <crate::palette::PaletteRow />
             <button type="button" class="foot-button search-chats" hidden=move || is_empty.get() on:click=move |_| library.search(false)>
                 <Icon glyph=Glyph::Search /><span>"Search chats"</span>
             </button>

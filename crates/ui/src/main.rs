@@ -39,6 +39,7 @@ mod markdown;
 mod mascot;
 mod mention;
 mod opener;
+mod palette;
 mod panel;
 mod picker;
 mod planning;
