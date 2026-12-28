@@ -6,12 +6,12 @@
 
 use leptos::html;
 use leptos::prelude::*;
-use protocol::DEVICE_TOKEN_PREFIX;
+use protocol::{DEVICE_TOKEN_PREFIX, NewDevice};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure, HEALTH_TIMEOUT_MS};
 use crate::devices;
-use crate::dom::{fragment, set_fragment, sleep};
+use crate::dom::{fragment, set_fragment, sleep, storage};
 use crate::push;
 use crate::route::token_from;
 use crate::settings::{Settings, check_token};
@@ -20,12 +20,32 @@ use crate::state::Gate;
 /// How long another tab may take to see what this one has saved, and the other way round.
 const SETTLE_MS: u32 = 300;
 
+/// The token that this device has asked for, until it knows that it has it. If the answer is
+/// lost, it asks for the same one again, so that the Mac does not list it twice.
+const WANTED_KEY: &str = "cockpit.token.wanted";
+
+fn wanted_token() -> Option<String> {
+    storage::get(WANTED_KEY).or_else(|| {
+        let mut secret = [0; 32];
+        let crypto = window().crypto().ok()?;
+        crypto.get_random_values_with_u8_array(&mut secret).ok()?;
+        let digits: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+        let token = format!("{DEVICE_TOKEN_PREFIX}{digits}");
+        storage::set(WANTED_KEY, &token);
+        Some(token)
+    })
+}
+
 /// Exchanges the main token. Older daemons have nothing to exchange it for, so there it stays.
 pub async fn trade(settings: &Settings, timeout_ms: u32) -> Result<Settings, Failure> {
     if settings.is_device() {
         return api::usage(settings).await.map(|_| settings.clone());
     }
-    match api::add_device(settings, devices::own_name(), timeout_ms).await {
+    let device = NewDevice {
+        name: devices::own_name(),
+        token: wanted_token(),
+    };
+    match api::add_device(settings, &device, timeout_ms).await {
         Ok(made) => Ok(Settings {
             token: made.token,
             ..settings.clone()
@@ -38,10 +58,19 @@ pub async fn trade(settings: &Settings, timeout_ms: u32) -> Result<Settings, Fai
 /// Saves what came of it, unless another tab has changed the token since `before`. Whichever
 /// token is not needed any more is signed out.
 pub async fn keep(before: &Settings, new: &Settings) {
-    if Settings::load().token != before.token {
-        return drop_device(new).await;
+    let stored = Settings::load().token;
+    if stored != before.token {
+        // Two tabs may have asked for the same one.
+        if stored != new.token {
+            storage::set(WANTED_KEY, "");
+            drop_device(new).await;
+        }
+        return;
     }
     new.save();
+    if new.is_device() {
+        storage::set(WANTED_KEY, "");
+    }
     if new.token == before.token {
         return;
     }
@@ -108,11 +137,19 @@ pub fn fall_back(token: String, gate: RwSignal<Gate>) {
     });
 }
 
-/// Tells the Mac, if it can be reached, that this device is leaving.
+/// Tells the Mac, if it can be reached, that this device is leaving. Its token may be on its way.
 pub fn leave(settings: Settings) {
+    let wanted = storage::get(WANTED_KEY).map(|token| Settings {
+        token,
+        ..settings.clone()
+    });
+    storage::set(WANTED_KEY, "");
     spawn_local(async move {
         push::leave(&settings).await;
         drop_device(&settings).await;
+        if let Some(wanted) = wanted {
+            drop_device(&wanted).await;
+        }
     });
 }
 

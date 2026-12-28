@@ -35,6 +35,7 @@ features = [
   "ClipboardEvent",
   "ClipboardItem",
   "CloseEvent",
+  "Crypto",
   "CssStyleDeclaration",
   "CustomEvent",
   "CustomEventInit",

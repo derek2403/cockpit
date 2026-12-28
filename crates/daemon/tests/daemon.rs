@@ -771,6 +771,44 @@ async fn a_device_is_signed_out_alone_and_at_once() {
     assert!(!log.contains("device-"), "{log}");
 }
 
+/// The answer to the first attempt may have been lost.
+#[tokio::test]
+async fn asking_twice_for_a_device_makes_one_entry() {
+    let cockpit = Cockpit::start();
+    let token = format!("device-{}", "0a".repeat(32));
+    let body = json!({"name": "iPad", "token": token});
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let (status, made) = cockpit
+            .call(TOKEN, Method::POST, "/api/devices", body.clone())
+            .await;
+        assert_eq!((status, &made["token"]), (201, &json!(token)));
+        ids.push(made["id"].clone());
+    }
+    assert_eq!(ids[0], ids[1]);
+    let list: Vec<Value> = cockpit.json("/api/devices").await;
+    assert_eq!(list.len(), 1);
+
+    // One more time without room on the disk does not sign out who is in already.
+    let state = cockpit.path("state");
+    let set = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o500);
+    let (status, _) = cockpit
+        .call(TOKEN, Method::POST, "/api/devices", body)
+        .await;
+    set(0o700);
+    assert_eq!(status, 500);
+    assert_eq!(cockpit.usage_with(&token).await, 200);
+
+    for bad in ["", "device-", "device-0a", &"0a".repeat(35), TOKEN] {
+        let body = json!({"name": "iPad", "token": bad});
+        let (status, _) = cockpit
+            .call(TOKEN, Method::POST, "/api/devices", body)
+            .await;
+        assert_eq!(status, 400, "{bad:?}");
+    }
+}
+
 /// `tailscale serve` can pass several clients on over one connection.
 #[tokio::test]
 async fn signing_out_over_a_shared_connection_is_answered() {

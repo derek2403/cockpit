@@ -318,10 +318,10 @@ pub async fn mentioned_files(
 /// [`Failure::NotFound`].
 pub async fn add_device(
     settings: &Settings,
-    name: String,
+    device: &NewDevice,
     timeout_ms: u32,
 ) -> Result<DeviceToken, Failure> {
-    let json = serde_json::to_string(&NewDevice { name }).ok();
+    let json = serde_json::to_string(device).ok();
     exchange(settings, "POST", "/api/devices", json, timeout_ms).await
 }
 

@@ -193,27 +193,48 @@ impl Devices {
         devices
     }
 
-    /// Also says which devices had to make room.
-    fn add(&self, name: String, token: &str) -> (Uuid, Vec<Uuid>) {
+    fn add(&self, name: String, token: &str) -> Added {
         let now = now_ms();
+        let hash = hash(token);
+        let mut known = lock(&self.known);
+        known.look();
+        if let Some(device) = known.devices.iter_mut().find(|d| d.hash == hash) {
+            device.name = name;
+            device.seen_ms = now;
+            return Added {
+                id: device.id,
+                is_new: false,
+                gone: Vec::new(),
+            };
+        }
         let device = Device {
             id: Uuid::new_v4(),
             name,
             created_ms: now,
             seen_ms: now,
-            hash: hash(token),
+            hash,
         };
         let id = device.id;
-        let mut known = lock(&self.known);
-        known.look();
         let mut by_age: Vec<_> = known.devices.iter().map(|d| (d.seen_ms, d.id)).collect();
         by_age.sort_unstable();
         by_age.truncate((by_age.len() + 1).saturating_sub(MAX_DEVICES));
         let gone: Vec<_> = by_age.into_iter().map(|(_, id)| id).collect();
         known.sign_out(&gone, None);
         known.devices.push(device);
-        (id, gone)
+        Added {
+            id,
+            is_new: true,
+            gone,
+        }
     }
+}
+
+struct Added {
+    id: Uuid,
+    /// Not so when the device asks again, not having got the first answer.
+    is_new: bool,
+    /// The devices that had to make room.
+    gone: Vec<Uuid>,
 }
 
 impl Known {
@@ -277,6 +298,21 @@ fn checked(name: &str) -> Result<String, &'static str> {
     }
 }
 
+fn new_token() -> Result<String, ApiFailure> {
+    let mut secret = [0; 32];
+    SystemRandom::new()
+        .fill(&mut secret)
+        .map_err(|_| internal())?;
+    Ok(format!("{DEVICE_TOKEN_PREFIX}{}", hex(&secret)))
+}
+
+/// As long as those made here.
+fn is_token(token: &str) -> bool {
+    token.strip_prefix(DEVICE_TOKEN_PREFIX).is_some_and(|rest| {
+        rest.len() == 64 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 /// `GET /api/devices`
 pub async fn list(
     State(state): State<Shared>,
@@ -298,16 +334,19 @@ pub async fn add(
             "Only the access token of the Mac can sign in a device".into(),
         ));
     }
-    let Json(NewDevice { name }) = body.map_err(|e| ApiFailure(e.status(), e.body_text()))?;
+    let Json(NewDevice { name, token }) =
+        body.map_err(|e| ApiFailure(e.status(), e.body_text()))?;
     let name = checked(&name).map_err(bad_request)?;
-    let mut secret = [0; 32];
-    SystemRandom::new()
-        .fill(&mut secret)
-        .map_err(|_| internal())?;
-    let token = format!("{DEVICE_TOKEN_PREFIX}{}", hex(&secret));
-    let (id, gone) = state.devices.add(name, &token);
+    let token = match token {
+        Some(token) if is_token(&token) => token,
+        Some(_) => return Err(bad_request("That cannot be the token of a device")),
+        None => new_token()?,
+    };
+    let Added { id, is_new, gone } = state.devices.add(name, &token);
     if let Err(e) = clean_up(&state, gone).await {
-        lock(&state.devices.known).sign_out(&[id], None);
+        if is_new {
+            lock(&state.devices.known).sign_out(&[id], None);
+        }
         return Err(ApiFailure(e.0, "The device could not be saved".into()));
     }
     let id = id.to_string();
@@ -384,13 +423,13 @@ mod tests {
     fn the_device_unseen_longest_makes_room() {
         let devices = devices();
         let ids: Vec<_> = (0..MAX_DEVICES)
-            .map(|i| devices.add("x".into(), &format!("device-{i}")).0)
+            .map(|i| devices.add("x".into(), &format!("device-{i}")).id)
             .collect();
         for (i, device) in lock(&devices.known).devices.iter_mut().enumerate() {
             device.seen_ms = 1_000 - i as u64;
         }
         assert_eq!(devices.enter("device-49", None), Some(ids[49]));
-        let (new, gone) = devices.add("y".into(), "device-new");
+        let Added { id: new, gone, .. } = devices.add("y".into(), "device-new");
         assert_eq!(gone, [ids[48]]);
         assert_eq!(devices.enter("device-48", None), None);
         assert_eq!(devices.enter("device-new", None), Some(new));

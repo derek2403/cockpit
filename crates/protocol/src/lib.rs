@@ -1222,9 +1222,13 @@ pub struct PushTarget {
 pub const DEVICE_TOKEN_PREFIX: &str = "device-";
 
 /// `POST /api/devices`, only with the main token: signs in a device.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewDevice {
     pub name: String,
+    /// The token that the device would like: the prefix and 64 random hex digits. Asking again
+    /// with the same one, as after a lost answer, makes no second entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 /// The answer to it, and the only time that the token is shown.
