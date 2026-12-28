@@ -47,7 +47,8 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
         messages.track();
         if pinned.get_value() {
             request_animation_frame(move || {
-                if let Some(el) = scroll.get_untracked() {
+                // The page may be gone by the next frame.
+                if let Some(el) = scroll.try_get_untracked().flatten() {
                     el.set_scroll_top(el.scroll_height());
                 }
             });
@@ -99,8 +100,9 @@ pub(super) fn Conversation(room: Room) -> impl IntoView {
         suggest.run("Combine the leads’ replies into one project plan. List owners, handoffs and checks. Flag unresolved choices and save agreed decisions to project memory.");
     };
     let can_combine = move || {
-        !busy()
-            && !done()
+        // First, as the rest is gone when the task is deleted.
+        !done()
+            && !busy()
             && draft.with(String::is_empty)
             && !selected.with(Vec::is_empty)
             && messages.with(|ms| {
@@ -252,6 +254,8 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
                 .cloned()
         })
     });
+    // Asked once more while the page of a deleted task goes away.
+    let has_lead = move || lead.try_with(Option::is_some).unwrap_or_default();
     let open = move |_| {
         if let (Some(member), Some(task)) = (lead.get_untracked(), room.task.get_untracked()) {
             room.cockpit.navigate(
@@ -292,7 +296,7 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
                     view!{<button type="button" title="Open lead chat" disabled=move ||lead.with(Option::is_none) on:click=open>
                         {move ||lead.get().map(|m|view!{ <AgentMark agent=m.agent/> })}
                         <b>{name}</b>
-                        <Show when=move ||lead.with(Option::is_some)><Icon glyph=Glyph::Chevron/></Show>
+                        <Show when=has_lead><Icon glyph=Glyph::Chevron/></Show>
                     </button>}.into_any()
                 }}
                 <time title=dom::local_minute(at)>{dom::local_clock(at)}</time>
