@@ -1,0 +1,301 @@
+# Setting up cockpit
+
+This guide takes you from a fork to a signed-in cockpit running on your own Mac, then covers
+the optional features, updates and removal.
+
+cockpit runs on **macOS only**. It runs as you, from the time you log in to the Mac's desktop.
+
+> [!WARNING]
+> Whoever has cockpit's access token has a shell on your Mac. Treat the token and the login
+> URL like a password, and keep the daemon on loopback or inside your own Tailscale network.
+
+## 1. Prerequisites
+
+| What | How to get it | Notes |
+| --- | --- | --- |
+| Xcode Command Line Tools | `xcode-select --install` | Brings the compiler and `git`. |
+| Rust 1.91 or later | [rustup.rs](https://rustup.rs) | Use the rustup installer, so that the Update button finds `cargo`. |
+| WebAssembly target | `rustup target add wasm32-unknown-unknown` | The interface is compiled to WebAssembly. |
+| Trunk | `brew install trunk` or `cargo install trunk --locked` | Builds the interface. |
+| Claude Code | [Install guide](https://docs.claude.com/en/docs/claude-code/setup) | Run `claude` once and **sign in** before you install cockpit. Tested with 2.1.357. |
+
+`openssl`, which makes the access token, comes with macOS. Node is not needed to build
+cockpit. The first build downloads dependencies, so you need to be online.
+
+Optional, and each can be added later:
+
+| What | For |
+| --- | --- |
+| [Codex CLI](https://github.com/openai/codex), signed in with `codex login` | Codex chats |
+| [GitHub CLI](https://cli.github.com), signed in with `gh auth login` | Pull requests |
+| [Tailscale](https://tailscale.com) | Using cockpit from other devices, and dev site previews |
+
+Open a new terminal after installing these, then check that they are found:
+
+```sh
+cargo --version && trunk --version && claude --version
+rustup target list --installed | grep wasm32-unknown-unknown
+```
+
+## 2. Fork and clone
+
+Fork the repository on GitHub, then clone your fork:
+
+```sh
+mkdir -p ~/Developer
+cd ~/Developer
+git clone https://github.com/<you>/cockpit.git
+cd cockpit
+git remote add upstream https://github.com/derek2403/cockpit.git
+```
+
+The Update button relies on three things, so it is best to set them up now:
+
+- Clone with Git. A downloaded ZIP cannot be updated from the page.
+- Keep the branch name `main`.
+- Leave the clone where it is after installing. If you move it, run the installer again.
+
+A clone inside your home folder, outside Documents and Desktop, avoids macOS privacy prompts.
+
+## 3. Install
+
+Run this from Terminal.app or over ssh:
+
+```sh
+deploy/install.sh
+```
+
+The first build takes a few minutes. The script then:
+
+- installs the program, the interface and your settings in `~/.cockpit`;
+- writes `~/.cockpit/env` with a new random access token;
+- adds a LaunchAgent, `local.cockpit`, which starts cockpit when you log in;
+- starts it at <http://127.0.0.1:4123> and checks that it answers.
+
+macOS may ask on the Mac's screen whether cockpit may open folders such as Documents.
+
+The script expects `~/Developer` to exist, which the commands above take care of. To start
+somewhere else, change `WATCH_ROOT` in `~/.cockpit/env` and run the script again.
+
+## 4. Sign in and send your first prompt
+
+```sh
+~/.cockpit/bin/cockpit-login
+```
+
+This copies your login URL to the clipboard. Paste it into the browser's address bar. Then:
+
+1. Open a project folder.
+2. If cockpit asks **Trust this folder?**, confirm it. Prompts are refused until you do.
+   Folders you already trusted in Claude Code are not asked about again.
+3. Send a prompt.
+
+Folders must be inside your home folder. Hidden folders, `~/Library` and the home folder
+itself cannot be opened.
+
+## 5. Settings
+
+Settings are in `~/.cockpit/env`, one `KEY=value` per line. Put a value that contains spaces
+or a dollar sign in single quotes.
+
+| Setting | What it does |
+| --- | --- |
+| `WATCH_ROOT` | Where the dialog for opening a folder starts. |
+| `CLAUDE_DIR` | Claude Code's data folder, usually `~/.claude`. |
+| `BIND_ADDR` | Address to listen on. Keep the default, `127.0.0.1:4123`. |
+| `AGENT_AUTH_TOKEN` | The access token, at least 32 characters. |
+| `CLAUDE_BIN` | Full path of `claude`. |
+| `CODEX_BIN` | Path of `codex`, if it is not found by itself. |
+| `TAILSCALE_BIN` | Path of `tailscale`, if it is not found by itself. |
+| `CLAUDE_PERMISSION_MODE` | Permission mode for prompts from the web, such as `acceptEdits`. Unset, your Claude Code settings decide. |
+| `ALLOWED_ORIGIN` | Only for [hosting the page yourself](#appendix-hosting-the-page-on-your-own-server). |
+| `COCKPIT_TERMINAL_KEEP_MINUTES` | How long a terminal outlives its page. 30 by default. |
+
+Leave `COCKPIT_STATE_DIR` and `UI_DIR` as the installer wrote them.
+
+After a change, restart cockpit. This ends running prompts and terminals:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/local.cockpit
+```
+
+cockpit does not read your shell profile, so variables exported in `~/.zshrc` do not reach it.
+
+## 6. Optional features
+
+### Use it from a tablet, phone or another computer
+
+1. Install Tailscale on the Mac and on the other device, and sign in to the same tailnet.
+2. Turn on MagicDNS and HTTPS Certificates on the DNS page of the Tailscale admin console.
+3. On the Mac, run `tailscale serve --bg 4123`. With the Tailscale app, the command may be at
+   `/Applications/Tailscale.app/Contents/MacOS/Tailscale`.
+4. Open the `https://<mac>.<tailnet>.ts.net` address it prints.
+5. On the Mac, run `~/.cockpit/bin/cockpit-login --copy` and paste the token into the sign-in
+   form on the other device.
+
+Leave `BIND_ADDR` on loopback. The Mac has to be awake and logged in to be reached; **Keep
+awake** in cockpit helps, but closing the lid still puts it to sleep.
+
+To install cockpit as an app on an iPad or iPhone, add it to the home screen.
+
+### Dev site previews
+
+With Tailscale set up as above, cockpit can open what runs at localhost on the Mac from any
+device in your tailnet. It runs `tailscale serve` itself on ports 8443 to 8450.
+
+### Permission questions from your editor or terminal
+
+cockpit can also answer when Claude Code asks for permission outside it. This adds one hook
+to Claude Code's settings. See the change first, then make it:
+
+```sh
+~/.cockpit/bin/cockpit hooks install --dry-run
+~/.cockpit/bin/cockpit hooks install
+```
+
+### Wake the Mac for scheduled prompts
+
+```sh
+sudo ~/.cockpit/bin/cockpit wake install
+```
+
+This lets cockpit schedule wake times with `pmset` without a password, and nothing else.
+
+### Notifications
+
+Turn them on in cockpit, on an `https` address or on the Mac itself. There are no keys to
+create. On an iPad or iPhone (iOS 16.4 or later), add cockpit to the home screen first.
+
+### See the Mac's screen
+
+Turn on **System Settings → General → Sharing → Screen Sharing**, then sign in from the page
+with a Mac user who is allowed to share the screen.
+
+### Codex, pull requests and Brain
+
+- **Codex**: install it, run `codex login`, then restart cockpit ([section 5](#5-settings)).
+  If cockpit still does not find it, set `CODEX_BIN`.
+- **Pull requests**: run `gh auth login`. Publish your branch before you open one.
+- **Committing and pushing** use your own Git setup and cannot ask for a password, so set
+  `user.name` and `user.email`, and use an SSH key or a credential helper.
+- **Brain** needs no setup. See [what it does](README.md#brain).
+
+## 7. Update
+
+Bring the new commits into your local `main`:
+
+```sh
+cd ~/Developer/cockpit
+git switch main
+git fetch upstream
+git merge upstream/main
+```
+
+Then press **Update** in cockpit, or run `deploy/install.sh` again from Terminal.app.
+
+The Update button never contacts GitHub: it compares what is installed with your local
+`main`. After **Sync fork** on GitHub, run `git pull` first. It also needs a clone without
+uncommitted changes to tracked files. Your settings are kept.
+
+## 8. Uninstall
+
+If you added them, remove the hook and the wake permission first:
+
+```sh
+~/.cockpit/bin/cockpit hooks uninstall
+sudo ~/.cockpit/bin/cockpit wake uninstall
+```
+
+Then:
+
+```sh
+deploy/uninstall.sh          # keeps settings, state and logs
+deploy/uninstall.sh --purge  # removes those too
+```
+
+`--purge` leaves a few files behind, such as `logs/update.log` and your `after-update`
+script. To remove everything that is left, delete the `~/.cockpit` folder.
+
+Claude Code's own data in `~/.claude` is not deleted. If you ran `tailscale serve`, turn it
+off with `tailscale serve reset`, which clears everything Tailscale serves on the Mac.
+
+## Troubleshooting
+
+The log is `~/.cockpit/logs/daemon.log`. The Update button writes to
+`~/.cockpit/logs/update.log`.
+
+| Problem | What to do |
+| --- | --- |
+| `claude is not on your PATH` | Open a new terminal and check `command -v claude`. A shell alias does not count. |
+| `missing Rust target` | `rustup target add wasm32-unknown-unknown` |
+| `WATCH_ROOT=… is not a directory` | Create the folder or change the setting, then run the installer again. |
+| `port 4123 is in use` | Stop the other program, or change `BIND_ADDR`. |
+| The installer refuses a cockpit terminal | Run it from Terminal.app or over ssh. |
+| Prompts fail after a Node upgrade | Point `CLAUDE_BIN` at the new `claude`, then restart. |
+| Signed out, or a new device | `~/.cockpit/bin/cockpit-login`, with `--copy` for another device. |
+
+## Development
+
+For a development daemon beside an installed one:
+
+```sh
+cp .env.example .env
+```
+
+In `.env`, set your paths, a token from `openssl rand -hex 32`, and these three, so that it
+does not collide with the installed copy:
+
+```sh
+BIND_ADDR=127.0.0.1:4124
+UI_DIR=dist
+COCKPIT_STATE_DIR=/Users/you/.cockpit-dev
+```
+
+Then:
+
+```sh
+trunk build
+cargo run -p cockpit -- --env-file .env
+```
+
+Checks:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+CARGO_TARGET_DIR=target/wasm-check cargo clippy -p ui --target wasm32-unknown-unknown -- -D warnings
+cargo test --workspace
+```
+
+The tests use stand-ins for Claude, Codex and Tailscale; the Codex one needs `python3`.
+
+## Appendix: hosting the page on your own server
+
+You do not need this. The daemon already serves the page. It is for serving the interface
+from your own domain while the daemon stays on your Mac, and it assumes a particular server:
+
+- reachable by ssh with a key, with Docker Compose, `curl` and `flock`;
+- Traefik on an external Docker network named `proxy`, with an entrypoint named `web`;
+- HTTPS provided in front of it, which the compose file does not set up.
+
+The page is public unless you put a login in front of it. The daemon still asks for the
+token.
+
+1. Copy `deploy/server/` to `/srv/projects/cockpit` on the server.
+2. There, create `.env` with `APP_DOMAIN=cockpit.yourdomain.com` and run
+   `docker compose up -d`.
+3. On the Mac, set up `tailscale serve` as above, set
+   `ALLOWED_ORIGIN=https://cockpit.yourdomain.com` in `~/.cockpit/env`, and restart.
+4. Check, then publish:
+
+```sh
+COCKPIT_SERVER=<ssh-host> deploy/server/publish.sh --check <mac>.<tailnet>.ts.net
+COCKPIT_SERVER=<ssh-host> deploy/server/publish.sh <mac>.<tailnet>.ts.net
+```
+
+`publish.sh --help` covers rollback and the settings for another folder or Traefik address.
+To publish after every update, put the command in an executable `~/.cockpit/after-update`.
+
+## License
+
+cockpit is released under the [MIT License](LICENSE).
