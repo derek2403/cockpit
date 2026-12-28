@@ -13,7 +13,7 @@ use crate::dom::now_ms;
 use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
 use crate::mention::{MentionList, Mentions};
-use crate::panel::{LimitRings, Setup, use_side};
+use crate::panel::{LimitRing, Setup, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
 use crate::state::use_cockpit;
 use crate::working::headline;
@@ -568,7 +568,7 @@ pub fn Composer(
                             <span class="run-chevron"><Icon glyph=Glyph::Chevron /></span>
                         </button>
                         <span class="hint"><kbd>"Enter"</kbd> " sends, " <kbd>"Shift Enter"</kbd> " adds a line"</span>
-                        <LimitRings />
+                        <LimitRing />
                         <ShowQuickPrompts />
                         // Before the other one, so that Stop stays where it is.
                         <Show when=move || chat.running.get() && has_draft()>

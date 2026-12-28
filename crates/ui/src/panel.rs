@@ -806,15 +806,45 @@ fn Limit(
     }
 }
 
-/// Both limits as small rings, for the prompt box. They lead to the panel, which says more.
+// Both percentages fit side by side without the percent signs.
+fn ring_values([session, week]: &[format::Meter; 2]) -> [Option<String>; 2] {
+    let both = session.level != Level::Unknown && week.level != Level::Unknown;
+    [session, week].map(|m| match m.level {
+        Level::Unknown => None,
+        _ if both => Some(m.fill.to_string()),
+        _ => Some(format!("{}%", m.fill)),
+    })
+}
+
+/// The arc follows whichever limit is closest to running out.
+fn ring_face(meters: &[format::Meter; 2]) -> impl IntoView + use<> {
+    let [session, week] = ring_values(meters);
+    let both = session.is_some() && week.is_some();
+    let fill = meters[0].fill.max(meters[1].fill);
+    let [session_critical, week_critical] = meters.each_ref().map(|m| m.level == Level::Critical);
+    view! {
+        <svg viewBox="0 0 44 44" aria-hidden="true" class:is-critical=session_critical || week_critical>
+            <circle cx="22" cy="22" r="20.5" />
+            <circle class="ring-fill" cx="22" cy="22" r="20.5" pathLength="100"
+                stroke-dasharray=format!("{fill} 100") />
+        </svg>
+        <span class="ring-values" aria-hidden="true" class:is-full=both && fill == 100>
+            {session.map(|value| view! {
+                <span class:is-critical=session_critical>{value}</span>
+            })}
+            {both.then_some("/")}
+            {week.map(|value| view! {
+                <b class:is-critical=week_critical>{value}</b>
+            })}
+        </span>
+    }
+}
+
 #[component]
-pub fn LimitRings() -> impl IntoView {
+pub fn LimitRing() -> impl IntoView {
     let cockpit = use_cockpit();
     let side = use_side();
     let codex = move || side.read(|c| c.codex.try_get()) == Some(true);
-    // Not every Codex plan has a 5-hour limit.
-    let has_session =
-        Memo::new(move |_| !codex() || cockpit.codex_usage.with(|u| u.five_hour.is_some()));
     let meters = Memo::new(move |_| {
         let now = cockpit.now.get();
         let usage = if codex() {
@@ -829,45 +859,20 @@ pub fn LimitRings() -> impl IntoView {
             ]
         })
     });
-    let is_known = move |at: usize| meters.with(|meters| meters[at].level != Level::Unknown);
+    let known = move || meters.with(|items| items.iter().any(|m| m.level != Level::Unknown));
     let title = move || {
-        meters.with(|[session, week]| {
-            if has_session.get() {
-                format!("{}\n{}", session.title, week.title)
-            } else {
-                week.title.clone()
-            }
+        meters.with(|[session, week]| match (session.level, week.level) {
+            (Level::Unknown, _) => week.title.clone(),
+            (_, Level::Unknown) => session.title.clone(),
+            _ => format!("{}\n{}", session.title, week.title),
         })
     };
-    let ring = move |at: usize| {
-        let session = at == 0;
-        let read = move |f: fn(&format::Meter) -> String| meters.with(|meters| f(&meters[at]));
-        view! {
-            <span class="ring" class:is-session=session aria-hidden="true"
-                class:is-critical=move || meters.with(|m| m[at].level == Level::Critical)>
-                <svg viewBox="0 0 30 30">
-                    <circle cx="15" cy="15" r="13.5" />
-                    // A length of 100, so that the dash is the percentage.
-                    <circle class="ring-fill" cx="15" cy="15" r="13.5" pathLength="100"
-                        stroke-dasharray=move || read(|m| format!("{} 100", m.fill)) />
-                </svg>
-                // Nothing has been used since the window rolled over.
-                <b>{move || read(|m| match m.level {
-                    Level::Reset => "0%".into(),
-                    // The sign would touch the ring.
-                    _ if m.fill == 100 => "100".into(),
-                    _ => m.value.clone(),
-                })}</b>
-            </span>
-        }
-    };
     view! {
-        // An empty ring says nothing.
-        <Show when=move || is_known(0) || is_known(1)>
-        <button type="button" class="rings" class:is-codex=codex aria-label=title title=title on:click=move |_| side.show_limits()>
-            <Show when=move || has_session.get() && is_known(0)>{ring(0)}</Show>
-            <Show when=move || is_known(1)>{ring(1)}</Show>
-        </button>
+        <Show when=known>
+            <button type="button" class="limit-ring" class:is-codex=codex
+                aria-label=title title=title on:click=move |_| side.show_limits()>
+                {move || meters.with(ring_face)}
+            </button>
         </Show>
     }
 }
@@ -974,6 +979,30 @@ fn CopyCommand() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_ring_shows_session_then_week_and_handles_missing_limits() {
+        let meter = |used_percent, resets_at_ms| {
+            let window = UsageWindow {
+                used_percent,
+                resets_at_ms,
+            };
+            format::meter("Limit", Some(&window), 1)
+        };
+        let unknown = format::meter("Limit", None, 1);
+        assert_eq!(
+            ring_values(&[meter(83.0, None), meter(10.0, None)]),
+            [Some("83".into()), Some("10".into())]
+        );
+        assert_eq!(
+            ring_values(&[unknown.clone(), meter(18.0, None)]),
+            [None, Some("18%".into())]
+        );
+        assert_eq!(
+            ring_values(&[meter(55.0, Some(1)), unknown]),
+            [Some("0%".into()), None]
+        );
+    }
 
     #[test]
     fn command_survives_the_shell() {
