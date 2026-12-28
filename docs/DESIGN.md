@@ -253,10 +253,12 @@ told why it asks, nor the id of the call.
   private file. Claude effort is guidance. Codex receives role TOML files and
   optional thread and depth limits. The CLI chooses when and how to delegate.
 - **Checkouts.** The first lead may edit the original project. Additional leads
-  there use plan mode outside approved board runs. Dedicated checkouts use the existing managed worktree
+  there begin in plan mode outside approved board runs, and Claude edits once the user
+  approves its plan. Dedicated checkouts use the existing managed worktree
   registry. Assignment requires the exact registered folder and chat, explicit
-  trust and an idle member. Its former chat stays available. Planning and helper
-  turns stay in plan mode in every folder. The existing Worktrees preview owns
+  trust and an idle member. Its former chat stays available. Helper
+  turns stay in plan mode in every folder. Planning turns begin in it too. Plans can be made while a card has
+  the checkout, but edits wait for it. The existing Worktrees preview owns
   the user-confirmed merge.
 - **Usage.** Private `brain-usage.json` tracks cumulative counters, daily UTC
   differences, reported plan windows, provider switches and per-task limits.
@@ -271,7 +273,8 @@ told why it asks, nor the id of the call.
   check commands, parallelism (default two) and cards grouped by task. Dashboard
   requests to `/api/brain/board` must carry the current revision. A lead's
   numbered planning lines can populate drafts only. The board has no MCP write
-  tool. Approval reserves cards on disk before invoking the ordinary chat runner.
+  tool. A Claude card runs in the user's own permission mode, without the commands that
+  merge or push. A Codex card always asks to leave its sandbox. Approval reserves cards on disk before invoking the ordinary chat runner.
   The primary checkout is exclusive. Separate registered, trusted worktrees can
   run together. A dependent card needs each prerequisite accepted and Git must
   confirm its commit is an ancestor of the lead's HEAD. Successful cockpit merges

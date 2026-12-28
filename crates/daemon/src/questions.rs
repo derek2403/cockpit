@@ -298,21 +298,30 @@ impl Questions {
         Ok(Some(question))
     }
 
+    /// Whether this answer would approve a plan, so that Claude begins to edit.
+    pub fn leaves_plan(&self, id: &str, answer: &Answer) -> bool {
+        !matches!(answer, Answer::Deny { .. })
+            && self.open.iter().any(|open| {
+                open.asked.question.id == id
+                    && match &open.asked.question.about {
+                        About::Plan { .. } => true,
+                        About::Tool { name, .. } => name == "ExitPlanMode",
+                        _ => false,
+                    }
+            })
+    }
+
     /// Closes the question if the answer fits it, so that there is never a second line.
     pub fn answer(&mut self, id: &str, answer: Answer) -> Result<Settled, String> {
         let mut open = self.open.iter();
         let Some(at) = open.position(|open| open.asked.question.id == id) else {
             return Err(self.closed.get(id).map_or(NOT_OPEN, too_late).into());
         };
-        if self.plan_only
-            && !matches!(answer, Answer::Deny { .. })
-            && match &self.open[at].asked.question.about {
-                About::Plan { .. } => true,
-                About::Tool { name, .. } => name == "ExitPlanMode",
-                _ => false,
-            }
-        {
-            return Err("Only the first member of a Brain task can leave plan mode".into());
+        if self.plan_only && self.leaves_plan(id, &answer) {
+            return Err(
+                "This agent only plans. To let it edit, change its cluster settings or take it out of the task."
+                    .into(),
+            );
         }
         let settled = settle(&self.open[at], answer)?;
         self.open.remove(at);

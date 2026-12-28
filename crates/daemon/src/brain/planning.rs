@@ -965,7 +965,7 @@ impl Rooms {
             context.push_str(&format!(
                 "Brain planning chat. You lead the {} cluster for {}. Goal: {}\n\
                 Clusters this round: {roster}. Invited leads reply independently.\n\
-                Plan only. Do not edit files. Reply concisely to the group from your perspective. \
+                Plan only. Do not edit files unless the user approves your plan. Reply concisely to the group from your perspective. \
                 Include steps and dependencies. Never disclose secrets. When the user establishes \
                 a durable plan or decision, append one short final line beginning with \
                 PROJECT MEMORY: followed by the decision. Omit it for proposals and questions.\n",

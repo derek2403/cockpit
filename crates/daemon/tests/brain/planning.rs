@@ -297,7 +297,7 @@ async fn restoring_global_rules_still_obeys_the_size_limit() {
 }
 
 #[tokio::test]
-async fn even_the_editor_cannot_leave_plan_mode_in_the_planning_chat() {
+async fn the_editor_leaves_plan_mode_once_the_user_approves() {
     let cockpit = Cockpit::start();
     let id = create(&cockpit).await;
     action(&cockpit, attach(&id, ID)).await;
@@ -309,10 +309,10 @@ async fn even_the_editor_cannot_leave_plan_mode_in_the_planning_chat() {
     )
     .await;
     let asked = question(&mut chat).await;
+    assert!(read_trimmed(&cockpit.path("args")).contains("--permission-mode plan"));
     answer(&mut chat, &asked.id, json!({"decision":"allow"})).await;
-    assert!(refused(&mut chat).await.1.contains("plan mode"));
-    answer(&mut chat, &asked.id, json!({"decision":"deny"})).await;
-    whole_run(&mut chat).await;
+    assert_eq!(done(&whole_run(&mut chat).await), (false, false));
+    assert!(read_trimmed(&cockpit.path("answers")).contains("allow"));
     let plan = settled(&cockpit, &id).await;
     assert_eq!(plan.messages[1].state, PlanState::Done);
     prompt(&mut chat, "app", "normal").await;

@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use crate::brain::{board, mcp};
+use crate::brain::{board, clusters::Duty, mcp};
 use axum::extract::ws::Utf8Bytes;
 use protocol::{
     Answer, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, LiveMessage, MAX_PROMPT_BYTES,
@@ -41,6 +41,8 @@ use crate::{
     uploads,
 };
 
+const CHECKOUT_IN_USE: &str =
+    "A Brain card is using this checkout. Wait for its checks or stop it first.";
 /// How many messages may wait for Claude to read them.
 const MAX_UNREAD: usize = 20;
 /// How long after the end of a task Claude may take to begin the turn about it.
@@ -535,7 +537,9 @@ pub async fn start(
         }
         Prompt::Card(text, answer) => {
             card = Some(answer);
-            options.ask_first = true;
+            // Only its sandbox stops Codex from pushing. Claude keeps the user's own mode,
+            // without the commands that merge or push.
+            options.ask_first |= state.chats.is_codex(session.id);
             (text, None)
         }
         Prompt::Planning(text, reply) => {
@@ -576,21 +580,18 @@ pub async fn start(
     // prompt or queued follow-up cannot opt another member out of plan mode.
     state.brain.check_checkout(state, session.id).await?;
     let on_board = card.is_some();
-    if !on_board && state.brain.checkout_in_use(&folder) {
-        return Err(
-            "A Brain card is using this checkout. Wait for its checks or stop it first.".into(),
-        );
-    }
     let in_planning = planning.is_some();
     let preset = state.brain.helper(session.id);
     let quiet = delegated.is_some() || preset.is_some();
-    let plan_only = state
+    let duty = state
         .brain
-        .configure_turn(session.id, &mut options, on_board)
-        || in_planning
-        || preset.is_some()
-        || (delegated.is_some() && options.plan);
-    options.plan |= plan_only;
+        .configure_turn(session.id, &mut options, on_board);
+    options.plan |= duty != Duty::Edits || in_planning;
+    // Any other plan is the user's to approve, also in the planning chat.
+    let plan_only = duty == Duty::PlansOnly || (delegated.is_some() && options.plan);
+    if !on_board && !options.plan && state.brain.checkout_in_use(&folder) {
+        return Err(CHECKOUT_IN_USE.into());
+    }
     let identity = state.brain.usage_identity(session.id);
     let provider = if state.chats.is_codex(session.id) {
         protocol::UsageProvider::Codex
@@ -811,7 +812,7 @@ pub async fn say(
         let current = lock(&session.state);
         let active = current.active.as_ref().ok_or(OVER)?;
         if active.planning.is_some() || active.delegated.is_some() || active.card.is_some() {
-            return Err("Wait for the shared reply before sending a private message".into());
+            return Err("This agent is replying to the group. Answer its question above, or stop it to send something else.".into());
         }
         active.inbox.clone()
     };
@@ -1380,6 +1381,11 @@ impl Run {
     /// The question is closed by the same task that writes the answer, so there is exactly
     /// one, and it is the first that came.
     fn answer(&mut self, id: &str, answer: Answer) -> Result<(), String> {
+        // Plans may be made beside a card, but edits have to wait for it.
+        if self.questions.leaves_plan(id, &answer) && self.state.brain.checkout_in_use(&self.folder)
+        {
+            return Err(CHECKOUT_IN_USE.into());
+        }
         let settled = self.questions.answer(id, answer)?;
         // Closing the input withdraws all questions, so there is one here.
         let input = self.input.as_ref().ok_or(NOT_OPEN)?;

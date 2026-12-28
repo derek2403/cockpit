@@ -155,10 +155,21 @@ async fn claude_members_start_in_plan_and_cannot_leak_into_editing() {
         post(&cockpit, remove(&id, child)).await.status(),
         StatusCode::BAD_REQUEST
     );
+    // Only the user lets it edit, and only for this run.
     answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
-    assert!(refused(&mut ws).await.1.contains("plan mode"));
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    let configured = json!({"type":"configure","id":id,"session_id":child,"name":"Tests",
+        "options":{"plan":true},"roles":[]});
+    action(&cockpit, configured).await;
+    prompt(&mut ws, "app", "ask plan").await;
+    let asked = question(&mut ws).await;
+    answer(&mut ws, &asked.id, json!({"decision":"allow"})).await;
+    assert!(refused(&mut ws).await.1.contains("only plans"));
     answer(&mut ws, &asked.id, json!({"decision":"deny"})).await;
     whole_run(&mut ws).await;
+    let configured = json!({"type":"configure","id":id,"session_id":child,"name":"Tests",
+        "options":{},"roles":[]});
+    action(&cockpit, configured).await;
     prompt(&mut ws, "app", "next").await;
     assert_eq!(done(&whole_run(&mut ws).await), (false, false));
     assert!(

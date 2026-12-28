@@ -156,7 +156,8 @@ approve a plan, change project checks or accept a result.
   nobody has to start over. Removing a member keeps its chat.
 - The tree of members and their subagents, nested ones included, with model, state and what each
   does now; open, send to, and stop each one, where its CLI allows it.
-- Until step 5, only one member at a time may edit files; the others start in plan mode. Say so.
+- Until step 5, the first member edits freely; the others start in plan mode, and edit once the user
+  approves their plan. Say so.
 
 ### 2. Rules, project memory and task memory
 

@@ -20,7 +20,7 @@ use crate::{
 
 pub(crate) mod board;
 mod budget;
-mod clusters;
+pub(crate) mod clusters;
 pub(crate) mod mcp;
 pub(crate) mod planning;
 pub(crate) mod usage;

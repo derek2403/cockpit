@@ -132,6 +132,15 @@ pub(super) async fn add(
     Ok(id)
 }
 
+/// What a member may do in its next turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Duty {
+    Edits,
+    /// It shares the checkout, so the user approves a plan before it edits.
+    PlansFirst,
+    PlansOnly,
+}
+
 impl Rooms {
     /// Called under session.starting. A prompt may override the cluster's
     /// default model or effort but may never grant the lead more access.
@@ -140,7 +149,7 @@ impl Rooms {
         session: Uuid,
         options: &mut RunOptions,
         on_board: bool,
-    ) -> bool {
+    ) -> Duty {
         let id = session.to_string();
         let tasks = lock(&self.current);
         let Some((index, member)) = tasks
@@ -148,7 +157,7 @@ impl Rooms {
             .flat_map(|t| t.members.iter().enumerate())
             .find(|(_, m)| m.session_id == id)
         else {
-            return false;
+            return Duty::Edits;
         };
         let saved = &member.options;
         if options.model.is_none() {
@@ -158,8 +167,14 @@ impl Rooms {
             options.effort.clone_from(&saved.effort);
         }
         options.ask_first |= saved.ask_first;
-        // Approved cards hold the exclusive primary-checkout reservation.
-        (!on_board && member.folder.is_none() && index != 0) || saved.plan
+        if saved.plan || member.helper.is_some() {
+            Duty::PlansOnly
+        } else if !on_board && member.folder.is_none() && index != 0 {
+            // Approved cards hold the exclusive primary-checkout reservation.
+            Duty::PlansFirst
+        } else {
+            Duty::Edits
+        }
     }
 
     /// Agent-specific Codex configuration for one member. Empty settings are

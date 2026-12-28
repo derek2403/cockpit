@@ -614,8 +614,8 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 {matches!(edit,Edit::Cluster(_) | Edit::Attach(_)).then(||view!{
                     <p class="muted">{move||list.with(|tasks| {
                         tasks.iter().find(|task|task.id == task_id.get()).map(|task| if task.members.is_empty(){
-                            "The first lead can edit this checkout. Planning rounds and helpers stay in plan mode.".to_string()
-                        }else{format!("This cluster starts in plan mode. Give it a separate checkout to edit files alongside {}.",task.members[0].name)})
+                            "The first lead can edit this checkout. Planning rounds begin with a plan, and helpers only plan.".to_string()
+                        }else{format!("Claude edits here once you approve its plan. Codex needs a separate checkout, or a card on the board. It shares this folder with {}.",task.members[0].name)})
                     })}</p>
                 })}
                 {matches!(edit,Edit::Cluster(_) | Edit::Configure(..)).then(||view!{

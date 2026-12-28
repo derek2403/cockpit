@@ -140,6 +140,9 @@ async fn cards_wait_for_manual_review_and_acceptance_unlocks_dependents() {
     assert_eq!(done(&whole_run(&mut chat).await), (false, false));
 
     let reviewed = wait_state(&cockpit, &task, &first, "review").await;
+    // It asks no more than a chat does, but cannot merge or push.
+    let args = read_trimmed(&cockpit.path("args"));
+    assert!(!args.contains("manual") && args.contains("Bash(git merge:*)"));
     assert_eq!(reviewed["cards"][1]["state"], "queued");
     assert!(!reviewed["cards"][0]["result"].as_str().unwrap().is_empty());
     let accepted = submit(

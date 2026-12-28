@@ -480,7 +480,7 @@ fn RunSettings() -> impl IntoView {
         effort_now,
         has_fast,
     } = Setup::new(cockpit, codex);
-    let plan = move || cockpit.plan_only() || choice.with(|choice| choice.plan);
+    let plan = move || cockpit.plans_first() || choice.with(|choice| choice.plan);
     view! {
         <Show when=move || cockpit.options.with(Option::is_some)>
             <Show when=move || !codex.get() || models.with(|m| !m.is_empty())>
@@ -525,13 +525,13 @@ fn RunSettings() -> impl IntoView {
                     type="button"
                     class="switch-row"
                     role="switch"
-                    disabled=move || cockpit.plan_only()
+                    disabled=move || cockpit.plans_first()
                     aria-checked=move || plan().to_string()
                     on:click=move |_| choice.update(|choice| choice.plan = !choice.plan)
                 >
                     <span class="switch-text">
                         <b>"Plan mode"</b>
-                        <span>{move || if cockpit.plan_only() {"Another member of this task has edit access."}else{"Plans only, changes nothing"}}</span>
+                        <span>{move || if cockpit.plans_first() && !cockpit.plan_only() {"Shares its folder in Brain, so it plans first"}else{"Plans only, changes nothing"}}</span>
                     </span>
                     <i class="switch" aria-hidden="true"></i>
                 </button>

@@ -107,6 +107,8 @@ fn Member(
     let id = StoredValue::new(member.session_id.clone());
     let folder = StoredValue::new(member.folder.clone().unwrap_or(folder));
     let own_checkout = member.folder.is_some();
+    let plans_first =
+        member.agent == protocol::Agent::Claude && member.helper.is_none() && !member.options.plan;
     let can_edit = !member.options.plan && (editor || own_checkout);
     let base_folder = task.folder.clone();
     let show_checkout = member.folder.is_none();
@@ -196,7 +198,7 @@ fn Member(
                     {info}
                 </button>
                 <div class="cluster-stats">
-                    <span>{if can_edit {"Can edit"}else{"Plan only"}}</span>
+                    <span>{if can_edit {"Can edit"}else if plans_first {"Plans first"}else{"Plan only"}}</span>
                     {own_checkout.then(||view!{<span>{folder.get_value()}</span>})}
                     {own_checkout.then(||view!{<button type="button" class="button is-quiet" on:click=move |_|{
                         cockpit.navigate(base_folder.clone(),None,false);

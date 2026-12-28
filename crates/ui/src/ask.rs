@@ -356,7 +356,7 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
     let plan_only = move || exiting_plan && cockpit.plan_only();
     let heading = Memo::new(move |_| {
         if plan_only() {
-            "This agent must stay in plan mode".to_owned()
+            "This agent only plans".to_owned()
         } else {
             title.clone()
         }

@@ -69,7 +69,18 @@ impl Cockpit {
         storage::set(PLAN_ROUTE, route.as_deref().unwrap_or_default());
     }
 
+    /// Whether the member in view begins each prompt with a plan.
+    pub fn plans_first(self) -> bool {
+        self.member(|at, m| at != 0 && m.folder.is_none()) || self.plan_only()
+    }
+
+    /// Whether it never edits, not even after the user has approved a plan.
     pub fn plan_only(self) -> bool {
+        self.member(|_, m| m.helper.is_some() || m.options.plan)
+    }
+
+    // As the daemon decides it.
+    fn member(self, is_so: impl Fn(usize, &BrainMember) -> bool) -> bool {
         self.route.with(|route| {
             route.session.as_ref().is_some_and(|id| {
                 self.brain.tasks.with(|tasks| {
@@ -77,7 +88,8 @@ impl Cockpit {
                         .value
                         .iter()
                         .flatten()
-                        .any(|task| task.members.iter().skip(1).any(|m| &m.session_id == id))
+                        .flat_map(|task| task.members.iter().enumerate())
+                        .any(|(at, m)| &m.session_id == id && is_so(at, m))
                 })
             })
         })
