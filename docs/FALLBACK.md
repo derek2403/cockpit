@@ -15,6 +15,7 @@ server or holds its disks. Wallet keys are left out, see [below](#wallet-keys).
 | `engine.py`, `standby.py` | Reading, checking and storing copies; the command line |
 | `install.sh`, `local.cockpit.standby.plist` | Installs both sides and starts the timer |
 | `test.py` | Tests with fake files in temporary folders |
+| `test-linux.sh` | Checks and tests the daemon on Linux, on the server |
 
 ## Set up
 
@@ -166,3 +167,26 @@ project lies where it was, or after `git worktree repair`.
 On the server the same files are in `HISTORY/copies/<id>/files`; copy them out, never move them.
 To put the server's own `home` into the history: `BASE/receive.sh keep`. It does not take
 `control/lock`, so it can be called while holding it.
+
+## Test cockpit on Linux
+
+```sh
+deploy/standby/test-linux.sh
+```
+
+This sends the files of the checkout, uncommitted changes included, to the first of the `hosts` in
+`settings.json` and runs there, for `crates/daemon` and `crates/protocol`: `cargo fmt --all --check`,
+`cargo clippy --all-targets` with warnings as errors, and `cargo test`. Files that git ignores,
+`target` and every `.env` file, templates too, stay on the Mac. The server needs Docker, and your
+user there the right to use it.
+
+At the end it lists each check as `ok` or `FAILED`, then the compiler errors with their places and
+the names of failed tests. The exit status is 0 only if everything passed. While a crate does not
+build, its tests cannot run, and fixing the listed errors may bring up more.
+
+It all happens in a container `cockpit-standby-test` with Rust 1.98.1 on x86_64, a normal user, at
+most 4 CPUs and 6 GB, Docker's default security settings and no published ports. Afterwards, also
+after Ctrl-C, the container, the temporary folder and the Rust image are removed; an image that was
+there before stays. Only the volume `cockpit-standby-build` is kept, with crates, packages and build
+output, so that the next run is quick. `docker volume rm cockpit-standby-build` on the server frees
+its space. One run at a time; a second one ends with a message.
