@@ -15,15 +15,21 @@ use crate::state::Cockpit;
 /// By folder and path, for files of which only some blocks are staged.
 pub type Parts = HashMap<String, HashMap<String, HashSet<String>>>;
 
-/// What is staged after a tap on one: nothing, everything (`None`) or some.
-fn toggled(now: Option<HashSet<String>>, id: &str, all: &[String]) -> Option<HashSet<String>> {
+/// What is staged after a tap on one: nothing, everything (`None`) or some. If the end of the diff
+/// was cut off, there is more than `all`, and it is not to go along unseen.
+fn toggled(
+    now: Option<HashSet<String>>,
+    id: &str,
+    all: &[String],
+    is_cut: bool,
+) -> Option<HashSet<String>> {
     let mut now = now.unwrap_or_else(|| all.iter().cloned().collect());
     if !now.remove(id) {
         now.insert(id.to_owned());
     }
     // Some may be gone since.
     now.retain(|id| all.contains(id));
-    (now.len() < all.len()).then_some(now)
+    (is_cut || now.len() < all.len()).then_some(now)
 }
 
 impl Review {
@@ -46,12 +52,12 @@ impl Review {
         self.part(cockpit, path)
     }
 
-    fn toggle_block(self, cockpit: Cockpit, path: &str, id: &str, all: &[String]) {
+    fn toggle_block(self, cockpit: Cockpit, path: &str, id: &str, diff: &FileDiff) {
         let Some(folder) = untrack(|| folder_on_screen(cockpit)) else {
             return;
         };
         let now = untrack(|| self.staged_blocks(cockpit, path));
-        let wanted = toggled(now, id, all);
+        let wanted = toggled(now, id, &diff.blocks, diff.cut);
         let has_any = wanted.as_ref().is_none_or(|some| !some.is_empty());
         self.stage(cockpit, path.to_owned(), has_any);
         if let Some(some) = wanted.filter(|_| has_any) {
@@ -62,13 +68,34 @@ impl Review {
         }
     }
 
+    /// Forgets staged blocks that are not there any more, as the commit would be refused for them.
+    pub(super) fn tidy_blocks(self, cockpit: Cockpit, path: &str, diff: &FileDiff) {
+        let Some(part) = untrack(|| self.part(cockpit, path)).filter(|_| !diff.cut) else {
+            return;
+        };
+        let is_there = |id: &String| diff.blocks.contains(id);
+        if part.iter().all(is_there) {
+            return;
+        }
+        let left: HashSet<String> = part.into_iter().filter(is_there).collect();
+        let has_any = !left.is_empty();
+        self.stage(cockpit, path.to_owned(), has_any);
+        let folder = untrack(|| folder_on_screen(cockpit));
+        if let Some(folder) = folder.filter(|_| has_any) {
+            self.parts.update(|parts| {
+                let files = parts.entry(folder).or_default();
+                files.insert(path.to_owned(), left);
+            });
+        }
+    }
+
     /// A tap in the diff. Returns whether it was on a button of a block.
     pub(super) fn tap_block(
         self,
         cockpit: Cockpit,
         event: &ev::MouseEvent,
         file: Option<ChangedFile>,
-        all: &[String],
+        diff: &FileDiff,
     ) -> bool {
         let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
         let button = target.and_then(|t| t.closest("[data-block]").ok().flatten());
@@ -80,7 +107,7 @@ impl Review {
             self.discard_block(cockpit, &file, id);
             return true;
         }
-        self.toggle_block(cockpit, &file.path, &id, all);
+        self.toggle_block(cockpit, &file.path, &id, diff);
         // The diff is written anew.
         request_animation_frame(move || {
             let same = format!("[data-block=\"{id}\"][data-act=stage]");
@@ -134,12 +161,13 @@ mod tests {
     fn staging_blocks() {
         let all = ["a", "b", "c"].map(str::to_owned);
         let some = |ids: &[&str]| Some(ids.iter().map(|&id| id.to_owned()).collect());
-        assert_eq!(toggled(some(&[]), "a", &all), some(&["a"]));
-        assert_eq!(toggled(some(&["a"]), "a", &all), some(&[]));
-        assert_eq!(toggled(some(&["a", "b"]), "c", &all), None);
-        assert_eq!(toggled(None, "b", &all), some(&["a", "c"]));
-        assert_eq!(toggled(some(&["gone"]), "b", &all), some(&["b"]));
-        assert_eq!(toggled(some(&[]), "a", &all[..1]), None);
+        assert_eq!(toggled(some(&[]), "a", &all, false), some(&["a"]));
+        assert_eq!(toggled(some(&["a"]), "a", &all, false), some(&[]));
+        assert_eq!(toggled(some(&["a", "b"]), "c", &all, false), None);
+        assert_eq!(toggled(None, "b", &all, false), some(&["a", "c"]));
+        assert_eq!(toggled(some(&["gone"]), "b", &all, false), some(&["b"]));
+        assert_eq!(toggled(some(&[]), "a", &all[..1], false), None);
+        assert_eq!(toggled(some(&[]), "a", &all[..1], true), some(&["a"]));
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub fn can_discard(file: &ChangedFile) -> bool {
 
 impl Review {
     pub(super) fn discards(self) -> bool {
-        self.read(|changes| changes.can_discard && changes.merging.is_none())
+        self.read(|changes| changes.can_discard) && !self.is_merging()
     }
 
     pub(super) fn discard_file(self, cockpit: Cockpit, file: &ChangedFile) {

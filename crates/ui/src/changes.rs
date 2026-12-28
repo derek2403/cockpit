@@ -543,7 +543,14 @@ impl Review {
                 Err(failure) => {
                     cockpit.check(&failure);
                     if is_here {
-                        self.outcome.set(Some(Err(reason(&failure, doing))));
+                        let mut words = reason(&failure, doing);
+                        let has_parts = self.parts.with_untracked(|parts| {
+                            parts.get(&folder).is_some_and(|files| !files.is_empty())
+                        });
+                        if doing == Doing::Commit && has_parts && failure == Failure::Conflict {
+                            words += " Open each file marked \"part\" to check what is staged.";
+                        }
+                        self.outcome.set(Some(Err(words)));
                         // A hook may have changed files.
                         self.refresh(cockpit);
                     }
@@ -1045,7 +1052,7 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
             return;
         };
         let request = DiffRequest {
-            path: file.path,
+            path: file.path.clone(),
             from: file.from,
             fingerprint: file.fingerprint.clone(),
         };
@@ -1053,9 +1060,15 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
         let url = url(&folder, &action);
         spawn_local(async move {
             let settings = cockpit.settings.try_get_value().unwrap_or_default();
-            let result = api::exchange(&settings, "POST", &url, json, REQUEST_TIMEOUT_MS).await;
+            let result: Result<FileDiff, _> =
+                api::exchange(&settings, "POST", &url, json, REQUEST_TIMEOUT_MS).await;
             if wanted.try_get_value().as_ref() != Some(&file.fingerprint) {
                 return;
+            }
+            if let Ok(diff) = &result
+                && !is_past
+            {
+                review.tidy_blocks(cockpit, &file.path, diff);
             }
             if result.is_err() {
                 // A refresh tries again.
@@ -1088,7 +1101,7 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
                     (_, true, _) => "An empty file.",
                     (.., true) if is_past => "Too long to show all of it.",
                     (.., true) => {
-                        "Too long to show all of it. What is left out is committed as well."
+                        "Too long to show all of it. Staging the whole file takes what is left out as well."
                     }
                     _ => "",
                 };
@@ -1131,11 +1144,12 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
         }
     };
     let on_click = move |event| {
-        let blocks = diff.with_untracked(|diff| match diff {
-            Some(Ok(diff)) => diff.blocks.clone(),
-            _ => Vec::new(),
-        });
-        if is_past || !review.tap_block(cockpit, &event, file.get_untracked(), &blocks) {
+        let shown =
+            diff.with_untracked(|diff| diff.as_ref().and_then(|d| d.as_ref().ok()).cloned());
+        let is_button = shown
+            .filter(|_| !is_past)
+            .is_some_and(|shown| review.tap_block(cockpit, &event, file.get_untracked(), &shown));
+        if !is_button {
             comments::select(event, opened, selection);
         }
     };
