@@ -37,7 +37,7 @@ Normal chats stay as they are.
 
 ## The screens
 
-The updated room opens *Planning chat* from *Brain* below *Source control*. Each
+The updated room opens *Plan* from *Brain* below *Source control*. Each
 cluster has a lead and configurable subagent roles. Select the leads in the composer
 to invite them to the next round. On wide screens project memory sits alongside
 the conversation. On smaller screens open it with *Memory*. Use *Project* for
@@ -99,48 +99,46 @@ sketch below shows this detail view and the planned memory layers.
 - A main agent opens as its normal chat; a subagent opens in the view that exists already
   (`child.rs`), with the name of its parent leading back.
 
-## Board v1
+## From plan to run
 
-A task is the room. The items on its board are **cards**. Only the user can
-approve a plan, change project checks or accept a result.
+A task has two halves: **1 Plan** and **2 Run**. Agents only read files while they plan.
+They can change files once you press **Run**.
 
-1. Choose **Make cards** in the planning chat. Cockpit drafts a prompt for the
-   first cluster you selected. Review the message before sending it. Choose **Add
-   to board** on the reply. You can also create cards directly on **Board**.
-2. Use **Edit** to change the instructions, cluster and what a card waits for. An
-   unknown or ambiguous name needs a manual assignment. Nothing runs yet.
-3. Open **Checks**. Enter one trusted shell command per line, in order.
-   Every task in this project shares the commands and concurrency limit. Set at
-   least one check. Avoid secrets, interactive prompts and commands that publish
-   changes. The commands and recent output are saved locally.
-   They test code that nobody has reviewed yet, so macOS confines them: they can
-   change only the checkout, without its `.git`, `.claude`, `.codex` and `.agents` or
-   the `.git` of a submodule or worktree in it, and a temporary folder. In your home folder they can read the visible folders, so
-   other projects too, and what the usual tools need. The other hidden files, single
-   files and `Library`, with keys, sign-ins, chats and browser data, stay closed. They
-   reach only servers on this Mac. For a project that needs Docker or the
-   network, turn on **Run checks without protection**.
-4. **Start cards** shows the drafts, their owners, branches, dependencies, turn count
-   and commands. The preview estimates capacity in this task. Other tasks and live
-   provider limits can affect what actually starts. Confirm to queue the drafts.
-   The default is two cards at once, adjustable from one to eight per project. Parallel work needs separate, trusted, managed
-   worktrees. The original checkout runs one card at a time. Plan-only leads
-   and helpers keep their restrictions.
-5. Cockpit runs the commands itself in the lead's checkout. A failed check
-   sends its output to the same lead for one repair turn. A second failure
-   stops the card for your decision. Select its title to read the result and
-   check output. **Ask for changes** saves feedback as a draft to start again.
-6. Commit the changes in Source control and **Accept** on the board. If the
-   next lead works on another branch, merge the prerequisite commit into that
-   branch yourself. After an external merge, choose **Check merges**. A squash
-   or cherry-pick creates different commit IDs and cannot satisfy this check.
-   The board never merges or pushes.
-7. **Stop**, a restart or a usage limit interrupts affected work. Check the
-   lead chat and checkout, adjust limits if needed, then edit and approve the
-   card again. Returning to the board or re-enabling a provider spends no turns.
+1. Under **Plan**, tell your clusters what you want and let them reply.
+2. Press **Lay out the steps**. One cluster, the first you selected, merges the plan and
+   splits it into steps. This takes one turn. They replace all steps that have not run.
+3. Under **Run**, every step is a box and the lines show what waits for what. Choose
+   another cluster on the box. Drag from its circle to another step to connect them, and
+   once more to part them. Select a step to change its instructions.
+4. Press **Run all**. Steps start in order and carry on by themselves. Each box shows
+   what its agent does now, when it needs your answer, and when nothing new has come
+   for three minutes. Select it for the last few things it did, its result and its chat.
+5. Turn on **Ask me before the next step** for a step whose result you want to see
+   first. Then press **Continue**, or say what should change and run it again.
+6. Look at the changes under Source control. A step never merges into another branch or pushes.
 
-The workspace remembers each task’s tab and open card. The arrow keys switch
-between planning and the board. Use **Memory** on the board to check a decision.
+**Commits.** Claude commits its own work. Cockpit commits what a step leaves behind,
+with the title of the step, if the folder had no other changes before it. Files that may
+hold secrets are never committed this way: the step waits for you instead.
+
+**At the same time.** Steps in the same folder run one after the other, and wait for any
+other chat that works there. Give clusters their own copy in the Brain panel to run
+steps side by side, up to the limit under **Checks**. A step that builds on work from another
+copy gets those commits merged into its own first. If both changed the same lines, it
+stops and says so, and no file is touched.
+
+**Checks** are optional: one trusted shell command per line, for every step of the
+project. A failed check sends its output to the same cluster for one repair. After a
+second failure the step waits for you. Avoid secrets, interactive prompts and commands
+that publish changes. Checks test code that nobody has reviewed yet, so macOS confines
+them: they can change only the checkout, without its `.git`, `.claude`, `.codex` and
+`.agents` or the `.git` of a submodule or worktree in it, and a temporary folder. In your
+home folder they can read the visible folders, so other projects too, and what the usual
+tools need. The other hidden files, single files and `Library`, with keys, sign-ins, chats
+and browser data, stay closed. They reach only servers on this Mac. For a project that
+needs Docker or the network, turn on **Run checks without protection**.
+
+**Stop**, a restart or a usage limit interrupts the steps that run. **Run** starts them again.
 
 **Mark task done** in the Brain panel asks every cluster for a last summary, one turn each, and
 deletes its chat once that is saved. The task moves from **Active** to **Finished**, where it opens

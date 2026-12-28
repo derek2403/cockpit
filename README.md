@@ -14,7 +14,7 @@ place, so you can work with your agents from a browser on any of your devices.
   the Mac, and cockpit can notify you when it finishes or needs an answer.
 - **From prompt to pull request.** Review changes, comment on lines, commit, push and open a pull
   request without leaving the page.
-- **Several agents on one task.** Brain gives them a shared plan, memory and board.
+- **Several agents on one task.** Brain gives them a shared plan, memory and a flow of steps.
 - **Your whole Mac, from anywhere.** Use its terminals, files and screen, and watch its processes.
 
 **[Set up your own →](SETUP.md)**
@@ -88,17 +88,18 @@ A room for a task that needs several agents: Claude, Codex or both.
 
 ![The planning chat with a Claude lead, a Codex lead and shared project memory](docs/images/brain-planning.png)
 
-**The board**
+**Run a plan**
 
-- Turn a plan into cards, one job each
-- Nothing runs until you approve it
-- Your own checks run on every result, with one attempt at a repair
-- Cards can wait for others or run at the same time
-- Accept a result or ask for changes
+- Turn a plan into connected steps, each with its own cluster
+- Nothing changes until you press Run
+- See what every agent does while it does it
+- Steps wait for others or run at the same time
+- Optional checks after every step, with one attempt at a repair
+- Let it ask you before it goes on
 
-![The board with cards in Backlog, Working, Review and Done](docs/images/brain-board.png)
+![Steps of a plan as connected boxes, one of them working](docs/images/brain-run.png)
 
-How to use it: [docs/BRAIN.md](docs/BRAIN.md#board-v1)
+How to use it: [docs/BRAIN.md](docs/BRAIN.md#from-plan-to-run)
 
 ## Schedules
 

@@ -290,14 +290,16 @@ told why it asks, nor the id of the call.
   a fresh member with the task goal and shared memory.
 - **Brain board.** A private `brain-board.json` holds projects with a revision,
   check commands, parallelism (default two) and cards grouped by task. Dashboard
-  requests to `/api/brain/board` must carry the current revision. A lead's
-  numbered planning lines can populate drafts only. The board has no MCP write
-  tool. A Claude card runs in the user's own permission mode, without the commands that
+  requests to `/api/brain/board` must carry the current revision. `layout`
+  asks one lead for numbered lines of four fields, and only those become drafts, in place of
+  what has not run. The board has no MCP write tool. A Claude card runs in the user's own permission mode, without the commands that
   merge or push. A Codex card always asks to leave its sandbox. Approval reserves cards on disk before invoking the ordinary chat runner.
   The primary checkout is exclusive. Separate registered, trusted worktrees can
   run together. A dependent card needs each prerequisite accepted and Git must
-  confirm its commit is an ancestor of the lead's HEAD. Successful cockpit merges
-  wake the scheduler. External merges can be checked from the board.
+  confirm its commit is an ancestor of the lead's HEAD, unless both used the same folder. If it
+  is not, cockpit merges it there, after `merge-tree` found no conflict and only into a clean
+  checkout. A step is accepted by itself unless it has `pause`. What it leaves uncommitted
+  is committed if the checkout was clean before, and never files that may hold secrets.
 - **Verification.** Cockpit runs up to 16 user-configured commands sequentially
   in the approved checkout with a ten-minute deadline for the sequence. Each
   starts a separate `/bin/sh -c` process group with a reduced environment.
