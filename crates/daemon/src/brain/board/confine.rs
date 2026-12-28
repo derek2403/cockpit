@@ -3,7 +3,7 @@
 
 use std::{
     collections::BTreeSet,
-    ffi::{OsStr, OsString},
+    ffi::{CStr, CString, OsStr, OsString},
     fmt::Write,
     fs,
     io::{self, ErrorKind},
@@ -288,6 +288,49 @@ async fn names(git: &Git, args: &[&str]) -> Result<Vec<Vec<u8>>, ApiFailure> {
     Ok(if ran.is_ok() { lines.collect() } else { vec![] })
 }
 
+unsafe extern "C" {
+    /// In every macOS, but in no header. 0 if the sandbox of the process allows it, or if it
+    /// has none, 1 if not.
+    fn sandbox_check(
+        pid: libc::pid_t,
+        operation: *const libc::c_char,
+        filter: libc::c_int,
+        ...
+    ) -> libc::c_int;
+}
+
+/// Whether a process may write this path. `None` if it is gone.
+fn may_write(pid: libc::pid_t, path: &CStr) -> Option<bool> {
+    /// SANDBOX_FILTER_PATH, with SANDBOX_CHECK_NO_REPORT to keep it out of the system log.
+    const PATH_QUIETLY: libc::c_int = 1 | 0x4000_0000;
+    // SAFETY: both strings end with a zero and outlive the call, and this filter takes one.
+    match unsafe {
+        sandbox_check(
+            pid,
+            c"file-write-data".as_ptr(),
+            PATH_QUIETLY,
+            path.as_ptr(),
+        )
+    } {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+fn processes() -> Vec<libc::pid_t> {
+    // SAFETY: without a buffer it only counts.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    // Some may start in between.
+    let mut pids = vec![0; usize::try_from(count).unwrap_or(0) + 256];
+    let size = size_of_val(pids.as_slice()) as libc::c_int;
+    // SAFETY: the buffer has the size that it is told.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    pids.truncate(usize::try_from(count).unwrap_or(0));
+    pids.retain(|pid| *pid > 1);
+    pids
+}
+
 /// The sandbox of one check, with a temporary folder that goes with it. Blocking.
 pub(super) struct Sandbox {
     /// Around the temporary one. The checks cannot write here, so they cannot make either
@@ -379,6 +422,31 @@ impl Sandbox {
         Ok(sandbox)
     }
 
+    /// Ends what has left the process group and its parent. Only the sandbox still tells whose
+    /// it is: no other one is open for the temporary folder and closed for the one around it.
+    fn end_survivors(&self) {
+        let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
+        let (Ok(folder), Ok(temp)) = (name(&self.folder), name(&self.temp)) else {
+            return;
+        };
+        // Again, as one may have started another meanwhile.
+        for _ in 0..100 {
+            let mut left = processes();
+            left.retain(|pid| {
+                may_write(*pid, &folder) == Some(false) && may_write(*pid, &temp) == Some(true)
+            });
+            if left.is_empty() {
+                return;
+            }
+            for pid in left {
+                // SAFETY: kill has no memory effects, and the process is one of the check.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        tracing::warn!("Could not end all processes that a check has left behind");
+    }
+
     /// Whether macOS takes these rules, so that a refusal is not mistaken for a failed check.
     pub(super) async fn works(&self) -> bool {
         let mut trial = self.command("/usr/bin/true");
@@ -444,6 +512,7 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        self.end_survivors();
         let removed = remove(&self.folder).or_else(|_| {
             // Some tools leave folders behind that are read only.
             unlock(&self.folder);
@@ -828,6 +897,43 @@ class T(unittest.TestCase):
         let (result, temp) = tokio::join!(check, cancel);
         assert!(matches!(result, Err(Failure::Check(words)) if words.contains("stopped")));
         assert!(!Path::new(temp.trim()).exists());
+    }
+
+    #[tokio::test]
+    async fn nothing_that_a_check_starts_outlives_it() {
+        let f = Fixture::new();
+        // Not of the check, and with a sandbox of its own.
+        let mut other = std::process::Command::new(SANDBOX)
+            .args([
+                "-p",
+                "(version 1)(allow default)(deny network*)",
+                "/bin/sleep",
+                "60",
+            ])
+            .spawn()
+            .unwrap();
+        let script = "python3 -c '
+import os, time
+if os.fork() == 0:
+    os.setsid()
+    if os.fork(): os._exit(0)
+    for fd in range(3): os.close(fd)
+    open(\"pid\", \"w\").write(str(os.getpid()))
+    while True:
+        open(\"beat\", \"a\").write(\"x\")
+        os.makedirs(os.environ[\"TMPDIR\"], exist_ok=True)
+        time.sleep(0.01)
+'
+while ! [ -s pid ] || ! [ -s beat ]; do sleep 0.05; done; echo $TMPDIR";
+        let temp = f.allows(script).await;
+        let beats = || fs::metadata(f.root.join("beat")).unwrap().len();
+        let before = beats();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(beats(), before);
+        assert!(!Path::new(&temp).parent().unwrap().exists());
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     #[tokio::test]

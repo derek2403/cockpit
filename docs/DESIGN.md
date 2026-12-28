@@ -303,7 +303,7 @@ told why it asks, nor the id of the call.
   starts a separate `/bin/sh -c` process group with a reduced environment.
   `sandbox-exec` confines them with the rules in `checks.sb`, closed by default. A
   private folder below `/private/tmp` serves as `TMPDIR` and for caches, and is removed
-  afterwards. If macOS refuses the sandbox, nothing runs and the card is interrupted.
+  afterwards, once every process that is still in this sandbox has been ended. If macOS refuses the sandbox, nothing runs and the card is interrupted.
   Only `unprotected`, a setting per project beside the commands, leaves it out. Tools
   that use a sandbox of their own, such as `swift build`, need it, as sandboxes do not
   nest. A server that a check starts on all addresses can be reached from the network,
