@@ -2,7 +2,7 @@
 
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{FileContent, FilePreview, TicketRequest};
+use protocol::{FileContent, FilePreview, TicketRequest, is_page};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlMediaElement;
@@ -37,6 +37,9 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
         let (folder, _) = path.strip_prefix(&format!("{root}/"))?.rsplit_once('/')?;
         Some(format!("{} \u{b7} ", folder.replace('/', " \u{203a} ")))
     });
+    let line = alone.then(|| files.line.get_value()).flatten();
+    // A line is only to be found in the source.
+    let page = is_page(&name).then(|| RwSignal::new(line.is_none()));
     let path = StoredValue::new(path);
     // The space bar then closes it, and the arrows scroll.
     Effect::new(move || {
@@ -63,7 +66,9 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
                     <h2>{name.clone()}</h2>
                     <p>{place}{facts}</p>
                 </div>
-                <crate::theme::WrapCode />
+                // It is about lines of text.
+                {move || (!page.is_some_and(|page| page.get())).then(|| view! { <crate::theme::WrapCode /> })}
+                {page.map(|page| view! { <PageSwitch page=page /> })}
                 <button type="button" class="icon-button" aria-label="Copy the path" title="Copy path" on:click=move |_| copier.copy(path.get_value())>
                     <CopyIcon copier=copier />
                     <span class="visually-hidden" role="status">
@@ -76,8 +81,24 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
             </div>
             {move || files.error.get().map(|error| view! { <ErrorLine error=error /> })}
             <div class="file-body" node_ref=body tabindex="0" role="region" aria-label="Content">
-                <Content path=shown facts=facts wait=0 line=alone.then(||files.line.get_value()).flatten() />
+                <Content path=shown facts=facts wait=0 line=line page=page />
             </div>
+        </div>
+    }
+}
+
+/// An HTML file is a page to look at, and text.
+#[component]
+fn PageSwitch(page: RwSignal<bool>) -> impl IntoView {
+    let choice = move |as_page: bool, label: &'static str| {
+        view! {
+            <button type="button" aria-pressed=move || (page.get() == as_page).to_string() on:click=move |_| page.set(as_page)>{label}</button>
+        }
+    };
+    view! {
+        <div class="file-switch" role="group" aria-label="Show as">
+            {choice(true, "Page")}
+            {choice(false, "Source")}
         </div>
     }
 }
@@ -89,6 +110,9 @@ pub fn Content(
     facts: RwSignal<Option<String>>,
     wait: u32,
     #[prop(default=None)] line: Option<usize>,
+    /// Whether to show an HTML file as a page. Without it, always as text.
+    #[prop(default=None)]
+    page: Option<RwSignal<bool>>,
 ) -> impl IntoView {
     let files = use_files();
     let name = StoredValue::new(name_of(&path).to_owned());
@@ -146,6 +170,11 @@ pub fn Content(
             return nothing("This browser cannot show it.");
         }
         match content {
+            FileContent::Text { text, .. }
+                if !text.is_empty() && page.is_some_and(|page| page.get()) =>
+            {
+                view! { <Page path=path.get_value() name=name.get_value() page=page /> }.into_any()
+            }
             FileContent::Text { text, cut } => {
                 let language = language.get_value();
                 let is_markdown = matches!(language.as_str(), "md" | "markdown");
@@ -186,6 +215,65 @@ pub fn Content(
             kind => view! { <Media path=path.get_value() name=name.get_value() kind=kind broken=broken /> }
                 .into_any(),
         }
+    }
+}
+
+/// An HTML file in a frame. The daemon sends it with a policy that keeps it apart from the app;
+/// the attribute says the same once more. Its ticket is used once, so nothing renews it.
+#[component]
+fn Page(
+    path: String,
+    name: String,
+    /// Turned off if the daemon cannot send pages.
+    page: Option<RwSignal<bool>>,
+) -> impl IntoView {
+    let files = use_files();
+    let source = RwSignal::new(None::<String>);
+    spawn_local(async move {
+        let Some(settings) = files.cockpit.settings.try_get_value() else {
+            return;
+        };
+        let wanted = TicketRequest {
+            path,
+            page: true,
+            ..TicketRequest::default()
+        };
+        let ticket = api::file_ticket(&settings, &wanted).await;
+        if source.is_disposed() {
+            return;
+        }
+        match ticket {
+            Ok(ticket) if ticket.page => {
+                source.set(Some(format!(
+                    "{}{}",
+                    settings.origin(&page_origin()),
+                    ticket.url
+                )));
+            }
+            other => {
+                match other {
+                    Ok(_) => files.error.set(Some(
+                        "cockpit on the Mac is too old to show pages. Update it there.".into(),
+                    )),
+                    Err(failure) => files.failed(&failure),
+                }
+                if let Some(page) = page {
+                    page.set(false);
+                }
+            }
+        }
+    });
+    move || {
+        let url = source.get()?;
+        Some(view! {
+            <iframe
+                class="page-frame"
+                sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+                referrerpolicy="no-referrer"
+                title=name.clone()
+                src=url
+            ></iframe>
+        })
     }
 }
 

@@ -362,6 +362,7 @@ csp="default-src 'none'"
 csp="$csp; script-src 'self' 'wasm-unsafe-eval'$hashes"
 csp="$csp; style-src 'self' 'unsafe-inline'" # xterm.js sets styles at run time
 csp="$csp; img-src 'self' data: https://$DAEMON_HOST; media-src https://$DAEMON_HOST"
+csp="$csp; frame-src https://$DAEMON_HOST" # HTML files, which the daemon sends in a sandbox
 csp="$csp; font-src 'self'; manifest-src 'self'"
 csp="$csp; connect-src 'self' https://$DAEMON_HOST wss://$DAEMON_HOST"
 csp="$csp; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
