@@ -1,8 +1,9 @@
 # Standby copies on a home server
 
 A server can hold a fresh copy of this Mac's projects, chats and cockpit data, so that work can go
-on there when the Mac is down. This part makes the copies: every 5 minutes, with a history.
-Running cockpit on the server and switching over are not built yet.
+on there when the Mac is down. The copies are made every 5 minutes, with a history, and a
+[container](#the-container) on the server has the Mac's tools to work on them.
+Running cockpit there and switching over are not built yet.
 
 **The copies are not encrypted.** Code, chats and `.env` files can be read by whoever controls the
 server or holds its disks. Wallet keys are left out, see [below](#wallet-keys).
@@ -14,6 +15,8 @@ server or holds its disks. Wallet keys are left out, see [below](#wallet-keys).
 | `rules.py` | The one list of what is copied, for every direction |
 | `engine.py`, `standby.py` | Reading, checking and storing copies; the command line |
 | `install.sh`, `local.cockpit.standby.plist` | Installs both sides and starts the timer |
+| `container.sh` | On the Mac: installs, upgrades and starts the container on the server |
+| `compose.yaml`, `Dockerfile`, `entrypoint.sh`, `.env.example` | The container and its Tailscale node |
 | `test.py` | Tests with fake files in temporary folders |
 | `test-linux.sh` | Checks and tests the daemon on Linux, on the server |
 
@@ -93,6 +96,7 @@ On the server:
 
 ```text
 BASE/home/                      the working copy, laid out like the Mac's home folder
+BASE/tailscale/                 the key of the container's Tailscale node
 BASE/control/lock               flock: held while home is changed, and to be held to switch sides
 BASE/control/role.json          who is active; written by cockpit
 BASE/control/home.json          which copy home is made from
@@ -138,6 +142,68 @@ null. Without the file the Mac is active. While the server is active or the phas
 `copy.sh` sends nothing, except with `--last` for the Mac's final copy, and `receive.sh` changes
 nothing in `home` and puts what arrives under `late`. A file that is not valid counts as "do not
 touch". Whoever switches must hold `control/lock` while writing it on the server.
+
+The server's git never reads the config of a copied repository, as a config can name programs to
+run and whoever works in `home` can write it. If one of the top folders of `home` is a link, `home`
+is left alone and `status.json` says so.
+
+## The container
+
+After `install.sh` and a first copy, run `deploy/standby/container.sh` on the Mac. The server needs
+Docker with Compose, `/dev/net/tun`, and user id 1000 for the owner of `base`. It starts two services:
+
+| Service | What it is |
+|---|---|
+| `tailscale` | A Tailscale node `cockpit-standby`. Only it mounts `BASE/tailscale`, which holds the node's key |
+| `work` | The tools, in the network of `tailscale`. Mounts `BASE/home` at the Mac's home path and `BASE/control` at `/control`, nothing else of the server |
+
+No port is published on the server. What listens on all interfaces in `work` can be reached over
+Tailscale, as far as the tailnet policy allows; what listens on `127.0.0.1` cannot. `work` runs as
+a normal user without capabilities, with at most 8 GB, 6 CPUs and 4096 processes, and without the
+Docker socket. **Claude Code runs there without asking for permission**
+(`CLAUDE_PERMISSION_MODE=bypassPermissions`), so whatever lies in `home` is within its reach.
+
+`container.sh` writes `BASE/.env` (mode 600: user name, home path and time zone) if it is missing.
+Every run writes `~/.claude/settings.json` in the container anew from the Mac's, with known harmless
+settings only (no hooks, environment values or helper commands), and git's `user.name` and
+`user.email`.
+
+### Sign in
+
+Once, by hand; a sign-in is never copied from the Mac. On the Mac, with your server's ssh name:
+
+```sh
+ssh my-server docker exec cockpit-standby-tailscale tailscale status    # prints a link to approve the node
+ssh -t my-server docker exec -it cockpit-standby-work claude auth login
+ssh -t my-server docker exec -it cockpit-standby-work codex login --device-auth
+ssh -t my-server docker exec -it cockpit-standby-work gh auth login --hostname github.com --git-protocol https --web
+```
+
+In Tailscale's admin console, switch off the key expiry of `cockpit-standby`; otherwise it drops out
+after some months. Until the node is approved `tailscale` does not count as healthy. Check the others
+in the container with `claude auth status`, `codex login status` and `gh auth status`. git uses the
+sign-in of `gh`, for ssh addresses of GitHub too.
+
+### Use, update, repair
+
+```sh
+ssh -t my-server docker exec -it cockpit-standby-work zsh       # a shell; on the Mac
+cd BASE && docker compose ps                                    # on the server, as the next ones
+cd BASE && docker compose restart
+cd BASE && docker compose up -d                                 # brings back a service that is down
+```
+
+- **Update:** no tool updates itself. Change versions, checksums and image digests in `Dockerfile`
+  and `compose.yaml`, then run `container.sh`. It ends what runs in the container. Keep Claude Code
+  and Codex at the Mac's versions, as they share chats and databases.
+- **Restart:** `~/.claude/sessions` is emptied at each start. When `tailscale` alone starts again,
+  `work` follows about half a minute later. If `tailscale` was down for longer, Docker leaves `work`
+  stopped, and it takes `docker compose up -d`.
+- **Backup:** the copied folders are in the history. Sign-ins, `node_modules` and build output are
+  not, nor is `BASE/tailscale`: after losing them, sign in and build again.
+- Do not put Codex settings into `~/.codex/config.toml` there, as the copies overwrite it; the
+  image's are in `/etc/codex`. Codex's own sandbox does not work in the container.
+- Do not start a project's services there while they run elsewhere with the same keys.
 
 ## How long copies are kept
 
