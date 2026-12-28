@@ -107,7 +107,7 @@ impl AppState {
             prompts: PromptStore::load(&config.state_dir),
             jobs: JobStore::load(&config.state_dir),
             previews: PreviewStore::load(&config),
-            push: PushStore::load(&config),
+            push: PushStore::load(&config, &devices),
             devices,
             mac: Mac::load(&config.state_dir),
             wake: Wake::load(&config.state_dir),

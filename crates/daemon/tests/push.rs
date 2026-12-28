@@ -519,3 +519,42 @@ async fn unanswered_questions_push_once_for_either_agent() {
         cockpit.daemon.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn a_signed_out_device_gets_no_notifications() {
+    let home = prepare();
+    let endpoint = |i: usize| format!("http://127.0.0.1:1/{i}");
+    let subscription = |i| Browser::new().subscription(&endpoint(i));
+    // From before devices had a token of their own.
+    let old = json!({"endpoint": endpoint(1), "keys": subscription(1)["keys"]});
+    let token = Config::from_lookup(home.path(), |key| {
+        Some(match key {
+            "HOME" | "WATCH_ROOT" => home.path().to_str()?.into(),
+            "CLAUDE_BIN" => "/bin/sh".into(),
+            "AGENT_AUTH_TOKEN" => TOKEN.into(),
+            _ => return None,
+        })
+    });
+    let token = token.unwrap().token.fingerprint();
+    let file = home.path().join("state/push.json");
+    fs::write(file, json!({"token": token, "devices": [old]}).to_string()).unwrap();
+
+    let cockpit = Cockpit::start(home.path(), TOKEN, true).await;
+    assert_eq!(cockpit.test(&endpoint(1)).await.0, 502);
+    let body = json!({"name": "iPad"});
+    let (_, made) = cockpit.call(Method::POST, "/api/devices", body).await;
+    let made: Value = serde_json::from_str(&made).unwrap();
+    cockpit.subscribe(subscription(2)).await;
+    // It registers again with its own token, and is then known by it.
+    let url = format!("http://{}/api/push", cockpit.address);
+    let request = cockpit.http.post(url).json(&subscription(1));
+    let request = request.bearer_auth(made["token"].as_str().unwrap());
+    assert_eq!(request.send().await.unwrap().status(), 204);
+    assert_eq!(endpoints(home.path()), [endpoint(2), endpoint(1)]);
+
+    let path = format!("/api/devices/{}", made["id"].as_str().unwrap());
+    let (status, _) = cockpit.call(Method::DELETE, &path, Value::Null).await;
+    assert_eq!(status, 200);
+    assert_eq!(endpoints(home.path()), [endpoint(2)]);
+    cockpit.daemon.shutdown().await;
+}

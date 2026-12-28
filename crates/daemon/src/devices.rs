@@ -239,18 +239,22 @@ impl Known {
 }
 
 /// Takes away what else would outlive the sign-out. Tickets for files ask for themselves.
-async fn clean_up(state: &Shared, _gone: Vec<Uuid>) -> Result<(), ApiFailure> {
+async fn clean_up(state: &Shared, gone: Vec<Uuid>) -> Result<(), ApiFailure> {
     let state = Arc::clone(state);
     // Goes on if the client leaves.
-    blocking(move || state.devices.persist())
-        .await?
-        .map_err(|e| {
-            tracing::error!("cannot save who is signed in: {e}");
-            ApiFailure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The devices are signed out, but that could not be saved. Try again.".into(),
-            )
-        })
+    blocking(move || {
+        // Both, even if one fails.
+        let saved = state.devices.persist();
+        state.push.sign_out(&gone).and(saved)
+    })
+    .await?
+    .map_err(|e| {
+        tracing::error!("cannot save who is signed in: {e}");
+        ApiFailure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The devices are signed out, but that could not be saved. Try again.".into(),
+        )
+    })
 }
 
 /// One line that can be shown anywhere.

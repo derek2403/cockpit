@@ -11,7 +11,7 @@ use std::{
 };
 
 use axum::{
-    Json,
+    Extension, Json,
     body::Body,
     extract::{State, rejection::JsonRejection},
     http::{Method, Request, StatusCode, Uri, header},
@@ -28,7 +28,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
+    auth::Access,
     config::Config,
+    devices::Devices,
     folders,
     routes::ApiFailure,
     state::{AppState, Shared, lock, now_ms, write_private},
@@ -47,7 +49,7 @@ pub struct PushStore {
     token: String,
     /// Held while the file is written, so memory and file change together. The device
     /// heard from last comes last.
-    devices: Mutex<Vec<PushDevice>>,
+    devices: Mutex<Vec<Subscriber>>,
     key: Mutex<Option<Arc<VapidKey>>>,
     views: Mutex<Vec<Uuid>>,
     /// Follows no redirects.
@@ -58,7 +60,17 @@ pub struct PushStore {
 #[derive(Default, Serialize, Deserialize)]
 struct Stored {
     token: String,
-    devices: Vec<PushDevice>,
+    devices: Vec<Subscriber>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Subscriber {
+    #[serde(flatten)]
+    push: PushDevice,
+    /// The signed-in device it is on, which is signed out together with it. Absent if it came
+    /// with the main token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device: Option<Uuid>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -96,7 +108,7 @@ impl PushStore {
         View(&self.views, None)
     }
 
-    pub fn load(config: &Config) -> Self {
+    pub fn load(config: &Config, signed_in: &Devices) -> Self {
         let path = config.state_dir.join("push.json");
         let stored: Stored = match fs::read(&path) {
             Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|_| {
@@ -110,6 +122,8 @@ impl PushStore {
         if stored.token != token {
             devices.clear();
         }
+        // The daemon may have ended in the middle of a sign-out.
+        devices.retain(|known| known.device.is_none_or(|id| signed_in.is_known(id)));
         Self {
             dir: config.state_dir.clone(),
             token,
@@ -150,11 +164,12 @@ impl PushStore {
 
     /// Blocking, as a write may be under way.
     fn devices(&self) -> Vec<PushDevice> {
-        lock(&self.devices).clone()
+        let devices = lock(&self.devices);
+        devices.iter().map(|known| known.push.clone()).collect()
     }
 
     /// Blocking.
-    fn change(&self, change: impl FnOnce(&mut Vec<PushDevice>)) -> io::Result<()> {
+    fn change(&self, change: impl FnOnce(&mut Vec<Subscriber>)) -> io::Result<()> {
         let mut devices = lock(&self.devices);
         let mut next = devices.clone();
         change(&mut next);
@@ -169,17 +184,28 @@ impl PushStore {
         Ok(())
     }
 
-    fn add(&self, device: PushDevice) -> io::Result<()> {
+    fn add(&self, new: Subscriber, signed_in: &Devices) -> io::Result<()> {
         self.change(|devices| {
-            devices.retain(|known| known.endpoint != device.endpoint);
-            devices.push(device);
+            // Signed out meanwhile. After this, `sign_out` finds it.
+            if new.device.is_some_and(|id| !signed_in.is_known(id)) {
+                return;
+            }
+            devices.retain(|known| known.push.endpoint != new.push.endpoint);
+            devices.push(new);
             let extra = devices.len().saturating_sub(MAX_DEVICES);
             devices.drain(..extra);
         })
     }
 
     fn remove(&self, endpoint: &str) -> io::Result<()> {
-        self.change(|devices| devices.retain(|known| known.endpoint != endpoint))
+        self.change(|devices| devices.retain(|known| known.push.endpoint != endpoint))
+    }
+
+    /// Blocking.
+    pub fn sign_out(&self, gone: &[Uuid]) -> io::Result<()> {
+        self.change(|devices| {
+            devices.retain(|known| known.device.is_none_or(|id| !gone.contains(&id)));
+        })
     }
 }
 
@@ -397,6 +423,7 @@ pub async fn key(State(state): State<Shared>) -> Result<Json<PushKey>, ApiFailur
 /// `POST /api/push`
 pub async fn subscribe(
     State(state): State<Shared>,
+    Extension(access): Extension<Access>,
     body: Result<Json<PushDevice>, JsonRejection>,
 ) -> Result<StatusCode, ApiFailure> {
     let refuse = |reason: &str| ApiFailure(StatusCode::BAD_REQUEST, reason.to_owned());
@@ -412,7 +439,11 @@ pub async fn subscribe(
     if sealed(&device, b"").is_none() {
         return Err(refuse("The keys of the subscription are not valid"));
     }
-    blocking(move || state.push.add(device))
+    let new = Subscriber {
+        push: device,
+        device: access.device(),
+    };
+    blocking(move || state.push.add(new, &state.devices))
         .await?
         .map_err(unsaved)?;
     Ok(StatusCode::NO_CONTENT)
