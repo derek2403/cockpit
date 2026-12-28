@@ -490,7 +490,11 @@ pub async fn test(
         ),
         Err(Undelivered::Refused(status)) => format!("The push service refused it ({status})"),
         Err(Undelivered::Failed(reason)) => {
-            format!("The Mac could not reach the push service: {reason}")
+            let message = crate::config::host_text(
+                state.config.host,
+                "The Mac could not reach the push service",
+            );
+            format!("{message}: {reason}")
         }
     };
     Err(ApiFailure(StatusCode::BAD_GATEWAY, reason))

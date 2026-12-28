@@ -507,6 +507,53 @@ async fn paths_cannot_escape() {
 }
 
 #[tokio::test]
+async fn host_kind_controls_mac_features_and_messages() {
+    for (settings, host, label) in [
+        (&[][..], "mac", "the Mac"),
+        (&[("COCKPIT_HOST", "server")][..], "server", "the server"),
+    ] {
+        let cockpit = Cockpit::start_with(prepare(), settings);
+        let health = cockpit.json::<Value>("/api/health").await;
+        assert_eq!(health["host"], host);
+        let previews = cockpit.json::<protocol::Previews>("/api/previews").await;
+        assert!(previews.problem.unwrap().contains(label));
+        let path = format!("/api/sessions/{ID}/picture?folder=app&name=missing.png");
+        let (code, body) = cockpit.job_request(Method::GET, &path, json!(null)).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST);
+        assert!(body["error"].as_str().unwrap().contains(label), "{body}");
+
+        assert_eq!(cockpit.get("/api/update").await.status(), StatusCode::OK);
+        if host == "mac" {
+            assert_eq!(cockpit.get("/api/mac/awake").await.status(), StatusCode::OK);
+            continue;
+        }
+        for (method, path) in [
+            (Method::GET, "/api/wake"),
+            (Method::PUT, "/api/wake"),
+            (Method::GET, "/api/mac/awake"),
+            (Method::PUT, "/api/mac/awake"),
+            (Method::GET, "/api/mac/clipboard"),
+            (Method::PUT, "/api/mac/clipboard"),
+            (Method::GET, "/api/screen"),
+            (Method::PUT, "/api/update"),
+        ] {
+            let (status, body) = cockpit.job_request(method, path, json!(null)).await;
+            assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
+            assert!(
+                body["error"].as_str().unwrap().contains("the server"),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            rejected(cockpit.try_ws("/ws/screen", None, None).await),
+            401
+        );
+        let socket = cockpit.try_ws("/ws/screen", Some(TOKEN), None).await;
+        assert_eq!(rejected(socket), 501);
+    }
+}
+
+#[tokio::test]
 async fn every_route_needs_the_token() {
     let cockpit = Cockpit::start();
     let health = cockpit

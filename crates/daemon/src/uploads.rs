@@ -74,7 +74,8 @@ pub async fn create(
     headers: HeaderMap,
     body: Body,
 ) -> Result<(StatusCode, Json<Upload>), ApiFailure> {
-    let _slot = SLOTS.acquire().await.map_err(|_| storage_failed())?;
+    let host = state.config.host;
+    let _slot = SLOTS.acquire().await.map_err(|_| storage_failed(host))?;
     let image = receive(&headers, body).await?;
     let ext = if let Some(name) = options.name {
         format!("file.{}", safe_name(&name))
@@ -89,12 +90,14 @@ pub async fn create(
             .extension()
             .to_owned()
     };
-    let id = blocking(move || store(&folder(&state.config.state_dir), &ext, &image))
-        .await?
-        .map_err(|e| {
-            tracing::error!("cannot store an image: {e}");
-            storage_failed()
-        })?;
+    let id = blocking(state.config.host, move || {
+        store(&folder(&state.config.state_dir), &ext, &image)
+    })
+    .await?
+    .map_err(|e| {
+        tracing::error!("cannot store an image: {e}");
+        storage_failed(host)
+    })?;
     Ok((StatusCode::CREATED, Json(Upload { id })))
 }
 
@@ -104,7 +107,7 @@ pub async fn read(
     extract::Path(id): extract::Path<String>,
 ) -> Result<Response, ApiFailure> {
     if is_document(&id) {
-        let bytes = blocking(move || {
+        let bytes = blocking(state.config.host, move || {
             let path = find_upload(&folder(&state.config.state_dir), &id)?;
             fs::read(path).ok()
         })
@@ -120,7 +123,7 @@ pub async fn read(
             .into_response());
     }
     let id = parse_id(&id)?;
-    let found = blocking(move || {
+    let found = blocking(state.config.host, move || {
         let image = fs::read(find(&folder(&state.config.state_dir), id)?).ok()?;
         Some((ImageKind::sniff(&image)?, image))
     });
@@ -141,7 +144,7 @@ pub async fn delete(
     if !is_document(&id) {
         parse_id(&id)?;
     }
-    let removed = blocking(move || {
+    let removed = blocking(state.config.host, move || {
         let path = find_upload(&folder(&state.config.state_dir), &id)?;
         fs::remove_file(path).ok()
     });
@@ -206,19 +209,20 @@ fn gone() -> ApiFailure {
     )
 }
 
-fn storage_failed() -> ApiFailure {
+fn storage_failed(host: protocol::HostKind) -> ApiFailure {
     ApiFailure(
         StatusCode::INTERNAL_SERVER_ERROR,
-        "the image cannot be saved on the Mac".into(),
+        crate::config::host_text(host, "the image cannot be saved on the Mac"),
     )
 }
 
 async fn blocking<T: Send + 'static>(
+    host: protocol::HostKind,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ApiFailure> {
     tokio::task::spawn_blocking(work)
         .await
-        .map_err(|_| storage_failed())
+        .map_err(|_| storage_failed(host))
 }
 
 // ---------------------------------------------------------------- files
@@ -372,19 +376,19 @@ const OPEN: &str = "<cockpit_images>";
 const CLOSE: &str = "</cockpit_images>";
 
 /// The files of a prompt's images. Blocking.
-pub fn resolve(state_dir: &Path, ids: &[String]) -> Result<Vec<PathBuf>, String> {
+pub fn resolve(config: &crate::config::Config, ids: &[String]) -> Result<Vec<PathBuf>, String> {
     if ids.len() > MAX_PROMPT_IMAGES {
         return Err(format!(
             "A message can have at most {MAX_PROMPT_IMAGES} images or files"
         ));
     }
-    let folder = folder(state_dir);
+    let folder = folder(&config.state_dir);
     // The CLI compares real paths.
     let folder = folder.canonicalize().unwrap_or(folder);
     ids.iter()
         .map(|id| {
             find_upload(&folder, id).ok_or_else(|| {
-                "An attached image or file is no longer on the Mac; remove it and attach it again".to_owned()
+                crate::config::host_text(config.host, "An attached image or file is no longer on the Mac; remove it and attach it again")
             })
         })
         .collect()

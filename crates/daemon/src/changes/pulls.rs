@@ -77,7 +77,12 @@ pub(super) async fn create(
     let git = git_in(&state, name).await?;
     let _slot = WRITER.acquire().await.map_err(|_| no_repository())?;
     let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
-    let unavailable = || failure("GitHub CLI needs to be installed and signed in on the Mac");
+    let unavailable = || {
+        failure(crate::config::host_text(
+            state.config.host,
+            "GitHub CLI needs to be installed and signed in on the Mac",
+        ))
+    };
     let mut gh = git.github().ok_or_else(unavailable)?;
     if !signed_in(&git).await {
         return Err(unavailable());

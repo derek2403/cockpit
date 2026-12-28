@@ -123,9 +123,11 @@ impl Daemon {
         state
             .tasks
             .spawn_blocking(move || uploads::clean_up(&expiring.config.state_dir));
-        state.tasks.spawn(mac::keep_awake(state.clone()));
+        if state.config.host == protocol::HostKind::Mac {
+            state.tasks.spawn(mac::keep_awake(state.clone()));
+            state.tasks.spawn(wake::keep(state.clone()));
+        }
         state.tasks.spawn(schedule::keep(state.clone()));
-        state.tasks.spawn(wake::keep(state.clone()));
         let changed = state.runner.agent_changes();
         state
             .tasks

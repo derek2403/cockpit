@@ -12,6 +12,7 @@ use std::{
 
 use axum::http::Uri;
 use base64::{Engine, prelude::BASE64_STANDARD};
+use protocol::HostKind;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -27,11 +28,25 @@ const OWN_KEYS: &[&str] = &[
     "WATCH_ROOT",
     "BIND_ADDR",
     "ALLOWED_ORIGIN",
+    "COCKPIT_HOST",
     "COCKPIT_STATE_DIR",
     "UI_DIR",
     "COCKPIT_TERMINAL_KEEP_MINUTES",
     "SCREEN_ADDR",
 ];
+
+/// Adapt daemon messages only. Pass paths, command output and agent replies through unchanged.
+pub(crate) fn host_text(host: HostKind, message: impl Into<String>) -> String {
+    let text = message.into();
+    match host {
+        HostKind::Mac => text,
+        HostKind::Server => text
+            .replace("the Mac", "the server")
+            .replace("The Mac", "The server")
+            .replace("this Mac", "the server")
+            .replace("macOS", "the server"),
+    }
+}
 
 /// The bearer token. Its `Debug` form never shows the value.
 #[derive(Clone)]
@@ -99,6 +114,7 @@ impl fmt::Debug for Token {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub host: HostKind,
     /// Canonical.
     pub home: PathBuf,
     /// Canonical.
@@ -189,6 +205,11 @@ impl Config {
         }
 
         Ok(Self {
+            host: match get("COCKPIT_HOST").as_deref() {
+                None | Some("mac") => HostKind::Mac,
+                Some("server") => HostKind::Server,
+                Some(_) => return Err("COCKPIT_HOST must be mac or server".into()),
+            },
             home: canonical_prefix(&home),
             watch_root,
             // Beside the default directory, but inside one set with CLAUDE_CONFIG_DIR.
@@ -429,6 +450,25 @@ pub(crate) fn canonical_prefix(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = |host: Option<&str>| {
+            Config::from_lookup(dir.path(), |key| match key {
+                "HOME" | "WATCH_ROOT" => Some(dir.path().display().to_string()),
+                "CLAUDE_BIN" => Some("/bin/sh".into()),
+                "AGENT_AUTH_TOKEN" => Some("test-0123456789".repeat(3)),
+                "COCKPIT_HOST" => host.map(str::to_owned),
+                _ => None,
+            })
+            .map(|config| config.host)
+        };
+        assert_eq!(read(None).unwrap(), HostKind::Mac);
+        assert_eq!(read(Some("mac")).unwrap(), HostKind::Mac);
+        assert_eq!(read(Some("server")).unwrap(), HostKind::Server);
+        assert!(read(Some("other")).unwrap_err().contains("COCKPIT_HOST"));
+    }
 
     #[test]
     fn only_private_addresses_bind() {

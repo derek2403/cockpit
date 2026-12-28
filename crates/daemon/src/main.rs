@@ -5,7 +5,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
 const HELP: &str = "\
-Web control plane for Claude Code on this Mac
+Web control plane for Claude Code
 
 Usage: cockpit [--env-file <path>]
        cockpit hooks install|uninstall [--dry-run] [--env-file <path>]
@@ -30,6 +30,8 @@ that back.
 
 Settings (environment variables win over the file):
   AGENT_AUTH_TOKEN        Required bearer token, 32 or more characters
+  COCKPIT_HOST            mac (default) or server. Server mode disables wake, keep-awake,
+                          clipboard, screen sharing and installing updates.
   WATCH_ROOT              Where choosing a folder to open begins [~/Developer]
   CLAUDE_DIR              Claude Code's data directory [~/.claude]
   BIND_ADDR               Comma-separated loopback or private ip:port [127.0.0.1:4123]

@@ -115,6 +115,7 @@ pub fn redact(text: &str) -> String {
 /// git in one directory, for reading or for work on an index of our own.
 #[derive(Clone)]
 pub struct Git {
+    pub(super) host: protocol::HostKind,
     pub(super) confirm_push: bool,
     bin: PathBuf,
     path: OsString,
@@ -140,9 +141,15 @@ impl Git {
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join("git"))
             .find(|bin| is_git(bin))
-            .ok_or_else(|| failure("git is not installed on this Mac"))?;
+            .ok_or_else(|| {
+                failure(crate::config::host_text(
+                    config.host,
+                    "git is not installed on this Mac",
+                ))
+            })?;
         Ok(Self {
             bin,
+            host: config.host,
             confirm_push: false,
             path: std::env::join_paths(&dirs).unwrap_or(inherited),
             dir: dir.to_path_buf(),

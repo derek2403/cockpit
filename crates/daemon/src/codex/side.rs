@@ -98,10 +98,12 @@ async fn read(
                 answer = p["item"]["text"].as_str().unwrap_or(&partial).to_owned();
                 partial.clear();
             }
-            Some("error") if p["willRetry"] != true => error = Some(failure(&p["error"])),
+            Some("error") if p["willRetry"] != true => {
+                error = Some(failure(client.host, &p["error"]))
+            }
             Some("turn/completed") if p["turn"]["id"] == turn => {
                 if p["turn"]["status"] != "completed" || error.is_some() {
-                    return Err(error.unwrap_or_else(|| failure(&p["turn"]["error"])));
+                    return Err(error.unwrap_or_else(|| failure(client.host, &p["turn"]["error"])));
                 }
                 if !partial.is_empty() {
                     answer = partial

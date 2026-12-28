@@ -35,7 +35,10 @@ pub struct Server {
 }
 type Threads = Arc<Lock<HashSet<String>>>;
 #[derive(Clone)]
-pub struct Client(mpsc::Sender<Message>);
+pub struct Client {
+    sender: mpsc::Sender<Message>,
+    pub(super) host: protocol::HostKind,
+}
 
 impl Server {
     /// Whether a Codex that is not ours has the chat open. Blocking.
@@ -48,7 +51,7 @@ impl Server {
 
     pub async fn connect(&self, state: &Shared) -> Result<Client, String> {
         let mut slot = self.slot.lock().await;
-        if let Some(client) = slot.as_ref().filter(|c| !c.0.is_closed()) {
+        if let Some(client) = slot.as_ref().filter(|c| !c.sender.is_closed()) {
             return Ok(client.clone());
         }
         let bin = state
@@ -69,7 +72,10 @@ impl Server {
             .spawn()
             .map_err(|_| "Cannot start Codex")?;
         let (tx, rx) = mpsc::channel(64);
-        let client = Client(tx);
+        let client = Client {
+            sender: tx,
+            host: state.config.host,
+        };
         let shared = state.clone();
         state
             .tasks
@@ -85,7 +91,7 @@ impl Server {
 impl Client {
     pub async fn call(&self, method: &'static str, params: Value) -> Result<Value, String> {
         let (tx, rx) = oneshot::channel();
-        self.0
+        self.sender
             .send(Message::Call(method, params, tx))
             .await
             .map_err(|_| LOST)?;
@@ -94,12 +100,12 @@ impl Client {
             .map_err(|_| "Codex did not answer in time")?
             .map_err(|_| LOST)?;
         if let Some(error) = reply.get("error") {
-            return Err(super::failure(error));
+            return Err(super::failure(self.host, error));
         }
         Ok(reply["result"].take())
     }
     pub(super) async fn reply(&self, message: Value) -> Result<(), String> {
-        self.0
+        self.sender
             .send(Message::Reply(message))
             .await
             .map_err(|_| LOST.into())
@@ -107,7 +113,7 @@ impl Client {
 
     pub async fn listen(&self, id: String) -> Result<mpsc::UnboundedReceiver<Value>, String> {
         let (tx, rx) = mpsc::unbounded_channel();
-        self.0
+        self.sender
             .send(Message::Listen(id, tx))
             .await
             .map_err(|_| LOST)?;

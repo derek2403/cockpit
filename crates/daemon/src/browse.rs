@@ -28,9 +28,10 @@ pub fn list(state: &AppState, path: Option<&Path>) -> Result<Listing, String> {
 
     let entries = fs::read_dir(&here).map_err(|e| match e.kind() {
         // What macOS answers until the user has allowed it, for Documents and the like.
-        io::ErrorKind::PermissionDenied => {
-            "macOS does not let the daemon look into this folder".to_owned()
-        }
+        io::ErrorKind::PermissionDenied => crate::config::host_text(
+            state.config.host,
+            "macOS does not let the daemon look into this folder",
+        ),
         _ => format!("This folder cannot be read: {e}"),
     })?;
     let mut inside: Vec<Place> = entries

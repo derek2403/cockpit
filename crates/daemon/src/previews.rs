@@ -62,6 +62,7 @@ struct Saved {
 
 /// A dev site that is shared now.
 struct Share {
+    host_kind: protocol::HostKind,
     entry: Entry,
     /// As in the address: host and port.
     authority: String,
@@ -354,6 +355,7 @@ async fn start(state: &Shared, port: u16) -> Result<(), ApiFailure> {
         return Err(internal(e));
     }
     let share = Arc::new(Share {
+        host_kind: state.config.host,
         authority: format!("{host}:{https_port}"),
         links: Mutex::default(),
         admitted: Mutex::default(),
@@ -410,6 +412,7 @@ mod tests {
 
     fn test_share() -> Share {
         Share {
+            host_kind: protocol::HostKind::Mac,
             entry: Entry {
                 https_port: 8443,
                 proxy_port: 1,

@@ -551,7 +551,10 @@ async fn make_push(repo: &Repo, wanted: PushRequest) -> Result<Changes, ApiFailu
     let is_new = upstream.is_none();
     let target = match upstream {
         Some(upstream) if upstream.target.remote == "." => {
-            return Err(bad_request("The upstream is a branch on this Mac"));
+            return Err(bad_request(&crate::config::host_text(
+                repo.git.host,
+                "The upstream is a branch on this Mac",
+            )));
         }
         Some(upstream) => upstream.target,
         None if wanted.set_upstream => Target {

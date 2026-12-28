@@ -34,6 +34,7 @@ const NO_HTTPS: &str = "HTTPS is off for your tailnet. In the Tailscale admin co
 const SILENT: &str = "Tailscale did not answer on the Mac.";
 
 pub struct Tailscale {
+    kind: protocol::HostKind,
     /// Set by the user, and then the only one.
     configured: Option<PathBuf>,
 }
@@ -47,6 +48,7 @@ struct Output {
 impl Tailscale {
     pub fn new(config: &Config) -> Self {
         Self {
+            kind: config.host,
             configured: config.tailscale_bin.clone(),
         }
     }
@@ -64,22 +66,28 @@ impl Tailscale {
     }
 
     async fn run(&self, args: &[&str]) -> Result<Output, String> {
-        let program = self.program().ok_or(MISSING)?;
-        run(&program, args).await
+        let program = self
+            .program()
+            .ok_or_else(|| crate::config::host_text(self.kind, MISSING))?;
+        run(&program, args)
+            .await
+            .map_err(|e| crate::config::host_text(self.kind, e))
     }
 
     async fn json(&self, args: &[&str]) -> Result<Value, String> {
         let output = self.run(args).await?;
         if !output.success {
             tracing::warn!("tailscale {}: {}", args[0], output.stderr.trim());
-            return Err(STOPPED.into());
+            return Err(crate::config::host_text(self.kind, STOPPED));
         }
-        serde_json::from_str(&output.stdout).map_err(|_| SILENT.into())
+        serde_json::from_str(&output.stdout)
+            .map_err(|_| crate::config::host_text(self.kind, SILENT))
     }
 
     /// The name of this Mac in the tailnet, if HTTPS works for it. Otherwise what to do.
     pub async fn host(&self) -> Result<String, String> {
         host(&self.json(&["status", "--json", "--peers=false"]).await?)
+            .map_err(|e| crate::config::host_text(self.kind, e))
     }
 
     pub async fn serving(&self) -> Result<Serving, String> {

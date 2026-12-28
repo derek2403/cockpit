@@ -232,9 +232,10 @@ pub fn delete(state: &Shared, id: Uuid) -> Result<(), ApiFailure> {
         return refused("Claude is working in this chat. Stop it first.");
     }
     if live::held_since(&state.config.live_sessions_dir(), id, &[]).is_some() {
-        return refused(
+        return refused(&crate::config::host_text(
+            state.config.host,
             "This chat is open in Claude Code elsewhere on the Mac. Close it there first.",
-        );
+        ));
     }
     let transcripts = folders::transcripts_of(state, id);
     if transcripts.is_empty() {

@@ -49,7 +49,7 @@ pub async fn read(
     query: Result<Query<TextQuery>, QueryRejection>,
 ) -> Reply<TextFile> {
     let TextQuery { path, known } = parsed(query)?;
-    work(move || {
+    work(state.config.host, move || {
         let area = Area::new(&state);
         let Some(real) = existing(&area, &path)? else {
             return Ok(Json(TextFile::default()));
@@ -68,7 +68,8 @@ pub async fn read(
             version: Some(version),
             ending: LineEnding::of(text),
             text: Some(text.to_owned()),
-            locked: locked(&real, &meta).map(str::to_owned),
+            locked: locked(&real, &meta)
+                .map(|why| crate::config::host_text(state.config.host, why)),
         }))
     })
     .await
@@ -83,7 +84,7 @@ pub async fn save(
     if wanted.text.len() > MAX_TEXT_FILE {
         return Err(too_large());
     }
-    work(move || {
+    work(state.config.host, move || {
         let area = Area::new(&state);
         let path = Path::new(&wanted.path);
         let real = existing(&area, path)?;

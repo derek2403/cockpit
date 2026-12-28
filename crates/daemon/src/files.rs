@@ -94,7 +94,7 @@ pub async fn list(
     query: Result<Query<ListQuery>, QueryRejection>,
 ) -> Reply<FolderListing> {
     let ListQuery { path, hidden } = parsed(query)?;
-    work(move || {
+    work(state.config.host, move || {
         let area = Area::new(&state);
         let folder = area.folder(path.as_deref().unwrap_or(&state.config.home))?;
         area.list(&folder, hidden)
@@ -109,7 +109,7 @@ pub async fn new_folder(
     body: Result<Json<FileName>, JsonRejection>,
 ) -> Reply<StoredFile> {
     let FileName { path, name } = json(body)?;
-    work(move || {
+    work(state.config.host, move || {
         check_name(&name)?;
         let folder = Area::new(&state).folder(Path::new(&path))?;
         fs::create_dir(folder.join(&name)).map_err(|e| failed(&e))?;
@@ -124,7 +124,7 @@ pub async fn rename(
     body: Result<Json<FileName>, JsonRejection>,
 ) -> Reply<StoredFile> {
     let FileName { path, name } = json(body)?;
-    work(move || {
+    work(state.config.host, move || {
         check_name(&name)?;
         let from = Area::new(&state).movable(Path::new(&path))?;
         let to = from.with_file_name(&name);
@@ -140,7 +140,7 @@ pub async fn move_into(
     body: Result<Json<PlaceFile>, JsonRejection>,
 ) -> Reply<StoredFile> {
     let wanted = json(body)?;
-    work(move || {
+    work(state.config.host, move || {
         let (from, into, name) = Area::new(&state).pair(&wanted)?;
         move_to(&from, &into.join(&name)).map_err(|e| match e.raw_os_error() {
             Some(libc::EXDEV) => bad_request("This is on another disk. Copy it on the Mac."),
@@ -157,7 +157,7 @@ pub async fn copy_into(
     body: Result<Json<PlaceFile>, JsonRejection>,
 ) -> Reply<StoredFile> {
     let wanted = json(body)?;
-    work(move || {
+    work(state.config.host, move || {
         let (from, into, name) = Area::new(&state).pair(&wanted)?;
         let is_duplicate = from.parent() == Some(&into);
         let name = clone_to_free(&from, &into, &name, is_duplicate).map_err(|e| {
@@ -179,7 +179,7 @@ pub async fn trash(
     body: Result<Json<TrashFile>, JsonRejection>,
 ) -> Result<StatusCode, ApiFailure> {
     let TrashFile { path } = json(body)?;
-    work(move || {
+    work(state.config.host, move || {
         let path = Area::new(&state).movable(Path::new(&path))?;
         let home = &state.config.home;
         if path.starts_with(home.join(".Trash")) {
@@ -198,12 +198,14 @@ fn json<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiFailure> {
 
 /// Runs what touches the disk, but does not wait for it forever.
 async fn work<T: Send + 'static>(
+    host: protocol::HostKind,
     task: impl FnOnce() -> Result<T, ApiFailure> + Send + 'static,
 ) -> Result<T, ApiFailure> {
-    work_in(&SLOTS, task).await
+    work_in(host, &SLOTS, task).await
 }
 
 async fn work_in<T: Send + 'static>(
+    host: protocol::HostKind,
     slots: &'static Semaphore,
     task: impl FnOnce() -> Result<T, ApiFailure> + Send + 'static,
 ) -> Result<T, ApiFailure> {
@@ -215,14 +217,14 @@ async fn work_in<T: Send + 'static>(
         })
         .await?
     });
-    done.await.unwrap_or_else(|_| {
-        Err(ApiFailure(
-            StatusCode::GATEWAY_TIMEOUT,
-            "The Mac takes too long. It may be showing a question whether cockpit may use this \
-             folder: allow it there, then try again."
-                .into(),
-        ))
-    })
+    done.await.map_err(|_| {
+        let message = match host {
+            protocol::HostKind::Mac => "The Mac takes too long. It may be showing a question whether cockpit may use this \
+             folder: allow it there, then try again.",
+            protocol::HostKind::Server => "The server took too long to access this folder. Try again.",
+        };
+        ApiFailure(StatusCode::GATEWAY_TIMEOUT, message.into())
+    })?.map_err(|e| file_error(host, e))
 }
 
 // ---------------------------------------------------------------- what can be reached
@@ -231,17 +233,24 @@ fn missing() -> ApiFailure {
     bad_request("There is no such file or folder in your home folder")
 }
 
+const PERMISSION: &str = "macOS does not let cockpit do this. On the Mac, open System Settings, Privacy & \
+             Security, Files & Folders and allow cockpit there, or add it to Full Disk Access. \
+             Then try again.";
+
+fn file_error(host: protocol::HostKind, ApiFailure(status, message): ApiFailure) -> ApiFailure {
+    let message = if host == protocol::HostKind::Server && message == PERMISSION {
+        "The server does not allow cockpit to do this. Check the file permissions.".into()
+    } else {
+        crate::config::host_text(host, message)
+    };
+    ApiFailure(status, message)
+}
+
 fn failed(e: &io::Error) -> ApiFailure {
     tracing::debug!("a file operation failed: {e}");
     let (status, text) = match e.raw_os_error() {
         // How macOS says that the user has not allowed it, for Documents and the like.
-        Some(libc::EPERM) => (
-            StatusCode::FORBIDDEN,
-            "macOS does not let cockpit do this. On the Mac, open System Settings, Privacy & \
-             Security, Files & Folders and allow cockpit there, or add it to Full Disk Access. \
-             Then try again."
-                .into(),
-        ),
+        Some(libc::EPERM) => (StatusCode::FORBIDDEN, PERMISSION.into()),
         Some(libc::EACCES) => (
             StatusCode::FORBIDDEN,
             "Your user on the Mac has no permission for this".into(),
@@ -535,6 +544,17 @@ fn with_end(name: &str, end: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permissions_advice_matches_the_host() {
+        let denied = || failed(&io::Error::from_raw_os_error(libc::EPERM));
+        let mac = file_error(protocol::HostKind::Mac, denied());
+        assert!(mac.1.contains("System Settings"));
+        let server = file_error(protocol::HostKind::Server, denied());
+        assert_eq!(server.0, StatusCode::FORBIDDEN);
+        assert!(server.1.contains("server"));
+        assert!(!server.1.contains("System Settings"));
+    }
 
     #[test]
     fn temporary_folders_are_matched_by_component() {

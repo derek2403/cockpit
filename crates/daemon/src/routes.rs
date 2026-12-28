@@ -12,10 +12,10 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post, put},
+    routing::{MethodRouter, any, delete, get, post, put},
 };
 use protocol::{
-    ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, Listing,
+    ApiError, ContextUsage, DashboardEvent, FolderInfo, Health, HistoryPage, HostKind, Listing,
     MAX_PROMPT_BYTES, MAX_SAVED_PROMPTS, NewSession, OpenFolder, PinFolder, PromptOptions, Prompts,
     RenameSession, SavePrompts, SessionSummary, TerminalInfo, UsageSnapshot, WS_PROTOCOL,
 };
@@ -61,6 +61,16 @@ impl IntoResponse for ApiFailure {
 pub type Reply<T> = Result<Json<T>, ApiFailure>;
 
 pub fn router(state: Shared) -> Router {
+    // Refuse before extracting a body or upgrading a socket, inside the token check.
+    let mac_only = |route: MethodRouter<Shared>| match state.config.host {
+        HostKind::Mac => route,
+        HostKind::Server => route.route_layer(middleware::from_fn(|_: Request, _: Next| async {
+            ApiFailure(
+                StatusCode::NOT_IMPLEMENTED,
+                "This feature is disabled on the server.".into(),
+            )
+        })),
+    };
     let api = Router::new()
         .route(
             "/api/folders/{name}/commands/{agent}",
@@ -170,21 +180,26 @@ pub fn router(state: Shared) -> Router {
             "/api/hooks/permission",
             post(outside::ask).layer(DefaultBodyLimit::max(outside::MAX_EVENT)),
         )
-        .route("/api/wake", get(wake::status).put(wake::set))
+        .route("/api/wake", mac_only(get(wake::status).put(wake::set)))
         .route(
             "/api/update",
-            get(crate::update::status).put(crate::update::set),
+            get(crate::update::status).merge(mac_only(put(crate::update::set))),
         )
         .route("/api/mac", get(mac::status))
-        .route("/api/mac/awake", get(mac::awake).put(mac::set_awake))
+        .route(
+            "/api/mac/awake",
+            mac_only(get(mac::awake).put(mac::set_awake)),
+        )
         .route("/api/mac/stop", post(mac::stop))
         .route(
             "/api/mac/clipboard",
-            get(mac::clipboard)
-                .put(mac::set_clipboard)
-                .layer(DefaultBodyLimit::max(mac::MAX_CLIPBOARD_BODY)),
+            mac_only(
+                get(mac::clipboard)
+                    .put(mac::set_clipboard)
+                    .layer(DefaultBodyLimit::max(mac::MAX_CLIPBOARD_BODY)),
+            ),
         )
-        .route("/api/screen", get(screen::status))
+        .route("/api/screen", mac_only(get(screen::status)))
         .route("/api/uploads", post(uploads::create))
         .route(
             "/api/uploads/{id}",
@@ -212,7 +227,7 @@ pub fn router(state: Shared) -> Router {
         .route("/ws/chat/{session_id}", get(chat_socket))
         .route("/ws/events", get(events_socket))
         .route("/ws/terminal", get(terminal_socket))
-        .route("/ws/screen", get(screen_socket))
+        .route("/ws/screen", mac_only(get(screen_socket)))
         .route("/ws", any(unknown))
         .route("/ws/{*rest}", any(unknown));
 
@@ -279,6 +294,7 @@ async fn unknown() -> ApiFailure {
 
 async fn health(State(state): State<Shared>) -> Json<Health> {
     Json(Health {
+        host: state.config.host,
         status: "ok".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         uptime_secs: state.started.elapsed().as_secs(),

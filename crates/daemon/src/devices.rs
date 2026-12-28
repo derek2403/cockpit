@@ -331,7 +331,10 @@ pub async fn add(
     if access != Access::Main {
         return Err(ApiFailure(
             StatusCode::FORBIDDEN,
-            "Only the access token of the Mac can sign in a device".into(),
+            crate::config::host_text(
+                state.config.host,
+                "Only the access token of the Mac can sign in a device",
+            ),
         ));
     }
     let Json(NewDevice { name, token }) =

@@ -438,7 +438,10 @@ pub async fn switch(
     let _one = ONE.lock().await;
     match switched(&state, &cwd, &wanted).await {
         Some(true) => Ok(Json(())),
-        Some(false) => Err(bad_request("Other settings on the Mac keep this as it is")),
+        Some(false) => Err(bad_request(&crate::config::host_text(
+            state.config.host,
+            "Other settings on the Mac keep this as it is",
+        ))),
         None => Err(bad_request("This could not be switched")),
     }
 }

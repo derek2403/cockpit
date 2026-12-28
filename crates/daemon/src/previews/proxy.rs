@@ -250,8 +250,11 @@ async fn forward(
             tracing::debug!("a preview got no answer: {e}");
             return page(
                 StatusCode::BAD_GATEWAY,
-                &format!(
-                    "Nothing answers at localhost:{port} on the Mac. Is the dev server running?"
+                &crate::config::host_text(
+                    share.host_kind,
+                    format!(
+                        "Nothing answers at localhost:{port} on the Mac. Is the dev server running?"
+                    ),
                 ),
             );
         }

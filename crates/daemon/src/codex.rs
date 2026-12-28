@@ -31,7 +31,7 @@ fn missing(reason: &str) -> bool {
 pub(crate) const ELSEWHERE: &str =
     "This chat is open in Codex elsewhere on the Mac. Close it there first.";
 
-fn failure(error: &Value) -> String {
+fn failure(host: protocol::HostKind, error: &Value) -> String {
     let message = error["message"]
         .as_str()
         .unwrap_or("Codex could not finish this turn");
@@ -48,15 +48,27 @@ fn failure(error: &Value) -> String {
         .iter()
         .any(|word| lower.contains(word))
     {
-        return LOGIN.into();
+        return crate::config::host_text(host, LOGIN);
     }
     if lower.contains("already has") || lower.contains("another writer") {
-        return ELSEWHERE.into();
+        return crate::config::host_text(host, ELSEWHERE);
     }
     if error["codexErrorInfo"] == "usageLimitExceeded" {
         return "The Codex usage limit has been reached.".into();
     }
     trim_output(message.to_owned()).0
+}
+
+#[test]
+fn codex_messages_name_the_host_and_leave_external_errors_alone() {
+    use protocol::HostKind::{Mac, Server};
+    for message in ["another writer", "unauthorized"] {
+        let error = json!({"message": message});
+        assert!(failure(Mac, &error).contains("the Mac"));
+        assert!(failure(Server, &error).contains("the server"));
+    }
+    let error = json!({"message":"Could not find /work/the Mac"});
+    assert_eq!(failure(Server, &error), "Could not find /work/the Mac");
 }
 
 fn user_input(text: String, files: Vec<PathBuf>) -> Value {
@@ -92,10 +104,11 @@ async fn steer(
     }
     let images = message.images.clone();
     let text = crate::brain::planning::sealed(message.text.clone());
-    let dir = run.state.config.state_dir.clone();
-    let files = tokio::task::spawn_blocking(move || crate::uploads::resolve(&dir, &images))
-        .await
-        .map_err(|_| "Cannot read attachments")??;
+    let state = run.state.clone();
+    let files =
+        tokio::task::spawn_blocking(move || crate::uploads::resolve(&state.config, &images))
+            .await
+            .map_err(|_| "Cannot read attachments")??;
     let params = json!({"threadId":thread,"expectedTurnId":turn,"input":user_input(text,files)});
     let result = client.call("turn/steer", params).await?;
     if result["turnId"] != turn {
@@ -121,7 +134,7 @@ pub async fn turn(
         .call("account/read", json!({"refreshToken":false}))
         .await?;
     if account["requiresOpenaiAuth"] == true && account["account"].is_null() {
-        return Err(LOGIN.into());
+        return Err(crate::config::host_text(state.config.host, LOGIN));
     }
     if abort.is_cancelled() {
         return Ok(true);
@@ -260,7 +273,7 @@ pub async fn turn(
                     return Ok(msg["params"].clone());
                 }
                 if msg["method"] == "error" {
-                    return Err(failure(&msg["params"]["error"]));
+                    return Err(failure(client.host, &msg["params"]["error"]));
                 }
             }
             Err(server::LOST.to_owned())
@@ -421,13 +434,13 @@ pub async fn turn(
                         }
                         Ok(false)
                     }
-                    _ => Err(error.unwrap_or_else(|| failure(&p["turn"]["error"]))),
+                    _ => Err(error.unwrap_or_else(|| failure(client.host, &p["turn"]["error"]))),
                 };
             }
             "error" if p["willRetry"] == true => run.event(ChatEvent::Notice {
-                text: failure(&p["error"]),
+                text: failure(client.host, &p["error"]),
             }),
-            "error" => error = Some(failure(&p["error"])),
+            "error" => error = Some(failure(client.host, &p["error"])),
             _ => {
                 run.requests.item(method, &p["item"]);
                 if let Some(event) = events.translate(method, p) {

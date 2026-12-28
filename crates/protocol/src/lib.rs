@@ -1,4 +1,4 @@
-//! Wire contract shared by the Mac daemon and the web UI.
+//! Wire contract shared by the daemon and the web UI.
 //!
 //! All timestamps are Unix epoch **milliseconds**. Run ids and byte cursors stay
 //! below 2^53, so they are safe as JSON numbers in a browser.
@@ -33,9 +33,19 @@ pub const WS_BEARER_PREFIX: &str = "bearer.";
 
 // ---------------------------------------------------------------- REST
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostKind {
+    #[default]
+    Mac,
+    Server,
+}
+
 /// `GET /api/health` (the only unauthenticated API route).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Health {
+    #[serde(default)]
+    pub host: HostKind,
     pub status: String,
     pub version: String,
     pub uptime_secs: u64,
@@ -1652,6 +1662,20 @@ pub struct SharePreview {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn health_defaults_to_mac_for_older_daemons() {
+        let old = json!({"status": "ok", "version": "1", "uptime_secs": 0});
+        let mut health: Health = serde_json::from_value(old).unwrap();
+        assert_eq!(health.host, HostKind::Mac);
+        assert_eq!(json!(health)["host"], "mac");
+        health.host = HostKind::Server;
+        assert_eq!(json!(health)["host"], "server");
+        assert_eq!(
+            serde_json::from_value::<Health>(json!(health)).unwrap(),
+            health
+        );
+    }
 
     #[test]
     fn spec_wire_shapes() {

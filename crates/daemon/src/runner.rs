@@ -635,7 +635,7 @@ pub async fn start(
         let images = images.clone();
         tokio::task::spawn_blocking(move || {
             let (cwd, transcript) = check(&state, &folder, id)?;
-            let files = uploads::resolve(&state.config.state_dir, &images)?;
+            let files = uploads::resolve(&state.config, &images)?;
             let roles = state.brain.claude_roles(id, &state.config.state_dir)?;
             Ok::<_, String>((cwd, transcript, files, roles))
         })
@@ -835,7 +835,7 @@ pub async fn say(
     };
     let files = {
         let (state, images) = (Arc::clone(state), images.clone());
-        tokio::task::spawn_blocking(move || uploads::resolve(&state.config.state_dir, &images))
+        tokio::task::spawn_blocking(move || uploads::resolve(&state.config, &images))
             .await
             .map_err(|_| "Internal error".to_owned())??
     };
@@ -922,7 +922,10 @@ pub(crate) fn check(
         if chat.agent == protocol::Agent::Codex {
             let is_elsewhere = |thread: &String| state.codex.is_elsewhere(state, thread);
             if chat.thread.as_ref().is_some_and(is_elsewhere) {
-                return Err(crate::codex::ELSEWHERE.into());
+                return Err(crate::config::host_text(
+                    state.config.host,
+                    crate::codex::ELSEWHERE,
+                ));
             }
             return Ok((cwd, None));
         }

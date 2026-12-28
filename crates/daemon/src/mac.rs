@@ -417,7 +417,9 @@ pub async fn status(State(state): State<Shared>) -> Reply<MacStatus> {
     let temperature = heat.ok().and_then(Result::ok).flatten();
     blocking(move || {
         let home = &state.config.home;
-        let (servers, busiest) = table.map_or_else(Default::default, |table| table.lists(home));
+        let (servers, busiest) = table.map_or_else(Default::default, |table| {
+            table.lists(home, state.config.host)
+        });
         let disk = disk(home);
         let memory = memory();
         Json(MacStatus {
@@ -514,7 +516,7 @@ impl Table {
         }
     }
 
-    fn describe(&self, pid: i32, home: &Path) -> Option<MacProcess> {
+    fn describe(&self, pid: i32, home: &Path, host: protocol::HostKind) -> Option<MacProcess> {
         let row = self.rows.get(&pid)?;
         Some(MacProcess {
             pid,
@@ -524,17 +526,19 @@ impl Table {
             folder: folder(pid).and_then(|folder| shorten(&folder, home)),
             cpu_percent: row.cpu_percent,
             memory: row.memory,
-            kept: self.kept(pid).map(str::to_owned),
+            kept: self
+                .kept(pid)
+                .map(|why| crate::config::host_text(host, why)),
         })
     }
 
     /// What listens on a port, and what else is busy.
-    fn lists(&self, home: &Path) -> (Vec<MacProcess>, Vec<MacProcess>) {
+    fn lists(&self, home: &Path, host: protocol::HostKind) -> (Vec<MacProcess>, Vec<MacProcess>) {
         let mut servers: Vec<_> = self
             .ports
             .keys()
             .filter(|&&pid| pid != self.me && self.is_dev(pid, home))
-            .filter_map(|&pid| self.describe(pid, home))
+            .filter_map(|&pid| self.describe(pid, home, host))
             .collect();
         servers.sort_by_key(|server| server.ports.first().copied());
 
@@ -557,7 +561,9 @@ impl Table {
             }
         }
         let busiest = busiest.into_iter();
-        let busiest = busiest.filter_map(|pid| self.describe(pid, home)).collect();
+        let busiest = busiest
+            .filter_map(|pid| self.describe(pid, home, host))
+            .collect();
         (servers, busiest)
     }
 
@@ -761,7 +767,12 @@ pub async fn stop(
         started_ms,
         force,
     } = wanted;
-    let refuse = |why: &str| ApiFailure(StatusCode::FORBIDDEN, why.to_owned());
+    let refuse = |why: &str| {
+        ApiFailure(
+            StatusCode::FORBIDDEN,
+            crate::config::host_text(state.config.host, why),
+        )
+    };
     let is_it = move || process_start_ms(pid) == Some(started_ms);
     if pid <= 1 {
         return Err(bad_request("That is not a process that can be stopped"));

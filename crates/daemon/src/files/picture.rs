@@ -31,7 +31,7 @@ pub async fn picture(
     let PictureQuery { folder, name } = parsed(query)?;
     let id = session_id(&id)?;
     let cwd = crate::routes::resolve(&state, &folder).await?;
-    work(move || {
+    work(state.config.host, move || {
         let found = find(&state, &cwd, id, &name).ok_or_else(|| {
             bad_request(
                 "This picture is no longer on the Mac, or it was never saved. The Mac clears \
@@ -56,7 +56,7 @@ pub async fn page(
     }
     let id = session_id(&id)?;
     let cwd = crate::routes::resolve(&state, &folder).await?;
-    work(move || {
+    work(state.config.host, move || {
         let found = find(&state, &cwd, id, &name).ok_or_else(|| {
             bad_request(
                 "This file is no longer on the Mac, or it was never saved. The Mac clears \

@@ -129,7 +129,7 @@ pub async fn ticket(
     body: Result<Json<TicketRequest>, JsonRejection>,
 ) -> Reply<FileTicket> {
     let wanted = json(body)?;
-    work(move || {
+    work(state.config.host, move || {
         let path = Area::new(&state).readable(Path::new(&wanted.path))?;
         open(&path)?;
         let purpose = match wanted {
@@ -239,7 +239,7 @@ pub async fn preview(
         true => &WORKBOOKS,
         false => &SLOTS,
     };
-    work_in(slots, move || {
+    work_in(state.config.host, slots, move || {
         let (file, meta) = open(&Area::new(&state).readable(&path)?)?;
         let known = sniff(&head(&file).map_err(|e| failed(&e))?);
         let content = match known {
@@ -393,7 +393,7 @@ pub async fn serve(
         get(header::RANGE).map(str::to_owned),
         get(header::IF_RANGE).map(str::to_owned),
     );
-    work(move || {
+    work(state.config.host, move || {
         let path = Area::new(&state).readable(&ticket.path)?;
         if path != ticket.path {
             return Err(ended());

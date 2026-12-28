@@ -72,7 +72,8 @@ pub async fn upload(
         )
     })?;
 
-    let (folder, temporary, file) = work(move || {
+    let host = state.config.host;
+    let (folder, temporary, file) = work(host, move || {
         let folder = Area::new(&state).folder(&path)?;
         clean_up(&folder);
         let temporary = Temporary(folder.join(format!("{TEMPORARY}{}", Uuid::new_v4())));
@@ -80,9 +81,13 @@ pub async fn upload(
         Ok((folder, temporary, file))
     })
     .await?;
-    receive(body, tokio::fs::File::from_std(file)).await?;
-    let name =
-        work(move || move_to_free(&temporary.0, &folder, &name).map_err(|e| failed(&e))).await?;
+    receive(body, tokio::fs::File::from_std(file))
+        .await
+        .map_err(|e| super::file_error(host, e))?;
+    let name = work(host, move || {
+        move_to_free(&temporary.0, &folder, &name).map_err(|e| failed(&e))
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(StoredFile { name })))
 }
 

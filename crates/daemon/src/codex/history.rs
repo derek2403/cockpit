@@ -109,7 +109,13 @@ pub async fn page(
             {
                 continue;
             }
-            append(&mut page.items, turn, &state.config.state_dir, true);
+            append(
+                &mut page.items,
+                turn,
+                &state.config.state_dir,
+                state.config.host,
+                true,
+            );
         }
         let next = result["nextCursor"]
             .as_str()
@@ -179,7 +185,13 @@ pub(crate) async fn export(
             .ok_or_else(|| bad_request("Cannot read Codex history"))?;
         for turn in turns {
             let mut items = Vec::new();
-            append(&mut items, turn, &state.config.state_dir, false);
+            append(
+                &mut items,
+                turn,
+                &state.config.state_dir,
+                state.config.host,
+                false,
+            );
             for item in items {
                 doc.push(item.body);
             }
@@ -238,7 +250,13 @@ pub(crate) async fn child_page(
     let mut items = Vec::new();
     let turns = result["data"].as_array().ok_or_else(not_open)?;
     for turn in turns.iter().rev() {
-        append(&mut items, turn, &state.config.state_dir, true);
+        append(
+            &mut items,
+            turn,
+            &state.config.state_dir,
+            state.config.host,
+            true,
+        );
     }
     Ok(Json(protocol::ChildPage {
         items,
@@ -247,7 +265,13 @@ pub(crate) async fn child_page(
     }))
 }
 
-fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path, trim: bool) {
+fn append(
+    items: &mut Vec<HistoryItem>,
+    turn: &Value,
+    dir: &Path,
+    host: protocol::HostKind,
+    trim: bool,
+) {
     let Some(turn_id) = turn["id"].as_str() else {
         return;
     };
@@ -373,7 +397,7 @@ fn append(items: &mut Vec<HistoryItem>, turn: &Value, dir: &Path, trim: bool) {
             id: format!("{turn_id}/error"),
             timestamp_ms: started,
             body: Body::Notice {
-                text: super::failure(&turn["error"]),
+                text: super::failure(host, &turn["error"]),
             },
         });
     }
@@ -393,6 +417,7 @@ mod tests {
             &mut all,
             &json!({"id":"turn","items":tools}),
             Path::new("."),
+            protocol::HostKind::Mac,
             true,
         );
         assert_eq!(all.len(), 1000);
@@ -425,6 +450,7 @@ mod tests {
                 &mut items,
                 &json!({"id":"turn","items":entries}),
                 Path::new("."),
+                protocol::HostKind::Mac,
                 true,
             );
             assert_eq!(items.len(), 2);
