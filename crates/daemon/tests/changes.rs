@@ -330,6 +330,29 @@ impl Work {
     }
 }
 
+/// Git goes by times in full seconds, and compares what is as new as its index.
+#[tokio::test]
+async fn a_file_changed_right_after_a_commit_is_shown() {
+    let to_next_second = async || {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap();
+        tokio::time::sleep(std::time::Duration::from_nanos(
+            1_000_000_000 - now.subsec_nanos() as u64,
+        ))
+        .await;
+    };
+    let cockpit = Cockpit::start();
+    let app = cockpit.work("app");
+    app.git(&["init", "-q"]);
+    to_next_second().await;
+    app.write("a.txt", "one\n");
+    app.git(&["add", "."]);
+    app.git(&["commit", "-qm", "First"]);
+    app.write("a.txt", "two\n");
+    to_next_second().await;
+    let shown = cockpit.changes().await;
+    cockpit.diff(file(&shown, "a.txt")).await.unwrap();
+}
+
 #[tokio::test]
 async fn needs_the_token_an_open_folder_and_trust() {
     let (cockpit, _app) = Cockpit::with_commit();

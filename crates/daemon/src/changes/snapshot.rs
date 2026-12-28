@@ -333,7 +333,15 @@ impl Snapshot {
 /// Fills `index` with the last commit. It starts as a copy of the user's, so that git need not
 /// read the files that have not changed.
 async fn reset(repo: &Repo, place: &Place, index: &Path) -> Result<(), ApiFailure> {
-    match fs::copy(repo.git_dir.join("index"), index) {
+    let copy = || {
+        let own = repo.git_dir.join("index");
+        // Git takes a file changed no earlier than its index for one that it has to read. With
+        // the time of the copy, one changed right after a commit could pass for unchanged.
+        let modified = fs::metadata(&own)?.modified()?;
+        fs::copy(own, index)?;
+        fs::File::open(index)?.set_modified(modified)
+    };
+    match copy() {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             return Err(failure(format!("Cannot read git's index: {e}")));
         }
