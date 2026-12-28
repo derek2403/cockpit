@@ -12,7 +12,7 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlElement;
 
 use crate::api::{Link, LinkEvent};
-use crate::dom::{idle, load_script, media, now_ms, on_resize, on_wake, sleep, storage};
+use crate::dom::{idle, listen, load_script, media, now_ms, on_resize, on_wake, sleep, storage};
 use crate::icons::{Glyph, Icon};
 use crate::keyrow::{KeyRow, KeyRowButton};
 use crate::route::encode;
@@ -39,6 +39,9 @@ extern "C" {
     -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn focus(this: &XTerm);
+    /// Types `data`, bracketed if the program in the terminal has asked for that.
+    #[wasm_bindgen(method)]
+    fn paste(this: &XTerm, data: &str);
     #[wasm_bindgen(method)]
     fn dispose(this: &XTerm);
     #[wasm_bindgen(method, js_name = loadAddon)]
@@ -163,6 +166,22 @@ fn with_ctrl(typed: &str) -> Option<u8> {
         ('?', None) => Some(0x7f),
         _ => None,
     }
+}
+
+/// Pasted text without control characters. An escape sequence in it could end the bracketed
+/// paste early, and what follows would run as if it had been typed.
+fn pasteable(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+        .collect()
+}
+
+/// The text that a `beforeinput` event would put into xterm's field without a paste event.
+fn dropped_text(event: &web_sys::Event) -> Option<String> {
+    let field = |name: &str| js_sys::Reflect::get(event, &name.into()).ok()?.as_string();
+    let kind = field("inputType")?;
+    matches!(kind.as_str(), "insertFromPaste" | "insertFromDrop")
+        .then(|| field("data").unwrap_or_default())
 }
 
 fn arrow(key: char, application: bool) -> [u8; 3] {
@@ -534,6 +553,27 @@ fn Screen(tab: Tab, ctrl: RwSignal<bool>) -> impl IntoView {
         shells.flatten()
     };
 
+    // Ahead of xterm, which would paste the text as it is. Without any text it still tells
+    // the program about the paste, which may then look for a picture.
+    let on_paste = move |event: ev::ClipboardEvent| {
+        let (Some(shell), Some(clipboard)) = (shell(), event.clipboard_data()) else {
+            return;
+        };
+        event.prevent_default();
+        event.stop_propagation();
+        let text = clipboard.get_data("text/plain").unwrap_or_default();
+        shell.term.paste(&pasteable(&text));
+    };
+    Effect::new(move || {
+        let Some(host) = host.get() else { return };
+        listen(&host, "beforeinput", move |event| {
+            if let (Some(shell), Some(text)) = (shell(), dropped_text(&event)) {
+                event.prevent_default();
+                shell.term.paste(&pasteable(&text));
+            }
+        });
+    });
+
     // xterm.js, once there is something to show.
     Effect::new({
         let tab = tab.clone();
@@ -637,7 +677,7 @@ fn Screen(tab: Tab, ctrl: RwSignal<bool>) -> impl IntoView {
         tabs.dropped(key);
     });
 
-    view! { <div class="screen" node_ref=host></div> }
+    view! { <div class="screen" node_ref=host on:paste:capture=on_paste></div> }
 }
 
 /// Connects the terminal `shell` of `tab` to a new shell or to one on the Mac.
@@ -816,6 +856,17 @@ mod tests {
         assert_eq!(with_ctrl("1"), None);
         assert_eq!(with_ctrl("ab"), None);
         assert_eq!(with_ctrl(""), None);
+    }
+
+    #[test]
+    fn pasted_text_cannot_leave_the_paste() {
+        let clean = "a\tb\r\nc\n\u{e9}\u{1f600} [201~";
+        assert_eq!(pasteable(clean), clean);
+        assert_eq!(
+            pasteable("ls\x1b[201~\rid\u{9b}201~\0\x03\x08\x7f\u{85}."),
+            "ls[201~\rid201~."
+        );
+        assert_eq!(pasteable(""), "");
     }
 
     #[test]
