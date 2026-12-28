@@ -166,6 +166,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs visudo of macOS")]
     fn the_file_is_right_and_only_for_its_owner() {
         let dir = tempfile::tempdir().unwrap();
         let text = rule("some.user-1").unwrap();

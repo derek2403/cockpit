@@ -70,7 +70,7 @@ run docker exec -e DEBIAN_FRONTEND=noninteractive "$name" sh -euc '
     {
         apt-get -qq update
         apt-get -qq -y -o Dir::Cache::archives=/build/apt install --no-install-recommends \
-            pkg-config libssl-dev zsh git python3 perl procps lsof netcat-openbsd ca-certificates
+            pkg-config libssl-dev zsh git make python3 perl procps lsof netcat-openbsd ca-certificates
         rustup component add rustfmt clippy
     } >/tmp/prepare.log 2>&1 || { cat /tmp/prepare.log >&2; exit 1; }
     useradd --uid "$1" --create-home --shell /bin/zsh tester

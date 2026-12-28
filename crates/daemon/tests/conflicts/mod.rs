@@ -320,7 +320,7 @@ async fn going_on_never_drops_what_is_not_staged() {
     // Stopped by the user, with nothing in conflict and nothing staged.
     app.git(&[
         "-c",
-        "sequence.editor=sed -i '' 's/^pick/edit/'",
+        "sequence.editor=perl -i -pe 's/^pick/edit/'",
         "rebase",
         "-qi",
         "HEAD~1",
