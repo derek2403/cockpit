@@ -1,0 +1,97 @@
+/* Undoing changes and parts of a file. Loaded after changes.css. */
+
+.changes-done .button {
+  flex: none;
+  margin-left: auto;
+}
+
+.changes-done:has(.button) {
+  align-items: center;
+}
+
+.changes-done:has(.button) .icon {
+  flex: none;
+  margin-top: 0;
+}
+
+/* The page with the list is beside the file, unless there is no room for both. */
+.diff-outcome {
+  display: none;
+}
+
+@media (max-width: 800px) {
+  .diff-outcome:not(:empty) {
+    display: block;
+  }
+}
+
+.git-file .git-part {
+  flex: none;
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: var(--size-label);
+  font-weight: 400;
+}
+
+.kept-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+}
+
+.kept-row + .kept-row {
+  border-top: 1px solid var(--line);
+}
+
+.kept-row .button {
+  flex: none;
+}
+
+/* The buttons of a block take no room of their own, at the right end of its first line. */
+.block-acts {
+  display: flex;
+  justify-content: flex-end;
+  height: 0;
+}
+
+.block-acts > span {
+  position: sticky;
+  z-index: 1;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  height: 20px;
+}
+
+.block-acts .button {
+  min-height: 20px;
+  background: var(--bg);
+  font-family: var(--sans);
+}
+
+.block-acts [aria-pressed="true"] {
+  border-color: var(--added-mark);
+  color: var(--added-mark);
+}
+
+/* A finger needs a line of its own for them. */
+@media (max-width: 800px), (pointer: coarse) {
+  .block-acts {
+    height: auto;
+    justify-content: flex-start;
+    padding: 4px 0;
+  }
+
+  .block-acts > span {
+    right: auto;
+    left: 8px;
+    gap: 8px;
+    height: auto;
+  }
+
+  .block-acts .button,
+  .kept-row .button {
+    min-height: 44px;
+  }
+}

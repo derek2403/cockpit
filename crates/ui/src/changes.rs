@@ -1,8 +1,10 @@
-//! What differs from the last commit in the folder on screen, to look at, commit and push.
+//! What differs from the last commit in the folder on screen, to look at, commit, push or undo.
 //! The list is a page of the panel on the left, and one file's diff lies over the chat.
 
+mod blocks;
 mod branches;
 mod comments;
+mod discard;
 mod files;
 mod graph;
 mod history;
@@ -55,6 +57,8 @@ enum Doing {
     Fetch,
     Switch,
     Create,
+    Discard,
+    BringBack,
 }
 
 impl Doing {
@@ -66,6 +70,8 @@ impl Doing {
             Doing::Fetch => "Fetching\u{2026}",
             Doing::Switch => "Switching\u{2026}",
             Doing::Create => "Creating\u{2026}",
+            Doing::Discard => "Discarding\u{2026}",
+            Doing::BringBack => "Bringing back\u{2026}",
         }
     }
 }
@@ -90,6 +96,8 @@ pub struct Review {
     asked: StoredValue<u32>,
     /// The paths that the next commit is to take, by folder. Without any it takes them all.
     staged: RwSignal<HashMap<String, HashSet<String>>>,
+    /// Of those, the files that it takes only in part.
+    parts: RwSignal<blocks::Parts>,
     folded: RwSignal<Vec<String>>,
     /// Messages not used yet, by folder.
     messages: RwSignal<HashMap<String, String>>,
@@ -97,6 +105,8 @@ pub struct Review {
     doing: RwSignal<Option<Doing>>,
     is_resting: RwSignal<bool>,
     outcome: RwSignal<Option<Result<String, String>>>,
+    /// How the outcome can be undone.
+    undo: RwSignal<Option<String>>,
 }
 
 impl Review {
@@ -109,12 +119,14 @@ impl Review {
             is_loading: RwSignal::new(false),
             asked: StoredValue::new(0),
             staged: RwSignal::default(),
+            parts: RwSignal::default(),
             folded: RwSignal::new(section::remembered()),
             messages: RwSignal::default(),
             allow_secrets: RwSignal::new(false),
             doing: RwSignal::new(None),
             is_resting: RwSignal::new(false),
             outcome: RwSignal::new(None),
+            undo: RwSignal::new(None),
         }
     }
 
@@ -140,6 +152,7 @@ impl Review {
                 self.past.reset();
                 self.allow_secrets.set(false);
                 self.outcome.set(None);
+                self.undo.set(None);
             }
             if now.is_some_and(|(_, is_usable)| is_usable) {
                 self.refresh(cockpit);
@@ -246,10 +259,12 @@ impl Review {
         }
         // Committed, or as it was before.
         let is_gone = self.open.with_untracked(|open| {
-            let mut files = changes.files.iter();
+            let files = changes.files.iter().map(|file| &file.path);
+            let merging = changes.merging.iter().flat_map(|merging| &merging.files);
+            let mut files = files.chain(merging.map(|file| &file.path));
             open.as_ref()
                 .filter(|open| open.commit.is_none())
-                .is_some_and(|open| !files.any(|file| file.path == open.path))
+                .is_some_and(|open| !files.any(|path| *path == open.path))
         });
         if is_gone {
             self.open.set(None);
@@ -306,6 +321,7 @@ impl Review {
             return;
         };
         self.allow_secrets.set(false);
+        self.whole(&folder, Some(&path));
         self.staged.update(|staged| {
             let paths = staged.entry(folder).or_default();
             if is_wanted {
@@ -314,6 +330,19 @@ impl Review {
                 paths.remove(&path);
             }
         });
+    }
+
+    /// Forgets which parts of a file, or of all files, are staged.
+    fn whole(self, folder: &str, path: Option<&str>) {
+        self.parts
+            .update(|parts| match (path, parts.get_mut(folder)) {
+                (Some(path), Some(files)) => {
+                    files.remove(path);
+                }
+                _ => {
+                    parts.remove(folder);
+                }
+            });
     }
 
     /// Those that may hold secrets are only ever staged one by one.
@@ -325,6 +354,7 @@ impl Review {
         let files = files.into_iter();
         let plain = files.filter(|file| file.blocked.is_none() && !file.secret);
         self.allow_secrets.set(false);
+        self.whole(&folder, None);
         self.staged.update(|staged| {
             let paths = staged.entry(folder).or_default();
             if is_wanted {
@@ -375,6 +405,8 @@ impl Review {
             files: picked
                 .into_iter()
                 .map(|file| PickedFile {
+                    blocks: untrack(|| self.part(cockpit, &file.path))
+                        .map(|blocks| blocks.into_iter().collect()),
                     path: file.path,
                     fingerprint: file.fingerprint,
                 })
@@ -388,6 +420,11 @@ impl Review {
             move |folder, done: Committed| {
                 self.messages.update(|messages| {
                     messages.remove(folder);
+                });
+                // The rest of a file that was taken in part is not staged.
+                self.whole(folder, None);
+                self.staged.update(|staged| {
+                    staged.remove(folder);
                 });
                 let commit = done.commit;
                 let mut words = format!("Committed {}: {}", commit.id, commit.subject);
@@ -464,10 +501,13 @@ impl Review {
             Doing::Fetch => "fetch",
             Doing::Switch => "switch",
             Doing::Create => "create",
+            Doing::Discard => "discard",
+            Doing::BringBack => "bring-back",
         };
         let json = serde_json::to_string(&wanted).ok();
         self.doing.set(Some(doing));
         self.outcome.set(None);
+        self.undo.set(None);
         spawn_local(async move {
             let settings = cockpit.settings.try_get_value().unwrap_or_default();
             let path = url(&folder, action);
@@ -509,6 +549,8 @@ fn reason(failure: &Failure, doing: Doing) -> String {
         Doing::Fetch => "fetched",
         Doing::Switch => "switched",
         Doing::Create => "created",
+        Doing::Discard => "discarded",
+        Doing::BringBack => "brought back",
     };
     match failure {
         Failure::Conflict => format!(
@@ -788,9 +830,11 @@ pub fn GitPage() -> impl IntoView {
 
     let is_choosing = RwSignal::new(false);
     let (to_review, to_pulls, to_worktrees) = (Door::default(), Door::default(), Door::default());
+    let to_kept = Door::default();
     let choices = Callback::new(move |()| {
         vec![
             sync::choices(review, cockpit),
+            discard::choices(review, cockpit, to_kept),
             vec![
                 to_review.choice("Review changes\u{2026}"),
                 to_pulls.choice("Pull request\u{2026}"),
@@ -845,17 +889,13 @@ pub fn GitPage() -> impl IntoView {
                 </Show>
                 <worktrees::Worktrees review=review door=to_worktrees />
                 <pulls::PullRequests review=review door=to_pulls />
+                <discard::KeptList review=review door=to_kept />
             </Show>
             <Show when=move || has_files.get() fallback=move || view! { <NextStep review=review /> }>
                 <CommitForm review=review />
             </Show>
             <div class="changes-outcome" role="status">
-                {move || review.outcome.get().map(|outcome| match outcome {
-                    Ok(words) => view! { <p class="changes-done"><Icon glyph=Glyph::Check /><span>{words}</span></p> }.into_any(),
-                    Err(words) => view! {
-                        <div class="error-box" tabindex="0"><span>{words}</span></div>
-                    }.into_any(),
-                })}
+                <discard::Outcome review=review />
             </div>
             <div class="changes-body">
                 {move || error().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
@@ -1026,9 +1066,18 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
                     }
                     _ => "",
                 };
-                let html = opened.with_value(|opened| to_html(&opened.path, &diff));
+                let has_lines = !diff.hunks.is_empty();
+                let html = Memo::new(move |_| {
+                    opened.with_value(|opened| {
+                        let buttons = match is_past {
+                            true => Vec::new(),
+                            false => review.block_buttons(cockpit, &opened.path, &diff),
+                        };
+                        to_html(&opened.path, &diff, &buttons)
+                    })
+                });
                 view! {
-                    {(!html.is_empty()).then(|| view! {
+                    {has_lines.then(|| view! {
                         <pre class="diff" tabindex="0" role="region" aria-label="Diff"><code inner_html=html></code></pre>
                     })}
                     {(!note.is_empty()).then(|| view! { <p class="changes-note">{note}</p> })}
@@ -1055,6 +1104,25 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
             review.open(cockpit, opened);
         }
     };
+    let on_click = move |event| {
+        let blocks = diff.with_untracked(|diff| match diff {
+            Some(Ok(diff)) => diff.blocks.clone(),
+            _ => Vec::new(),
+        });
+        if is_past || !review.tap_block(cockpit, &event, file.get_untracked(), &blocks) {
+            comments::select(event, opened, selection);
+        }
+    };
+    let can_discard = Memo::new(move |_| {
+        !is_past
+            && review.discards()
+            && file.with(|file| file.as_ref().is_some_and(discard::can_discard))
+    });
+    let discard = move |_| {
+        if let Some(file) = file.get_untracked() {
+            review.discard_file(cockpit, &file);
+        }
+    };
     view! {
         <div class="file-view is-alone">
             <div class="file-head">
@@ -1070,6 +1138,11 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
                 </div>
                 <crate::theme::WrapCode />
                 <span class="diff-tags"><Tags file=file /></span>
+                <Show when=move || can_discard.get()>
+                    <button type="button" class="icon-button" aria-label="Discard the changes in this file" title="Discard the changes in this file" disabled=move || !review.is_ready(cockpit) on:click=discard>
+                        <Icon glyph=Glyph::Undo />
+                    </button>
+                </Show>
                 <button type="button" class="icon-button is-up" aria-label="Previous file" title="Previous file" disabled=move || beside(-1).is_none() on:click=move |_| go(-1)>
                     <Icon glyph=Glyph::ArrowDown />
                 </button>
@@ -1080,26 +1153,36 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
                     <Icon glyph=Glyph::Close />
                 </button>
             </div>
-            <div class="file-body is-diff" on:click=move |e|comments::select(e,opened,selection)>{body}</div>
+            {(!is_past).then(|| view! { <div class="changes-outcome diff-outcome"><discard::Outcome review=review /></div> })}
+            <div class="file-body is-diff" on:click=on_click>{body}</div>
             <comments::Notes review=review selection=selection />
         </div>
     }
 }
 
 /// One element per line, as text for the browser to parse: much faster than a view for each.
-fn to_html(path: &str, diff: &FileDiff) -> String {
+/// `buttons` go before each run of changed lines.
+fn to_html(path: &str, diff: &FileDiff, buttons: &[String]) -> String {
     let lang = highlight::file_language(path);
     let lines = || diff.hunks.iter().flat_map(|hunk| &hunk.lines);
     // Worth a mention only where it is not the same everywhere.
     let is_dos = lines().all(|line| line.ends_with('\r') || line.starts_with('\\'));
     let mut html = String::new();
+    let mut buttons = buttons.iter();
     for hunk in &diff.hunks {
+        let mut is_changed = false;
         let (mut old, mut new) = (hunk.old_start, hunk.new_start);
         html += "<span class=\"hunk\">";
         for line in &hunk.lines {
             let Some(sign) = line.chars().next() else {
                 continue;
             };
+            if sign != '\\' {
+                let was_changed = std::mem::replace(&mut is_changed, sign != ' ');
+                if is_changed && !was_changed {
+                    html += buttons.next().map_or("", String::as_str);
+                }
+            }
             let text = &line[sign.len_utf8()..];
             let text = text.strip_suffix('\r').filter(|_| is_dos).unwrap_or(text);
             let text = highlight::to_html(&lang, &spelled_out(text));
@@ -1276,7 +1359,14 @@ mod tests {
             }],
             ..FileDiff::default()
         };
-        let html = to_html("x", &diff(&[" a", "-<b>", "+c", " d", "\\ No newline"]));
+        let buttons = ["[1]".to_owned(), "[2]".to_owned()];
+        let html = to_html(
+            "x",
+            &diff(&[" a", "-<b>", "+c", " d", "+e", "\\ No newline"]),
+            &buttons,
+        );
+        assert!(html.contains("[1]<span class=\"line is-removed"));
+        assert!(html.contains("[2]<span class=\"line is-added"));
         for part in [
             "<i>7</i><i> </i>a",
             "is-removed\"><i>4</i><i>-</i>&lt;b&gt;",
@@ -1285,7 +1375,7 @@ mod tests {
         ] {
             assert!(html.contains(part), "{part} in {html}");
         }
-        assert!(!to_html("x", &diff(&[" a\r", "+b\r"])).contains("000D"));
-        assert!(to_html("x", &diff(&["-a\r", "+a"])).contains("000D"));
+        assert!(!to_html("x", &diff(&[" a\r", "+b\r"]), &[]).contains("000D"));
+        assert!(to_html("x", &diff(&["-a\r", "+a"]), &[]).contains("000D"));
     }
 }

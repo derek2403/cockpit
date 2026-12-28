@@ -173,6 +173,17 @@ pub fn Row(review: Review, opened: Opened, #[prop(optional)] is_staged: bool) ->
         let path = opened.with_value(|opened| opened.path.clone());
         review.stage(cockpit, path, !is_staged);
     };
+    let is_part = Memo::new(move |_| {
+        is_staged && opened.with_value(|opened| review.part(cockpit, &opened.path).is_some())
+    });
+    let can_discard = Memo::new(move |_| {
+        !is_past && !is_staged && review.discards() && read(super::discard::can_discard)
+    });
+    let discard = move |_| {
+        if let Some(file) = file.get_untracked() {
+            review.discard_file(cockpit, &file);
+        }
+    };
     let word = if is_staged { "Unstage" } else { "Stage" };
     view! {
         <div class="git-file" class:is-shown=is_shown class:is-deleted=is_deleted class:is-blocked=is_blocked>
@@ -189,10 +200,18 @@ pub fn Row(review: Review, opened: Opened, #[prop(optional)] is_staged: bool) ->
             <Show when=move || is_secret.get()>
                 <span class="git-secret" role="img" aria-label="May hold secrets"><Icon glyph=Glyph::Alert /></span>
             </Show>
+            <Show when=move || is_part.get()>
+                <span class="tag git-part" title="Only some of its changes are staged">"part"</span>
+            </Show>
             {(!is_past).then(|| view! {
                 <Show when=move || !is_deleted.get()>
                     <button type="button" class="icon-button is-extra" aria-label=move || format!("Open {}", name()) title="Open the file" on:click=show_file>
                         <Icon glyph=Glyph::File />
+                    </button>
+                </Show>
+                <Show when=move || can_discard.get()>
+                    <button type="button" class="icon-button" aria-label=move || format!("Discard changes in {}", name()) title="Discard changes" disabled=move || !review.is_ready(cockpit) on:click=discard>
+                        <Icon glyph=Glyph::Undo />
                     </button>
                 </Show>
                 <Show when=move || !is_blocked.get()>

@@ -150,6 +150,7 @@ mod tests {
         };
         assert_eq!(of(true, true, 2, 0), Some(Step::Push(2)));
         assert_eq!(of(true, true, 2, 1), Some(Step::Pull(1)));
+        assert_eq!(of(true, true, 0, 1), Some(Step::Pull(1)));
         assert_eq!(of(true, false, 0, 0), Some(Step::Publish));
         assert_eq!(of(true, true, 0, 0), None);
         assert_eq!(of(false, false, 0, 0), None);

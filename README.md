@@ -64,6 +64,8 @@ place, so you can work with your agents from a browser on any of your devices.
 - Changed files, diffs and a graph of commits and branches
 - Comment on lines and send all comments as one prompt
 - Stage, commit, pull, push, and create or switch branches
+- Stage or discard a whole file or one change in it
+- Undo a discard right away, or later from a list of the last 30
 - Extra confirmation for files that may hold secrets
 - Reviews by either agent
 - Git worktrees, with a preview before you merge
