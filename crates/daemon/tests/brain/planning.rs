@@ -366,3 +366,74 @@ async fn interrupted_rounds_do_not_restart_or_prevent_the_next_request() {
     .await;
     assert_eq!(plan.memory.last().unwrap().author, "You");
 }
+
+#[tokio::test]
+async fn clusters_of_a_finished_task_leave_a_summary_and_their_chats_go() {
+    let cockpit = Cockpit::with_codex();
+    cockpit.write_chat("app", ID);
+    let id = create(&cockpit).await;
+    action(&cockpit, attach(&id, ID)).await;
+    let codex = cockpit.external_chat().await.session_id;
+    let api = json!({"type":"attach","id":id,"session_id":codex,"name":"API"});
+    action(&cockpit, api).await;
+    let unused = json!({"type":"cluster","id":id,"name":"Unused","agent":"claude"});
+    action(&cockpit, unused).await;
+    let chats = async || {
+        let all: Vec<SessionSummary> = cockpit.json("/api/folders/app/sessions").await;
+        all.into_iter().filter(|c| c.in_task).count()
+    };
+    assert_eq!(chats().await, 2);
+
+    // Without a summary nothing is lost.
+    let pause = |provider: &str, enabled: bool| json!({"type":"set_provider_enabled","provider":provider,"enabled":enabled});
+    for provider in ["claude", "codex"] {
+        super::board::usage(&cockpit, pause(provider, false)).await;
+    }
+    let close = json!({"type":"close","id":id});
+    let task = action(&cockpit, close.clone()).await;
+    assert!(task.done && task.members.len() == 2);
+    let plan = settled(&cockpit, &id).await;
+    assert_eq!(plan.messages.len(), 3);
+    assert!(
+        plan.messages[1..]
+            .iter()
+            .all(|m| m.state == PlanState::Failed)
+    );
+    assert_eq!(chats().await, 2);
+
+    for provider in ["claude", "codex"] {
+        super::board::usage(&cockpit, pause(provider, true)).await;
+    }
+    let mut events = cockpit.ws("/ws/events").await;
+    next(&mut events).await;
+    action(&cockpit, close.clone()).await;
+    let mut ended = 0;
+    while ended < 2 {
+        if let DashboardEvent::RunFinished { quiet, .. } = next_event(&mut events).await {
+            assert!(quiet);
+            ended += 1;
+        }
+    }
+    let gone = async || {
+        let tasks: Vec<BrainTask> = cockpit.json("/api/brain").await;
+        tasks[0].done && tasks[0].members.is_empty()
+    };
+    for _ in 0..100 {
+        if gone().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone().await, "{:?}", view(&cockpit, &id).await);
+    assert_eq!(chats().await, 0);
+    let plan = view(&cockpit, &id).await;
+    assert_eq!(plan.messages.len(), 6);
+    assert!(
+        plan.messages[4..]
+            .iter()
+            .all(|m| m.state == PlanState::Done && !m.text.is_empty())
+    );
+    // Again, with nobody left to ask.
+    action(&cockpit, close).await;
+    assert_eq!(view(&cockpit, &id).await, plan);
+}

@@ -363,7 +363,7 @@ async fn apply_latest(c: &Cockpit, id: &str, action: Value) -> Value {
     submit(c, request(id, revision, action)).await
 }
 
-async fn usage(c: &Cockpit, body: Value) {
+pub(super) async fn usage(c: &Cockpit, body: Value) {
     c.http
         .post(c.url("/api/brain/usage"))
         .bearer_auth(TOKEN)

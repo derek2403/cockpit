@@ -263,6 +263,10 @@ told why it asks, nor the id of the call.
 - **Names and lists.** A member's chat is called by its name in the task, also in
   notifications, and renaming either renames both. `in_task` in the list of chats marks
   it, and the UI lists the open task instead, which opens the planning chat.
+- **Closing.** `close` marks a task done and puts one last planning prompt to every
+  cluster. A chat is deleted only after its summary is saved in the planning chat, and
+  not if the task was reopened by then. Without a summary the cluster and its chat stay.
+  These runs raise no flag, chime or notification unless they fail.
 - **Deleting.** Only a task that is done can lose its clusters or be deleted, and only
   while none of its chats runs. Chats go where a deleted chat goes. What cannot be
   deleted stays a member. Worktrees and project memory stay.

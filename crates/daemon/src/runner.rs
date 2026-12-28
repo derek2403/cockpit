@@ -1822,7 +1822,10 @@ impl Drop for Run {
             state.live.take_if(|live| live.receiver_count() == 0);
             ended
         };
-        if let Some(slot) = ended.as_mut().and_then(|r| r.planning.take()) {
+        let slot = ended.as_mut().and_then(|r| r.planning.take());
+        // Its chat is deleted next, so nothing should lead there.
+        let is_leaving = slot.as_ref().is_some_and(|s| s.is_closing()) && !self.outcome.is_error;
+        if let Some(slot) = slot {
             slot.finish(&self.state, self.outcome.aborted, self.outcome.is_error);
         }
         if let Some(answer) = ended.as_mut().and_then(|r| r.card.take()) {
@@ -1834,20 +1837,24 @@ impl Drop for Run {
         }
         // Nobody asked for the end that a stopping daemon brings about.
         let is_cut_off = self.outcome.aborted && self.state.shutdown.is_cancelled();
-        if (!self.outcome.aborted || is_cut_off) && !self.continues {
+        if (!self.outcome.aborted || is_cut_off) && !self.continues && !is_leaving {
             let is_error = self.outcome.is_error || is_cut_off;
             flags::raise(&self.state, self.session.id, is_error);
         }
         self.state.notify_session(&self.folder, self.session.id);
         if let Some(run) = ended.filter(|_| !self.continues) {
             // Not for a run the user stopped, nor while the daemon shuts down.
-            if !self.quiet && !self.outcome.aborted && !self.state.shutdown.is_cancelled() {
+            if !self.quiet
+                && !is_leaving
+                && !self.outcome.aborted
+                && !self.state.shutdown.is_cancelled()
+            {
                 let failed = self.outcome.is_error;
                 push::run_finished(&self.state, &run.folder, self.session.id, run.title, failed);
             }
             self.state.wake.ended(self.session.id);
             self.state.notify(DashboardEvent::RunFinished {
-                quiet: self.quiet,
+                quiet: self.quiet || is_leaving,
                 folder: run.folder,
                 session_id: self.session.id.to_string(),
                 run_id: run.run_id,

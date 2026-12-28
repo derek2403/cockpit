@@ -162,6 +162,41 @@ fn label(text: &str) -> Result<String, ApiFailure> {
     Ok(text)
 }
 
+/// Whether there is anything to delete or to sum up in this chat.
+async fn was_used(state: &Shared, id: Uuid) -> Result<bool, ApiFailure> {
+    if let Some(chat) = state.chats.get(id)
+        && chat.agent == protocol::Agent::Codex
+    {
+        return Ok(chat.thread.is_some());
+    }
+    let shared = state.clone();
+    blocking(move || !crate::folders::transcripts_of(&shared, id).is_empty()).await
+}
+
+async fn delete_chat(state: &Shared, id: Uuid) -> Result<(), ApiFailure> {
+    if !was_used(state, id).await? {
+        return Ok(());
+    }
+    routes::delete_chat(state, id).await
+}
+
+/// A cluster has left its summary, so its chat can go, unless the task was reopened
+/// meanwhile. The caller holds the writer.
+async fn dismiss(state: &Shared, task: &str, member: &str) -> Result<(), ApiFailure> {
+    let mut next = lock(&state.brain.current).clone();
+    let Some(task) = next.iter_mut().find(|t| t.id == task && t.done) else {
+        return Ok(());
+    };
+    let id = session_id(member)?;
+    // Refused if somebody has already sent it something else.
+    delete_chat(state, id).await?;
+    task.members.retain(|m| m.session_id != member);
+    state.brain.save(next).await?;
+    state.notify(DashboardEvent::BrainChanged);
+    state.notify(DashboardEvent::FoldersChanged);
+    Ok(())
+}
+
 /// The chats of a task that is done, and with `whole` the task too. What cannot be deleted
 /// stays a member, so nothing is lost out of sight. The caller holds the writer.
 async fn delete(
@@ -184,14 +219,7 @@ async fn delete(
     }
     let mut failure = None;
     for id in chats {
-        // Codex has nothing to archive before the first prompt.
-        let chat = state.chats.get(id);
-        let is_unsent =
-            chat.is_some_and(|c| c.agent == protocol::Agent::Codex && c.thread.is_none());
-        if !is_unsent
-            && let Err(e) = routes::delete_chat(state, id).await
-            && e.0 != axum::http::StatusCode::NOT_FOUND
-        {
+        if let Err(e) = delete_chat(state, id).await {
             let name = &next[index].members[0].name;
             failure = Some(ApiFailure(e.0, format!("{name} is still there. {}", e.1)));
             break;
@@ -243,6 +271,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
         | BrainAction::Attach { id, .. }
         | BrainAction::AssignCheckout { id, .. }
         | BrainAction::Remove { id, .. }
+        | BrainAction::Close { id }
         | BrainAction::DeleteClusters { id }
         | BrainAction::Delete { id } => {
             let index = next
@@ -270,6 +299,9 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
         return delete(&state, next, index, whole).await;
     }
     rooms.board.protect_plan(&next[index], &action)?;
+    if let BrainAction::Close { .. } = action {
+        return planning::close(&state, next, index).await;
+    }
     // A run and a change to that chat's membership cannot pass each other.
     // Keep the session alive until the new roster is durable.
     let session;
@@ -279,6 +311,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     let mut first = None;
     match action {
         BrainAction::Create { .. }
+        | BrainAction::Close { .. }
         | BrainAction::DeleteClusters { .. }
         | BrainAction::Delete { .. } => {}
         BrainAction::SetDone { done, .. } => next[index].done = done,

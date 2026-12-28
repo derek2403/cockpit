@@ -278,6 +278,10 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
     let message_id = message.id.clone();
     let name = message.author;
     let failed = message.state == PlanState::Failed;
+    // The board of a finished task takes no cards.
+    let is_over = room
+        .task
+        .with_untracked(|t| t.as_ref().is_none_or(|t| t.done));
     let save = move |_| {
         room.scope.set("project".into());
         room.note_id.set(None);
@@ -304,14 +308,14 @@ fn Message(room: Room, message: PlanMessage) -> impl IntoView {
             {match message.state{
                 PlanState::Pending=>view!{
                     <button type="button" class="plan-wait" on:click=open>
-                        <i></i>{move||if waiting(){"Waiting for your answer"}else{"Planning…"}}
+                        <i></i>{move||if waiting(){"Waiting for your answer"}else if room.task.with(|t|t.as_ref().is_some_and(|t|t.done)){"Writing its summary…"}else{"Planning…"}}
                         <span>"Open chat"</span>
                     </button>
                 }.into_any(),
                 _ if user || failed=>view!{ <p>{text.get_value()}</p> }.into_any(),
                 _=>view!{ <div class="markdown" inner_html=markdown::to_html(&text.get_value())></div> }.into_any(),
             }}
-            {(!user && message.state==PlanState::Done).then(||view!{
+            {(!user && message.state==PlanState::Done && !is_over).then(||view!{
                 <button class="plan-keep" type="button" disabled=room.busy on:click=move |_|super::board::import_message(room,message_id.clone())>
                     <Icon glyph=Glyph::Rows/>"Add to board"
                 </button>

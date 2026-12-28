@@ -125,7 +125,9 @@ impl Store {
             return Ok(());
         };
         let affected = cards.iter().filter(|c| reserved(c)).any(|c| match action {
-            BrainAction::SetDone { done: true, .. } | BrainAction::Remove { .. } => true,
+            BrainAction::SetDone { done: true, .. }
+            | BrainAction::Close { .. }
+            | BrainAction::Remove { .. } => true,
             BrainAction::Configure { session_id, .. }
             | BrainAction::AssignCheckout { session_id, .. } => session_id == &c.draft.session_id,
             _ => false,

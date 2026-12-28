@@ -19,6 +19,9 @@ const MAX_RULES: usize = 800;
 const OPEN: &str = "\n\n<cockpit-brain>\n";
 const CLOSE: &str = "\n</cockpit-brain>";
 const PLANNING: &str = "Planning: ";
+const FAREWELL: &str = "This task is finished. Leave a closing summary of your work in at most 150 words. \
+    Say what you did, which files or commits matter, what you checked and what is still open. \
+    Answer from what you already know. Do not use tools or change anything.";
 
 struct NoteAuthor {
     name: String,
@@ -616,10 +619,6 @@ async fn apply(state: Shared, action: PlanAction) -> Reply<Planning> {
             if task.done {
                 return Err(bad_request("Reopen the task to continue planning"));
             }
-            let messages = next.messages.entry(task.id.clone()).or_default();
-            if messages.iter().any(|m| m.state == PlanState::Pending) {
-                return Err(bad_request("Wait for the current planning replies"));
-            }
             let leads: Vec<_> = task
                 .members
                 .iter()
@@ -628,61 +627,141 @@ async fn apply(state: Shared, action: PlanAction) -> Reply<Planning> {
             if leads.is_empty() || leads.len() != sessions.len() {
                 return Err(bad_request("Choose one or more clusters from this task"));
             }
-            let mut starts = Vec::new();
-            for lead in &leads {
-                let session = state.runner.session(session_id(&lead.session_id)?);
-                if session.is_active() {
-                    return Err(bad_request(&format!(
-                        "{} is busy. Wait or deselect this cluster.",
-                        lead.name
-                    )));
-                }
-                starts.push((session, lead.options.clone(), ReplySlot::new(&task.id)));
-            }
-            messages.push(PlanMessage {
-                id: Uuid::new_v4().to_string(),
-                author: "You".into(),
-                session_id: None,
-                text: text.to_owned(),
-                at_ms: now_ms() as i64,
-                state: PlanState::Done,
-                recipients: leads.iter().map(|m| m.name.clone()).collect(),
-            });
-            for (lead, (_, _, slot)) in leads.iter().zip(&starts) {
-                messages.push(PlanMessage {
-                    id: slot.message.clone(),
-                    session_id: Some(lead.session_id.clone()),
-                    author: lead.name.clone(),
-                    text: String::new(),
-                    at_ms: now_ms() as i64,
-                    state: PlanState::Pending,
-                    recipients: Vec::new(),
-                });
-            }
-            // Reserve all reply slots before spending a turn. start returns
-            // immediately after launching each independent run. Keep the roster
-            // locked until all have started, never while waiting for answers.
-            next.save(&state).await?;
-            for (lead, (session, options, slot)) in leads.into_iter().zip(starts) {
-                let prompt = runner::Prompt::Planning(text.to_owned(), slot.clone());
-                if let Err(error) = runner::start(
-                    &state,
-                    &session,
-                    lead.folder.clone().unwrap_or_else(|| task.folder.clone()),
-                    prompt,
-                    options,
-                    vec![],
-                )
-                .await
-                {
-                    slot.complete(&state, Err(error));
-                }
-            }
+            check_free(&state, &next, &task.id, &leads)?;
+            ask(&state, next, &task, leads, text, false).await?;
             return Ok(Json(lock(&state.brain.planning).view(&task)));
         }
     }
     next.save(&state).await?;
     Ok(Json(lock(&state.brain.planning).view(&task)))
+}
+
+/// Whether these leads can take another planning prompt.
+fn check_free(
+    state: &Shared,
+    ledger: &Ledger,
+    task: &str,
+    leads: &[&BrainMember],
+) -> Result<(), ApiFailure> {
+    let mut messages = ledger.messages.get(task).into_iter().flatten();
+    if messages.any(|m| m.state == PlanState::Pending) {
+        return Err(bad_request("Wait for the current planning replies"));
+    }
+    for lead in leads {
+        if state
+            .runner
+            .session(session_id(&lead.session_id)?)
+            .is_active()
+        {
+            return Err(bad_request(&format!(
+                "{} is busy. Wait or deselect this cluster.",
+                lead.name
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Puts one question to several leads. The caller holds the writer.
+async fn ask(
+    state: &Shared,
+    mut next: Ledger,
+    task: &BrainTask,
+    leads: Vec<&BrainMember>,
+    text: &str,
+    closing: bool,
+) -> Result<(), ApiFailure> {
+    let mut starts = Vec::new();
+    for lead in &leads {
+        let session = state.runner.session(session_id(&lead.session_id)?);
+        starts.push((
+            session,
+            lead.options.clone(),
+            ReplySlot::new(&task.id, closing),
+        ));
+    }
+    let messages = next.messages.entry(task.id.clone()).or_default();
+    messages.push(PlanMessage {
+        id: Uuid::new_v4().to_string(),
+        author: "You".into(),
+        session_id: None,
+        text: text.to_owned(),
+        at_ms: now_ms() as i64,
+        state: PlanState::Done,
+        recipients: leads.iter().map(|m| m.name.clone()).collect(),
+    });
+    for (lead, (_, _, slot)) in leads.iter().zip(&starts) {
+        messages.push(PlanMessage {
+            id: slot.message.clone(),
+            session_id: Some(lead.session_id.clone()),
+            author: lead.name.clone(),
+            text: String::new(),
+            at_ms: now_ms() as i64,
+            state: PlanState::Pending,
+            recipients: Vec::new(),
+        });
+    }
+    // Reserve all reply slots before spending a turn. start returns
+    // immediately after launching each independent run. Keep the roster
+    // locked until all have started, never while waiting for answers.
+    next.save(state).await?;
+    for (lead, (session, options, slot)) in leads.into_iter().zip(starts) {
+        let prompt = runner::Prompt::Planning(text.to_owned(), slot.clone());
+        if let Err(error) = runner::start(
+            state,
+            &session,
+            lead.folder.clone().unwrap_or_else(|| task.folder.clone()),
+            prompt,
+            options,
+            vec![],
+        )
+        .await
+        {
+            slot.complete(state, Err(error));
+        }
+    }
+    Ok(())
+}
+
+/// Marks a task done and asks its clusters for their summaries. The caller holds the writer.
+pub(super) async fn close(
+    state: &Shared,
+    mut roster: Vec<BrainTask>,
+    index: usize,
+) -> Reply<BrainTask> {
+    let ledger = lock(&state.brain.planning).clone();
+    let task = &mut roster[index];
+    for member in &task.members {
+        if state
+            .runner
+            .session(session_id(&member.session_id)?)
+            .is_active()
+        {
+            return Err(bad_request(&format!(
+                "{} is still working. Wait for it or stop it first.",
+                member.name
+            )));
+        }
+    }
+    check_free(state, &ledger, &task.id, &[])?;
+    // A cluster that never got a prompt has nothing to say.
+    let mut used = Vec::new();
+    for member in std::mem::take(&mut task.members) {
+        if was_used(state, session_id(&member.session_id)?).await? {
+            used.push(member);
+        }
+    }
+    task.members = used;
+    task.done = true;
+    let task = task.clone();
+    state.brain.save(roster).await?;
+    state.notify(DashboardEvent::BrainChanged);
+    state.notify(DashboardEvent::FoldersChanged);
+    if !task.members.is_empty() {
+        let leads = task.members.iter().collect();
+        ask(state, ledger, &task, leads, FAREWELL, true).await?;
+    }
+    Ok(Json(task))
 }
 
 fn checked_note(text: &str) -> Result<String, ApiFailure> {
@@ -721,11 +800,14 @@ pub struct ReplySlot {
     task: String,
     message: String,
     text: String,
+    /// The last words of a cluster, whose chat goes once they are saved.
+    closing: bool,
 }
 
 impl ReplySlot {
-    fn new(task: &str) -> Self {
+    fn new(task: &str, closing: bool) -> Self {
         Self {
+            closing,
             task: task.to_owned(),
             message: Uuid::new_v4().to_string(),
             text: String::new(),
@@ -740,6 +822,10 @@ impl ReplySlot {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
     }
 
     pub(crate) fn finish(mut self, state: &Shared, aborted: bool, failed: bool) {
@@ -768,6 +854,10 @@ impl ReplySlot {
             let Some(reply) = self.pending(&mut next) else {
                 return;
             };
+            let leaving = reply
+                .session_id
+                .clone()
+                .filter(|_| self.closing && result.is_ok());
             match result {
                 Ok(text) => {
                     let (answer, note) = split_note(&text);
@@ -803,6 +893,23 @@ impl ReplySlot {
                         "Could not save the reply. Open the cluster chat to read it.".into();
                 }
                 shared.notify(DashboardEvent::BrainChanged);
+                return;
+            }
+            if let Some(member) = leaving
+                && let Err(e) = dismiss(&shared, &self.task, &member).await
+            {
+                let mut next = lock(&shared.brain.planning).clone();
+                let messages = next.messages.get_mut(&self.task);
+                if let Some(reply) = messages
+                    .into_iter()
+                    .flatten()
+                    .find(|m| m.id == self.message)
+                {
+                    reply
+                        .text
+                        .push_str(&format!("\n\n*Its chat is still there. {}*", e.1));
+                }
+                let _ = next.save(&shared).await;
             }
         });
     }

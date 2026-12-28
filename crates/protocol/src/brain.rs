@@ -114,6 +114,11 @@ pub enum BrainAction {
         id: String,
         session_id: String,
     },
+    /// Mark the task done and ask every cluster for a last summary in the planning chat.
+    /// The chat of each is deleted once its summary is saved.
+    Close {
+        id: String,
+    },
     /// Of a task that is done: its members, and their chats with them.
     DeleteClusters {
         id: String,

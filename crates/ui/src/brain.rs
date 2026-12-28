@@ -461,7 +461,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     );
     let read_roles = move || roles.get().into_iter().map(RoleDraft::read).collect();
     let busy = RwSignal::new(false);
-    let with_clusters = RwSignal::new(false);
+    let with_summary = RwSignal::new(true);
     let is_deletion = matches!(edit, Edit::DeleteClusters(_) | Edit::Delete(_));
     let remove = member.map(|_| {
         let remove = edit.clone();
@@ -525,6 +525,10 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 title: name,
                 goal: text,
             },
+            Edit::SetDone(task) if !task.done && !task.members.is_empty() && with_summary.get() => {
+                BrainAction::Close { id }
+            }
+            Edit::DeleteClusters(_) if with_summary.get() => BrainAction::Close { id },
             Edit::SetDone(task) => BrainAction::SetDone {
                 id,
                 done: !task.done,
@@ -577,24 +581,16 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
         let settings = cockpit.settings.get_value();
         busy.set(true);
         error.set(String::new());
-        let then_clusters = with_clusters.get_untracked();
+        let is_closing = matches!(wanted, BrainAction::Close { .. });
         let gone: Vec<String> = edited.with_value(|edit| match edit {
             Edit::DeleteClusters(task) | Edit::Delete(task) => ids(task),
-            Edit::SetDone(task) if then_clusters => ids(task),
+            Edit::SetDone(task) if is_closing => ids(task),
             _ => Vec::new(),
         });
         spawn_local(async move {
-            let send = async |action: &BrainAction| {
-                let body = serde_json::to_string(action).ok();
-                api::exchange::<BrainTask>(&settings, "POST", "/api/brain", body, 60_000).await
-            };
-            let mut result = send(&wanted).await;
-            if let Ok(task) = &result
-                && then_clusters
-            {
-                let id = task.id.clone();
-                result = send(&BrainAction::DeleteClusters { id }).await;
-            }
+            let body = serde_json::to_string(&wanted).ok();
+            let result =
+                api::exchange::<BrainTask>(&settings, "POST", "/api/brain", body, 60_000).await;
             if busy.is_disposed() {
                 return;
             }
@@ -623,6 +619,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                                 | BrainAction::Cluster { .. }
                                 | BrainAction::Attach { .. }
                                 | BrainAction::Remove { .. }
+                                | BrainAction::Close { .. }
                         ) {
                             side.close();
                             planning(cockpit);
@@ -695,18 +692,27 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 })}
                 {match edit.clone() {
                     Edit::SetDone(task) if !task.done && !task.members.is_empty() => Some(view!{
-                        <label class="brain-role-edit"><input type="checkbox" bind:checked=with_clusters />
-                            {format!("Delete its clusters too: {}", clusters(&task))}
+                        <label class="brain-role-edit"><input type="checkbox" bind:checked=with_summary />
+                            "Leave a summary and delete the chats"
                         </label>
-                        <Show when=move || with_clusters.get()><p class="muted">{deleted_chats(&task)}</p></Show>
-                    }),
+                        <p class="muted">{move || if with_summary.get() {
+                            format!("{} each write a last reply in the planning chat. {}", clusters(&task), deleted_chats(&task))
+                        } else {
+                            "The clusters and their chats stay. Active chats will keep running.".into()
+                        }}</p>
+                    }.into_any()),
+                    Edit::DeleteClusters(_) => Some(view!{
+                        <label class="brain-role-edit"><input type="checkbox" bind:checked=with_summary />
+                            "Leave a summary in the planning chat first"
+                        </label>
+                    }.into_any()),
                     _ => None,
                 }}
                 {match edit {
                     Edit::DeleteClusters(task) => Some(format!("Delete {}? {}", clusters(&task), deleted_chats(&task))),
                     Edit::Delete(task) if task.members.is_empty() => Some("Its planning chat and board are gone for good. Project memory stays.".into()),
                     Edit::Delete(task) => Some(format!("Its planning chat and board are gone for good. Project memory stays. This also deletes {}. {}", clusters(&task), deleted_chats(&task))),
-                    Edit::SetDone(task) => Some(if task.done {"Agents can join again.".into()}else{"Active chats will keep running. You can reopen this task later.".into()}),
+                    Edit::SetDone(task) => Some(if task.done {"Agents can join again.".into()}else{"You can reopen this task later.".into()}),
                     Edit::Remove(task,member) => {
                         let next = task.members.first().filter(|m|m.session_id==member.session_id)
                             .and(task.members.get(1)).map(|m|format!(" {} can then edit files.",m.name)).unwrap_or_default();
