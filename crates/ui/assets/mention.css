@@ -1,4 +1,4 @@
-/* `@` in the prompt box: the list above it and the button. Loaded after app.css. */
+/* `@` in the prompt box: the list above it. Loaded after app.css. */
 
 .composer-box {
   position: relative;
@@ -84,15 +84,6 @@
 .mention-none {
   padding: 6px 10px;
   color: var(--muted);
-}
-
-.mention-button {
-  margin-right: -8px;
-  font-size: var(--size-text);
-}
-
-.mention-button:disabled {
-  opacity: 0.5;
 }
 
 code.mention {

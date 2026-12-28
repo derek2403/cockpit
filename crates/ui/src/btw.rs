@@ -521,22 +521,6 @@ pub fn way_back(field: Option<HtmlElement>) -> Option<HtmlElement> {
         .or_else(button)
 }
 
-/// Opens the section.
-#[component]
-pub fn BtwButton(on_click: impl Fn() + 'static) -> impl IntoView {
-    view! {
-        <button
-            type="button"
-            class="btw-button"
-            title="Ask a side question while work continues. It stays out of the chat."
-            on:click=move |_| on_click()
-        >
-            "btw"
-            <span class="visually-hidden">": ask a side question"</span>
-        </button>
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

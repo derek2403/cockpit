@@ -136,23 +136,6 @@
   padding-bottom: calc(12px + var(--panel-room));
 }
 
-.btw-button {
-  flex: none;
-  height: var(--control);
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--radius);
-  background: none;
-  color: var(--muted);
-  font-size: var(--size-meta);
-  font-weight: 500;
-}
-
-.btw-button:hover {
-  background: var(--hover);
-  color: var(--strong);
-}
-
 @media (min-width: 1101px) {
   .body:has(> .btw.is-open) {
     grid-template-columns:
@@ -197,10 +180,6 @@
 }
 
 @media (max-width: 800px), (pointer: coarse) {
-  .btw-button {
-    min-width: 44px;
-  }
-
   .btw-foot {
     padding-bottom: calc(8px + var(--bottom));
   }

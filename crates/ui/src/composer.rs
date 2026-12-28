@@ -7,12 +7,12 @@ use protocol::{Agent, LiveMessage};
 use crate::agent::{AgentMark, agent_name};
 use crate::ask::Questions;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
-use crate::btw::{self, BtwButton};
+use crate::btw;
 use crate::chat::{Aim, Chat, Phase, Wanted};
 use crate::dom::now_ms;
 use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
-use crate::mention::{MentionButton, MentionList, Mentions};
+use crate::mention::{MentionList, Mentions};
 use crate::panel::{LimitRings, Setup, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
 use crate::state::use_cockpit;
@@ -349,13 +349,6 @@ pub fn Composer(
         }
         is_free
     };
-    let open_btw = move || {
-        if untrack(|| asks.get()) {
-            submit()
-        } else {
-            side.btw.open()
-        }
-    };
     images.on_ready(submit);
     let on_keydown = move |event: ev::KeyboardEvent| {
         // 229 is how Safari reports the Enter that ends an IME composition.
@@ -423,7 +416,6 @@ pub fn Composer(
         }
     };
     let has_draft = move || draft.with(|text| !text.trim().is_empty()) || !images.is_empty();
-    let tools = RwSignal::new(false);
     let no_images = Signal::derive(move || blocked() || untrusted.get());
 
     let agent = Memo::new(move |_| {
@@ -541,19 +533,7 @@ pub fn Composer(
                         on:blur=move |_| { mentions.close(); menu.close(); }
                     ></textarea>
                     <div class="composer-foot">
-                        <button type="button" class="icon-button prompt-more" aria-label="Prompt tools"
-                            aria-expanded=move ||tools.get().to_string() on:click=move |_|tools.update(|open| *open = !*open)>
-                            <Icon glyph=Glyph::Plus/>
-                        </button>
-                        <div class="prompt-tools" class:expanded=tools role="group" aria-label="Attachments, mentions and side questions"
-                            on:click=move |_|tools.set(false)>
                         <AttachButton images=images disabled=no_images />
-                        <MentionButton
-                            mentions=mentions
-                            disabled=Signal::derive(move || blocked() || chat.sending.get())
-                        />
-                        <BtwButton on_click=open_btw />
-                        </div>
                         <button
                             type="button"
                             class="run-options"

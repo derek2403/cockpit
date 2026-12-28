@@ -470,38 +470,6 @@ impl Mentions {
         let _ = field.set_selection_range(cursor, cursor);
         true
     }
-
-    /// Types an `@` at the cursor, or closes the list.
-    fn press(self) {
-        let Some(field) = self.field.get_untracked() else {
-            return;
-        };
-        // At once, as iPadOS brings up its keyboard only during the tap.
-        let _ = field.focus();
-        if self.word.with_untracked(Option::is_some) {
-            return self.close();
-        }
-        self.dismissed.set_value(None);
-        if self.word_now().is_none() {
-            let value = field.value();
-            let at = |offset: Result<Option<u32>, _>| {
-                byte_at(&value, offset.ok().flatten().unwrap_or(u32::MAX))
-            };
-            let range = at(field.selection_start())..at(field.selection_end());
-            let before = value[..range.start].chars().next_back();
-            let is_apart = before.is_none_or(char::is_whitespace);
-            // Else the list would search for the word that follows, and replace it.
-            let follows = value[range.end..].chars().next();
-            let is_free = follows.is_none_or(char::is_whitespace);
-            let text = format!(
-                "{}@{}",
-                if is_apart { "" } else { " " },
-                if is_free { "" } else { " " }
-            );
-            self.put(&range, &text, u32::from(!is_free));
-        }
-        self.follow(true);
-    }
 }
 
 /// So that the browser can undo it, which it cannot after a change of the value.
@@ -543,9 +511,8 @@ pub fn MentionList(mentions: Mentions) -> impl IntoView {
     }
 }
 
-#[component]
-fn Rows(mentions: Mentions) -> impl IntoView {
-    let list = NodeRef::<html::Div>::new();
+/// Keeps a list above the prompt box within the chat, also over the keyboard of a phone.
+pub fn fit(list: NodeRef<html::Div>) {
     Effect::new(move || {
         let Some(list) = list.get() else { return };
         let (Some(parent), Ok(Some(chat))) = (list.parent_element(), list.closest(".chat")) else {
@@ -563,6 +530,12 @@ fn Rows(mentions: Mentions) -> impl IntoView {
         fit();
         on_resize(&[&parent, &chat], fit);
     });
+}
+
+#[component]
+fn Rows(mentions: Mentions) -> impl IntoView {
+    let list = NodeRef::<html::Div>::new();
+    fit(list);
     // New ones begin at the top.
     Effect::new(move || {
         mentions.matches.track();
@@ -642,24 +615,6 @@ fn runs(text: &str, from: usize, marks: &[u32]) -> Vec<(bool, String)> {
         }
     }
     runs
-}
-
-/// Goes beside the other buttons of the prompt box.
-#[component]
-pub fn MentionButton(mentions: Mentions, disabled: Signal<bool>) -> impl IntoView {
-    view! {
-        <button
-            type="button"
-            class="btw-button mention-button"
-            aria-label="Mention a file or folder"
-            title="Mention a file or folder"
-            disabled=disabled
-            on:mousedown=|event| event.prevent_default()
-            on:click=move |_| mentions.press()
-        >
-            "@"
-        </button>
-    }
 }
 
 #[cfg(test)]

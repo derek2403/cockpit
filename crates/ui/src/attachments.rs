@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use js_sys::{Array, Function, Promise, Reflect, Uint8Array};
+use js_sys::{Promise, Uint8Array};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -25,7 +25,7 @@ use web_sys::{
 
 use crate::api::{self, Failure};
 use crate::composer::drafts;
-use crate::dom::{listen, media, page_origin, storage};
+use crate::dom::{listen, page_origin, storage};
 use crate::route;
 use crate::settings::Settings;
 use crate::state::{Cockpit, use_cockpit};
@@ -731,33 +731,6 @@ impl Attachments {
         });
     }
 
-    /// For the clipboard of iPadOS, which offers no pasting of pictures into a text field.
-    fn paste_from_clipboard(self) {
-        // Has to happen within the tap.
-        let items = window().navigator().clipboard().read();
-        spawn_local(async move {
-            let Ok(items) = JsFuture::from(items).await else {
-                let _ = self.notice.try_set(Some(
-                    "The browser did not give access to the clipboard".into(),
-                ));
-                return;
-            };
-            let mut images = Vec::new();
-            for item in Array::from(&items) {
-                images.extend(clipboard_image(&item).await);
-            }
-            if self.notice.is_disposed() {
-                return;
-            }
-            if images.is_empty() {
-                self.notice
-                    .set(Some("There is no image on the clipboard".into()));
-            } else {
-                self.add(images);
-            }
-        });
-    }
-
     fn note(self) -> Option<String> {
         if let Some(notice) = self.notice.get() {
             Some(notice)
@@ -769,21 +742,6 @@ impl Attachments {
             None
         }
     }
-}
-
-async fn clipboard_image(item: &JsValue) -> Option<(String, Blob)> {
-    let types = Array::from(&Reflect::get(item, &"types".into()).ok()?);
-    let mime = types
-        .iter()
-        .filter_map(|mime| mime.as_string())
-        .find(|mime| mime.starts_with("image/"))?;
-    let get: Function = Reflect::get(item, &"getType".into())
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    let blob: Promise = get.call1(item, &mime.into()).ok()?.dyn_into().ok()?;
-    let blob = JsFuture::from(blob).await.ok()?.dyn_into().ok()?;
-    Some(("Pasted image".to_owned(), blob))
 }
 
 pub fn list(files: Option<FileList>) -> Vec<(String, Blob)> {
@@ -814,7 +772,6 @@ fn Shape(path: &'static str) -> impl IntoView {
 
 const CLIP: &str =
     "M13 7.2 8.2 12a3 3 0 0 1-4.3-4.3l5-4.9a2 2 0 0 1 2.9 2.9l-4.9 4.8a1 1 0 0 1-1.4-1.4L10 4.7";
-const CLIPBOARD: &str = "M5.5 3.5H3.5v10h9v-10h-2M5.5 2.5h5v2.5h-5zM5.5 11l2-2.5 1.5 1.5 1-1 1 2";
 const CROSS: &str = "m4 4 8 8M12 4l-8 8";
 
 /// The images above the prompt. Goes into the prompt box's form, and also takes care of
@@ -1020,15 +977,6 @@ fn focus_prompt(from: Option<web_sys::EventTarget>) {
     }
 }
 
-/// Whether to offer reading the clipboard with a button. A keyboard does it better.
-fn needs_paste_button() -> bool {
-    window().is_secure_context()
-        && media("(any-pointer: coarse)")
-        && Reflect::get(&window().navigator(), &"clipboard".into())
-            .and_then(|clipboard| Reflect::has(&clipboard, &"read".into()))
-            .unwrap_or(false)
-}
-
 /// Goes beside the text of the prompt.
 #[component]
 pub fn AttachButton(images: Attachments, disabled: Signal<bool>) -> impl IntoView {
@@ -1050,11 +998,6 @@ pub fn AttachButton(images: Attachments, disabled: Signal<bool>) -> impl IntoVie
             <Shape path=CLIP />
         </button>
         <input type="file" multiple hidden node_ref=input on:change=chosen />
-        {needs_paste_button().then(|| view! {
-            <button type="button" class="shots-add" aria-label="Paste image" title="Paste image" disabled=disabled on:click=move |_| images.paste_from_clipboard()>
-                <Shape path=CLIPBOARD />
-            </button>
-        })}
     }
 }
 
