@@ -1009,34 +1009,18 @@
   tab-size: 4;
 }
 
-/* The numbers stay while long lines are scrolled. */
-.file-code {
-  display: flex;
-  width: max-content;
-  min-width: 100%;
+.file-code { counter-reset:line; }
+.source-line { display:block; min-height:18px; counter-increment:line; }
+.file-view .source-line {
+  --num-width:calc(var(--digits) * 1ch + 16px);
+  padding-left:var(--num-width);
 }
-
-.file-code > .file-text {
-  min-width: 0;
+.file-view .source-line::before {
+  content:counter(line); display:inline-block; box-sizing:border-box; position:sticky;
+  left:0; width:var(--num-width); margin-left:calc(-1 * var(--num-width)); padding-right:16px;
+  background:var(--bg); color:var(--muted); text-align:right; user-select:none;
 }
-
-.file-code > .file-numbers {
-  position: sticky;
-  left: calc(-1 * var(--gutter));
-  flex: none;
-  margin-left: calc(-1 * var(--gutter));
-  padding: 0 16px 0 12px;
-  background: var(--bg);
-  color: var(--muted);
-  opacity: 0.75;
-  text-align: right;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.finder-preview .file-numbers {
-  display: none;
-}
+.wrap-code .file-text { width:100%; white-space:pre-wrap; overflow-wrap:anywhere; }
 
 .file-page {
   max-width: 760px;

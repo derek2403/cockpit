@@ -1061,6 +1061,7 @@ fn DiffView(review: Review, opened: Opened) -> impl IntoView {
                         })}
                     </p>
                 </div>
+                <crate::theme::WrapCode />
                 <span class="diff-tags"><Tags file=file /></span>
                 <button type="button" class="icon-button is-up" aria-label="Previous file" title="Previous file" disabled=move || beside(-1).is_none() on:click=move |_| go(-1)>
                     <Icon glyph=Glyph::ArrowDown />

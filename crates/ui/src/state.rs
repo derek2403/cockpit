@@ -105,6 +105,7 @@ pub struct Cockpit {
     /// The page of the panel on the left.
     pub left: RwSignal<Page>,
     /// The side panel with the run options, context and tasks. Always closed at first.
+    pub wrap_code: RwSignal<bool>,
     pub panel_open: RwSignal<bool>,
     pub drawer: RwSignal<Drawer>,
     /// Whether a single file lies over the chat. The Finder is a window of its own.
@@ -256,6 +257,10 @@ impl Cockpit {
             now: RwSignal::new(now_ms()),
             sidebar_open: RwSignal::new(false),
             left: RwSignal::new(Page::remembered()),
+            wrap_code: RwSignal::new(
+                crate::dom::storage::get("cockpit.wrap")
+                    .map_or_else(|| crate::dom::media("(max-width: 620px)"), |v| v == "on"),
+            ),
             panel_open: RwSignal::new(false),
             drawer: RwSignal::new(drawer),
             file_open: RwSignal::new(false),

@@ -186,3 +186,14 @@ mod tests {
         }
     }
 }
+
+#[component]
+pub fn WrapCode() -> impl IntoView {
+    let wrap = crate::state::use_cockpit().wrap_code;
+    view! {<button type="button" class="button is-small wrap-toggle" aria-pressed=move ||wrap.get().to_string()
+    title="Wrap long lines in files, diffs and chat" on:click=move |_|{
+        let next=!wrap.get_untracked();
+        wrap.set(next);
+        storage::set("cockpit.wrap",if next{"on"}else{"off"});
+    }>"Wrap lines"</button>}
+}

@@ -63,6 +63,7 @@ pub fn FileView(path: String, alone: bool) -> impl IntoView {
                     <h2>{name.clone()}</h2>
                     <p>{place}{facts}</p>
                 </div>
+                <crate::theme::WrapCode />
                 <button type="button" class="icon-button" aria-label="Copy the path" title="Copy path" on:click=move |_| copier.copy(path.get_value())>
                     <CopyIcon copier=copier />
                     <span class="visually-hidden" role="status">
@@ -167,14 +168,10 @@ pub fn Content(
                     view! { <div class="markdown file-page" on:click=on_copy_click inner_html=html></div> }
                         .into_any()
                 } else {
-                    let html = highlight::file_to_html(&language, &text);
-                    let numbers = (1..=text.lines().count()).map(|n| format!("{n}\n"));
-                    let numbers = numbers.collect::<String>();
+                    let html = highlight::numbered(&language, &text);
+                    let digits=text.lines().count().to_string().len();
                     view! {
-                        <div class="file-code">
-                            <pre class="file-text file-numbers" aria-hidden="true">{numbers}</pre>
-                            <pre class="file-text"><code inner_html=html></code></pre>
-                        </div>
+                        <pre class="file-code file-text" style:--digits=digits.to_string()><code inner_html=html></code></pre>
                     }
                     .into_any()
                 };

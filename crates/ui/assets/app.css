@@ -3451,3 +3451,16 @@ button.agents-item:enabled:hover { background: var(--hover); }
 .settings-group { border-top:1px solid var(--line); }
 .settings-group summary { padding:14px 0; font-weight:600; cursor:pointer; }
 .settings-group > .button { width:100%; margin-top:8px; }
+
+.wrap-toggle { flex:none; }
+.wrap-toggle[aria-pressed=true] { background:var(--selected); border-color:var(--muted); }
+.wrap-code :is(.markdown pre, .block pre, pre.block, .diff, .diff code, .file-text code) {
+  white-space:pre-wrap; overflow-wrap:anywhere; width:100%;
+}
+.wrap-code .diff .line { padding-left:28px; }
+.wrap-code .diff .line i:first-child { margin-left:-28px; }
+.wrap-code .is-diff .diff .line { padding-left:8ch; line-height:1.6; }
+.wrap-code .is-diff .diff .line i:first-child { margin-left:-8ch; }
+@media (max-width:480px) {
+  .file-head .wrap-toggle { padding:0 5px; min-width:0; width:44px; white-space:normal; line-height:1.2; }
+}

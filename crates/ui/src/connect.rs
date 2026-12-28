@@ -220,6 +220,7 @@ pub fn SettingsDialog(
             </div>
             <Show when=move || open.get()>
                 <ThemeChoice />
+                <crate::theme::WrapCode />
                 <SoundChoice />
                 <PushChoice />
                 <VersionRow leave=open />

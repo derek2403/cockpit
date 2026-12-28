@@ -63,6 +63,44 @@ pub fn file_to_html(lang: &str, code: &str) -> String {
     html_of(lang, code, MAX_FILE_BYTES)
 }
 
+/// Tokenize across lines first, then close styles at the gutter of each source line.
+pub fn numbered(lang: &str, code: &str) -> String {
+    let mut html = String::new();
+    let mut start = true;
+    for (token, text) in spans(lang, code, MAX_FILE_BYTES) {
+        for chunk in text.split_inclusive('\n') {
+            if start {
+                html.push_str("<span class=source-line>");
+            }
+            let part = escape(chunk);
+            if token == Token::Plain {
+                html += &part;
+            } else {
+                html += &format!("<span class=\"{}\">{part}</span>", token.class());
+            }
+            start = chunk.ends_with('\n');
+            if start {
+                html += "</span>";
+            }
+        }
+    }
+    if !start {
+        html += "</span>";
+    }
+    html
+}
+
+#[test]
+fn wrapped_lines_keep_multiline_tokens_and_escape_source() {
+    let html = numbered("rs", "/* <x>\n\nend */\nlast");
+    assert_eq!(html.matches("class=source-line").count(), 4);
+    assert_eq!(
+        html.matches("<span").count(),
+        html.matches("</span>").count()
+    );
+    assert!(!html.contains("<x>"));
+}
+
 /// What the tokenizers call the language of a file: mostly its extension.
 pub fn file_language(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
