@@ -461,7 +461,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
     );
     let read_roles = move || roles.get().into_iter().map(RoleDraft::read).collect();
     let busy = RwSignal::new(false);
-    let with_summary = RwSignal::new(true);
+    let with_summary = RwSignal::new(false);
     let is_deletion = matches!(edit, Edit::DeleteClusters(_) | Edit::Delete(_));
     let remove = member.map(|_| {
         let remove = edit.clone();
@@ -525,9 +525,6 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 title: name,
                 goal: text,
             },
-            Edit::SetDone(task) if !task.done && !task.members.is_empty() && with_summary.get() => {
-                BrainAction::Close { id }
-            }
             Edit::DeleteClusters(_) if with_summary.get() => BrainAction::Close { id },
             Edit::SetDone(task) => BrainAction::SetDone {
                 id,
@@ -692,19 +689,17 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 })}
                 {match edit.clone() {
                     Edit::SetDone(task) if !task.done && !task.members.is_empty() => Some(view!{
+                        <p>"Keep all clusters and chats. No new turns will start. Active chats can finish."</p>
+                    }.into_any()),
+                    Edit::DeleteClusters(task) => Some(view!{
                         <label class="brain-role-edit"><input type="checkbox" bind:checked=with_summary />
-                            "Leave a summary and delete the chats"
+                            {format!("Ask for summaries first ({})",crate::format::plural(task.members.len() as u32,"turn"))}
                         </label>
                         <p class="muted">{move || if with_summary.get() {
-                            format!("{} each write a last reply in the planning chat. {}", clusters(&task), deleted_chats(&task))
+                            "Each lead sends one final reply. A chat stays if its summary fails."
                         } else {
-                            "The clusters and their chats stay. Active chats will keep running.".into()
+                            "No summaries will be requested. Reopening the task will not restore deleted chats."
                         }}</p>
-                    }.into_any()),
-                    Edit::DeleteClusters(_) => Some(view!{
-                        <label class="brain-role-edit"><input type="checkbox" bind:checked=with_summary />
-                            "Leave a summary in the planning chat first"
-                        </label>
                     }.into_any()),
                     _ => None,
                 }}
