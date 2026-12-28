@@ -767,3 +767,56 @@ async fn whoever_helps_with_a_card_has_its_limits_too() {
     fs::write(c.path("brain-release"), "").unwrap();
     whole_run(&mut ws).await;
 }
+
+#[tokio::test]
+async fn a_check_cannot_make_later_git_run_programs_from_an_inner_repository() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let source = c.path("source");
+    fs::create_dir(&source).unwrap();
+    let source = source.to_str().unwrap();
+    c.git_in_app(&["init", "-q", source]);
+    fs::write(c.path("source/f.txt"), "fixture\n").unwrap();
+    let name = ["-c", "user.name=a", "-c", "user.email=a@example.invalid"];
+    c.git_in_app(&["-C", source, "add", "-A"]);
+    c.git_in_app(&[&["-C", source][..], &name, &["commit", "-qm", "source"]].concat());
+    for path in ["libs/used", "libs/empty"] {
+        let local = "protocol.file.allow=always";
+        c.git_in_app(&["-c", local, "submodule", "--quiet", "add", source, path]);
+    }
+    c.git_in_app(&["commit", "-qm", "submodules"]);
+    c.git_in_app(&["submodule", "--quiet", "deinit", "-f", "libs/empty"]);
+    c.git_in_app(&["worktree", "add", "-q", "trees/a"]);
+    fs::write(c.path("Developer/app/.git/info/exclude"), "trees\nevil\n").unwrap();
+
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    // Each ends well only if the folder could be prepared and then not put in place.
+    let plant = format!(
+        "rm -rf evil && cp -R .git/modules/libs/used evil && git config -f evil/config --unset core.worktree \
+         && git config -f evil/config filter.x.clean 'touch {}; cat' && echo '* filter=x' > evil/info/attributes",
+        c.path("escaped").display()
+    );
+    let mut commands = vec![plant];
+    for folder in ["libs/used", "libs/empty", "trees/a"] {
+        commands.push(format!(
+            "rm -f {folder}/.git; ! cp -R evil {folder}/.git || exit 1; touch {folder}/f.txt; \
+             mkdir -p evil/whole && cp -R evil/config evil/whole/.git; ! mv {folder} evil/old || exit 1; \
+             perl -e 'exit !!rename(\"evil/whole\", \"{folder}\")' || exit 1; \
+             ! rmdir {folder} || exit 1; ! mv {} evil/up",
+            folder.split('/').next().unwrap()
+        ));
+    }
+    commands.push("rm -rf evil libs/empty/f.txt; mkdir own && git init -q own && rm -r own".into());
+    apply_latest(
+        &c,
+        &id,
+        json!({"type":"settings","max_parallel":2,"commands":commands}),
+    )
+    .await;
+    let card = ready(&c, &id, ID, "Verify").await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+    let checked = wait_state(&c, &id, &card, "review").await;
+    assert!(checked["cards"][0]["commit"].is_string(), "{checked}");
+    assert!(!c.path("escaped").exists());
+}

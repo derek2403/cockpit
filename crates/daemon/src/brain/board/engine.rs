@@ -412,6 +412,23 @@ impl Job {
         Ok(checking)
     }
 
+    async fn check(&self, state: &Shared) -> Result<String, verify::Failure> {
+        let places = if self.unprotected {
+            None
+        } else {
+            let inner = match git(state, self.path.clone()).await {
+                Ok(git) => confine::repositories(&git, &self.path).await.map_err(|e| {
+                    tracing::error!("Could not list the repositories in a checkout: {}", e.1);
+                    verify::Failure::Unprotected
+                })?,
+                // Without git nothing runs what is in them.
+                Err(_) => vec![],
+            };
+            Some(confine::Places::new(&state.config, inner))
+        };
+        verify::run(&self.commands, &self.path, places, self.stop.clone()).await
+    }
+
     async fn execute(&self, state: &Shared) -> Result<(), ApiFailure> {
         let turn = self.turn(state).await;
         if !self
@@ -439,8 +456,7 @@ impl Job {
             .await?;
             return Ok(());
         }
-        let places = (!self.unprotected).then(|| confine::Places::new(&state.config));
-        let outcome = verify::run(&self.commands, &self.path, places, self.stop.clone()).await;
+        let outcome = self.check(state).await;
         let commit = if outcome.is_ok() {
             match git(state, self.path.clone()).await {
                 Ok(git) => clean_head(&git).await.ok().flatten(),

@@ -114,8 +114,8 @@ approve a plan, change project checks or accept a result.
    least one check. Avoid secrets, interactive prompts and commands that publish
    changes. The commands and recent output are saved locally.
    They test code that nobody has reviewed yet, so macOS confines them: they can
-   change only the checkout, without its `.git`, `.claude`, `.codex` and `.agents`,
-   and a temporary folder. In your home folder they can read the visible folders, so
+   change only the checkout, without its `.git`, `.claude`, `.codex` and `.agents` or
+   the `.git` of a submodule or worktree in it, and a temporary folder. In your home folder they can read the visible folders, so
    other projects too, and what the usual tools need. The other hidden files, single
    files and `Library`, with keys, sign-ins, chats and browser data, stay closed. They
    reach only servers on this Mac. For a project that needs Docker or the

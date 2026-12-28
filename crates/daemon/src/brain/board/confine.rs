@@ -2,11 +2,15 @@
 //! in the sandbox of macOS: free to work in the checkout, and closed to the rest of the Mac.
 
 use std::{
-    ffi::OsString,
+    collections::BTreeSet,
+    ffi::{OsStr, OsString},
     fmt::Write,
     fs,
     io::{self, ErrorKind},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -15,7 +19,11 @@ use std::{
 use tokio::{process::Command, time::timeout};
 use uuid::Uuid;
 
-use crate::config::{Config, canonical_prefix};
+use crate::{
+    changes::git::Git,
+    config::{Config, canonical_prefix},
+    routes::ApiFailure,
+};
 
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
 const PROFILE: &str = include_str!("checks.sb");
@@ -181,10 +189,12 @@ pub(super) struct Places {
     home: PathBuf,
     /// Not to be read, wherever they are.
     private: Vec<PathBuf>,
+    /// Folders in the checkout whose own `.git` is used outside the sandbox later.
+    repositories: Vec<PathBuf>,
 }
 
 impl Places {
-    pub(super) fn new(config: &Config) -> Self {
+    pub(super) fn new(config: &Config, repositories: Vec<PathBuf>) -> Self {
         let known = PRIVATE.iter().map(|name| config.home.join(name));
         // SAFETY: getuid cannot fail and touches no memory.
         let user = unsafe { libc::getuid() };
@@ -199,6 +209,7 @@ impl Places {
         Self {
             home: config.home.clone(),
             private: known.chain(own).chain(config.env_file.clone()).collect(),
+            repositories,
         }
     }
 
@@ -215,6 +226,48 @@ impl Places {
         let tools = TOOLS.iter().map(|name| self.home.join(name));
         tools.chain(visible.map(|entry| entry.path())).collect()
     }
+}
+
+/// Submodules, also empty ones, and other worktrees in the checkout. Git enters a submodule
+/// by itself, and whoever could write its `.git` could name programs there for git to run.
+pub(super) async fn repositories(git: &Git, checkout: &Path) -> Result<Vec<PathBuf>, ApiFailure> {
+    let root = canonical_prefix(checkout);
+    let listed = names(git, &["worktree", "list", "--porcelain", "-z"]).await?;
+    let worktrees = listed
+        .iter()
+        .filter_map(|line| line.strip_prefix(b"worktree "))
+        .map(|path| canonical_prefix(Path::new(OsStr::from_bytes(path))));
+    let mut found: Vec<_> = worktrees
+        .filter(|path| path.starts_with(&root) && *path != root)
+        .collect();
+    let mut next = found.clone();
+    next.push(root.clone());
+    while let Some(folder) = next.pop() {
+        // An empty one would answer for the repository around it.
+        if folder != root && !folder.join(".git").exists() {
+            continue;
+        }
+        for entry in names(&git.at(folder.clone()), &["ls-files", "--stage", "-z"]).await? {
+            let tab = entry.iter().position(|byte| *byte == b'\t');
+            if let Some(tab) = tab.filter(|_| entry.starts_with(b"160000 ")) {
+                let inner = folder.join(OsStr::from_bytes(&entry[tab + 1..]));
+                found.push(inner.clone());
+                next.push(inner);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// What git lists, or nothing where there is no repository.
+async fn names(git: &Git, args: &[&str]) -> Result<Vec<Vec<u8>>, ApiFailure> {
+    const MAX: usize = 256 << 20;
+    let ran = git.read_some(None, args, MAX).await?;
+    if ran.cut || ran.timed_out {
+        return Err(crate::changes::git::failure("git listed too much"));
+    }
+    let lines = ran.out.split(|byte| *byte == 0).map(<[u8]>::to_vec);
+    Ok(if ran.is_ok() { lines.collect() } else { vec![] })
 }
 
 /// The sandbox of one check, with a temporary folder that goes with it. Blocking.
@@ -266,7 +319,27 @@ impl Sandbox {
             );
             paths.push((name, path));
         }
-        let profile = PROFILE.replace(AROUND, &around).replace(WITHIN, &within);
+        let mut profile = PROFILE.replace(AROUND, &around).replace(WITHIN, &within);
+        // Nor may another folder take the place of one of these or of one around it.
+        let mut fixed = BTreeSet::new();
+        for folder in &places.repositories {
+            let name = format!("REPOSITORY_{}", paths.len());
+            let _ = writeln!(
+                profile,
+                "(deny file-write* file-link (subpath (param \"{name}\")))"
+            );
+            paths.push((name, folder.join(".git")));
+            let inside = |folder: &&Path| folder.starts_with(&root) && *folder != root;
+            fixed.extend(folder.ancestors().take_while(inside).map(Path::to_owned));
+        }
+        for folder in fixed {
+            let name = format!("FIXED_{}", paths.len());
+            let _ = writeln!(
+                profile,
+                "(deny file-write-unlink file-write-create (literal (param \"{name}\")))"
+            );
+            paths.push((name, folder));
+        }
         sandbox.arguments = vec!["-p".into(), profile.into()];
         for (name, path) in paths {
             let mut value = OsString::from(format!("{name}="));
@@ -399,6 +472,7 @@ mod tests {
             let private = private.into_iter().chain([self.root.join("keys")]);
             Places {
                 private: private.collect(),
+                repositories: vec![],
                 home,
             }
         }
@@ -578,7 +652,13 @@ mod tests {
         let allows = async |script: &str| {
             let home = PathBuf::from(std::env::var_os("HOME").unwrap());
             let private = PRIVATE.iter().map(|name| home.join(name)).collect();
-            let result = f.run_with(Places { home, private }, script).await;
+            let repositories = vec![];
+            let places = Places {
+                home,
+                private,
+                repositories,
+            };
+            let result = f.run_with(places, script).await;
             result.unwrap_or_else(|e| panic!("{script}: {e}"))
         };
         let write = |name: &str, text: &str| {
