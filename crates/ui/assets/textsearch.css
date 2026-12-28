@@ -1,26 +1,41 @@
 /* Search in files, in the Explorer. Loaded after left.css and files.css. */
 
+/* Within the search box, at its right end. */
+.tree-head + .filter input {
+  padding-right: 60px;
+}
+
+.search-kind {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  display: flex;
+  transform: translateY(calc(-50% + 2px));
+}
+
+.search-kind .icon-button {
+  width: 26px;
+  height: 24px;
+  color: var(--muted);
+}
+
+.search-kind .icon-button[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.filter .search-kind .icon {
+  position: static;
+  color: inherit;
+  transform: none;
+}
+
 .text-options {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  padding: 4px 8px;
-}
-
-.text-options .file-switch {
-  margin: 0;
-}
-
-.text-options .file-switch button {
-  height: 22px;
-}
-
-.text-toggles {
-  display: flex;
+  justify-content: flex-end;
   gap: 2px;
+  padding: 0 10px 4px;
 }
 
 .text-option {
@@ -141,8 +156,12 @@
 }
 
 @media (max-width: 800px), (pointer: coarse) {
-  .text-options .file-switch button {
-    min-width: 58px;
+  .tree-head + .filter input {
+    padding-right: 88px;
+  }
+
+  .search-kind .icon-button {
+    width: 40px;
     height: 40px;
   }
 

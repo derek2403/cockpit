@@ -18,7 +18,7 @@ use crate::files::{Files, UnsavedFiles, new_file};
 use crate::filetypes::TypeIcon;
 use crate::icons::{Glyph, Icon};
 use crate::state::{Cockpit, Connection, use_cockpit};
-use crate::textsearch::{TextResults, TextSearch, TextSwitch};
+use crate::textsearch::{SearchKind, TextOptions, TextResults, TextSearch};
 
 /// Rows of one folder at first.
 const ROWS: usize = 200;
@@ -484,8 +484,9 @@ pub fn ExplorerPage() -> impl IntoView {
                         search.on_key(&event);
                     }
                 />
+                <SearchKind />
             </div>
-            <TextSwitch />
+            <TextOptions />
             {move || explorer.error.get().map(|error| view! {
                 <div class="error-box left-error" role="alert">
                     <span>{error}</span>

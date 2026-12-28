@@ -171,7 +171,7 @@ impl TextSearch {
 
     pub fn placeholder(self) -> &'static str {
         match self.on.get() {
-            true => "Search in files",
+            true => "Search text",
             false => "Search files",
         }
     }
@@ -314,11 +314,11 @@ async fn mark_in_file(before: String, found: String) {
     }
 }
 
-/// The switch below the search box, and what belongs to its second half.
+/// Whether the search box finds files by their names or by what is in them. Within the box.
 #[component]
-pub fn TextSwitch() -> impl IntoView {
+pub fn SearchKind() -> impl IntoView {
     let search: TextSearch = expect_context();
-    let choice = move |on: bool, name: &'static str| {
+    let choice = move |on: bool, glyph: Glyph, name: &'static str| {
         let choose = move |_| {
             search.on.set(on);
             if let Some(field) = find(FIELD).and_then(|f| f.dyn_into::<HtmlElement>().ok()) {
@@ -326,9 +326,23 @@ pub fn TextSwitch() -> impl IntoView {
             }
         };
         view! {
-            <button type="button" aria-pressed=move || (search.on.get() == on).to_string() on:click=choose>{name}</button>
+            <button type="button" class="icon-button" aria-label=name title=name aria-pressed=move || (search.on.get() == on).to_string() on:click=choose>
+                <Icon glyph=glyph />
+            </button>
         }
     };
+    view! {
+        <span class="search-kind" role="group" aria-label="Search for">
+            {choice(false, Glyph::File, "Search file names")}
+            {choice(true, Glyph::Text, "Search text in files")}
+        </span>
+    }
+}
+
+/// How to search for text, below the search box.
+#[component]
+pub fn TextOptions() -> impl IntoView {
+    let search: TextSearch = expect_context();
     let option = move |sign: &'static str,
                        name: &'static str,
                        part: fn(&mut TextQuery) -> &mut bool| {
@@ -361,22 +375,16 @@ pub fn TextSwitch() -> impl IntoView {
         }
     });
     view! {
-        <div class="text-options">
-            <div class="file-switch" role="group" aria-label="Search in">
-                {choice(false, "Names")}
-                {choice(true, "Text")}
+        <Show when=move || search.on.get()>
+            <div class="text-options" role="group" aria-label="Options">
+                {option("Aa", "Match case", |options| &mut options.match_case)}
+                {option("ab", "Whole word", |options| &mut options.whole_word)}
+                {option(".*", "Regular expression", |options| &mut options.regex)}
+                <button type="button" class="icon-button text-option" aria-label="Only in some folders or files" title="Only in some folders or files" aria-pressed=move || search.narrows.get().to_string() on:click=narrow>
+                    <Icon glyph=Glyph::Folder />
+                </button>
             </div>
-            <Show when=move || search.on.get()>
-                <span class="text-toggles">
-                    {option("Aa", "Match case", |options| &mut options.match_case)}
-                    {option("ab", "Whole word", |options| &mut options.whole_word)}
-                    {option(".*", "Regular expression", |options| &mut options.regex)}
-                    <button type="button" class="icon-button text-option" aria-label="Only in some folders or files" title="Only in some folders or files" aria-pressed=move || search.narrows.get().to_string() on:click=narrow>
-                        <Icon glyph=Glyph::Folder />
-                    </button>
-                </span>
-            </Show>
-        </div>
+        </Show>
         <Show when=move || search.on.get() && search.narrows.get()>
             <div class="filter text-within">
                 <Icon glyph=Glyph::Folder />
