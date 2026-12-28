@@ -27,6 +27,7 @@ use crate::{
 
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
 const PROFILE: &str = include_str!("checks.sb");
+const MKTEMP: &str = include_str!("mktemp.sh");
 const AROUND: &str = ";; private places around the checkout\n";
 const WITHIN: &str = ";; private places in the checkout\n";
 
@@ -289,6 +290,9 @@ async fn names(git: &Git, args: &[&str]) -> Result<Vec<Vec<u8>>, ApiFailure> {
 
 /// The sandbox of one check, with a temporary folder that goes with it. Blocking.
 pub(super) struct Sandbox {
+    /// Around the temporary one. The checks cannot write here, so they cannot make either
+    /// again once they are gone.
+    folder: PathBuf,
     temp: PathBuf,
     corepack: PathBuf,
     arguments: Vec<OsString>,
@@ -299,13 +303,20 @@ impl Sandbox {
         let root = checkout.canonicalize()?;
         // Short, so that the path of a socket in it still fits.
         let id = Uuid::new_v4().simple().to_string();
-        let temp = PathBuf::from("/private/tmp").join(format!("check-{}", &id[..12]));
-        fs::DirBuilder::new().mode(0o700).create(&temp)?;
+        let folder = PathBuf::from("/private/tmp").join(format!("check-{}", &id[..12]));
+        let private = |folder: &Path| fs::DirBuilder::new().mode(0o700).create(folder);
+        private(&folder)?;
         let mut sandbox = Self {
-            temp,
+            temp: folder.join("t"),
+            folder,
             corepack: corepack(&places.home),
             arguments: Vec::new(),
         };
+        private(&sandbox.temp)?;
+        private(&sandbox.bin())?;
+        let mktemp = sandbox.bin().join("mktemp");
+        fs::write(&mktemp, MKTEMP)?;
+        fs::set_permissions(&mktemp, fs::Permissions::from_mode(0o700))?;
         let mut paths = vec![
             ("ROOT".to_owned(), root.clone()),
             ("TEMP".into(), sandbox.temp.clone()),
@@ -397,9 +408,20 @@ impl Sandbox {
         command
     }
 
+    /// Programs in place of those of macOS that do not work in here.
+    fn bin(&self) -> PathBuf {
+        self.folder.join("bin")
+    }
+
     /// Tools that keep a cache in the home folder get one that they can write.
     pub(super) fn environment(&self, command: &mut Command) {
+        let mut path = self.bin().into_os_string();
+        if let Some(own) = std::env::var_os("PATH") {
+            path.push(":");
+            path.push(own);
+        }
         command
+            .env("PATH", path)
             .env("TMPDIR", &self.temp)
             .env("CARGO_NET_OFFLINE", "true")
             // Not in the empty cache below, as it could fetch nothing.
@@ -422,10 +444,10 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        let removed = remove(&self.temp).or_else(|_| {
+        let removed = remove(&self.folder).or_else(|_| {
             // Some tools leave folders behind that are read only.
-            unlock(&self.temp);
-            remove(&self.temp)
+            unlock(&self.folder);
+            remove(&self.folder)
         });
         if let Err(e) = removed {
             tracing::warn!("Could not remove the temporary folder of a check: {e}");
@@ -724,7 +746,22 @@ class T(unittest.TestCase):
             "main.c",
             "#include <stdio.h>\nint main() { puts(\"made\"); }",
         );
-        assert!(allows("make").await.ends_with("made"));
+        let made = allows("make").await;
+        assert!(made.ends_with("made"), "{made}");
+        // Their own folder of the user is closed, and they do not ask for TMPDIR.
+        for made in [
+            "",
+            "-d",
+            "-t x",
+            "-qdt x",
+            "-d -t x",
+            "-dp /nowhere",
+            "--directory",
+        ] {
+            let made = allows(&format!("file=$(mktemp {made}) && ls -d $file")).await;
+            assert!(made.starts_with("/private/tmp/check-"), "{made}");
+        }
+        allows("mktemp x.XXXX && mktemp $TMPDIR/x.XXXX && ! mktemp -z 2>/dev/null").await;
         write(
             "package.json",
             "{\"name\":\"x\",\"scripts\":{\"test\":\"node it.js\"}}",
@@ -773,7 +810,7 @@ class T(unittest.TestCase):
             .await;
         let (mode, temp) = words.split_once('\n').unwrap();
         assert!(mode == "700" && temp.starts_with("/private/tmp/check-") && temp.len() < 40);
-        assert!(!Path::new(temp).exists());
+        assert!(!Path::new(temp).parent().unwrap().exists());
 
         let stop = CancellationToken::new();
         let commands = ["echo $TMPDIR > temp; sleep 30".to_owned()];
