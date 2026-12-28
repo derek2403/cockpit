@@ -151,3 +151,7 @@
 @media (pointer:coarse) {
   .board-filters button, .board-card-actions .button, .board-lead, .board-card-title { min-height:44px; }
 }
+
+.preview-row { padding:10px 12px; background:var(--side); border:1px solid var(--line); border-radius:var(--radius); overflow-wrap:anywhere; }
+.preview-row small { color:var(--muted); }
+.board-detail footer { justify-content:flex-end; }
