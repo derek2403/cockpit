@@ -338,6 +338,36 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_folder_is_copied_with_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("file"), b"contents").unwrap();
+        let set = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        set(&source, 0o555).unwrap();
+        let modified = fs::metadata(&source).unwrap().modified().unwrap();
+
+        let copied = copy_to_free(&source, &root, |_| "copy".to_owned());
+        let copy = root.join("copy");
+        let meta = fs::metadata(&copy);
+        // Or the folder of the test could not be removed.
+        set(&source, 0o755).unwrap();
+        let _ = set(&copy, 0o755);
+        copied.unwrap();
+        let meta = meta.unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o555);
+        // A clone on macOS gives folders new times.
+        if cfg!(target_os = "linux") {
+            assert_eq!(meta.modified().unwrap(), modified);
+        }
+        assert_eq!(fs::read(copy.join("file")).unwrap(), b"contents");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    }
+
+    #[test]
     fn open_rejects_final_and_intermediate_symlinks() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();

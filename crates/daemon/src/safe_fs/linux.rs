@@ -3,11 +3,14 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    fs::{File, Metadata},
+    fs::{File, Metadata, Permissions},
     io,
     os::{
         fd::AsFd,
-        unix::{ffi::OsStrExt, fs::MetadataExt},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, PermissionsExt},
+        },
     },
     path::{Path, PathBuf},
 };
@@ -145,6 +148,7 @@ pub fn copy_to_free(
         root,
         stage_id: identity(&root.metadata()?),
         links: HashMap::new(),
+        read_only: None,
     };
     tree.copy(&source, leaf, root, Path::new("item"))?;
     let published = super::first_free(name, |free| {
@@ -156,7 +160,11 @@ pub fn copy_to_free(
             RenameFlags::NOREPLACE,
         )?)
     })?;
+    let read_only = tree.read_only;
     stage.root = None;
+    if let Some((folder, permissions)) = read_only {
+        folder.set_permissions(permissions)?;
+    }
     Ok(published)
 }
 
@@ -210,6 +218,9 @@ struct Tree<'a> {
     stage_id: (u64, u64),
     // Store paths relative to the staging directory, not an open fd per file.
     links: HashMap<(u64, u64), PathBuf>,
+    /// The copied folder itself, if its owner may not write to it, and the permissions it is
+    /// to have. Only a writable folder can be moved to another parent.
+    read_only: Option<(File, Permissions)>,
 }
 
 impl Tree<'_> {
@@ -270,8 +281,18 @@ impl Tree<'_> {
             file
         };
         copy_xattrs(&input, &output)?;
-        output.set_permissions(meta.permissions())?;
-        Ok(fs::futimens(output, &times)?)
+        let mut permissions = meta.permissions();
+        let is_moved = relative.parent() == Some(Path::new(""));
+        let is_read_only = meta.is_dir() && is_moved && permissions.mode() & 0o200 == 0;
+        if is_read_only {
+            permissions.set_mode(permissions.mode() | 0o200);
+        }
+        output.set_permissions(permissions)?;
+        fs::futimens(&output, &times)?;
+        if is_read_only {
+            self.read_only = Some((output, meta.permissions()));
+        }
+        Ok(())
     }
 }
 
