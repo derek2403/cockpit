@@ -18,6 +18,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path as UrlPath, State, rejection::JsonRejection},
     routing::post,
 };
+use grep_matcher::LineTerminator;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkFinish, SinkMatch};
 use ignore::{
@@ -41,7 +42,7 @@ const MAX_LINES: u32 = 1_000;
 /// So that one log does not take the place of all other files.
 const MAX_LINES_OF_FILE: usize = 200;
 const MAX_MARKS: usize = 20;
-/// Larger ones are data, and are not shown whole anyway.
+/// Larger ones are data.
 const MAX_FILE: u64 = 1 << 20;
 /// Longer ones are minified, or data. In bytes.
 const MAX_LINE: usize = 2_000;
@@ -101,7 +102,8 @@ fn matcher(query: &TextQuery) -> Result<RegexMatcher, ApiFailure> {
         .word(query.whole_word)
         .fixed_strings(!query.regex)
         .multi_line(true)
-        .line_terminator(Some(b'\n'))
+        // The end of a line is before a carriage return as well, as in files from Windows.
+        .crlf(true)
         .size_limit(REGEX_SIZE)
         .dfa_size_limit(REGEX_SIZE)
         .build(&query.text)
@@ -123,13 +125,26 @@ fn explain(error: &grep_regex::Error) -> String {
     }
 }
 
+/// Divided by commas, except for those within `*.{rs,ts}`.
+fn parts(text: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0_usize;
+    text.split(move |c| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        c == ',' && depth == 0
+    })
+}
+
 /// Folders, files and patterns, divided by commas. They only narrow what is searched, so they
 /// are not given to the walk, where they would bring back ignored files.
 fn within(root: &Path, text: &str) -> Result<Override, ApiFailure> {
     let wrong = |_| bad_request("The pattern under \u{201c}Only in\u{201d} does not work");
     let mut places = OverrideBuilder::new(root);
     places.case_insensitive(true).map_err(wrong)?;
-    for part in text.split(',').map(str::trim) {
+    for part in parts(text).map(str::trim) {
         let (not, part) = match part.strip_prefix('!') {
             Some(part) => ("!", part.trim()),
             None => ("", part),
@@ -196,6 +211,7 @@ fn search(
         let mut searcher = SearcherBuilder::new()
             .binary_detection(BinaryDetection::quit(0))
             .line_number(true)
+            .line_terminator(LineTerminator::crlf())
             .build();
         let work = &work;
         Box::new(move |entry| {
@@ -238,7 +254,8 @@ fn walk(root: &Path) -> WalkBuilder {
     let mut walk = WalkBuilder::new(root);
     walk.follow_links(false)
         .hidden(!has_repository)
-        .require_git(false)
+        // With it, the rules of a repository around this one do not count, as for git.
+        .require_git(has_repository)
         .threads(THREADS)
         .filter_entry(move |entry| {
             let name = entry.file_name();
@@ -543,6 +560,50 @@ mod tests {
             ..query("needle")
         };
         assert!(run(dir.path(), &broken).unwrap_err().contains("Only in"));
+    }
+
+    #[test]
+    fn a_project_within_an_ignored_folder() {
+        let outer = project(&[
+            (".git/config", ""),
+            (".gitignore", "*.rs\n/kept\n"),
+            ("kept/app/.git", "gitdir: elsewhere"),
+            ("kept/app/.gitignore", "out\n"),
+            ("kept/app/out/x.rs", "needle"),
+            ("kept/app/a.rs", "needle"),
+        ]);
+        let app = outer.path().join("kept/app");
+        assert_eq!(places(&app, &query("needle")), ["a.rs:1"]);
+        // Without a repository the ignored files are still those that are written down.
+        let plain = project(&[(".gitignore", "out\n"), ("out/x", "needle")]);
+        assert_eq!(places(plain.path(), &query("needle")), [""; 0]);
+    }
+
+    #[test]
+    fn lines_that_end_as_on_windows() {
+        let dir = project(&[("a.txt", "one;\r\ntwo\r\n"), ("b.txt", "one;\n")]);
+        let ends = |text| TextQuery {
+            regex: true,
+            ..query(text)
+        };
+        assert_eq!(places(dir.path(), &ends(";$")), ["a.txt:1", "b.txt:1"]);
+        assert_eq!(places(dir.path(), &ends("^two$")), ["a.txt:2"]);
+        let found = run(dir.path(), &ends("e.*$")).unwrap();
+        assert_eq!(found.files[0].lines[0].marks, [(2, 4)]);
+    }
+
+    #[test]
+    fn only_in_one_of_several_kinds() {
+        let dir = project(&[("a.rs", "needle"), ("b.ts", "needle"), ("c.md", "needle")]);
+        let find = |within: &str| {
+            let query = TextQuery {
+                within: within.into(),
+                ..query("needle")
+            };
+            places(dir.path(), &query).join(" ")
+        };
+        assert_eq!(find("*.{rs,ts}"), "a.rs:1 b.ts:1");
+        assert_eq!(find("!*.{rs,ts}, *.md"), "c.md:1");
     }
 
     #[test]
