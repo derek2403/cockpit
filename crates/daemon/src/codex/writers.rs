@@ -208,6 +208,17 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_of_a_locked_file_is_not_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, copy) = (dir.path().join("a.lock"), dir.path().join("b.lock"));
+        let theirs = File::create(&path).unwrap();
+        theirs.lock().unwrap();
+        fs::copy(&path, &copy).unwrap();
+        assert!(is_locked(&File::open(&path).unwrap()));
+        assert!(!is_locked(&File::open(&copy).unwrap()));
+    }
+
+    #[test]
     fn a_lock_shows_until_it_is_given_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.lock");
