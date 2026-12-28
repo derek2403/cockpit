@@ -325,12 +325,16 @@ impl Quick {
         if now_ms().saturating_sub(self.chats_at.get_value()) < CHATS_MS {
             return;
         }
+        // Right after a start they are not known yet.
+        let Some(folders) = (self.cockpit.folders).with_untracked(|f| f.value.clone()) else {
+            return;
+        };
         self.chats_at.set_value(now_ms());
-        let folders = self.cockpit.folders.with_untracked(|f| f.value.clone());
         let has_codex = untrack(|| self.cockpit.has_codex());
         spawn_local(async move {
             let mut all = Vec::new();
-            for folder in folders.unwrap_or_default() {
+            let mut has_failed = false;
+            for folder in folders {
                 for agent in ["claude", "codex"] {
                     let is_codex = agent == "codex";
                     if folder.missing || is_codex && !(has_codex && folder.trusted) {
@@ -348,7 +352,9 @@ impl Quick {
                         None,
                         REQUEST_TIMEOUT_MS,
                     );
-                    let list = list.await.unwrap_or_default().into_iter();
+                    let list = list.await;
+                    has_failed |= list.is_err();
+                    let list = list.unwrap_or_default().into_iter();
                     let list = list.filter(|chat| !chat.in_task);
                     all.extend(list.map(|chat| Chat::new(&folder.name, chat)));
                     let known: Vec<Chat> = all.clone();
@@ -358,7 +364,12 @@ impl Quick {
                     }
                 }
             }
-            self.chats.try_set(all);
+            if has_failed {
+                // What is known from before stays, and the next time asks again.
+                self.chats_at.try_set_value(0);
+            } else {
+                self.chats.try_set(all);
+            }
         });
     }
 
@@ -494,11 +505,16 @@ pub fn Palette() -> impl IntoView {
         } else if !dialog.open() {
             text.set(String::new());
             quick.recent.set(remembered());
-            quick.load_chats();
             show_modal(&dialog);
             if let Some(field) = field.get_untracked() {
                 let _ = field.focus();
             }
+        }
+    });
+    let has_folders = Memo::new(move |_| cockpit.folders.with(|f| f.value.is_some()));
+    Effect::new(move || {
+        if open.get() && has_folders.get() {
+            quick.load_chats();
         }
     });
     let asks = Memo::new(move |_| {
@@ -677,7 +693,11 @@ pub fn Palette() -> impl IntoView {
                     enterkeyhint="go"
                     maxlength="200"
                     prop:value=text
-                    on:input=move |event| text.set(event_target_value(&event))
+                    on:input=move |event| {
+                        // An Enter from before was for another text.
+                        hurried.set_value(false);
+                        text.set(event_target_value(&event));
+                    }
                 />
                 <button type="button" class="icon-button" aria-label="Close" title="Close (Esc)" on:click=move |_| open.set(false)>
                     <Icon glyph=Glyph::Close />
