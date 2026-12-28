@@ -1,6 +1,11 @@
 //! Runs user-configured checks for a Brain board card.
 
-use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -9,14 +14,57 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+use super::confine::{NOTE, Sandbox};
+
 const LIMIT: Duration = Duration::from_secs(10 * 60);
 const GRACE: Duration = Duration::from_secs(2);
 const DRAIN: Duration = Duration::from_secs(1);
 const TAIL: usize = 8 << 10;
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Failure {
+    /// With the output that says why.
+    Check(String),
+    /// Nothing was run, as it would have been without protection.
+    Unprotected,
+}
+
+/// Confined, unless `private` is missing: the places that must not be read.
 pub(super) async fn run(
     commands: &[String],
     cwd: &Path,
+    private: Option<Vec<PathBuf>>,
+    stop: CancellationToken,
+) -> Result<String, Failure> {
+    let Some(private) = private else {
+        return in_order(commands, cwd, None, stop)
+            .await
+            .map_err(Failure::Check);
+    };
+    let sandbox = protect(cwd.to_owned(), private)
+        .await
+        .ok_or(Failure::Unprotected)?;
+    let result = in_order(commands, cwd, Some(&sandbox), stop).await;
+    // Its temporary folder can be large.
+    let _ = tokio::task::spawn_blocking(move || drop(sandbox)).await;
+    result.map_err(|words| Failure::Check(format!("{words}\n\n{NOTE}")))
+}
+
+async fn protect(cwd: PathBuf, private: Vec<PathBuf>) -> Option<Sandbox> {
+    let made = tokio::task::spawn_blocking(move || Sandbox::new(&cwd, &private)).await;
+    match made.ok()? {
+        Ok(sandbox) => sandbox.works().await.then_some(sandbox),
+        Err(e) => {
+            tracing::error!("Could not prepare the sandbox for checks: {e}");
+            None
+        }
+    }
+}
+
+async fn in_order(
+    commands: &[String],
+    cwd: &Path,
+    sandbox: Option<&Sandbox>,
     stop: CancellationToken,
 ) -> Result<String, String> {
     if commands.is_empty()
@@ -32,7 +80,7 @@ pub(super) async fn run(
         if remaining.is_zero() {
             return Err("Check timed out after 10 minutes".into());
         }
-        let result = run_shell(command, cwd, stop.clone(), remaining).await?;
+        let result = run_shell(command, cwd, sandbox, stop.clone(), remaining).await?;
         if !result.success {
             return Err(if result.words.is_empty() {
                 format!("Check command {} failed", index + 1)
@@ -69,13 +117,15 @@ struct ShellResult {
 async fn run_shell(
     script: &str,
     cwd: &Path,
+    sandbox: Option<&Sandbox>,
     stop: CancellationToken,
     limit: Duration,
 ) -> Result<ShellResult, String> {
     if stop.is_cancelled() {
         return Err("Check stopped".into());
     }
-    let mut command = Command::new("/bin/sh");
+    const SHELL: &str = "/bin/sh";
+    let mut command = sandbox.map_or_else(|| Command::new(SHELL), |s| s.command(SHELL));
     command
         .args(["-c", script])
         .current_dir(cwd)
@@ -89,6 +139,9 @@ async fn run_shell(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
+    if let Some(sandbox) = sandbox {
+        sandbox.environment(&mut command);
+    }
     let mut child = command
         .spawn()
         .map_err(|_| "Could not start check".to_owned())?;
@@ -208,7 +261,7 @@ mod tests {
             "printf 'https://user:secret@example.test/path\\n'".into(),
             "printf second".into(),
         ];
-        let result = run(&commands, &cwd, CancellationToken::new())
+        let result = run(&commands, &cwd, None, CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(result, "https://example.test/path\nsecond");
@@ -221,10 +274,13 @@ mod tests {
         let stop = CancellationToken::new();
         let cancel = stop.clone();
         let task =
-            tokio::spawn(async move { run(&["(sleep 30) & wait".into()], &cwd, stop).await });
+            tokio::spawn(async move { run(&["(sleep 30) & wait".into()], &cwd, None, stop).await });
         sleep(Duration::from_millis(100)).await;
         cancel.cancel();
-        assert_eq!(task.await.unwrap().unwrap_err(), "Check stopped");
+        assert_eq!(
+            task.await.unwrap().unwrap_err(),
+            Failure::Check("Check stopped".into())
+        );
     }
 
     #[tokio::test]
@@ -233,7 +289,7 @@ mod tests {
         let cwd = dir.path().to_owned();
         let commands = vec!["exit 7".into(), "touch should-not-exist".into()];
         assert!(
-            run(&commands, &cwd, CancellationToken::new())
+            run(&commands, &cwd, None, CancellationToken::new())
                 .await
                 .is_err()
         );

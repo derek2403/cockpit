@@ -108,6 +108,11 @@ approve a plan, change project checks or accept a result.
    Every task in this project shares the commands and concurrency limit. Set at
    least one check. Avoid secrets, interactive prompts and commands that publish
    changes. The commands and recent output are saved locally.
+   They test code that nobody has reviewed yet, so macOS confines them: they can
+   change only the checkout, without its `.git`, `.claude`, `.codex` and `.agents`,
+   and a temporary folder. They cannot read keys, sign-ins, chats or browser data,
+   and reach only servers on this Mac. For a project that needs Docker or the
+   network, turn on **Run checks without protection**.
 4. **Start cards** shows the drafts, their owners, branches, dependencies, turn count
    and commands. The preview estimates capacity in this task. Other tasks and live
    provider limits can affect what actually starts. Confirm to queue the drafts.

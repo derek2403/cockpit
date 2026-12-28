@@ -458,7 +458,11 @@ fn Preview(board: Board, task: protocol::BrainTask, room: Room) -> impl IntoView
     view! {
         <p>{format!("{ready} can start now. Up to {} run at once in this project.",board.max_parallel)}</p>
         {rows}
-        <div><p class="muted">"When a card is finished, cockpit runs these checks:"</p><pre class="board-checks">{board.commands.join("\n")}</pre></div>
+        <div><p class="muted">{if board.unprotected {
+            "When a card is finished, cockpit runs these checks, without protection:"
+        } else {
+            "When a card is finished, cockpit runs these checks, protected from the rest of this Mac:"
+        }}</p><pre class="board-checks">{board.commands.join("\n")}</pre></div>
         <p class="muted">{format!("One prompt per card, and one more if a check fails: up to {}. Limits and budgets still count. Nothing is merged or pushed without you.",2*n)}</p>
     }
 }
@@ -633,6 +637,10 @@ fn Editor(room: BoardRoom, draft: CardDraft) -> impl IntoView {
         room.board
             .with_untracked(|b| b.as_ref().map(|b| b.max_parallel).unwrap_or(2)),
     );
+    let unprotected = RwSignal::new(
+        room.board
+            .with_untracked(|b| b.as_ref().is_some_and(|b| b.unprotected)),
+    );
     let id = room.editing_id.get_untracked();
     let id_exists = id.is_some();
     let excluded_id = StoredValue::new(id.clone());
@@ -663,6 +671,7 @@ fn Editor(room: BoardRoom, draft: CardDraft) -> impl IntoView {
             }
             room.act(BoardAction::Settings {
                 commands: cmds,
+                unprotected: unprotected.get_untracked(),
                 max_parallel: parallel.get_untracked(),
             });
 
@@ -727,7 +736,12 @@ fn Editor(room: BoardRoom, draft: CardDraft) -> impl IntoView {
             <input type="number" min="1" max="8" prop:value=move||parallel.get().to_string()
                 on:input=move|e|parallel.set(event_target_value(&e).parse().unwrap_or(2)) />
         </label>
-        <p class="muted">"They run on this Mac, in the folder of the cluster. Enter only commands you trust."</p>
+        <label class="brain-role-edit">
+            <input type="checkbox" prop:checked=move||unprotected.get()
+                on:change=move|e|unprotected.set(event_target_checked(&e)) />
+            "Run checks without protection"
+        </label>
+        <p class="muted">"Checks run code that no one has reviewed yet. Protected, they can change only the folder of the cluster and cannot reach the network or your private files. Turn this on only for projects that need more, such as Docker."</p>
     </Show>
     <Show when=move ||!settings && !revising>
         <label>"Title"

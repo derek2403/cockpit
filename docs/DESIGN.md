@@ -297,7 +297,13 @@ told why it asks, nor the id of the call.
 - **Verification.** Cockpit runs up to 16 user-configured commands sequentially
   in the approved checkout with a ten-minute deadline for the sequence. Each
   starts a separate `/bin/sh -c` process group with a reduced environment.
-  Commands run as the local user and can execute project code. Check results
+  `sandbox-exec` confines them with the rules in `checks.sb`, closed by default. A
+  private folder below `/private/tmp` serves as `TMPDIR` and for caches, and is removed
+  afterwards. If macOS refuses the sandbox, nothing runs and the card is interrupted.
+  Only `unprotected`, a setting per project beside the commands, leaves it out. Tools
+  that use a sandbox of their own, such as `swift build`, need it, as sandboxes do not
+  nest. A server that a check starts on all addresses can be reached from the network,
+  since the rules cannot tell those addresses from loopback. Check results
   use exit status and bounded output. One failure allows a single repair turn
   in the same session. A second failure flags the chat and asks for review.
   A restart interrupts reservations including queued work. Provider pauses and

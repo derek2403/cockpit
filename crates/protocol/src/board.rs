@@ -6,6 +6,9 @@ pub struct Board {
     pub revision: u64,
     pub cards: Vec<BoardCard>,
     pub commands: Vec<String>,
+    /// Whether they run with all the rights of the user.
+    #[serde(default)]
+    pub unprotected: bool,
     pub max_parallel: u8,
 }
 
@@ -87,6 +90,8 @@ pub enum BoardAction {
     },
     Settings {
         commands: Vec<String>,
+        #[serde(default)]
+        unprotected: bool,
         max_parallel: u8,
     },
     Refresh,

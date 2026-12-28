@@ -286,6 +286,7 @@ async fn dispatch(
                 session,
                 card: card.clone(),
                 commands: project.commands.clone(),
+                unprotected: project.unprotected,
                 stop: state.shutdown.child_token(),
                 path,
             });
@@ -314,6 +315,7 @@ struct Job {
     session: Uuid,
     card: BoardCard,
     commands: Vec<String>,
+    unprotected: bool,
     stop: CancellationToken,
     path: PathBuf,
 }
@@ -435,7 +437,8 @@ impl Job {
             .await?;
             return Ok(());
         }
-        let outcome = verify::run(&self.commands, &self.path, self.stop.clone()).await;
+        let private = (!self.unprotected).then(|| confine::private(&state.config));
+        let outcome = verify::run(&self.commands, &self.path, private, self.stop.clone()).await;
         let commit = if outcome.is_ok() {
             match git(state, self.path.clone()).await {
                 Ok(git) => clean_head(&git).await.ok().flatten(),
@@ -450,7 +453,12 @@ impl Job {
                 c.state = Review;
                 c.commit = commit;
             }
-            Err(error) => {
+            // Not for the lead to repair.
+            Err(verify::Failure::Unprotected) => {
+                c.state = Interrupted;
+                c.error = confine::REFUSED.into();
+            }
+            Err(verify::Failure::Check(error)) => {
                 c.check_result = error;
                 if c.attempts == 1 {
                     c.state = Queued;

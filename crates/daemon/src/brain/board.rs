@@ -1,5 +1,6 @@
 //! Only the authenticated dashboard can approve cards or set project commands.
 //! Every change (including a reservation for a run) is durable before publication.
+mod confine;
 mod engine;
 mod proposal;
 mod verify;
@@ -19,6 +20,9 @@ type Projects = HashMap<String, Project>;
 struct Project {
     revision: u64,
     commands: Vec<String>,
+    /// Run them with all the rights of the user.
+    #[serde(default)]
+    unprotected: bool,
     max_parallel: u8,
     tasks: HashMap<String, Vec<BoardCard>>,
 }
@@ -28,6 +32,7 @@ impl Default for Project {
         Self {
             revision: 0,
             commands: vec![],
+            unprotected: false,
             max_parallel: 2,
             tasks: HashMap::new(),
         }
@@ -40,6 +45,7 @@ impl Project {
             revision: self.revision,
             cards: self.tasks.get(id).cloned().unwrap_or_default(),
             commands: self.commands.clone(),
+            unprotected: self.unprotected,
             max_parallel: self.max_parallel,
         }
     }
@@ -255,6 +261,7 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
     match request.action {
         BoardAction::Settings {
             commands,
+            unprotected,
             max_parallel,
         } => {
             if project.active() {
@@ -276,6 +283,7 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
                 ));
             }
             project.commands = commands;
+            project.unprotected = unprotected;
             project.max_parallel = max_parallel;
         }
         BoardAction::Save { card, mut draft } => {

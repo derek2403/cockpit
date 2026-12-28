@@ -220,6 +220,55 @@ async fn failed_check_retries_once_then_stays_failed_for_review() {
 }
 
 #[tokio::test]
+async fn checks_are_confined_until_the_user_says_otherwise() {
+    let c = Cockpit::start();
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    // State from before there was a choice.
+    let path = c.path("state/brain-board.json");
+    let configured = apply_latest(
+        &c,
+        &id,
+        json!({"type":"settings","max_parallel":2,"commands":["cat \"$HOME/state/brain.json\" && touch \"$HOME/unconfined\" && printf open"]}),
+    )
+    .await;
+    assert_eq!(configured["unprotected"], false);
+    let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(
+        old["app"]
+            .as_object_mut()
+            .unwrap()
+            .remove("unprotected")
+            .is_some()
+    );
+    fs::write(&path, old.to_string()).unwrap();
+    let c = c.restart();
+    assert_eq!(board(&c, &id).await, configured);
+
+    let card = ready(&c, &id, ID, "Verify").await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+    let failed = wait_state(&c, &id, &card, "failed").await;
+    let words = failed["cards"][0]["check_result"].as_str().unwrap();
+    assert!(words.contains("not permitted") && words.contains("Checks run protected"));
+    assert!(!words.contains("Checkout"), "{words}");
+    assert!(!c.path("unconfined").exists());
+
+    let commands = &failed["commands"];
+    let open = apply_latest(
+        &c,
+        &id,
+        json!({"type":"settings","max_parallel":2,"commands":commands,"unprotected":true}),
+    )
+    .await;
+    assert_eq!(open["unprotected"], true);
+    apply_latest(&c, &id, json!({"type":"revise","card":card,"feedback":""})).await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+    let passed = wait_state(&c, &id, &card, "review").await;
+    let words = passed["cards"][0]["check_result"].as_str().unwrap();
+    assert!(words.ends_with("open") && c.path("unconfined").exists());
+}
+
+#[tokio::test]
 async fn imports_a_completed_planning_reply_as_an_unstarted_draft() {
     let cockpit = Cockpit::start();
     let task = create(&cockpit).await;
@@ -622,9 +671,14 @@ async fn stopping_project_checks_interrupts_the_card_without_a_repair_turn() {
     let id = create(&c).await;
     action(&c, attach(&id, ID)).await;
     let card = ready(&c, &id, ID, "Verify").await;
-    apply_latest(&c,&id,json!({"type":"settings","max_parallel":2,"commands":["touch \"$HOME/checking\" && sleep 30"]})).await;
+    apply_latest(
+        &c,
+        &id,
+        json!({"type":"settings","max_parallel":2,"commands":["touch checking && sleep 30"]}),
+    )
+    .await;
     apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
-    c.wait_for_file("checking").await;
+    c.wait_for_file("Developer/app/checking").await;
     apply_latest(&c, &id, json!({"type":"stop","card":card})).await;
     let finished = wait_state(&c, &id, &card, "interrupted").await;
     assert_eq!(finished["cards"][0]["attempts"], 1);
@@ -636,7 +690,7 @@ async fn one_repair_in_the_original_chat_can_pass_a_real_project_check() {
     let id = create(&c).await;
     action(&c, attach(&id, ID)).await;
     let card = ready(&c, &id, ID, "Repair").await;
-    let command = "if [ ! -f \"$HOME/attempt\" ]; then touch \"$HOME/attempt\"; echo 'missing fixture'; exit 1; fi; printf 'fixed'";
+    let command = "if [ ! -f attempt ]; then touch attempt; echo 'missing fixture'; exit 1; fi; printf 'fixed'";
     apply_latest(
         &c,
         &id,
