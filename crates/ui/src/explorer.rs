@@ -14,7 +14,7 @@ use crate::api::{self, Failure};
 use crate::changes::{folder_on_screen, is_running, marks};
 use crate::copy::{Copier, CopyIcon};
 use crate::dom::sleep;
-use crate::files::Files;
+use crate::files::{Files, UnsavedFiles, new_file};
 use crate::filetypes::TypeIcon;
 use crate::icons::{Glyph, Icon};
 use crate::state::{Cockpit, Connection, use_cockpit};
@@ -32,6 +32,7 @@ enum Act {
     Choose,
     Rename,
     NewFolder,
+    NewFile,
     Trash,
 }
 
@@ -290,6 +291,26 @@ impl Explorer {
         }
     }
 
+    fn make_file(self, files: Files, folder: String, name: String) {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return self.act.set(None);
+        }
+        if name.contains('/') {
+            return self.error.set(Some("This name cannot be used.".into()));
+        }
+        self.open.update(|open| {
+            open.insert(folder.clone());
+        });
+        let path = join(&folder, &name);
+        self.change(folder, async move |settings| {
+            new_file(settings, path.clone()).await?;
+            self.cockpit.sidebar_open.set(false);
+            files.open_new(path);
+            Ok(())
+        });
+    }
+
     fn trash(self, path: String) {
         self.change(parent(&path).to_owned(), async move |settings| {
             api::trash_file(settings, path).await
@@ -378,7 +399,8 @@ pub fn ExplorerPage() -> impl IntoView {
     let names_folder = move || {
         let root = root.get()?;
         let act = explorer.act.get()?;
-        (act == (root.clone(), Act::NewFolder)).then_some(root)
+        let names = act.0 == root && matches!(act.1, Act::NewFolder | Act::NewFile);
+        names.then_some((root, act.1))
     };
     let list = NodeRef::<html::Div>::new();
     let on_key = move |event: web_sys::KeyboardEvent| {
@@ -429,6 +451,9 @@ pub fn ExplorerPage() -> impl IntoView {
         }>
             <div class="left-head tree-head">
                 <h2 title=move || root.get()>{title}</h2>
+                <button type="button" class="icon-button" aria-label="New file" title="New file" on:click=move |_| at_root(Act::NewFile)>
+                    <Icon glyph=Glyph::FilePlus />
+                </button>
                 <button type="button" class="icon-button" aria-label="New folder" title="New folder" on:click=move |_| at_root(Act::NewFolder)>
                     <Icon glyph=Glyph::FolderPlus />
                 </button>
@@ -464,6 +489,7 @@ pub fn ExplorerPage() -> impl IntoView {
                     </button>
                 </div>
             })}
+            <UnsavedFiles root=root />
             <div class="tree" node_ref=list role="region" aria-label="Files of the project" on:keydown=on_key>
                 <Show when=move || found.with(Option::is_none) fallback=move || view! {
                     <ul>
@@ -489,7 +515,7 @@ pub fn ExplorerPage() -> impl IntoView {
                         <p class="left-note">"Nothing matches."</p>
                     </Show>
                 }>
-                    {move || names_folder().map(|root| view! { <NameForm path=root act=Act::NewFolder name=String::new() depth=0 /> })}
+                    {move || names_folder().map(|(root, act)| view! { <NameForm path=root act=act name=String::new() depth=0 /> })}
                     <ul>
                         <For
                             each=move || lines.get()
@@ -565,6 +591,7 @@ fn Row(path: String, entry: FileEntry, depth: usize) -> impl IntoView {
         Act::Choose => view! {
             <div class="tree-acts">
                 {is_folder.then(|| view! {
+                    <button type="button" on:click=move |_| set(Act::NewFile)><Icon glyph=Glyph::FilePlus />"New file in here"</button>
                     <button type="button" on:click=move |_| set(Act::NewFolder)><Icon glyph=Glyph::FolderPlus />"New folder in here"</button>
                 })}
                 <button type="button" on:click=move |_| set(Act::Rename)><Icon glyph=Glyph::Pencil />"Rename"</button>
@@ -588,7 +615,7 @@ fn Row(path: String, entry: FileEntry, depth: usize) -> impl IntoView {
         }
         .into_any(),
         Act::Rename => view! { <NameForm path=path.get_value() act=Act::Rename name=name.get_value() depth=depth /> }.into_any(),
-        Act::NewFolder => view! { <NameForm path=path.get_value() act=Act::NewFolder name=String::new() depth=depth + 1 /> }.into_any(),
+        Act::NewFolder | Act::NewFile => view! { <NameForm path=path.get_value() act=act name=String::new() depth=depth + 1 /> }.into_any(),
     }
     };
     view! {
@@ -637,6 +664,7 @@ fn stem(name: &str) -> u32 {
 #[component]
 fn NameForm(path: String, act: Act, name: String, depth: usize) -> impl IntoView {
     let explorer: Explorer = expect_context();
+    let files: Files = expect_context();
     let field = NodeRef::<html::Input>::new();
     let end = stem(&name);
     Effect::new(move || {
@@ -647,14 +675,17 @@ fn NameForm(path: String, act: Act, name: String, depth: usize) -> impl IntoView
             let _ = field.set_selection_range(0, end);
         }
     });
-    let label = if act == Act::Rename {
-        "New name"
-    } else {
-        "Name of the new folder"
+    let label = match act {
+        Act::Rename => "New name",
+        Act::NewFile => "Name of the new file",
+        _ => "Name of the new folder",
     };
     let submit = move |event: web_sys::SubmitEvent| {
         event.prevent_default();
         if let Some(field) = field.get_untracked() {
+            if act == Act::NewFile {
+                return explorer.make_file(files, path.clone(), field.value());
+            }
             explorer.give_name(path.clone(), act, field.value());
         }
     };
