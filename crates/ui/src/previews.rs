@@ -21,6 +21,11 @@ impl Previews {
     pub fn new() -> Self {
         Self(RwSignal::new(false))
     }
+
+    pub fn show(self, cockpit: crate::state::Cockpit) {
+        cockpit.sidebar_open.set(false);
+        self.0.set(true);
+    }
 }
 
 #[component]

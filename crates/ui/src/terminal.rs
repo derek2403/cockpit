@@ -729,6 +729,15 @@ fn connect(cockpit: Cockpit, tab: &Tab, shell: &Rc<Shell>, want: Want) -> Link {
                     shell.send_early(link);
                     tabs.attached(cockpit, &tab, &id, link);
                 }
+                Ok(TerminalEvent::Exit { code }) if untrack(|| tab.command()).is_some() => {
+                    // The notice must not cover the last lines.
+                    let _ = shell.term.write(&b"\r\n\r\n\r\n\r\n"[..].into());
+                    end(match code {
+                        Some(0) => "The command has ended.".into(),
+                        Some(code) => format!("The command failed with exit code {code}."),
+                        None => "The command was stopped.".into(),
+                    });
+                }
                 Ok(TerminalEvent::Exit { code: Some(code) }) if code != 0 => {
                     end(format!("The shell exited with code {code}."));
                 }

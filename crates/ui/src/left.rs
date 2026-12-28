@@ -24,6 +24,7 @@ pub enum Page {
     Chats,
     Explorer,
     Git,
+    Run,
     Brain,
 }
 
@@ -32,6 +33,7 @@ impl Page {
         match storage::get(PAGE_KEY).as_deref() {
             Some("explorer") => Self::Explorer,
             Some("git") => Self::Git,
+            Some("run") => Self::Run,
             Some("brain") => Self::Brain,
             _ => Self::Chats,
         }
@@ -42,6 +44,7 @@ impl Page {
             Self::Chats => "",
             Self::Explorer => "explorer",
             Self::Git => "git",
+            Self::Run => "run",
             Self::Brain => "brain",
         }
     }
@@ -75,6 +78,7 @@ pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
             })
     });
     let changed = Memo::new(move |_| cockpit.changes.count());
+    let errors = Memo::new(move |_| cockpit.runs.errors());
     let tab = move |this: Page, glyph: Glyph, name: &'static str| {
         view! {
             <button
@@ -94,6 +98,9 @@ pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 {(this == Page::Git).then_some(move || (changed.get() > 0).then(|| view! {
                     <span class="rail-count">{match changed.get() { n if n > 99 => "99+".to_owned(), n => n.to_string() }}</span>
                 }))}
+                {(this == Page::Run).then_some(move || (errors.get() > 0).then(|| view! {
+                    <span class="rail-count is-errors" title="Errors">{match errors.get() { n if n > 99 => "99+".to_owned(), n => n.to_string() }}</span>
+                }))}
             </button>
         }
     };
@@ -103,6 +110,7 @@ pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                 {tab(Page::Chats, Glyph::Chats, "Chats")}
                 {tab(Page::Explorer, Glyph::Files, "Explorer")}
                 {tab(Page::Git, Glyph::Branch, "Source control")}
+                {tab(Page::Run, Glyph::Play, "Run")}
                 {tab(Page::Brain, Glyph::Brain, "Brain")}
                 <span class="spacer"></span>
                 <ScheduleButton />
@@ -128,6 +136,7 @@ pub fn LeftPanel(#[prop(into)] on_settings: Callback<()>) -> impl IntoView {
                     Page::Chats => view! { <ChatsPage /> }.into_any(),
                     Page::Explorer => view! { <ExplorerPage /> }.into_any(),
                     Page::Git => view! { <GitPage /> }.into_any(),
+                    Page::Run => view! { <crate::run::RunPage /> }.into_any(),
                     Page::Brain => view! { <crate::brain::BrainPage /> }.into_any(),
                 }}
             </div>

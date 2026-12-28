@@ -48,6 +48,7 @@ mod push;
 mod quick;
 mod rewind;
 mod route;
+mod run;
 mod schedule;
 mod screen;
 mod seen;

@@ -127,10 +127,16 @@ impl Tab {
         });
     }
 
+    /// The name of the saved command that it is for, if any.
+    pub fn command(&self) -> Option<String> {
+        self.info.with(|info| info.as_ref()?.command.clone())
+    }
+
     /// The program that runs in it, or else the shell, and a number: `zsh 1`.
     pub fn name(&self) -> String {
         let ended = self.state.with(|state| matches!(state, State::Ended(_)));
         self.info.with(|info| match info {
+            Some(info) if info.command.is_some() => name(info),
             // Whatever ran last is of no interest any more.
             Some(info) if ended => numbered(SHELL, info.number),
             Some(info) => name(info),
@@ -140,6 +146,9 @@ impl Tab {
 }
 
 pub fn name(info: &TerminalInfo) -> String {
+    if let Some(command) = &info.command {
+        return command.clone();
+    }
     numbered(info.program.as_deref().unwrap_or(SHELL), info.number)
 }
 
@@ -526,14 +535,54 @@ impl Tabs {
         }
     }
 
+    /// Shows the output of a saved command, which may have ended.
+    pub fn show_command(self, cockpit: Cockpit, folder: String, command: String, id: &str) {
+        let folder = Some(folder);
+        let is_it = |tab: &Tab| tab.id.with_untracked(|own| own.as_deref() == Some(id));
+        // Those of its earlier runs have nothing to say any more.
+        let is_old = |tab: &Tab| {
+            tab.folder == folder
+                && untrack(|| tab.command()).as_ref() == Some(&command)
+                && matches!(tab.state.get_untracked(), State::Ended(_))
+        };
+        self.all
+            .update(|all| all.retain(|tab| is_it(tab) || !is_old(tab)));
+        let known = self
+            .all
+            .with_untracked(|all| all.iter().find(|tab| is_it(tab)).cloned());
+        let tab = known.unwrap_or_else(|| {
+            let tab = Tab::new(folder.clone(), State::Free);
+            tab.id.set(Some(id.to_owned()));
+            tab.info.set(Some(TerminalInfo {
+                id: id.to_owned(),
+                folder,
+                opened_at_ms: 0,
+                attached: false,
+                number: 0,
+                program: None,
+                command: Some(command),
+            }));
+            self.all.update(|all| all.push(tab.clone()));
+            tab
+        });
+        self.focus_after_press();
+        self.select(cockpit, &tab);
+        cockpit.sidebar_open.set(false);
+        cockpit.file_open.set(false);
+        cockpit.changes.close();
+        cockpit.brain.planning.set(false);
+        cockpit.drawer.set(Drawer::Open);
+    }
+
     /// Closes a tab, after asking if that ends more than an idle shell.
     pub fn ask_to_close(self, cockpit: Cockpit, tab: &Tab) {
         let busy = match tab.state.get_untracked() {
             State::Elsewhere => true,
             State::Ended(_) => false,
-            _ => tab
-                .info
-                .with_untracked(|info| info.as_ref().is_some_and(|info| info.program.is_some())),
+            _ => tab.info.with_untracked(|info| {
+                info.as_ref()
+                    .is_some_and(|info| info.program.is_some() || info.command.is_some())
+            }),
         };
         if busy {
             self.closing.set(Some(tab.clone()));
@@ -755,6 +804,7 @@ mod tests {
             attached: false,
             number: 2,
             program: None,
+            command: None,
         };
         assert_eq!(name(&info), "zsh 2");
         info.program = Some("vim".into());

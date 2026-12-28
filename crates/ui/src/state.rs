@@ -102,6 +102,7 @@ pub struct Cockpit {
     pub update: Updates,
     pub tabs: Tabs,
     pub changes: Review,
+    pub runs: crate::run::Runs,
     /// What the prompt box can offer; `None` with a daemon that offers no choice.
     pub options: RwSignal<Option<PromptOptions>>,
     /// How the chat on screen runs its prompts. The chat remembers what is set here.
@@ -259,6 +260,7 @@ impl Cockpit {
             update: Updates::new(),
             tabs: Tabs::new(),
             changes: Review::new(),
+            runs: crate::run::Runs::new(),
             options: RwSignal::new(None),
             choice: RwSignal::default(),
             now: RwSignal::new(now_ms()),
@@ -288,6 +290,7 @@ impl Cockpit {
         chime::watch(self);
         push::watch(self);
         self.changes.watch(self);
+        self.runs.watch(self);
         Effect::new(move || {
             if self.left.get() == Page::Brain || self.panel_open.get() {
                 self.refresh_agents();
@@ -421,6 +424,7 @@ impl Cockpit {
                 Ok(DashboardEvent::WakeChanged) => self.wake.refresh(self),
                 Ok(DashboardEvent::UpdateChanged) => self.update.refresh(self),
                 Ok(DashboardEvent::TerminalsChanged) => self.terminals.refresh(self),
+                Ok(DashboardEvent::CommandsChanged { folder }) => self.runs.changed(self, &folder),
                 Ok(DashboardEvent::CodexUsageUpdate { usage }) => self.codex_usage.set(usage),
                 Ok(DashboardEvent::UsageUpdate { usage }) => self.usage.set(usage),
                 Ok(DashboardEvent::FoldersChanged) => {

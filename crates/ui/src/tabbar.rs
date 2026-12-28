@@ -245,6 +245,13 @@ pub fn Notice(tab: Tab) -> impl IntoView {
     };
     move || {
         match state() {
+        State::Ended(reason) if tab.with_value(|tab| tab.command().is_some()) => view! {
+            <div class="ended" role="status">
+                <span>{reason}</span>
+                <RunAgain tab=tab.get_value() />
+            </div>
+        }
+        .into_any(),
         State::Ended(reason) => view! {
             <div class="ended" role="status">
                 <span>{reason}</span>
@@ -281,6 +288,28 @@ pub fn Notice(tab: Tab) -> impl IntoView {
         .into_any(),
         State::Starting | State::Running => ().into_any(),
     }
+    }
+}
+
+/// For the output of a saved command, as long as that is saved.
+#[component]
+fn RunAgain(tab: Tab) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let runs = cockpit.runs;
+    let place = StoredValue::new((
+        tab.folder.clone().unwrap_or_default(),
+        untrack(|| tab.command()).unwrap_or_default(),
+    ));
+    let is_saved =
+        move || place.with_value(|(folder, name)| runs.can_run_again(cockpit, folder, name));
+    view! {
+        <Show when=is_saved>
+            <button type="button" class="button is-primary" on:click=move |_| {
+                place.with_value(|(folder, name)| runs.run_again(cockpit, folder, name));
+            }>
+                <Icon glyph=Glyph::Restart /> "Run again"
+            </button>
+        </Show>
     }
 }
 

@@ -1,0 +1,262 @@
+/* The page with the commands of a project and the problems in their output. Loaded after
+   changes.css, whose sections it has, and left.css. */
+
+.rail-count.is-errors {
+  background: var(--critical-fill);
+  color: #ffffff;
+}
+
+.run-body {
+  flex: 1;
+  min-height: 0;
+  padding-bottom: calc(16px + var(--bottom));
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.run-section .git-line > .button {
+  flex: none;
+}
+
+.run-empty {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding: 4px 12px 14px;
+}
+
+.run-undo {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px 8px 12px;
+}
+
+.run-undo span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.run-item + .run-item {
+  border-top: 1px solid var(--line);
+}
+
+.run-row {
+  display: flex;
+  align-items: flex-start;
+  padding-right: 6px;
+}
+
+.run-row:has(button.run-open:hover) {
+  background: var(--hover);
+}
+
+.run-open {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+  padding: 6px 4px 7px 12px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.run-open:focus-visible {
+  outline-offset: -2px;
+}
+
+.run-open strong {
+  color: var(--strong);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.run-open code {
+  overflow: hidden;
+  color: var(--muted);
+  font: var(--size-meta) / 17px var(--mono);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/* Before the first run nothing of it is left out. */
+.run-item.is-new code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.run-state {
+  color: var(--muted);
+  font-size: var(--size-meta);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.run-state.is-running {
+  color: var(--run);
+}
+
+.run-state.is-passed {
+  color: var(--added-mark);
+}
+
+.run-state.is-failed {
+  color: var(--error-text);
+}
+
+.run-row > .icon-button {
+  margin-top: 5px;
+}
+
+.run-go:not(.is-running) .icon {
+  color: var(--added-mark);
+}
+
+.run-go.is-running {
+  color: var(--strong);
+}
+
+.run-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 8px;
+}
+
+.run-more .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.run-item .tree-acts button:disabled {
+  color: var(--quiet);
+}
+
+.run-file {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 6px 10px 2px 12px;
+}
+
+.run-file > :is(b, span:not(.git-count)) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-file b {
+  flex: 0 1 auto;
+  color: var(--strong);
+  font-weight: 600;
+}
+
+/* The folder gives way first. */
+.run-file > span:not(.git-count) {
+  flex: 1 1000 0;
+  color: var(--muted);
+  font-size: var(--size-label);
+}
+
+.run-problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding-right: 10px;
+}
+
+.run-problem:has(button.run-place:hover) {
+  background: var(--hover);
+}
+
+.run-problem > .button {
+  flex: none;
+  margin-top: 4px;
+}
+
+.run-place {
+  display: flex;
+  flex: 1;
+  gap: 7px;
+  min-width: 0;
+  padding: 5px 4px 5px 12px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.run-place:focus-visible {
+  outline-offset: -2px;
+}
+
+.run-kind {
+  flex: none;
+  color: var(--high);
+}
+
+.run-kind.is-error {
+  color: var(--error-text);
+}
+
+.run-kind .icon {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+}
+
+.run-words {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.run-words > span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.run-words small {
+  color: var(--muted);
+  font-size: var(--size-label);
+}
+
+.run-dialog {
+  width: min(440px, calc(100vw - 24px));
+}
+
+.run-dialog .job-note {
+  padding: 0;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .run-page .left-head .icon-button,
+  .run-row > .icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .run-row > .icon-button {
+    margin-top: 2px;
+  }
+
+  .run-page .button,
+  .run-dialog .button,
+  .run-item .tree-acts button {
+    min-height: 44px;
+  }
+
+  .run-page .git-line,
+  .run-place {
+    min-height: 44px;
+  }
+
+  .run-dialog .job-form input {
+    height: 44px;
+  }
+}
