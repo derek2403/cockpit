@@ -219,16 +219,18 @@ pub fn SettingsDialog(
                 </button>
             </div>
             <Show when=move || open.get()>
-                <SoundChoice />
                 <ThemeChoice />
+                <SoundChoice />
                 <PushChoice />
-                <KeyTest />
                 <VersionRow leave=open />
-                <ConnectForm on_change=on_change />
+                <details class="settings-group"><summary>"Diagnostics"</summary><KeyTest /></details>
+                <details class="settings-group"><summary>"Manage connection"</summary>
+                    <ConnectForm on_change=on_change />
+                    <button type="button" class="button is-quiet" on:click=disconnect>
+                        "Disconnect and forget the token"
+                    </button>
+                </details>
             </Show>
-            <button type="button" class="button is-quiet" on:click=disconnect>
-                "Disconnect and forget the token"
-            </button>
         </dialog>
     }
 }

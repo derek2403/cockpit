@@ -3447,3 +3447,7 @@ button.agents-item:enabled:hover { background: var(--hover); }
   font: var(--size-label) / 18px var(--mono);
   white-space: pre-line;
 }
+
+.settings-group { border-top:1px solid var(--line); }
+.settings-group summary { padding:14px 0; font-weight:600; cursor:pointer; }
+.settings-group > .button { width:100%; margin-top:8px; }

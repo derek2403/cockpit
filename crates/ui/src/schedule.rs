@@ -487,14 +487,17 @@ fn JobList() -> impl IntoView {
                     }.into_any()
                 } else {
                     let (edited, toggle) = (edited.clone(), toggle.clone());
+                    let prompt=format!("Send one prompt to {} in {} now?\n\n{}",crate::agent::agent_name(edited.agent),edited.folder,edited.text);
                     view! {
                         <div class="job-actions">
                             {repeats.then(|| view! {
                                 <button type="button" class="button is-small is-quiet" disabled=busy on:click=toggle>{if paused { "Resume" } else { "Pause" }}</button>
                             })}
-                            <button type="button" class="icon-button" aria-label="Send now" title="Send now" disabled=busy on:click=move |_| schedule.send(cockpit, Request::Run(id))>
-                                <Icon glyph=Glyph::Send />
-                            </button>
+                            <button type="button" class="button is-small" disabled=busy on:click=move |_|{
+                                if web_sys::window().is_some_and(|w|w.confirm_with_message(&prompt).unwrap_or(false)){
+                                    schedule.send(cockpit,Request::Run(id));
+                                }
+                            }>"Send now"</button>
                             <button type="button" class="icon-button" aria-label="Change" title="Change" on:click=move |_| schedule.begin(edited.clone())>
                                 <Icon glyph=Glyph::Pencil />
                             </button>

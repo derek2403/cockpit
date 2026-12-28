@@ -211,6 +211,10 @@ pub(super) fn Usage(room: Room) -> impl IntoView {
         let message = format!(
             "Continue this task from its shared task memory. The task goal is:\n\n{goal}\n\nFirst review the memory and current progress, then continue the work. Report any missing context before making changes."
         );
+        let prompt = format!("Add {name} and send one turn?\n\n{message}");
+        if !web_sys::window().is_some_and(|w| w.confirm_with_message(&prompt).unwrap_or(false)) {
+            return;
+        }
         let action = BrainAction::Invite {
             id,
             name: name.into(),
@@ -255,23 +259,6 @@ pub(super) fn Usage(room: Room) -> impl IntoView {
                 <h2 id="brain-usage-title">"Task usage"</h2>
                 <button type="button" class="icon-button" aria-label="Close" on:click=move |_|opened.set(false)>"×"</button>
             </div>
-            <p>"Plan percentages come from each provider. Switching a provider off pauses new prompts in all chats."</p>
-            {move || error.get().map(|e|view!{<p role="alert" class="error-box">{e}</p>})}
-            <section class="brain-usage-limits" aria-label="Provider switches and plan limits">
-                <h3>"Providers and plan limits"</h3>
-                <For each=||[UsageProvider::Claude,UsageProvider::Codex] key=|p|*p let:provider>
-                    <div class="brain-usage-provider">
-                        <label><input type="checkbox"
-                            prop:checked=move||snapshot.get().and_then(|s|s.plan_usage.iter().find(|u|u.provider==Some(provider)).map(|u|u.enabled)).unwrap_or(true)
-                            disabled=busy
-                            on:change=move|ev|apply(UsageAction::SetProviderEnabled{provider,enabled:event_target_checked(&ev)}) />
-                            {provider_name(provider)}" prompts enabled"</label>
-                        {move||snapshot.get().and_then(|s|s.plan_usage.iter().find(|u|u.provider==Some(provider)).cloned()).map(|plan:PlanUsage|view!{
-                            <span>{"5 hours · "}{percent(plan.five_hour.as_ref())}{" / 7 days · "}{percent(plan.seven_day.as_ref())}</span>
-                        }.into_any()).unwrap_or_else(||view!{<span>"Plan limit not reported"</span>}.into_any())}
-                    </div>
-                </For>
-            </section>
             <section class="brain-usage-budget">
                 <h3>"Task budget"</h3>
                 <p>{move||format!("{} tokens recorded",snapshot.get().map_or(0,|s|task_total(&s,&task_id()).total()))}</p>
@@ -284,6 +271,23 @@ pub(super) fn Usage(room: Room) -> impl IntoView {
                     else if total>=budget.warn_at {view!{<p role="status">"Task token warning threshold reached."</p>}.into_any()}
                     else {view!{<p role="status">"Budget active. Cockpit warns at the first limit, then pauses at the stop limit."</p>}.into_any()}
                 })}
+            </section>
+            <p>"Plan percentages come from each provider. Switching a provider off pauses new prompts in all chats."</p>
+            {move || error.get().map(|e|view!{<p role="alert" class="error-box">{e}</p>})}
+            <section class="brain-usage-limits" aria-label="Provider switches and plan limits">
+                <h3>"All chats · Providers and plan limits"</h3>
+                <For each=||[UsageProvider::Claude,UsageProvider::Codex] key=|p|*p let:provider>
+                    <div class="brain-usage-provider">
+                        <label><input type="checkbox"
+                            prop:checked=move||snapshot.get().and_then(|s|s.plan_usage.iter().find(|u|u.provider==Some(provider)).map(|u|u.enabled)).unwrap_or(true)
+                            disabled=busy
+                            on:change=move|ev|apply(UsageAction::SetProviderEnabled{provider,enabled:event_target_checked(&ev)}) />
+                            {provider_name(provider)}" prompts enabled across all chats"</label>
+                        {move||snapshot.get().and_then(|s|s.plan_usage.iter().find(|u|u.provider==Some(provider)).cloned()).map(|plan:PlanUsage|view!{
+                            <span>{"5 hours · "}{percent(plan.five_hour.as_ref())}{" / 7 days · "}{percent(plan.seven_day.as_ref())}</span>
+                        }.into_any()).unwrap_or_else(||view!{<span>"Plan limit not reported"</span>}.into_any())}
+                    </div>
+                </For>
             </section>
             <section class="brain-usage-detail">
                 <h3>"Members and subagents by day (UTC)"</h3>
@@ -299,8 +303,8 @@ pub(super) fn Usage(room: Room) -> impl IntoView {
             <section class="brain-usage-continue">
                 <h3>"Continue with another provider"</h3>
                 <p>"Starts a new task member and sends its first prompt. This spends a turn with that provider. If the task budget is stopped, confirm one more prompt first."</p>
-                <button class="button" type="button" disabled=move||unavailable(UsageProvider::Claude) on:click=move |_|continue_with(Agent::Claude)>"Continue with Claude"</button>
-                <button class="button" type="button" disabled=move||unavailable(UsageProvider::Codex) || !room.cockpit.has_codex() on:click=move |_|continue_with(Agent::Codex)>"Continue with Codex"</button>
+                <button class="button" type="button" disabled=move||unavailable(UsageProvider::Claude) on:click=move |_|continue_with(Agent::Claude)>"Preview Claude prompt"</button>
+                <button class="button" type="button" disabled=move||unavailable(UsageProvider::Codex) || !room.cockpit.has_codex() on:click=move |_|continue_with(Agent::Codex)>"Preview Codex prompt"</button>
             </section>
         </dialog>
     }
