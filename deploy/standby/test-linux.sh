@@ -42,7 +42,8 @@ trap 'exit 130' HUP INT TERM PIPE
 run() { "$@" </dev/null & wait $!; }
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/cockpit-test-linux.XXXXXX")
-tar -xf - -C "$work"
+# With the time of now: cargo goes by it, and would take an older file for one it has built.
+tar -xmf - -C "$work"
 main=$$
 { cat >/dev/null; kill -TERM "$main"; } <&0 2>/dev/null &
 watcher=$!
