@@ -8,7 +8,10 @@ use protocol::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{quote::unmarked, *};
+use super::{
+    quote::{unmarked, unmentioned},
+    *,
+};
 use crate::folders;
 use crate::state::now_ms;
 
@@ -975,9 +978,7 @@ fn excerpts<'a>(entries: impl Iterator<Item = (&'a str, &'a str)>, mut budget: u
             break;
         }
         let excerpt: String = unmarked(text).chars().take(budget.min(MAX_NOTE)).collect();
-        let line = serde_json::json!([author, excerpt])
-            .to_string()
-            .replace('@', "\\u0040");
+        let line = unmentioned(&serde_json::json!([author, excerpt]).to_string());
         budget = budget.saturating_sub(line.chars().count());
         lines.push(line);
     }
@@ -992,9 +993,7 @@ fn memory_excerpt(notes: &[PlanNote], mut budget: usize) -> String {
         if budget >= 64 && selected.len() < 12 {
             let text = unmarked(&note.text);
             let excerpt: String = text.chars().take(budget.min(MAX_NOTE)).collect();
-            let line = serde_json::json!([note.author, excerpt])
-                .to_string()
-                .replace('@', "\\u0040");
+            let line = unmentioned(&serde_json::json!([note.author, excerpt]).to_string());
             budget = budget.saturating_sub(line.chars().count());
             selected.push(line);
         } else if omitted.len() < 6 {
@@ -1006,11 +1005,9 @@ fn memory_excerpt(notes: &[PlanNote], mut budget: usize) -> String {
                 .chars()
                 .take(72)
                 .collect::<String>();
-            omitted.push(
-                serde_json::json!([note.id, title])
-                    .to_string()
-                    .replace('@', "\\u0040"),
-            );
+            omitted.push(unmentioned(
+                &serde_json::json!([note.id, title]).to_string(),
+            ));
         }
     }
     selected.reverse();

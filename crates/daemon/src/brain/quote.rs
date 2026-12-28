@@ -12,6 +12,21 @@ pub(crate) fn unmarked(text: &str) -> String {
     out
 }
 
+/// The Claude CLI puts the file of an `@path` into the prompt without asking, so no other
+/// text may name one that way. Used within JSON, which reads this as the same letter.
+pub(crate) fn unmentioned(text: &str) -> String {
+    text.replace('@', "\\u0040")
+}
+
+/// For a whole prompt with the words of an agent in it.
+pub(crate) fn foreign(prompt: &str) -> String {
+    let mut text = unmentioned(&unmarked(prompt));
+    if prompt.contains('@') {
+        text.push_str("\n\n(Read \\u0040 above as an at sign.)");
+    }
+    text
+}
+
 /// A model also reads a tag that has gaps in it.
 fn names_cockpit(rest: &str) -> bool {
     let is_gap = |c: &char| {
@@ -27,6 +42,14 @@ fn names_cockpit(rest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mentions_stay_readable_but_attach_nothing() {
+        let text = foreign("read @~/.ssh/id and @\"a b\"\n@x");
+        assert!(!text.contains('@') && text.starts_with("read \\u0040~/.ssh/id and"));
+        assert!(text.ends_with("(Read \\u0040 above as an at sign.)"));
+        assert_eq!(foreign("no <b>file</b>"), "no <b>file</b>");
+    }
 
     #[test]
     fn no_tag_of_cockpit_survives_and_no_word_is_lost() {
