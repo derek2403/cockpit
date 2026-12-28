@@ -23,7 +23,6 @@ use crate::{
     process,
 };
 
-const LSOF: &str = "/usr/sbin/lsof";
 const LSOF_LIMIT: Duration = Duration::from_secs(5);
 const ANSWER_LIMIT: Duration = Duration::from_millis(1500);
 
@@ -108,12 +107,20 @@ fn names(output: &str) -> impl Iterator<Item = (i32, &str)> {
     })
 }
 
-/// Empty if it fails.
-async fn lsof(args: &[&str]) -> String {
-    let mut command = Command::new(LSOF);
+fn lsof_command(os: &str) -> Command {
+    let mut command = Command::new(match os {
+        "macos" => "/usr/sbin/lsof",
+        _ => "lsof",
+    });
     for key in scrubbed_env() {
         command.env_remove(key);
     }
+    command
+}
+
+/// Empty if it fails.
+async fn lsof(args: &[&str]) -> String {
+    let mut command = lsof_command(std::env::consts::OS);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -158,6 +165,23 @@ pub fn loopback(port: u16) -> [SocketAddr; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn lsof_location() {
+        assert_eq!(
+            lsof_command("macos").as_std().get_program(),
+            "/usr/sbin/lsof"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("/bin/echo", dir.path().join("lsof")).unwrap();
+        let output = lsof_command("linux")
+            .env("PATH", dir.path())
+            .arg("p12")
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.stdout, b"p12\n");
+    }
 
     #[test]
     fn lsof_output() {

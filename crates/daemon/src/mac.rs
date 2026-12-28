@@ -5,7 +5,6 @@ mod heat;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    ffi::OsString,
     io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -336,11 +335,24 @@ fn kernel<const SIZE: usize>(name: &std::ffi::CStr) -> Option<[u8; SIZE]> {
     (done == 0 && size == SIZE).then_some(value)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn kernel<const SIZE: usize>(_: &std::ffi::CStr) -> Option<[u8; SIZE]> {
-    None
+#[derive(Default, Debug, PartialEq)]
+struct Memory {
+    total: Option<u64>,
+    free_percent: Option<u8>,
+    pressure: Option<MemoryPressure>,
 }
 
+#[cfg(target_os = "macos")]
+fn memory() -> Memory {
+    let free = kernel(c"kern.memorystatus_level").map(i32::from_ne_bytes);
+    Memory {
+        total: kernel(c"hw.memsize").map(u64::from_ne_bytes),
+        free_percent: free.and_then(|percent| percent.try_into().ok()),
+        pressure: memory_pressure(),
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn memory_pressure() -> Option<MemoryPressure> {
     let level = kernel(c"kern.memorystatus_vm_pressure_level").map(i32::from_ne_bytes)?;
     Some(match level {
@@ -350,12 +362,48 @@ fn memory_pressure() -> Option<MemoryPressure> {
     })
 }
 
+#[cfg(target_os = "linux")]
+fn memory() -> Memory {
+    std::fs::read_to_string("/proc/meminfo")
+        .map(|text| parse_meminfo(&text))
+        .unwrap_or_default()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_meminfo(text: &str) -> Memory {
+    let kib = |key: &str| {
+        let mut fields = text
+            .lines()
+            .find_map(|line| line.strip_prefix(key))?
+            .split_ascii_whitespace();
+        let value = fields.next()?.parse::<u64>().ok()?;
+        (fields.next()? == "kB").then_some(value)
+    };
+    let total = kib("MemTotal:")
+        .filter(|&n| n > 0)
+        .and_then(|n| n.checked_mul(1024));
+    // MemAvailable includes reclaimable cache. Linux has no macOS pressure level.
+    let free_percent = total.and_then(|bytes| {
+        let available = kib("MemAvailable:")?.checked_mul(1024)?;
+        (available <= bytes).then(|| (u128::from(available) * 100 / u128::from(bytes)) as u8)
+    });
+    Memory {
+        total,
+        free_percent,
+        pressure: None,
+    }
+}
+
 fn load() -> Option<f64> {
     let mut load = [0_f64];
     // SAFETY: there is room for the one number that is asked for.
     (unsafe { libc::getloadavg(load.as_mut_ptr(), 1) } == 1).then_some(load[0])
 }
 
+#[cfg(target_os = "linux")]
+use crate::live::booted_ms;
+
+#[cfg(target_os = "macos")]
 fn booted_ms() -> Option<u64> {
     // A `timeval`: seconds, microseconds and padding.
     let time: [u8; 16] = kernel(c"kern.boottime")?;
@@ -371,15 +419,15 @@ pub async fn status(State(state): State<Shared>) -> Reply<MacStatus> {
         let home = &state.config.home;
         let (servers, busiest) = table.map_or_else(Default::default, |table| table.lists(home));
         let disk = disk(home);
-        let free = kernel(c"kern.memorystatus_level").map(i32::from_ne_bytes);
+        let memory = memory();
         Json(MacStatus {
             awake: state.mac.awake(),
             battery,
             disk_free: disk.map(|(free, _)| free),
             disk_total: disk.map(|(_, total)| total),
-            memory_pressure: memory_pressure(),
-            memory_free_percent: free.and_then(|percent| percent.try_into().ok()),
-            memory_total: kernel(c"hw.memsize").map(u64::from_ne_bytes),
+            memory_pressure: memory.pressure,
+            memory_free_percent: memory.free_percent,
+            memory_total: memory.total,
             load: load(),
             cores: std::thread::available_parallelism().map_or(1, usize::from),
             temperature,
@@ -687,19 +735,20 @@ fn folder(pid: i32) -> Option<PathBuf> {
     (!path.is_empty()).then(|| path_from(path))
 }
 
-#[cfg(not(target_os = "macos"))]
-fn executable(_: i32) -> Option<PathBuf> {
-    None
+#[cfg(target_os = "linux")]
+fn executable(pid: i32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
-#[cfg(not(target_os = "macos"))]
-fn folder(_: i32) -> Option<PathBuf> {
-    None
+#[cfg(target_os = "linux")]
+fn folder(pid: i32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
+#[cfg(target_os = "macos")]
 fn path_from(bytes: Vec<u8>) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
-    OsString::from_vec(bytes).into()
+    std::ffi::OsString::from_vec(bytes).into()
 }
 
 pub async fn stop(
@@ -925,14 +974,34 @@ mod tests {
         assert_eq!(short("/"), None);
     }
 
+    #[test]
+    fn linux_memory_counts_available_cache_and_converts_kib_to_bytes() {
+        let text = "MemTotal:  8192 kB\nMemFree:  256 kB\nMemAvailable:  3072 kB\n";
+        let mem = parse_meminfo(text);
+        assert_eq!(mem.total, Some(8 << 20));
+        assert_eq!(mem.free_percent, Some(37));
+        assert_eq!(parse_meminfo("MemTotal: 0 kB"), Memory::default());
+        assert_eq!(parse_meminfo("MemTotal: 1 MB"), Memory::default());
+        assert_eq!(parse_meminfo("MemTotal: 4 kB").free_percent, None);
+        assert_eq!(
+            parse_meminfo("MemTotal: 4 kB\nMemAvailable: 9 kB").free_percent,
+            None
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn this_mac_answers() {
         assert!(memory_pressure().is_some() && load().is_some());
-        assert!(booted_ms().unwrap() < now_ms());
         assert!(kernel(c"hw.memsize").map(u64::from_ne_bytes).unwrap() > 1 << 30);
         let (free, total) = disk(Path::new("/")).unwrap();
         assert!(free < total);
+    }
+
+    #[test]
+    fn boot_time_memory_and_process_paths() {
+        assert!(booted_ms().unwrap() < now_ms());
+        assert!(memory().total.unwrap() > 0);
         let me = std::process::id() as i32;
         assert_eq!(executable(me), std::env::current_exe().ok());
         assert_eq!(

@@ -7,7 +7,6 @@ use crate::{
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader, Seek, SeekFrom},
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
 };
 
@@ -29,7 +28,10 @@ pub(super) fn is_held(config: &Config, thread: &str) -> bool {
 }
 
 /// Only asks. Trying to take the lock could get in the way of a Codex that starts just then.
+#[cfg(target_os = "macos")]
 fn is_locked(file: &File) -> bool {
+    use std::os::fd::AsRawFd;
+
     let mut lock = libc::flock {
         l_start: 0,
         l_len: 0,
@@ -40,6 +42,44 @@ fn is_locked(file: &File) -> bool {
     // SAFETY: the descriptor is open, and the kernel only writes to `lock`.
     let asked = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) };
     asked == 0 && lock.l_type != libc::F_UNLCK as libc::c_short
+}
+
+/// Linux keeps flock locks separate from the record locks visible to F_GETLK.
+#[cfg(target_os = "linux")]
+fn is_locked(file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    let id = (libc::major(meta.dev()), libc::minor(meta.dev()), meta.ino());
+    fs::read_to_string("/proc/locks").is_ok_and(|locks| has_writer(&locks, id))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn has_writer(locks: &str, id: (u32, u32, u64)) -> bool {
+    locks.lines().any(|line| writer_lock(line) == Some(id))
+}
+
+/// A granted write lock. Blocked requests have an extra `->` before the lock type.
+#[cfg(any(target_os = "linux", test))]
+fn writer_lock(line: &str) -> Option<(u32, u32, u64)> {
+    let mut fields = line.split_ascii_whitespace();
+    fields.next()?;
+    if !matches!(fields.next()?, "FLOCK" | "POSIX" | "OFDLCK")
+        || fields.next()? != "ADVISORY"
+        || fields.next()? != "WRITE"
+    {
+        return None;
+    }
+    fields.next()?; // owner pid
+    let (major, rest) = fields.next()?.split_once(':')?;
+    let (minor, inode) = rest.split_once(':')?;
+    Some((
+        u32::from_str_radix(major, 16).ok()?,
+        u32::from_str_radix(minor, 16).ok()?,
+        inode.parse().ok()?,
+    ))
 }
 
 /// The log of a chat that is open elsewhere, read as far as it goes.
@@ -148,9 +188,24 @@ pub(crate) fn working(state: &AppState) -> Vec<PathBuf> {
     busy(state).into_iter().map(|chat| chat.1).collect()
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_writer_locks_use_hex_devices_and_decimal_inodes() {
+        let locks = "1: FLOCK  ADVISORY  WRITE 123 0a:10f:12345678901 0 EOF\n\
+                     1: -> FLOCK ADVISORY WRITE 456 0a:10f:12345678901 0 EOF\n\
+                     2: POSIX ADVISORY READ 12 08:01:901 0 EOF\n\
+                     3: OFDLCK ADVISORY WRITE -1 00:2a:901 0 EOF\n\
+                     4: FLOCK ADVISORY WRITE 9 08:01:bad 0 EOF";
+        let held: Vec<_> = locks.lines().filter_map(writer_lock).collect();
+        assert_eq!(held, [(10, 271, 12_345_678_901), (0, 42, 901)]);
+        assert!(has_writer(locks, (10, 271, 12_345_678_901)));
+        assert!(!has_writer(locks, (10, 270, 12_345_678_901)));
+        assert!(!has_writer(locks, (11, 271, 12_345_678_901)));
+        assert!(!has_writer(locks, (10, 271, 901)));
+    }
 
     #[test]
     fn a_lock_shows_until_it_is_given_back() {

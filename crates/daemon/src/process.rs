@@ -10,20 +10,29 @@ pub fn name(pid: i32) -> Option<String> {
         let size = buffer.len() as u32;
         libc::proc_name(pid, buffer.as_mut_ptr().cast(), size)
     };
-    let name = buffer.get(..usize::try_from(length).ok()?)?;
-    let name = String::from_utf8_lossy(name);
+    short_name(buffer.get(..usize::try_from(length).ok()?)?)
+}
+
+#[cfg(target_os = "linux")]
+pub fn name(pid: i32) -> Option<String> {
+    short_name(&std::fs::read(format!("/proc/{pid}/comm")).ok()?)
+}
+
+fn short_name(bytes: &[u8]) -> Option<String> {
+    let name = String::from_utf8_lossy(bytes);
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
     Some(name).filter(|name| !name.is_empty())
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn name(_: i32) -> Option<String> {
-    None
-}
-
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comm_keeps_spaces_and_removes_control_characters() {
+        assert_eq!(short_name(b"my editor\r\n").as_deref(), Some("my editor"));
+        assert_eq!(short_name(b"\0\n"), None);
+    }
 
     #[test]
     fn names() {
