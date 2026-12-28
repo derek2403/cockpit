@@ -297,6 +297,7 @@ impl Editing {
 
     /// Back to reading. What is unsaved stays as a draft.
     fn leave(self) {
+        self.leaves.set_value(false);
         self.line.set_value(self.with(Text::place));
         self.unmount();
         self.on.set(false);
