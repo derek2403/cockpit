@@ -3469,8 +3469,9 @@ button.agents-item:enabled:hover { background: var(--hover); }
 .composer-foot .prompt-more { display:none; }
 @media(max-width:620px) {
   .composer-foot { flex-wrap:wrap; }
-  .composer-foot .prompt-more { display:flex; }
-  .prompt-more[aria-expanded=true] { background:var(--selected); transform:rotate(45deg); }
+  .composer-foot .prompt-more { display:grid; }
+  .prompt-more[aria-expanded=true] { background:var(--selected); }
+  .prompt-more[aria-expanded=true] .icon { transform:rotate(45deg); }
   .composer-foot .prompt-tools { display:none; }
   .composer-foot .prompt-tools.expanded {
     display:flex; order:-1; flex:1 0 100%; justify-content:space-evenly;
