@@ -166,6 +166,25 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         room.cockpit.brain.plan_changes.track();
         br.load();
     });
+    let active = room.cockpit.brain.active_cards;
+    Effect::new(move || {
+        active.set(br.board.with(|board| {
+            board
+                .iter()
+                .flat_map(|b| &b.cards)
+                .filter(|c| lane(CardState::Running, c.state))
+                .map(|c| {
+                    (
+                        c.draft.session_id.clone(),
+                        format!("{} · {}", state_name(c.state), c.draft.title),
+                    )
+                })
+                .collect()
+        }));
+    });
+    on_cleanup(move || {
+        active.try_set(Vec::new());
+    });
     let new = move |_| {
         br.settings.set(false);
         br.error.set(None);
@@ -210,6 +229,13 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
             })
     };
     let preview = RwSignal::new(false);
+    let reviewed_revision = StoredValue::new(None::<u64>);
+    let changed =
+        move || br.board.with(|b| b.as_ref().map(|b| b.revision)) != reviewed_revision.get_value();
+    let review = move |_| {
+        reviewed_revision.set_value(br.board.with_untracked(|b| b.as_ref().map(|b| b.revision)));
+        preview.set(true);
+    };
     let review_label = move || {
         let n = br.board.with(|b| {
             b.iter()
@@ -224,6 +250,9 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         }
     };
     let approve = move |_| {
+        if changed() {
+            return;
+        }
         let Some(board) = br.board.get_untracked() else {
             return;
         };
@@ -300,15 +329,16 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                 <div class="board-actions">
                     <button class="button" disabled=disabled on:click=settings><Icon glyph=Glyph::Settings/>"Project checks"</button>
                     <button class="button" disabled=disabled on:click=new><Icon glyph=Glyph::Plus/>"Add card"</button>
-                    <button class="button is-primary" disabled=no_plan on:click=move |_|preview.set(true)>{review_label}</button>
+                    <button class="button is-primary" disabled=no_plan on:click=review>{review_label}</button>
                     {move ||preview.get().then(||view!{
                         <dialog class="dialog board-modal" aria-label="Review plan" node_ref=modal() on:close=move |_|preview.set(false)>
                             <div class="board-detail">
                                 <h3>"Review plan"</h3>
                                 {move || br.board.get().zip(room.task.get()).map(|(board,task)|view!{<Preview board=board task=task room=room/>})}
+                                <Show when=changed><p role="alert" class="board-error">"The board changed. Reopen the preview to confirm the updated plan."</p></Show>
                                 <footer class="board-actions">
                                     <button class="button" on:click=move |_|preview.set(false)>"Cancel"</button>
-                                    <button class="button is-primary" disabled=no_plan on:click=approve>"Approve plan"</button>
+                                    <button class="button is-primary" disabled=move ||no_plan()||changed() on:click=approve>"Approve plan"</button>
                                 </footer>
                             </div>
                         </dialog>
@@ -343,6 +373,11 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         </section>
     }
 }
+fn checkout_busy(occupied: &std::collections::HashSet<&str>, project: &str, folder: &str) -> bool {
+    !occupied.is_empty()
+        && (folder == project || occupied.contains(project) || occupied.contains(folder))
+}
+
 fn checkout(room: Room, folder: &str) -> String {
     room.cockpit.folders.with(|f| {
         f.value
@@ -372,7 +407,7 @@ fn Preview(board: Board, task: protocol::BrainTask, room: Room) -> impl IntoView
     {
         slots = slots.saturating_sub(1);
         if let Some(m) = owner(card) {
-            occupied.insert(m.folder.as_ref().unwrap_or(&task.folder));
+            occupied.insert(m.folder.as_deref().unwrap_or(&task.folder));
         }
     }
     let mut ready = 0;
@@ -380,7 +415,7 @@ fn Preview(board: Board, task: protocol::BrainTask, room: Room) -> impl IntoView
         let mut status = "Assign a lead".to_string();
         let mut who = String::new();
         if let Some(m) = owner(card) {
-            let folder = m.folder.as_ref().unwrap_or(&task.folder);
+            let folder = m.folder.as_deref().unwrap_or(&task.folder);
             who = format!("{} · {}", m.name, checkout(room, folder));
             let needs = board
                 .cards
@@ -393,7 +428,7 @@ fn Preview(board: Board, task: protocol::BrainTask, room: Room) -> impl IntoView
                     "Requires acceptance and merge verification · {}",
                     needs.join(", ")
                 )
-            } else if occupied.contains(folder) {
+            } else if checkout_busy(&occupied, &task.folder, folder) {
                 "Waiting for checkout".into()
             } else if slots == 0 {
                 "Waiting for capacity".into()
@@ -734,6 +769,18 @@ fn modal() -> NodeRef<html::Dialog> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn primary_checkout_always_runs_alone() {
+        let managed = std::collections::HashSet::from(["worktree"]);
+        assert!(checkout_busy(&managed, "main", "main"));
+        assert!(checkout_busy(&managed, "main", "worktree"));
+        assert!(!checkout_busy(&managed, "main", "second"));
+        assert!(checkout_busy(
+            &std::collections::HashSet::from(["main"]),
+            "main",
+            "second"
+        ));
+    }
     #[test]
     fn filters_partition_the_board_and_surface_decisions() {
         use CardState::*;

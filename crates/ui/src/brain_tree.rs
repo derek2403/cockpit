@@ -155,13 +155,25 @@ fn Member(
         })
     };
     let info = move || {
+        let active = cockpit.brain.active_cards.with(|cards| {
+            cards
+                .iter()
+                .find(|(key, _)| key == &id.get_value())
+                .map(|(_, text)| text.clone())
+        });
         snapshot.with(|row| {
             let row = row.as_ref();
             detail(
-                row.map_or(TaskState::Unknown, |s| s.state),
+                if active.is_some() {
+                    TaskState::Running
+                } else {
+                    row.map_or(TaskState::Unknown, |s| s.state)
+                },
                 row.is_some_and(|s| s.waiting),
                 row.and_then(|s| s.model.as_deref()).or(model.as_deref()),
-                row.and_then(|s| s.activity.as_deref()),
+                active
+                    .as_deref()
+                    .or_else(|| row.and_then(|s| s.activity.as_deref())),
             )
         })
     };
