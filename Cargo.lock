@@ -326,6 +326,7 @@ dependencies = [
  "protocol",
  "reqwest",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

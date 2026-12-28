@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
-    os::unix::fs::{FileExt, OpenOptionsExt},
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -36,6 +36,7 @@ use super::{Area, SLOTS, WORKBOOKS, failed, json, missing, work, work_in};
 use crate::{
     auth::Access,
     routes::{ApiFailure, Reply, parsed},
+    safe_fs,
     server::Connection,
     state::{Shared, lock, millis},
 };
@@ -153,11 +154,7 @@ pub async fn ticket(
 /// Opens a real path. Not one with a link in it, which can only have appeared since, and
 /// nothing but a file: opening a pipe would wait for its other end.
 pub(super) fn open(path: &Path) -> Result<(File, std::fs::Metadata), ApiFailure> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| failed(&e))?;
+    let file = safe_fs::open(path).map_err(|e| failed(&e))?;
     let meta = file.metadata().map_err(|e| failed(&e))?;
     if !meta.is_file() {
         return Err(missing());

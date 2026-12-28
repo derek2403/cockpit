@@ -2,9 +2,8 @@
 //! off one never looks like the file.
 
 use std::{
-    fs::{self, File},
+    fs,
     future::poll_fn,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     pin::Pin,
     time::{Duration, SystemTime},
@@ -24,6 +23,7 @@ use uuid::Uuid;
 use super::{Area, check_name, failed, move_to_free, work};
 use crate::{
     routes::{ApiFailure, bad_request, parsed},
+    safe_fs,
     state::Shared,
 };
 
@@ -76,12 +76,7 @@ pub async fn upload(
         let folder = Area::new(&state).folder(&path)?;
         clean_up(&folder);
         let temporary = Temporary(folder.join(format!("{TEMPORARY}{}", Uuid::new_v4())));
-        let file = File::options()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW_ANY)
-            .open(&temporary.0)
-            .map_err(|e| failed(&e))?;
+        let file = safe_fs::create_new(&temporary.0, 0o666).map_err(|e| failed(&e))?;
         Ok((folder, temporary, file))
     })
     .await?;

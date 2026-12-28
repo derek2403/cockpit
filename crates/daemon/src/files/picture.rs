@@ -8,7 +8,6 @@ use protocol::{Agent, ImageKind};
 use std::{
     collections::VecDeque,
     io::{Read, Seek, SeekFrom},
-    os::unix::fs::OpenOptionsExt,
 };
 use uuid::Uuid;
 
@@ -186,11 +185,7 @@ impl Area<'_> {
             self.reach(&real)?;
         }
         self.refuse_secret(&real)?;
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
-            .open(&real)
-            .map_err(|e| failed(&e))?;
+        let file = safe_fs::open(&real).map_err(|e| failed(&e))?;
         let meta = file.metadata().map_err(|e| failed(&e))?;
         if !meta.is_file() || meta.len() > MAX_PICTURE {
             return Err(bad_request("This picture is too large to show here"));

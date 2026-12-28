@@ -2,9 +2,8 @@
 //! run, no symlink is followed, and files that may hold keys are only counted.
 
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -32,6 +31,7 @@ use crate::{
     changes::is_secret,
     files::{Id, closed_files, id_of},
     routes::{ApiFailure, Reply, bad_request, blocking, resolve},
+    safe_fs,
     state::{Shared, lock},
 };
 
@@ -314,10 +314,7 @@ impl Work<'_> {
 
     /// `None` for what is too large, or closed. No part of the way may have become a symlink.
     fn open(&self, path: &Path) -> io::Result<Option<File>> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
-            .open(path)?;
+        let file = safe_fs::open(path)?;
         let meta = file.metadata()?;
         if self.closed.contains(&id_of(&meta)) {
             self.private.fetch_add(1, Relaxed);

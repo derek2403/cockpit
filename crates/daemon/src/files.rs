@@ -13,10 +13,7 @@ mod upload;
 use std::{
     ffi::CString,
     fs, io,
-    os::{
-        macos::fs::MetadataExt as _,
-        unix::{ffi::OsStrExt, fs::MetadataExt},
-    },
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -37,6 +34,7 @@ pub use upload::upload;
 
 use crate::{
     routes::{ApiFailure, Reply, bad_request, blocking, parsed},
+    safe_fs,
     state::{AppState, Shared, millis},
 };
 
@@ -459,7 +457,7 @@ impl<'a> Area<'a> {
         if self.secret.contains(&id_of(&meta)) || upload::is_temporary(&name) {
             return None;
         }
-        let hidden = name.starts_with('.') || meta.st_flags() & UF_HIDDEN != 0;
+        let hidden = name.starts_with('.') || safe_fs::flags(&meta) & UF_HIDDEN != 0;
         let is_link = meta.is_symlink();
         let mut leads_out = false;
         if is_link {

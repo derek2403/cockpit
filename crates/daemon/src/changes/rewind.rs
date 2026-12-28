@@ -4,7 +4,7 @@ use crate::{
     files::move_to,
     fork,
     routes::{self, ApiFailure, Reply, bad_request, blocking, session_id},
-    runner,
+    runner, safe_fs,
     state::Shared,
 };
 use axum::{
@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::{self, File},
+    fs,
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path as FilePath, PathBuf},
 };
 use uuid::Uuid;
@@ -333,14 +333,8 @@ async fn capture(
 const MAX_FILE: u64 = 1 << 20;
 const MAX_SAVE: u64 = 24 << 20;
 
-fn open(path: &FilePath) -> std::io::Result<File> {
-    File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
-        .open(path)
-}
 fn read(path: &FilePath) -> Option<(String, u32)> {
-    let file = open(path).ok()?;
+    let file = safe_fs::open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file()
         || meta.nlink() != 1
@@ -416,7 +410,7 @@ fn read_files(
 }
 
 fn load(path: &FilePath) -> Result<Snapshot, ApiFailure> {
-    let file = open(path).map_err(|_| unavailable())?;
+    let file = safe_fs::open(path).map_err(|_| unavailable())?;
     if !file
         .metadata()
         .is_ok_and(|m| m.is_file() && m.len() <= MAX_SAVE)
@@ -454,13 +448,7 @@ fn save(dir: &FilePath, name: &str, snapshot: &Snapshot) -> Result<(), ApiFailur
         ));
     }
     let tmp = dir.join(Uuid::new_v4().to_string());
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW_ANY)
-        .open(&tmp)
-        .map_err(|_| unavailable())?;
+    let mut file = safe_fs::create_new(&tmp, 0o600).map_err(|_| unavailable())?;
     let result = file
         .write_all(&bytes)
         .and_then(|()| file.sync_all())
@@ -494,13 +482,7 @@ fn replace(dir: &FilePath, path: &FilePath, before: &str, after: &str) -> Result
     }
     let tmp = dir.join(Uuid::new_v4().to_string());
     let old = dir.join(Uuid::new_v4().to_string());
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .custom_flags(libc::O_NOFOLLOW_ANY)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|_| unavailable())?;
+    let mut file = safe_fs::create_new(&tmp, 0o600).map_err(|_| unavailable())?;
     let result = (|| {
         file.write_all(after.as_bytes())
             .and_then(|()| file.set_permissions(fs::Permissions::from_mode(mode)))

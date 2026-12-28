@@ -552,7 +552,8 @@ told why it asks, nor the id of the call.
   allows, since an `<img>` cannot send the token.
 - **Files** (`files.rs`) reach everything in the home folder, hidden or not, but not what a link
   leads to outside of it. Each path is resolved at each use, for something new its parent, and
-  opened with `O_NOFOLLOW_ANY`, so that a link that appears in between does not count.
+  opened through `safe_fs`, which asks the kernel to reject links in every path component
+  at open time.
   - *Closed*: `~/.cockpit`, the state directory, the env file and the credentials of the CLI, by
     inode, so that no other spelling, link or hard link helps. The terminal can still read them.
   - *Never replaced*: uploads, renames and moves use `RENAME_EXCL`. A copy is a clone of APFS,

@@ -6,11 +6,7 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::AsRawFd,
-        macos::fs::MetadataExt as _,
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
+        unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Path, PathBuf},
 };
@@ -34,6 +30,7 @@ use super::{
 };
 use crate::{
     routes::{ApiFailure, Reply, bad_request, parsed},
+    safe_fs,
     state::Shared,
 };
 
@@ -171,7 +168,7 @@ fn locked(path: &Path, meta: &fs::Metadata) -> Option<&'static str> {
     };
     // SAFETY: it has no arguments and cannot fail.
     let me = unsafe { libc::geteuid() };
-    if meta.st_flags() & FIXED != 0 {
+    if safe_fs::flags(meta) & FIXED != 0 {
         return Some("This file is locked on the Mac, so it can only be read");
     }
     if meta.uid() != me {
@@ -188,12 +185,7 @@ fn locked(path: &Path, meta: &fs::Metadata) -> Option<&'static str> {
 fn beside(path: &Path, mode: u32) -> io::Result<(Temporary, File)> {
     let name = format!("{TEMPORARY}{}", Uuid::new_v4());
     let temporary = Temporary(path.with_file_name(name));
-    let file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(mode)
-        .custom_flags(libc::O_NOFOLLOW_ANY)
-        .open(&temporary.0)?;
+    let file = safe_fs::create_new(&temporary.0, mode)?;
     Ok((temporary, file))
 }
 

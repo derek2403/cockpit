@@ -39,6 +39,7 @@ pub mod questions;
 pub mod routes;
 mod run;
 pub mod runner;
+mod safe_fs;
 pub mod schedule;
 pub mod screen;
 pub mod scrollback;

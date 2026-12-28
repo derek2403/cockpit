@@ -3,7 +3,7 @@
 use crate::{
     commands, files,
     routes::{ApiFailure, Reply, bad_request, resolve},
-    runner,
+    runner, safe_fs,
     state::{Shared, lock, read_private, write_private},
 };
 use axum::{
@@ -18,9 +18,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path as FsPath, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -284,11 +284,7 @@ async fn codex(state: &Shared, cwd: &FsPath, thread: Option<String>) -> AgentInv
 
 const LIMIT: usize = 128 * 1024;
 fn read(path: &FsPath) -> io::Result<Option<String>> {
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
-        .open(path)
-    {
+    let file = match safe_fs::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -456,13 +452,7 @@ fn replace(path: &FsPath, edit: &EditInstructions) -> Result<(), ApiFailure> {
     let _guard = lock(&SAVE);
     let failed = |_: io::Error| bad_request("Could not save these instructions safely");
     let temporary = path.with_file_name(format!(".instructions-{}", Uuid::new_v4()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW_ANY)
-        .open(&temporary)
-        .map_err(failed)?;
+    let mut file = safe_fs::create_new(&temporary, 0o600).map_err(failed)?;
     let prepared = file.metadata().map_err(failed)?;
     let is_prepared = |path: &FsPath| {
         fs::symlink_metadata(path).is_ok_and(|meta| {
