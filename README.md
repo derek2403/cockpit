@@ -88,11 +88,25 @@ Codex, and its own subagent roles. It also works with only one of the two.
 
 ![The planning chat with a Claude lead, a Codex lead and shared project memory](docs/images/brain-planning.png)
 
-Turn a plan into cards on the **board**. Nothing runs until you approve it. Cockpit then runs your
-project's own checks on each result, gives a failed card one attempt at a repair, and waits for you
-to accept the work. The board never merges or pushes.
+### The board
+
+Turn a plan into cards. Each card is one job for one cluster, and nothing runs until you approve it.
 
 ![The board with cards in Backlog, Working, Review and Done](docs/images/brain-board.png)
+
+1. **Set the checks**, once per project. *Check settings* takes the commands that prove the work is
+   good, such as `cargo test`, and how many cards may run at once.
+2. **Add cards.** *Draft cards* in the planning chat fills in a prompt that asks a lead for them, and
+   *Add to board* under its reply imports them. Or use *Add card* and choose the lead and the
+   prerequisites yourself.
+3. **Approve the plan.** This starts every draft card. Cockpit runs your checks on each result and
+   gives a failed card one attempt at a repair.
+4. **Review.** Open a card to read its outcome and checks. Commit the changes in Source control, then
+   *Accept* it, or *Revise* it with your feedback and approve it again.
+
+Clusters that share a checkout run one card at a time. Give each its own checkout, with the branch
+icon beside it, to run them in parallel. A card with prerequisites waits until those are accepted and
+their commits are in its branch. Cards are told never to merge or push, so both stay with you.
 
 Read more in [docs/BRAIN.md](docs/BRAIN.md).
 
