@@ -216,6 +216,7 @@ impl Places {
     /// What stays open in the home folder: tools, and the folders that anybody sees there,
     /// as a project may use its neighbours. Not single files, which can be keys.
     fn open(&self) -> Vec<PathBuf> {
+        let corepack = [corepack(&self.home)];
         let visible = fs::read_dir(&self.home).into_iter().flatten().flatten();
         let visible = visible.filter(|entry| {
             let name = entry.file_name();
@@ -224,8 +225,24 @@ impl Places {
                 && name != "Library"
         });
         let tools = TOOLS.iter().map(|name| self.home.join(name));
-        tools.chain(visible.map(|entry| entry.path())).collect()
+        tools
+            .chain(corepack)
+            .chain(visible.map(|entry| entry.path()))
+            .collect()
     }
+}
+
+/// Where corepack keeps the versions of pnpm and yarn that it has fetched.
+fn corepack(home: &Path) -> PathBuf {
+    let set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    set("COREPACK_HOME").map_or_else(
+        || {
+            set("XDG_CACHE_HOME")
+                .map_or_else(|| home.join(".cache"), PathBuf::from)
+                .join("node/corepack")
+        },
+        PathBuf::from,
+    )
 }
 
 /// Submodules, also empty ones, and other worktrees in the checkout. Git enters a submodule
@@ -273,6 +290,7 @@ async fn names(git: &Git, args: &[&str]) -> Result<Vec<Vec<u8>>, ApiFailure> {
 /// The sandbox of one check, with a temporary folder that goes with it. Blocking.
 pub(super) struct Sandbox {
     temp: PathBuf,
+    corepack: PathBuf,
     arguments: Vec<OsString>,
 }
 
@@ -285,6 +303,7 @@ impl Sandbox {
         fs::DirBuilder::new().mode(0o700).create(&temp)?;
         let mut sandbox = Self {
             temp,
+            corepack: corepack(&places.home),
             arguments: Vec::new(),
         };
         let mut paths = vec![
@@ -383,6 +402,8 @@ impl Sandbox {
         command
             .env("TMPDIR", &self.temp)
             .env("CARGO_NET_OFFLINE", "true")
+            // Not in the empty cache below, as it could fetch nothing.
+            .env("COREPACK_HOME", &self.corepack)
             // Git would write to its index just to be faster the next time.
             .env("GIT_OPTIONAL_LOCKS", "0");
         for (name, folder) in [
@@ -717,6 +738,18 @@ class T(unittest.TestCase):
         );
         let served = allows("! command -v node >/dev/null && echo served || npm test").await;
         assert!(served.contains("served"));
+        for manager in ["pnpm", "yarn"] {
+            // It may be there and have fetched nothing yet.
+            let known = std::process::Command::new(manager)
+                .arg("--version")
+                .env("COREPACK_ENABLE_NETWORK", "0")
+                .current_dir(&f.root)
+                .output();
+            if known.is_ok_and(|done| done.status.success()) {
+                let served = allows(&format!("{manager} test")).await;
+                assert!(served.contains("served"));
+            }
+        }
         for args in [
             &["init", "-q"][..],
             &["-c", "user.name=a", "-c", "user.email=a@example.invalid"],
