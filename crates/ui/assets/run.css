@@ -6,6 +6,12 @@
   color: #ffffff;
 }
 
+/* With one more page, a low window has no room for all of it. */
+.rail {
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+
 .run-body {
   flex: 1;
   min-height: 0;
