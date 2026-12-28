@@ -1,0 +1,8 @@
+# Secrets are looked for in every commit. The bundled libraries are minified, and random
+# letters in them look like keys.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Bundled libraries"
+paths = ['''^crates/ui/vendor/.*\.m?js$''']
