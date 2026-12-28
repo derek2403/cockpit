@@ -128,6 +128,7 @@ The user does not want it. The number stays, so that the others keep theirs.
 - Attach PDFs and other files, not only images, from any device.
 - Show images that a tool returns; today they become `[image]`.
 - Tap a file name in a reply or a tool row to open it, at its line if there is one.
+- HTML files open as pages, kept apart from the app, with a switch to the source.
 
 ### 13. Comment on changes (sample first) ✓
 

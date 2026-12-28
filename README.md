@@ -130,6 +130,7 @@ allow it, the Mac wakes from sleep for them.
 - **Explorer**: the project's file tree and search beside the chat.
 - **File window**: browse your home folder as in the Finder. Preview, move, copy, rename, upload
   and download files. Deleted files go to the Trash.
+- **HTML reports** open as pages, with a switch to their source. Tap the file name in a chat.
 - **Terminal**: real shells in every project folder, in tabs. They stay open for a while when the
   page goes away, 30 minutes unless you change it.
 

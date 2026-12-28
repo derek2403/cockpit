@@ -547,9 +547,19 @@ told why it asks, nor the id of the call.
     while it shows the file, for which it needs the token. This way nothing large goes through
     the memory of the page, and seeking works through `Range`.
   - *Nothing runs in the app's origin*: only what begins like a PNG, JPEG, GIF, WebP, MP4, MOV,
-    M4A or MP3 gets its media type. The rest, HTML, SVG and PDF too, is an attachment of
+    M4A or MP3 gets its media type. The rest, SVG and PDF too, is an attachment of
     `application/octet-stream`. Text comes as JSON (the first 512 KB) and is escaped or goes
     through the Markdown renderer.
+  - *Pages*: an HTML file shows as one, with a switch to its source. A ticket asked for with `page`
+    sends it as `text/html` under a policy with `sandbox` and without `allow-same-origin`, so its
+    scripts run in an origin of their own wherever it is opened: they have no token and can read
+    nothing of the app or the daemon. They may load from `https:`, as reports take charts and
+    fonts from there. A ticket is for one file, so pictures or styles in files beside it do not load, and
+    there is no `localStorage`. A small script at the end opens links to other sites in a tab.
+    `publish.sh` allows the frame of the daemon in the policy of the server.
+  - *Temporary folders*: agents leave many reports in `/private/tmp`, so HTML files there can be
+    read (`Area::readable`), but nothing else but pictures. A page that a chat names without its
+    folder is looked for as pictures are.
   - *Privacy settings of macOS*: Documents and the like answer `EPERM` until the user has
     allowed them, and calls hang while macOS asks. So they get 12 s and 8 threads at most, and
     the message says where to allow it.
