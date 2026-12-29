@@ -34,6 +34,7 @@ Settings (environment variables win over the file):
                           clipboard, screen sharing and installing updates.
   COCKPIT_ROLE_FILE       Optional path to the role JSON. Unset means always active.
                           With a path but no file, the Mac is active.
+  COCKPIT_TAKE_OVER       Set to on to allow manual takeover on the paired standby server.
   COCKPIT_PEER_URL        Other host's HTTP(S) origin. Set all three peer settings together.
   COCKPIT_PEER_KEY        Incoming peer bearer key for this host
   COCKPIT_PEER_SEND_KEY   Other host's incoming key. Each key needs at least 32 visible

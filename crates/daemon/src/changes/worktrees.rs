@@ -17,7 +17,7 @@ use crate::{
 };
 
 #[derive(Serialize, Deserialize, Clone)]
-struct Tree {
+pub(crate) struct Tree {
     owner: String,
     path: PathBuf,
     chat: NewSession,

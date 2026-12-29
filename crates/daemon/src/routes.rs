@@ -160,6 +160,7 @@ fn work(state: Shared) -> Router<Web> {
         )
         .route("/api/jobs/{id}", delete(schedule::remove))
         .route("/api/jobs/{id}/run", post(schedule::run_now))
+        .route("/api/jobs/{id}/overdue", post(schedule::decide))
         .route("/api/previews", get(previews::list).post(previews::share))
         .route("/api/previews/{port}", delete(previews::stop))
         .route("/api/terminals", get(terminals))
@@ -248,6 +249,7 @@ pub fn router(state: Web) -> Router {
     let common = Router::new()
         .route("/api/health", get(health))
         .route("/api/host", get(crate::host::get))
+        .route("/api/host/take-over", post(crate::host::takeover::start))
         .route("/api/host/resolve", post(crate::peer::resolve))
         .route(
             "/api/push",

@@ -64,6 +64,7 @@ services:
     environment:
       TZ: ${STANDBY_TZ:?set it in .env}
       CLAUDE_PERMISSION_MODE: bypassPermissions
+      COCKPIT_TAKE_OVER: ${COCKPIT_TAKE_OVER:-off}
     secrets: [AGENT_AUTH_TOKEN, COCKPIT_PEER_URL, COCKPIT_PEER_KEY, COCKPIT_PEER_SEND_KEY]
     volumes:
       # One mount, so that files can be renamed anywhere below it.

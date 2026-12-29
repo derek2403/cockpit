@@ -17,7 +17,7 @@ const FILE: &str = "brain-board.json";
 type Projects = HashMap<String, Project>;
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Project {
+pub(crate) struct Project {
     revision: u64,
     commands: Vec<String>,
     /// Run them with all the rights of the user.

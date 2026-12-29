@@ -500,11 +500,27 @@ button:disabled {
 }
 
 .interrupted-bar {
+  display: flex;
+  justify-content: center;
   height: var(--review-height);
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   color: var(--high);
   font-weight: 600;
+}
+
+.interrupted-bar button {
+  padding: 0 8px;
+  color: inherit;
+  font-weight: inherit;
+}
+
+.interrupted-bar button + button {
+  border-left: 1px solid var(--line);
+}
+
+.take-over .button {
+  margin: 8px 6px 0 0;
 }
 
 .interrupted-dialog {

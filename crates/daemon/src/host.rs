@@ -1,6 +1,8 @@
 //! The copy process and cockpit coordinate via flock on a stable sibling of
 //! the role file. The role itself is replaced, so locking its inode would race.
 
+pub(crate) mod takeover;
+
 use std::{
     fs::{self, File},
     io,
@@ -124,6 +126,9 @@ pub(crate) struct Locked {
 }
 
 fn locked(path: &Path, write: bool) -> io::Result<Locked> {
+    lock_role(path, write, false)
+}
+fn lock_role(path: &Path, write: bool, immediate: bool) -> io::Result<Locked> {
     if matches!(
         path.file_name().and_then(|s| s.to_str()),
         None | Some("lock" | "status.json")
@@ -144,7 +149,9 @@ fn locked(path: &Path, write: bool) -> io::Result<Locked> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path.with_file_name("lock"))?;
-    if write {
+    if immediate {
+        lock.try_lock()?;
+    } else if write {
         lock.lock()?;
     } else {
         lock.lock_shared()?;
@@ -328,18 +335,33 @@ pub(crate) async fn watch(state: Web) {
 
 pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
     // The copy process updates status independently, without switching roles.
-    let status = if let Some(path) = &state.config.role_file {
+    let (status, warning) = if let Some(path) = &state.config.role_file {
         let path = path.with_file_name("status.json");
-        blocking(move || read_json::<Value>(&path))
-            .await?
-            .map_err(|_| {
-                ApiFailure(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Cannot read the copy status".into(),
-                )
-            })?
+        let active_server =
+            state.config.host == HostKind::Server && state.active() == HostKind::Server;
+        blocking(move || {
+            let status = read_json::<Value>(&path)?;
+            let warning = if active_server {
+                read_json::<Value>(&path.with_file_name("home.json"))
+                    .ok()
+                    .flatten()
+                    .and_then(|home| {
+                        takeover::version_warning(&home, status.as_ref().unwrap_or(&Value::Null))
+                    })
+            } else {
+                None
+            };
+            Ok::<_, io::Error>((status, warning))
+        })
+        .await?
+        .map_err(|_| {
+            ApiFailure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot read the copy status".into(),
+            )
+        })?
     } else {
-        None
+        (None, None)
     };
     let role = state.role.as_ref();
     let mut info = json!({
@@ -351,7 +373,10 @@ pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
     });
     if let Some(peer) = &state.config.peer {
         let (seen, note) = state.peer.status();
-        info["note"] = json!(note);
+        info["note"] = json!(note.or(warning));
+        if state.config.host == HostKind::Server && state.active() == HostKind::Mac {
+            info["take_over"] = json!(state.config.take_over);
+        }
         if state.split() {
             info["switch"] = json!(role.map(|r| &r.switch));
             info["split_with"] = json!(role.and_then(|r| r.split_with.as_ref()));

@@ -19,7 +19,7 @@ struct Baseline {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Saved {
+pub(crate) struct Saved {
     snapshot: UsageLedgerSnapshot,
     #[serde(default)]
     baselines: Vec<Baseline>,

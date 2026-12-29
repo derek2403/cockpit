@@ -30,6 +30,7 @@ const OWN_KEYS: &[&str] = &[
     "ALLOWED_ORIGIN",
     "COCKPIT_HOST",
     "COCKPIT_ROLE_FILE",
+    "COCKPIT_TAKE_OVER",
     "COCKPIT_PEER_URL",
     "COCKPIT_PEER_KEY",
     "COCKPIT_PEER_SEND_KEY",
@@ -172,6 +173,7 @@ impl Peer {
 pub struct Config {
     pub host: HostKind,
     pub role_file: Option<PathBuf>,
+    pub take_over: bool,
     pub peer: Option<Peer>,
     /// Canonical.
     pub home: PathBuf,
@@ -270,6 +272,7 @@ impl Config {
                 Some("server") => HostKind::Server,
                 Some(_) => return Err("COCKPIT_HOST must be mac or server".into()),
             },
+            take_over: get("COCKPIT_TAKE_OVER").as_deref() == Some("on"),
             role_file: optional_path("COCKPIT_ROLE_FILE"),
             home: canonical_prefix(&home),
             watch_root,

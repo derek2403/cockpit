@@ -45,7 +45,7 @@ const MAX_DETAIL: usize = 12;
 const INTERRUPTED: u32 = 130;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Project {
+pub(crate) struct Project {
     revision: u64,
     last_id: u64,
     commands: Vec<RunCommand>,

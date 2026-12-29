@@ -41,6 +41,10 @@ pub fn open(path: &Path) -> io::Result<File> {
     open_at(CWD, path, READ, 0)
 }
 
+pub fn open_for_trim(path: &Path) -> io::Result<File> {
+    open_at(CWD, path, OFlags::RDWR | OFlags::NONBLOCK, 0)
+}
+
 pub fn open_folder(path: &Path) -> io::Result<File> {
     open_at(CWD, path, PARENT, 0)
 }

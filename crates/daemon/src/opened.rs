@@ -33,7 +33,7 @@ pub struct Folder {
 
 /// `folders.json` in the state directory.
 #[derive(Default, Serialize, Deserialize)]
-struct Known {
+pub(crate) struct Known {
     folders: Vec<Folder>,
 }
 

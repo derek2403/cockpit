@@ -119,14 +119,35 @@ async fn role(State(state): State<Web>, Query(details): Query<Details>) -> Reply
     Ok(Json(answer))
 }
 
+#[derive(Deserialize, Default)]
+struct StepDown {
+    #[serde(default)]
+    last: bool,
+}
+
 async fn step_down(
+    Query(options): Query<StepDown>,
     State(state): State<Web>,
     Extension(connection): Extension<Connection>,
     Json(next): Json<Role>,
 ) -> Reply<Answer> {
+    if options.last
+        && (state.config.host != HostKind::Mac
+            || state.split()
+            || next.phase != Phase::Active
+            || !state.config.home.join(".cockpit/standby/copy.sh").is_file())
+    {
+        return Err(ApiFailure(
+            StatusCode::CONFLICT,
+            "Cannot send a final copy".into(),
+        ));
+    }
     let shared = state.clone();
     let next = blocking(move || {
         let _lock = host::step_down(&shared, &next)?;
+        shared
+            .last_copy
+            .store(options.last, std::sync::atomic::Ordering::Release);
         connection.acknowledge_after_shutdown();
         shared.retire();
         Ok(next)
@@ -241,6 +262,11 @@ impl<'a> Remote<'a> {
     }
 
     async fn request(&self, down: Option<&Role>) -> Option<Answer> {
+        self.exchange(down, false).await?.ok()
+    }
+
+    // An HTTP refusal or bad reply is never evidence that the Mac is down.
+    async fn exchange(&self, down: Option<&Role>, last: bool) -> Option<Result<Answer, ()>> {
         // Hyper does not follow redirects. Never forward the key to another origin.
         let mut key = HeaderValue::from_str(&self.peer.send_key.bearer()).ok()?;
         key.set_sensitive(true);
@@ -250,7 +276,7 @@ impl<'a> Remote<'a> {
                 Body::empty(),
             ),
             Some(role) => (
-                hyper::Request::post(format!("{}/api/peer/step-down", self.peer.url))
+                hyper::Request::post(format!("{}/api/peer/step-down?last={last}", self.peer.url))
                     .header(header::CONTENT_TYPE, "application/json"),
                 Body::from(serde_json::to_vec(role).ok()?),
             ),
@@ -258,12 +284,14 @@ impl<'a> Remote<'a> {
         let request = builder.header(header::AUTHORIZATION, key).body(body).ok()?;
         let response = self.client.request(request).await.ok()?;
         if response.status() != StatusCode::OK {
-            return None;
+            return Some(Err(()));
         }
-        let bytes = to_bytes(Body::new(response.into_body()), 2 << 20)
-            .await
-            .ok()?;
-        serde_json::from_slice(&bytes).ok()
+        let bytes = to_bytes(Body::new(response.into_body()), 2 << 20).await;
+        Some(
+            bytes
+                .map_err(|_| ())
+                .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|_| ())),
+        )
     }
 
     async fn ask(&self) -> Option<Answer> {
@@ -272,6 +300,52 @@ impl<'a> Remote<'a> {
             .ok()
             .flatten()
     }
+}
+
+/// Only silence at the initial probe permits a manual offline decision.
+/// Losing the acknowledgement after step-down is a failed handover.
+pub(crate) async fn ask_mac(state: &Web, peer: &Peer, next: &Role) -> Result<bool, ApiFailure> {
+    let remote = Remote::new(peer);
+    let Some(answer) = tokio::time::timeout(POLL, remote.exchange(None, false))
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Ok(false);
+    };
+    let answer = answer.map_err(|_| {
+        ApiFailure(
+            StatusCode::BAD_GATEWAY,
+            "The Mac refused the role check.".into(),
+        )
+    })?;
+    lock(&state.peer.clock).seen = now_ms();
+    if answer.active != HostKind::Mac
+        || answer.phase != Phase::Active
+        || answer.switch != next.parent
+    {
+        return Err(ApiFailure(
+            StatusCode::BAD_REQUEST,
+            "The Mac reports a different role. Check both hosts.".into(),
+        ));
+    }
+    let timeout = crate::SHUTDOWN_LIMIT + host::takeover::COPY_LIMIT + POLL;
+    let reply = tokio::time::timeout(timeout, remote.exchange(Some(next), true))
+        .await
+        .ok()
+        .flatten()
+        .and_then(Result::ok);
+    if !reply.is_some_and(|a| {
+        a.switch.as_ref() == Some(&next.switch)
+            && a.active == HostKind::Server
+            && a.phase == Phase::Active
+    }) {
+        return Err(ApiFailure(
+            StatusCode::BAD_GATEWAY,
+            "The Mac did not confirm shutdown and a final copy. Check both hosts.".into(),
+        ));
+    }
+    Ok(true)
 }
 
 impl Answer {
@@ -302,7 +376,18 @@ fn reconcile(host: HostKind, local: Option<&Role>, remote: Role) -> Option<Role>
             .then_some(remote);
     };
     if local.switch == remote.switch {
-        return None;
+        // On a live takeover the Mac stopped before the final copy had an
+        // id. Pick up its definitive base and time from the active server.
+        return (host == HostKind::Mac
+            && local.active == HostKind::Server
+            && remote.active == HostKind::Server
+            && local.phase == Phase::Active
+            && remote.phase == Phase::Active
+            && remote.base.is_some()
+            && local.parent == remote.parent
+            && local.earlier == remote.earlier
+            && (local.base != remote.base || local.at_ms != remote.at_ms))
+            .then_some(remote);
     }
     let newer = remote.earlier.contains(&local.switch);
     let older = local.earlier.contains(&remote.switch);

@@ -58,6 +58,7 @@ pub(super) struct Details {
     since: Option<u64>,
     answered: Option<u64>,
     parts: Vec<Part>,
+    take_over: bool,
 }
 
 impl Details {
@@ -67,6 +68,7 @@ impl Details {
             since: status.at_ms,
             answered: status.peer_last_seen_ms,
             parts: parts(&status.status),
+            take_over: status.take_over,
         }
     }
 }
@@ -127,6 +129,7 @@ pub(super) fn Standby(
                                 None => format!("No reply from {} since startup", host.name),
                             }}</span>
                         </p>
+                        {(active==HostKind::Mac).then(||view!{<TakeOver details=details offline=offline />})}
                         <section class="standby-copies">
                             <h2>"Last good copies"</h2>
                             <Show when=move || stale.get()>
@@ -144,6 +147,63 @@ pub(super) fn Standby(
                 </div>
             }.into_any(),
         }}
+    }
+}
+
+#[component]
+fn TakeOver(details: RwSignal<Option<Details>>, offline: RwSignal<bool>) -> impl IntoView {
+    let enabled = move || details.with(|d| d.as_ref().is_some_and(|d| d.take_over));
+    let confirm = RwSignal::new(None::<String>);
+    let message = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let ask = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        message.set("Checking the copy and asking the Mac to stop and send its last copy…".into());
+        let body = serde_json::json!({"confirm":confirm.get_untracked()});
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = crate::api::exchange::<Value>(
+                &crate::settings::Settings::load(),
+                "POST",
+                "/api/host/take-over",
+                Some(body.to_string()),
+                11 * 60_000,
+            )
+            .await;
+            if busy.is_disposed() {
+                return;
+            }
+            confirm.set(None);
+            match result {
+                Ok(reply) => {
+                    let warning = reply["warning"].as_str().unwrap_or_default();
+                    if let Some(token) = reply["confirm"].as_str() {
+                        confirm.set(Some(token.to_owned()));
+                        message.set(format!("The Mac did not answer. Review the last reply and copy times. Only continue if the Mac is down. Changes since the last copy may be missing. {warning}"));
+                    } else {
+                        message.set(format!("The server is restarting as active. {warning}"));
+                        return;
+                    }
+                }
+                Err(e) => message.set(e.message()),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <Show when=enabled fallback=||view!{<p class="muted">"Take over is switched off."</p>}>
+            <section class="take-over">
+                <p role="status">{message}</p>
+                <button class="button is-primary" type="button" disabled=move ||offline.get()||busy.get() on:click=ask>
+                    {move || if confirm.get().is_some(){"Confirm take over"}else{"Take over"}}
+                </button>
+                <Show when=move ||confirm.get().is_some()>
+                    <button type="button" class="button" disabled=busy on:click=move |_|{confirm.set(None);message.set(String::new());}>"Cancel"</button>
+                </Show>
+            </section>
+        </Show>
     }
 }
 

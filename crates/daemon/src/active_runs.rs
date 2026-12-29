@@ -21,7 +21,7 @@ use crate::{
 };
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Record {
+pub(crate) struct Record {
     #[serde(flatten)]
     run: InterruptedRun,
     options: RunOptions,

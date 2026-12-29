@@ -126,7 +126,7 @@ async fn standby_leaves_due_jobs_uploads_and_unreadable_work_alone() {
     assert_eq!(work_files(&state), before);
     assert!(!c.path(ROLE).exists());
 
-    // A switch ends this process. Only the next daemon can pick up the job.
+    // The next daemon can list the missed job, but only the user may send it.
     let role = switch(
         &c.path(ROLE),
         None,
@@ -140,6 +140,16 @@ async fn standby_leaves_due_jobs_uploads_and_unreadable_work_alone() {
     let home = std::mem::replace(&mut c.home, tempfile::tempdir().unwrap());
     let c = start(home, "server");
     assert_eq!(c.json::<Value>("/api/host").await["at_ms"], role.at_ms);
+    let job = c.job(1).await;
+    assert!(job.overdue);
+    assert_eq!(c.times_sent("waiting prompt"), 0);
+    let send = json!({"send":true,"at_ms":job.next_ms});
+    assert_eq!(
+        c.call(TOKEN, Method::POST, "/api/jobs/1/overdue", send)
+            .await
+            .0,
+        200
+    );
     eventually(|| c.times_sent("waiting prompt") == 1).await;
     eventually(|| !expired.exists()).await;
 }

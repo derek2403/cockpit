@@ -98,7 +98,7 @@ pub(crate) fn append_context(text: String, extra: &str) -> String {
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
-pub(super) struct Ledger {
+pub(crate) struct Ledger {
     pub(super) messages: HashMap<String, Vec<PlanMessage>>,
     memory: HashMap<String, Vec<PlanNote>>,
     #[serde(default)]

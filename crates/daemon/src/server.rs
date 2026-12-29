@@ -247,7 +247,7 @@ async fn connection(
             // the drain while still tracking the socket until it flushes.
             let limit = if peer.acknowledging.load(Ordering::Acquire) {
                 drop(work);
-                crate::SHUTDOWN_LIMIT + LAST_WORDS
+                crate::SHUTDOWN_LIMIT + crate::host::takeover::COPY_LIMIT + LAST_WORDS
             } else {
                 LAST_WORDS
             };

@@ -17,7 +17,7 @@ mod history;
 mod keep;
 mod parts;
 mod pulls;
-mod rewind;
+pub(crate) mod rewind;
 mod snapshot;
 pub(crate) mod worktrees;
 

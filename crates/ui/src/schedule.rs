@@ -162,6 +162,17 @@ impl Schedule {
         });
     }
 
+    pub fn missed(self) -> bool {
+        self.jobs
+            .with(|jobs| jobs.iter().flatten().any(|job| job.overdue))
+    }
+
+    pub fn review(self, cockpit: Cockpit) {
+        cockpit.sidebar_open.set(false);
+        self.refresh(cockpit);
+        self.open.set(true);
+    }
+
     fn begin(self, job: Job) {
         self.error.set(None);
         self.form.set(Some(job));
@@ -202,6 +213,16 @@ impl Schedule {
             let result = match &request {
                 Request::Save(job) => api::save_job(&settings, job).await,
                 Request::Remove(id) => api::remove_job(&settings, *id).await,
+                Request::Decide(id, at, send) => {
+                    api::exchange(
+                        &settings,
+                        "POST",
+                        &format!("/api/jobs/{id}/overdue"),
+                        Some(serde_json::json!({"at_ms":at,"send":send}).to_string()),
+                        api::REQUEST_TIMEOUT_MS,
+                    )
+                    .await
+                }
                 Request::Run(id) => api::run_job(&settings, *id).await,
             };
             if self.busy.try_set(false).is_some() {
@@ -299,6 +320,7 @@ enum Request {
     Save(Box<Job>),
     Remove(u64),
     Run(u64),
+    Decide(u64, u64, bool),
 }
 
 fn blank(folder: String) -> Job {
@@ -313,6 +335,7 @@ fn blank(folder: String) -> Job {
             at_ms: now_ms() + HOUR,
         },
         paused: false,
+        overdue: false,
         next_ms: None,
         last: None,
     }
@@ -333,17 +356,14 @@ pub fn ScheduleButton() -> impl IntoView {
         schedule.jobs.with(|jobs| {
             let mut jobs = jobs.iter().flatten();
             jobs.any(|job| {
-                job.next_ms.is_none()
-                    && !job.paused
-                    && job.last.as_ref().is_some_and(|last| last.error.is_some())
+                job.overdue
+                    || job.next_ms.is_none()
+                        && !job.paused
+                        && job.last.as_ref().is_some_and(|last| last.error.is_some())
             })
         })
     });
-    let show = move |_| {
-        cockpit.sidebar_open.set(false);
-        schedule.refresh(cockpit);
-        schedule.open.set(true);
-    };
+    let show = move |_| schedule.review(cockpit);
     view! {
         <button type="button" class="rail-button schedule-button" aria-label="Scheduled prompts" title="Scheduled prompts: send one later, or again and again" on:click=show>
             <Icon glyph=Glyph::Clock />
@@ -422,6 +442,7 @@ fn JobList() -> impl IntoView {
     let row = move |job: Job| {
         let id = job.id;
         let next = job.next_ms;
+        let missed = next.filter(|_| job.overdue);
         let label = first_words(&job.text, 60);
         let how = match &job.when {
             When::Once { at_ms } => local_minute(*at_ms),
@@ -455,7 +476,8 @@ fn JobList() -> impl IntoView {
                 <div class="job-text">
                     <strong title=job.text.clone()>{label}</strong>
                     <span class="muted">{format!("{agent}{} \u{b7} {place} \u{b7} {how}", job.folder)}</span>
-                    {next.map(|at| view! {
+                    {missed.map(|at|view!{<span class="is-error">{format!("Due before takeover · {}",local_minute(at))}</span>})}
+                    {next.filter(|_|missed.is_none()).map(|at| view! {
                         <span title=local_minute(at)>{move || match at.saturating_sub(cockpit.now.get()) {
                             0 => "Sending\u{2026}".to_owned(),
                             left => format!("Next in {}", countdown(left)),
@@ -478,7 +500,12 @@ fn JobList() -> impl IntoView {
                         }
                     })}
                 </div>
-                {move || if asking.get() == Some(id) {
+                {move || if let Some(at)=missed {
+                    view!{<div class="job-actions">
+                        <button type="button" class="button is-small is-primary" disabled=busy on:click=move |_|schedule.send(cockpit,Request::Decide(id,at,true))>"Send"</button>
+                        <button type="button" class="button is-small" disabled=busy on:click=move |_|schedule.send(cockpit,Request::Decide(id,at,false))>"Skip"</button>
+                    </div>}.into_any()
+                } else if asking.get() == Some(id) {
                     view! {
                         <div class="job-actions">
                             <button type="button" class="button is-small" disabled=busy on:click=move |_| schedule.send(cockpit, Request::Remove(id))>"Delete"</button>

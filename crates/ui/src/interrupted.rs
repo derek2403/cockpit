@@ -80,14 +80,21 @@ pub fn InterruptedChats() -> impl IntoView {
         }
     });
     view! {
-        <Show when=move || count.get() != 0>
-            <button class="interrupted-bar" type="button" aria-haspopup="dialog" on:click=move |_| open.set(true)>
+        <Show when=move || count.get() != 0 || cockpit.schedule.missed()>
+            <div class="interrupted-bar">
+            <Show when=move || cockpit.schedule.missed()>
+                <button type="button" aria-haspopup="dialog" on:click=move |_|cockpit.schedule.review(cockpit)>"Overdue schedules"</button>
+            </Show>
+            <Show when=move || count.get() != 0>
+            <button type="button" aria-haspopup="dialog" on:click=move |_| open.set(true)>
                 {move || match count.get(){
                     1 => "1 interrupted chat".into(),
                     n => format!("{n} interrupted chats"),
                 }}
-                " · Review"
+                {move || (!cockpit.schedule.missed()).then_some(" · Review")}
             </button>
+            </Show>
+            </div>
         </Show>
         <dialog class="dialog interrupted-dialog" node_ref=dialog aria-labelledby="interrupted-title" on:close=move |_| open.set(false)>
             <div class="dialog-head">

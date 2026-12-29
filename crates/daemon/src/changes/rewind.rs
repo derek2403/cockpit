@@ -44,7 +44,7 @@ pub(super) struct Request {
 
 type Files = BTreeMap<String, String>;
 #[derive(Serialize, Deserialize)]
-struct Snapshot {
+pub(crate) struct Snapshot {
     folder: PathBuf,
     session: String,
     head: Option<String>,

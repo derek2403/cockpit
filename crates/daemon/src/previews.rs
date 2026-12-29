@@ -56,7 +56,7 @@ struct Entry {
 /// `previews.json` in the state directory. It has an entry before Tailscale does, so that none
 /// is forgotten in a crash.
 #[derive(Default, Serialize, Deserialize)]
-struct Saved {
+pub(crate) struct Saved {
     entries: Vec<Entry>,
 }
 

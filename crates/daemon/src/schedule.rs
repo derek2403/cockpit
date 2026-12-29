@@ -37,7 +37,7 @@ const PASSED: &str = "That time has already passed";
 const BUSY: &str = "Left out, as the chat was still busy";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Saved {
+pub(crate) struct Saved {
     last_id: u64,
     jobs: Vec<Job>,
 }
@@ -57,6 +57,21 @@ impl JobStore {
             path,
             changed: Notify::new(),
         }
+    }
+
+    pub(crate) fn load_for_host(dir: &Path, role: Option<&crate::host::Role>) -> Self {
+        let store = Self::load(dir);
+        if let Some(role) =
+            role.filter(|r| r.active == protocol::HostKind::Server && r.base.is_some())
+        {
+            let mut current = lock(&store.current);
+            for job in &mut current.jobs {
+                if job.next_ms.is_some_and(|at| at <= role.at_ms) {
+                    job.overdue = true;
+                }
+            }
+        }
+        store
     }
 
     fn list(&self) -> Vec<Job> {
@@ -81,7 +96,7 @@ impl JobStore {
 
     /// Takes out what is due and moves it on to its next time. Blocking.
     fn take_due(&self, now: u64) -> io::Result<Vec<Job>> {
-        let is_due = |job: &Job| job.next_ms.is_some_and(|at| at <= now);
+        let is_due = |job: &Job| !job.overdue && job.next_ms.is_some_and(|at| at <= now);
         if !lock(&self.current).jobs.iter().any(is_due) {
             return Ok(Vec::new());
         }
@@ -117,13 +132,19 @@ impl JobStore {
     /// When each of them is due next. Blocking.
     pub fn due(&self) -> Vec<u64> {
         let current = lock(&self.current);
-        current.jobs.iter().filter_map(|job| job.next_ms).collect()
+        current
+            .jobs
+            .iter()
+            .filter(|j| !j.overdue)
+            .filter_map(|job| job.next_ms)
+            .collect()
     }
 
     fn next(&self) -> Option<u64> {
         lock(&self.current)
             .jobs
             .iter()
+            .filter(|j| !j.overdue)
             .filter_map(|j| j.next_ms)
             .min()
     }
@@ -323,6 +344,7 @@ fn checked(state: &Shared, job: &mut Job) -> Result<(), String> {
             next.ok_or("There is no such date")?
         }
     };
+    job.overdue = false;
     job.next_ms = (!job.paused).then_some(next);
     Ok(())
 }
@@ -374,6 +396,12 @@ pub async fn save(
             }
             let old = saved.jobs.iter_mut().find(|old| old.id == job.id);
             let old = old.ok_or_else(not_found)?;
+            if old.overdue {
+                return Err(ApiFailure(
+                    StatusCode::CONFLICT,
+                    "Choose Send or Skip for the missed prompt first.".into(),
+                ));
+            }
             // Sent while it was being edited: not once more for the same time.
             if let When::Once { at_ms } = job.when
                 && old.when == job.when
@@ -409,13 +437,53 @@ pub async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<u64>) -> R
     .await?
 }
 
+/// A decision applies only to the occurrence shown to the user.
+#[derive(Deserialize)]
+pub struct Decision {
+    at_ms: u64,
+    send: bool,
+}
+
+pub async fn decide(
+    State(state): State<Shared>,
+    UrlPath(id): UrlPath<u64>,
+    Json(decision): Json<Decision>,
+) -> Reply<Vec<Job>> {
+    let shared = state.clone();
+    let job = blocking(move || {
+        let _role = shared.work_blocking()?;
+        let found = shared.jobs.change(|saved| {
+            let job = saved
+                .jobs
+                .iter_mut()
+                .find(|j| j.id == id && j.overdue && j.next_ms == Some(decision.at_ms))?;
+            job.overdue = false;
+            job.next_ms = match &job.when {
+                When::Once { .. } => None,
+                When::Cron { line } => Cron::parse(line).ok().and_then(|c| c.next(now_ms())),
+            };
+            Some(job.clone())
+        });
+        settle(&shared, found)
+    })
+    .await??
+    .ok_or_else(not_found)?;
+    if decision.send {
+        let _ = state.tasks.spawn(send(state.clone(), job, true)).await;
+    }
+    blocking(move || state.jobs.list()).await.map(Json)
+}
+
 /// Sends it now. One that was to be sent once is not sent again.
 pub async fn run_now(State(state): State<Shared>, UrlPath(id): UrlPath<u64>) -> Reply<Vec<Job>> {
     let shared = Arc::clone(&state);
     let job = blocking(move || {
         let _role = shared.work_blocking()?;
         let found = shared.jobs.change(|saved| {
-            let job = saved.jobs.iter_mut().find(|job| job.id == id)?;
+            let job = saved
+                .jobs
+                .iter_mut()
+                .find(|job| job.id == id && !job.overdue)?;
             if matches!(job.when, When::Once { .. }) {
                 job.next_ms = None;
             }
@@ -450,6 +518,7 @@ mod tests {
             options: Default::default(),
             when,
             paused: false,
+            overdue: false,
             next_ms: Some(1000),
             last: None,
         }

@@ -324,6 +324,8 @@ class Daemon:
 
     def start(self, release):
         env = settings(release, HOME, os.path.join(CONTROL, "role.json"), ADDRESS)
+        if os.environ.get("COCKPIT_TAKE_OVER") == "on":
+            env["COCKPIT_TAKE_OVER"] = "on"
         env.update({k: secret(k) for k in OURS if secret(k)})
         say("starting cockpit %s" % os.path.basename(release))
         self.process = subprocess.Popen([os.path.join(release, "cockpit")], cwd=release, env=env, stdin=subprocess.DEVNULL, umask=0o022)

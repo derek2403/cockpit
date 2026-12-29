@@ -18,7 +18,7 @@ use crate::state::{Shared, lock, now_ms, read_private, write_private};
 const MAX_FLAGS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct Raised {
+pub(crate) struct Raised {
     flag: RunFlag,
     at_ms: u64,
 }

@@ -22,7 +22,7 @@ use crate::{
 };
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct Saved {
+pub(crate) struct Saved {
     pinned: HashSet<String>,
     archived: HashSet<String>,
 }

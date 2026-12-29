@@ -51,7 +51,7 @@ const RETRY_MS: u64 = 15 * 60_000;
 const TOOL_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Saved {
+pub(crate) struct Saved {
     on: bool,
     /// The wake times that the Mac has from here.
     set: BTreeSet<u64>,

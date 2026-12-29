@@ -354,3 +354,245 @@ async fn split_blocks_both_hosts_until_a_dashboard_choice_joins_both_histories()
     assert_ne!(saved["switch"], left.switch);
     assert_ne!(saved["switch"], right.switch);
 }
+
+const TAKE: &str = "/api/host/take-over";
+
+fn standby(home: TempDir, mac: &str) -> Cockpit {
+    Cockpit::start_with(
+        home,
+        &[
+            ("COCKPIT_HOST", "server"),
+            ("COCKPIT_ROLE_FILE", ROLE),
+            ("COCKPIT_PEER_URL", mac),
+            ("COCKPIT_PEER_KEY", SERVER),
+            ("COCKPIT_PEER_SEND_KEY", MAC),
+            ("COCKPIT_TAKE_OVER", "on"),
+        ],
+    )
+}
+
+fn copy_note(c: &Cockpit, id: &str, state: &str) {
+    fs::write(
+        c.path("control/home.json"),
+        json!({"state":state,"copy":id,"commit":"old","problems":[]}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        c.path("control/status.json"),
+        json!({"copy":id,"checks":{"versions":{"commit":"new"}}}).to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn takeover_after_a_kill_resumes_the_chat_but_no_schedule() {
+    let home = prepare();
+    let old = switch(
+        &home.path().join(ROLE),
+        None,
+        HostKind::Mac,
+        Phase::Active,
+        None,
+    )
+    .unwrap();
+    let mut mac = paired(
+        home,
+        "mac",
+        "127.0.0.1:0",
+        &format!("http://{}", reserved_address()),
+    );
+    let other = prepare();
+    fs::create_dir(other.path().join("control")).unwrap();
+    fs::copy(mac.path(ROLE), other.path().join(ROLE)).unwrap();
+    let mut server = standby(other, &mac.url(""));
+    let mut ws = mac.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "queue").await;
+    mac.wait_for_file("started").await;
+    say(&mut ws, "pending", None).await;
+    next_list(&mut ws).await;
+    mac.process.kill().unwrap();
+    mac.process.wait().unwrap();
+
+    // The container mounts home at the same path. Translate for two isolated test homes.
+    let project = fs::read_dir(mac.path("cc/projects"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = server.write_transcript("app", ID, &[]);
+    let text = fs::read_to_string(project.join(format!("{ID}.jsonl")))
+        .unwrap()
+        .replace(
+            mac.path("").to_str().unwrap().trim_end_matches('/'),
+            server.path("").to_str().unwrap().trim_end_matches('/'),
+        );
+    fs::write(&log, format!("{text}{{\"partial\"")).unwrap();
+    let codex = server.path(".codex/sessions/year/month");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(codex.join("turn.jsonl"), "{}\nunfinished").unwrap();
+    fs::write(codex.join("empty.jsonl"), "partial").unwrap();
+    let outside = server.path("outside.jsonl");
+    fs::write(&outside, "outside").unwrap();
+    std::os::unix::fs::symlink(&outside, codex.join("link.jsonl")).unwrap();
+    fs::copy(
+        mac.path("state/active-runs.json"),
+        server.path("state/active-runs.json"),
+    )
+    .unwrap();
+    fs::remove_file(server.path("cc/.claude.json")).unwrap();
+    fs::create_dir_all(server.path(".cockpit/standby")).unwrap();
+    fs::write(
+        server.path(".cockpit/standby/trusted-folders.txt"),
+        format!("{}\n", server.path("Developer/app").display()),
+    )
+    .unwrap();
+    leave_jobs(
+        server.home.path(),
+        &[
+            due(once("overdue", now_ms() - 1000)),
+            due(yearly("missed repeat")),
+        ],
+    );
+    copy_note(&server, "latest", "complete");
+    let (status, first) = server.call(TOKEN, Method::POST, TAKE, json!({})).await;
+    assert_eq!(status, 200, "{first}");
+    assert!(first["confirm"].is_string() && first["warning"].is_string());
+    assert_eq!(
+        fs::read_to_string(codex.join("turn.jsonl")).unwrap(),
+        "{}\nunfinished"
+    );
+    let (status, response) = server
+        .call(
+            TOKEN,
+            Method::POST,
+            TAKE,
+            json!({"confirm":first["confirm"]}),
+        )
+        .await;
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["active"], "server");
+    stopped(&mut server).await;
+    let role: Value = serde_json::from_slice(&fs::read(server.path(ROLE)).unwrap()).unwrap();
+    assert_eq!(role["parent"], old.switch);
+    assert_eq!(role["base"], "latest");
+    assert_eq!(fs::read_to_string(&log).unwrap(), text);
+    assert_eq!(
+        fs::read_to_string(codex.join("turn.jsonl")).unwrap(),
+        "{}\n"
+    );
+    assert_eq!(fs::metadata(codex.join("empty.jsonl")).unwrap().len(), 0);
+    assert_eq!(fs::read_to_string(outside).unwrap(), "outside");
+
+    let server = restart_paired(&mut server, "server", &mac.url(""));
+    let runs = server.json::<Value>("/api/interrupted").await;
+    assert_eq!(runs[0]["messages"][0]["text"], "pending");
+    let mut ws = server.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "continue here").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    assert!(read_trimmed(&server.path("args")).contains("--resume"));
+    assert_eq!(server.times_sent("continue here"), 1);
+    for text in ["overdue", "missed repeat", "pending"] {
+        assert_eq!(server.times_sent(text), 0);
+    }
+    let jobs = server.json::<Vec<Job>>("/api/jobs").await;
+    assert!(jobs.iter().all(|j| j.overdue));
+    for job in jobs {
+        let path = format!("/api/jobs/{}/overdue", job.id);
+        let decision = json!({"at_ms":job.next_ms,"send":job.id==1});
+        assert_eq!(
+            server
+                .call(TOKEN, Method::POST, &path, decision.clone())
+                .await
+                .0,
+            200
+        );
+        assert_ne!(
+            server.call(TOKEN, Method::POST, &path, decision).await.0,
+            200
+        );
+    }
+    eventually(|| server.times_sent("overdue") == 1).await;
+    assert_eq!(server.times_sent("missed repeat"), 0);
+    assert!(server.job(2).await.next_ms.unwrap() > now_ms());
+    let mut mac = restart_paired(&mut mac, "mac", &server.url(""));
+    stopped(&mut mac).await;
+    let mac = restart_paired(&mut mac, "mac", &server.url(""));
+    assert_eq!(mac.get("/api/folders").await.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn takeover_refuses_disabled_busy_incomplete_or_incompatible_copies() {
+    let (mac, off) = pair(prepare());
+    assert_eq!(off.call(TOKEN, Method::POST, TAKE, json!({})).await.0, 400);
+    let c = standby(prepare(), &mac.url(""));
+    copy_note(&c, "one", "complete");
+    let log = c.write_transcript("app", ID, &[]);
+    fs::write(&log, "unfinished").unwrap();
+    let lock = fs::File::open(c.path("control/lock")).unwrap();
+    lock.lock().unwrap();
+    let attempt = async || c.call(TOKEN, Method::POST, TAKE, json!({})).await;
+    let (status, body) = timeout(Duration::from_secs(2), attempt()).await.unwrap();
+    assert_eq!(status, 400);
+    assert!(body["error"].as_str().unwrap().contains("lock"));
+    drop(lock);
+    copy_note(&c, "one", "applying");
+    assert_eq!(attempt().await.0, 400);
+    copy_note(&c, "one", "complete");
+    fs::write(c.path("state/jobs.json"), r#"{"new_format":true}"#).unwrap();
+    assert!(
+        attempt().await.1["error"]
+            .as_str()
+            .unwrap()
+            .contains("jobs.json")
+    );
+    assert!(!c.path(ROLE).exists() && !mac.path(ROLE).exists());
+    assert_eq!(fs::read_to_string(log).unwrap(), "unfinished");
+    assert!(!c.path("state/jobs.unreadable.json").exists());
+}
+
+#[tokio::test]
+async fn takeover_asks_a_live_mac_for_a_final_copy_after_draining() {
+    let mut mac = paired(
+        prepare(),
+        "mac",
+        "127.0.0.1:0",
+        &format!("http://{}", reserved_address()),
+    );
+    let mut server = standby(prepare(), &mac.url(""));
+    copy_note(&server, "before", "complete");
+    let mut ws = mac.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    mac.wait_for_file("started").await;
+    fs::create_dir_all(mac.path(".cockpit/standby")).unwrap();
+    let script = mac.path(".cockpit/standby/copy.sh");
+    fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+set -eu
+test "$1" = --last
+test "$(cat state/active-runs.json)" = '[]'
+test -z "${{COCKPIT_PEER_KEY:-}}"
+cd '{}'
+printf '%s' '{{"state":"complete","copy":"last"}}' > home.json
+printf '%s' '{{"copy":"last"}}' > status.json
+"#,
+            server.path("control").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
+    let (status, reply) = server.call(TOKEN, Method::POST, TAKE, json!({})).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["active"], "server");
+    stopped(&mut mac).await;
+    stopped(&mut server).await;
+    let role =
+        |c: &Cockpit| serde_json::from_slice::<Value>(&fs::read(c.path(ROLE)).unwrap()).unwrap();
+    assert_eq!(role(&mac)["switch"], role(&server)["switch"]);
+    assert_eq!(role(&server)["base"], "last");
+}

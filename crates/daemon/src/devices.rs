@@ -49,7 +49,7 @@ struct Device {
 
 /// `devices.json` in the state directory.
 #[derive(Default, Serialize, Deserialize)]
-struct Stored {
+pub(crate) struct Stored {
     /// Fingerprint of the main token. Replacing that one signs out every device.
     token: String,
     devices: Vec<Device>,

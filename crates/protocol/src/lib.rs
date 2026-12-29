@@ -748,6 +748,9 @@ pub struct Job {
     pub when: When,
     #[serde(default)]
     pub paused: bool,
+    /// Missed before takeover. Only an explicit decision advances this occurrence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overdue: bool,
     /// Decided by the daemon; `None` if it will not be sent by itself any more.
     #[serde(default)]
     pub next_ms: Option<u64>,

@@ -105,6 +105,8 @@ struct Status {
     host: HostKind,
     active: HostKind,
     phase: String,
+    #[serde(default)]
+    take_over: bool,
     peer_url: Option<String>,
     at_ms: Option<u64>,
     peer_last_seen_ms: Option<u64>,

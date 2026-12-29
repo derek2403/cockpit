@@ -58,7 +58,7 @@ pub struct PushStore {
 
 /// `push.json` in the state directory.
 #[derive(Default, Serialize, Deserialize)]
-struct Stored {
+pub(crate) struct Stored {
     token: String,
     devices: Vec<Subscriber>,
 }

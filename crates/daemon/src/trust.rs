@@ -38,7 +38,7 @@ struct Project {
 
 /// `trusted.json` in the state directory.
 #[derive(Default, Serialize, Deserialize)]
-struct Confirmed {
+pub(crate) struct Confirmed {
     folders: BTreeSet<String>,
     /// Folders made anew by cockpit. What the CLI knows of them and of what is in them is
     /// about earlier ones at the same place.
@@ -100,6 +100,7 @@ pub struct TrustStore {
     claude: Source<HashSet<String>>,
     claude_legacy: Source<HashSet<String>>,
     confirmed: Source<Confirmed>,
+    copied: Option<PathBuf>,
     writer: Mutex<()>,
 }
 
@@ -108,6 +109,8 @@ impl TrustStore {
         Self {
             claude: Source::new(config.claude_json.clone(), parse_claude),
             claude_legacy: Source::new(config.claude_dir.join(".config.json"), parse_claude),
+            copied: (config.host == protocol::HostKind::Server)
+                .then(|| config.home.join(".cockpit/standby/trusted-folders.txt")),
             confirmed: Source::new(config.state_dir.join("trusted.json"), parse),
             writer: Mutex::default(),
         }
@@ -126,6 +129,12 @@ impl TrustStore {
             Some((false, false)) => {
                 let theirs = self.claude().ask(|trusted| trusted.contains(folder));
                 theirs == Some(true)
+                    || self.copied.as_ref().is_some_and(|path| {
+                        crate::safe_fs::read(path, 16 << 20).is_ok_and(|data| {
+                            data.split(|b| *b == b'\n')
+                                .any(|line| line == folder.as_bytes())
+                        })
+                    })
             }
             // Without our file nobody knows whether the CLI means this very folder.
             Some((false, true)) | None => false,
@@ -214,6 +223,7 @@ mod tests {
         TrustStore {
             claude: Source::new(dir.join(".claude.json"), parse_claude),
             claude_legacy: Source::new(dir.join(".config.json"), parse_claude),
+            copied: None,
             confirmed: Source::new(dir.join("state/trusted.json"), parse),
             writer: Mutex::default(),
         }

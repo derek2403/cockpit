@@ -206,7 +206,12 @@ impl Web {
                         tracing::error!("Could not persist interrupted cards: {e}");
                         return false;
                     }
-                    return app.handover_saved();
+                    if !app.handover_saved() {
+                        return false;
+                    }
+                    if app.last_copy.load(std::sync::atomic::Ordering::Acquire) {
+                        return host::takeover::send_last(&app.config).await;
+                    }
                 }
                 true
             })
