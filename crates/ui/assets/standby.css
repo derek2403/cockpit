@@ -1,0 +1,220 @@
+/* Paired hosts share the existing header height, including in the phone layout. */
+.host-badge,
+.host-badge > span,
+.host-badge a,
+.peer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.host-badge {
+  gap: 10px;
+  font-size: var(--size-meta);
+}
+
+.host-badge > span::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  background: var(--ok);
+  border-radius: 50%;
+}
+
+.host-badge.is-standby > span::before {
+  background: var(--quiet);
+}
+
+.host-badge.is-offline > span::before {
+  background: var(--error);
+}
+
+.host-badge a,
+.peer-link {
+  gap: 3px;
+  color: var(--link);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.host-badge a {
+  min-height: var(--control);
+}
+
+.peer-link {
+  margin-inline-start: 0.4em;
+}
+
+.host-badge a:hover,
+.peer-link:hover {
+  text-decoration: underline;
+}
+
+.standby {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  background: var(--side);
+}
+
+.standby .topbar {
+  justify-content: space-between;
+  padding-inline: calc(var(--left) + 18px) calc(var(--right) + 12px);
+  background: var(--bg);
+}
+
+.standby .brand {
+  width: auto;
+}
+
+.standby .wordmark {
+  margin-right: 10px;
+}
+
+.standby .topbar .theme-button {
+  display: inline-grid;
+}
+
+.standby main {
+  overflow: auto;
+  padding: clamp(30px, 8vh, 88px) calc(var(--right) + 20px) calc(var(--bottom) + 32px) calc(var(--left) + 20px);
+}
+
+.standby main > * {
+  max-width: 616px;
+  margin-inline: auto;
+}
+
+.standby-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.standby-summary h1 {
+  color: var(--strong);
+  font-size: clamp(1.4rem, 4vw, 1.75rem);
+  line-height: 1.3;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+}
+
+.standby-summary p,
+.standby-contact {
+  margin-top: 6px;
+  color: var(--muted);
+}
+
+.standby-summary a {
+  min-height: 36px;
+  text-decoration: none;
+}
+
+.standby-contact,
+.copy-warning,
+.standby-copies strong {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+
+.standby-copies {
+  margin-top: 32px;
+}
+
+.standby-copies h2 {
+  font-size: var(--size-title);
+  font-weight: 600;
+  color: var(--strong);
+}
+
+.copy-warning {
+  margin-top: 8px;
+}
+
+.standby-copies ul {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.standby-copies li {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  overflow-wrap: anywhere;
+  font-size: var(--size-text);
+}
+
+.standby-copies li + li {
+  border-top: 1px solid var(--line);
+}
+
+.standby-copies li > .icon,
+.standby-copies strong {
+  color: var(--muted);
+}
+
+.standby-copies strong {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  font-size: var(--size-ui);
+}
+
+.copy-warning,
+.standby-copies .is-stale strong {
+  color: var(--high);
+}
+
+@media (max-width: 800px) {
+  .app .brand:has(.host-badge) .logo {
+    display: none;
+  }
+
+  .app .host-badge {
+    position: relative;
+    flex-direction: column;
+    align-items: start;
+    gap: 0;
+    padding-inline: 3px;
+    font-size: var(--size-label);
+    line-height: 16px;
+  }
+
+  .app .host-badge a {
+    min-height: auto;
+    padding-left: 11px;
+  }
+
+  .app .host-badge a::before {
+    content: "";
+    position: absolute;
+    inset: -6px 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .standby main {
+    padding-top: 32px;
+  }
+
+  .standby-summary a {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .standby-contact {
+    margin-top: 14px;
+  }
+
+  .standby-copies li {
+    padding-inline: 12px;
+    gap: 9px;
+  }
+}

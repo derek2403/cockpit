@@ -436,7 +436,7 @@ fn Card(chat: Chat, question: Question, codex: bool) -> impl IntoView {
                 <p class="ask-more">{scroll_note.get_value()}</p>
             </Show>
             {move || failed.get().map(|reason| view! {
-                <div class="error-box" role="alert"><span>{reason}</span></div>
+                <div class="error-box" role="alert"><span>{reason}<Show when=move || !chat.connected.get()><crate::host::PeerLink /></Show></span></div>
             })}
             <div class="ask-foot">
                 {field.map(|label| view! {

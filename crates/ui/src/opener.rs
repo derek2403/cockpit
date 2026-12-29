@@ -233,7 +233,7 @@ pub fn CloneDialog() -> impl IntoView {
                     }}
                 </p>
                 {move || error.get().map(|error| view! {
-                    <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}</span></div>
+                    <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}<crate::host::OfflineLink /></span></div>
                 })}
                 <button type="submit" class="button is-primary" disabled=move || busy.get() || url.with(|url| url.trim().is_empty())>
                     {move || if busy.get() { "Cloning\u{2026}" } else { "Clone and open" }}
@@ -594,7 +594,7 @@ fn Browser() -> impl IntoView {
             <Show when=move || opener.error.with(Option::is_some)>
                 <div class="error-box" role="alert">
                     <Icon glyph=Glyph::Alert />
-                    <span>{move || opener.error.get()}</span>
+                    <span>{move || opener.error.get()}<crate::host::OfflineLink /></span>
                 </div>
             </Show>
             <div class="places" node_ref=list tabindex="-1" role="region" aria-label="Folders">

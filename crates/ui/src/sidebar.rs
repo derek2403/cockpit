@@ -98,7 +98,9 @@ pub fn ChatsPage() -> impl IntoView {
                     <FolderRow name=name />
                 </For>
             </ul>
-            {move || message().map(|text| view! { <p class="sidebar-note">{text}</p> })}
+            {move || message().map(|text| view! { <p class="sidebar-note">{text}
+                <crate::host::OfflineLink />
+            </p> })}
             <button type="button" class="foot-button clone-button" on:click=move |_| cockpit.opener.cloning.set(true)>
                 <Icon glyph=Glyph::Download />
                 <span>"Clone repository\u{2026}"</span>

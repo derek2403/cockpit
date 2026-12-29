@@ -333,7 +333,12 @@ pub fn NoTerminal() -> impl IntoView {
                     crate::host::current().name
                 ),
             };
-            return view! { <div class="term-none"><p role="status">{text}</p></div> }.into_any();
+            return view! {
+                <div class="term-none">
+                    <p role="status">{text}</p>
+                    {(cockpit.connection.get() == Connection::Offline).then(|| view! { <crate::host::PeerLink /> })}
+                </div>
+            }.into_any();
         }
         if tabs.is_full(cockpit) {
             return view! {

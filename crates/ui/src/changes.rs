@@ -926,7 +926,7 @@ pub fn GitPage() -> impl IntoView {
                 <discard::Outcome review=review />
             </div>
             <div class="changes-body">
-                {move || error().map(|error| view! { <p class="error-box" role="alert"><span>{error}</span></p> })}
+                {move || error().map(|error| view! { <p class="error-box" role="alert"><span>{error}<crate::host::OfflineLink /></span></p> })}
                 <Show when=move || has_files.get() fallback=move || view! { <p class="left-note">{nothing}</p> }>
                     <ChangedFiles review=review />
                     {move || left_out().map(|note| view! { <p class="changes-note">{note}</p> })}

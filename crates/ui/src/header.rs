@@ -3,6 +3,7 @@
 use leptos::prelude::*;
 
 use crate::files::FilesButton;
+use crate::host::{Pairing, Peer, labels};
 use crate::icons::{Glyph, Icon, Logo};
 use crate::mac::MacButton;
 use crate::opener::{Standing, standing};
@@ -15,6 +16,8 @@ use crate::update::UpdateButton;
 #[component]
 pub fn Header() -> impl IntoView {
     let cockpit = use_cockpit();
+    let paired = expect_context::<Pairing>();
+    let offline = paired.offline();
     let connection = move || match cockpit.connection.get() {
         Connection::Online => (
             "connection is-online",
@@ -46,9 +49,14 @@ pub fn Header() -> impl IntoView {
             <div class="brand">
                 <Logo />
                 <h1 class="wordmark">"cockpit"</h1>
-                <p class=move || connection().0 role="status" title=move || connection().1>
-                    <i aria-hidden="true"></i><span class="conn-text">{move || connection().1}</span>
-                </p>
+                {move || match paired.peer.get() {
+                    Some(peer) => view! { <HostBadge peer=peer standby=false offline=offline /> }.into_any(),
+                    None => view! {
+                        <p class=move || connection().0 role="status" title=move || connection().1>
+                            <i aria-hidden="true"></i><span class="conn-text">{move || connection().1}</span>
+                        </p>
+                    }.into_any(),
+                }}
             </div>
             <Show when=move || has_folder.get() fallback=|| view! { <span class="spacer"></span> }>
                 <Show when=move || cockpit.planning() fallback=||view!{ <ChatBar /> }>
@@ -76,5 +84,28 @@ pub fn Header() -> impl IntoView {
             <MacButton />
             <ThemeButton />
         </header>
+    }
+}
+
+#[component]
+pub(crate) fn HostBadge(peer: Peer, standby: bool, offline: Signal<bool>) -> impl IntoView {
+    let here = crate::host::current().title;
+    let other = labels(peer.kind);
+    let status = move || {
+        if offline.get() {
+            "offline"
+        } else if standby {
+            "on standby"
+        } else {
+            "active"
+        }
+    };
+    view! {
+        <div class="host-badge" class:is-offline=offline class:is-standby=standby>
+            <span role="status">{move || format!("{here} {}", status())}</span>
+            <a href=peer.url target="_blank" rel="noopener noreferrer" aria-label=format!("Open {}", other.name)>
+                {other.title}<span aria-hidden="true">"↗"</span>
+            </a>
+        </div>
     }
 }

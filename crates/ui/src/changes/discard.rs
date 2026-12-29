@@ -229,7 +229,7 @@ pub fn Outcome(review: Review) -> impl IntoView {
             }
             .into_any(),
             Err(words) => view! {
-                <div class="error-box" tabindex="0"><span>{words}</span></div>
+                <div class="error-box" tabindex="0"><span>{words}<crate::host::OfflineLink /></span></div>
             }
             .into_any(),
         })

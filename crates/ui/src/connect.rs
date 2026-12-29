@@ -74,6 +74,7 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
     let base = RwSignal::new(stored.base);
     let token = RwSignal::new(stored.token);
     let error = RwSignal::new(None::<String>);
+    let peer = RwSignal::new(None::<crate::host::Peer>);
     let busy = RwSignal::new(false);
 
     let mixed = move || {
@@ -83,6 +84,7 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
         if busy.get_untracked() {
             return;
         }
+        peer.set(None);
         let parsed = parse_base(&base.get_untracked()).and_then(|base| {
             let base = if base.is_empty() {
                 published.clone()
@@ -118,12 +120,18 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
                     crate::host::select(kind);
                     on_change.run(Settings::load());
                 }
-                Err(Failure::Unauthorized) => error.set(Some(format!("{} did not accept this access token.", crate::host::labels(kind).subject))),
-                Err(Failure::Unreachable) => error.set(Some(format!(
-                    "No answer from {}. Check that {}, that Tailscale is connected, and that cockpit allows this page as ALLOWED_ORIGIN.",
-                    settings.origin(&page_origin()),
-                    crate::host::labels(kind).connection_check,
+                Err(Failure::Unauthorized) => error.set(Some(format!(
+                    "{} did not accept this access token.",
+                    crate::host::labels(kind).subject
                 ))),
+                Err(Failure::Unreachable) => {
+                    peer.set(crate::host::cached(&settings, kind));
+                    error.set(Some(format!(
+                        "No answer from {}. Check that {}, that Tailscale is connected, and that cockpit allows this page as ALLOWED_ORIGIN.",
+                        settings.origin(&page_origin()),
+                        crate::host::labels(kind).connection_check,
+                    )));
+                }
                 Err(failure) => error.set(Some(failure.message())),
             }
         });
@@ -185,7 +193,9 @@ fn ConnectForm(on_change: Callback<Settings>) -> impl IntoView {
             <Show when=move || error.with(Option::is_some)>
                 <div class="error-box" role="alert">
                     <Icon glyph=Glyph::Alert />
-                    <span>{move || error.get()}</span>
+                    <span>{move || error.get()}
+                        {move || peer.get().map(|other| other.link("peer-link"))}
+                    </span>
                 </div>
             </Show>
             <button type="submit" class="button is-primary" disabled=busy>

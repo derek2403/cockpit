@@ -238,7 +238,7 @@ fn Section(uptime: RwSignal<Option<String>>) -> impl IntoView {
     view! {
         <section class="group" aria-label="Status">
             {move || error.get().map(|error| view! {
-                <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}</span></div>
+                <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}<crate::host::OfflineLink /></span></div>
             })}
             {move || match status.with(|s| s.as_ref().map(|s| s.temperature)) {
                 _ if !crate::host::is_mac() => None,
@@ -347,7 +347,7 @@ fn Awake(battery: Memo<Option<Battery>>) -> impl IntoView {
             </div>
             <Choices name="Keep awake" offers=offers current=current choose=choose />
             {move || error.get().map(|error| view! {
-                <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}</span></div>
+                <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}<crate::host::OfflineLink /></span></div>
             })}
             {move || battery.get().filter(|battery| !battery.on_power).map(|battery| view! {
                 <p class="mac-warning">

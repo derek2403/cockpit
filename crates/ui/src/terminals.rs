@@ -250,7 +250,7 @@ pub fn TerminalList() -> impl IntoView {
             <Show when=move || terminals.error.with(Option::is_some)>
                 <div class="error-box" role="alert">
                     <Icon glyph=Glyph::Alert />
-                    <span>{move || terminals.error.get()}</span>
+                    <span>{move || terminals.error.get()}<crate::host::OfflineLink /></span>
                 </div>
             </Show>
             <Show when=move || cockpit.tabs.is_full(cockpit)>

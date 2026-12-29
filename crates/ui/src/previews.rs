@@ -231,7 +231,7 @@ fn Sites() -> impl IntoView {
         <Show when=move || error.with(Option::is_some)>
             <div class="error-box" role="alert">
                 <Icon glyph=Glyph::Alert />
-                <span>{move || error.get()}</span>
+                <span>{move || error.get()}<crate::host::OfflineLink /></span>
             </div>
         </Show>
         <ul class="preview-list" aria-label=format!("Web servers on {}", crate::host::current().name)>

@@ -1311,7 +1311,7 @@ pub fn ChatView(folder: String, session: String) -> impl IntoView {
                             Phase::Failed(reason) => view! {
                                 <div class="empty">
                                     <h2>"This chat could not be loaded"</h2>
-                                    <p>{reason}</p>
+                                    <p>{reason}<crate::host::OfflineLink /></p>
                                     <button type="button" class="button" on:click=move |_| chat.retry()>"Try again"</button>
                                 </div>
                             }.into_any(),

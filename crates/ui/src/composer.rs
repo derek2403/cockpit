@@ -439,7 +439,9 @@ pub fn Composer(
             <Show when=move || chat.rejected.with(Option::is_some)>
                 <div class="error-box" role="alert">
                     <Icon glyph=Glyph::Alert />
-                    <span>{move || chat.rejected.get()}</span>
+                    <span>{move || chat.rejected.get()}
+                        <Show when=move || !connected()><crate::host::PeerLink /></Show>
+                    </span>
                     <button type="button" class="icon-button" aria-label="Dismiss" on:click=move |_| chat.rejected.set(None)>
                         <Icon glyph=Glyph::Close />
                     </button>
@@ -447,7 +449,7 @@ pub fn Composer(
             </Show>
             // Always there, so that nothing moves when work starts and ends.
             <div class="activity">
-                <span class="time" role="status">{status}</span>
+                <span class="time" role="status">{status}<crate::host::OfflineLink /></span>
                 <Show when=move || tasks.with(|text| !text.is_empty())>
                     <button type="button" class="more running-tasks" title="Show them in the panel" on:click=move |_| side.show_tasks()>
                         <span>{tasks}</span>

@@ -383,7 +383,9 @@ fn SignIn(phase: RwSignal<Phase>, sign_in: Callback<(String, String)>) -> impl I
         <form class="connect-form mac-screen-form" on:submit=move |event| { event.prevent_default(); submit() }>
             <h2>"Screen of the Mac"</h2>
             {move || trouble().map(|trouble| view! {
-                <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{trouble.words()}</span></div>
+                <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{trouble.words()}
+                    {matches!(trouble, Trouble::Unreachable | Trouble::Lost).then(|| view! { <crate::host::PeerLink /> })}
+                </span></div>
             })}
             <label>
                 <span>"User name on the Mac"</span>

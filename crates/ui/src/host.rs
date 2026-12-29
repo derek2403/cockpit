@@ -1,4 +1,6 @@
 //! One daemon per page. Resolve it before mounting even the sign-in screen.
+mod standby;
+
 use std::cell::Cell;
 
 use leptos::prelude::*;
@@ -104,6 +106,10 @@ struct Status {
     active: HostKind,
     phase: String,
     peer_url: Option<String>,
+    at_ms: Option<u64>,
+    peer_last_seen_ms: Option<u64>,
+    #[serde(default)]
+    status: serde_json::Value,
     note: Option<String>,
     switch: Option<String>,
     split_with: Option<String>,
@@ -131,6 +137,74 @@ impl Status {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct Peer {
+    pub url: String,
+    pub kind: HostKind,
+}
+
+fn peer_key(settings: &Settings) -> String {
+    format!("cockpit.peer.{}", settings.origin(&page_origin()))
+}
+
+// Cache only an origin, never a sign-in link or the current role. Validate
+// on read too, since localStorage can be changed outside this page.
+fn peer_at(host: HostKind, url: &str) -> Option<Peer> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return None;
+    }
+    let kind = match host {
+        HostKind::Mac => HostKind::Server,
+        HostKind::Server => HostKind::Mac,
+    };
+    Some(Peer {
+        url: crate::settings::parse_base(url).ok()?,
+        kind,
+    })
+}
+
+pub(crate) fn cached(settings: &Settings, host: HostKind) -> Option<Peer> {
+    peer_at(host, &storage::get(&peer_key(settings))?)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Pairing {
+    pub peer: RwSignal<Option<Peer>>,
+    pub offline: RwSignal<bool>,
+}
+
+impl Pairing {
+    pub fn offline(self) -> Signal<bool> {
+        let connection = crate::state::use_cockpit().connection;
+        Signal::derive(move || {
+            self.offline.get() || connection.get() == crate::state::Connection::Offline
+        })
+    }
+}
+
+impl Peer {
+    pub fn link(self, class: &'static str) -> impl IntoView {
+        view! {
+            <a class=class href=self.url target="_blank" rel="noopener noreferrer">
+                {format!("Open {}", labels(self.kind).name)}<span aria-hidden="true">"↗"</span>
+            </a>
+        }
+    }
+}
+
+#[component]
+pub(crate) fn PeerLink() -> impl IntoView {
+    let paired = expect_context::<Pairing>();
+    move || paired.peer.get().map(|peer| peer.link("peer-link"))
+}
+
+/// Dialogs can cover the header while the daemon is unreachable.
+#[component]
+pub(crate) fn OfflineLink() -> impl IntoView {
+    let offline = expect_context::<Pairing>().offline();
+    view! { <Show when=move || offline.get()><PeerLink /></Show> }
+}
+
 /// Keep the choice available even when the standby daemon serves no work
 /// routes. A background poll must never remount an unchanged dashboard.
 #[component]
@@ -140,10 +214,16 @@ pub(crate) fn HostPage(
 ) -> impl IntoView {
     let page = RwSignal::new(None::<Page>);
     let note = RwSignal::new(None::<String>);
+    let peer = RwSignal::new(cached(&Settings::load(), KIND.get()));
+
+    let standby = RwSignal::new(None);
+    let offline = RwSignal::new(false);
+    provide_context(Pairing { peer, offline });
     spawn_local(async move {
         while !page.is_disposed() {
+            let settings = Settings::load();
             let status = api::exchange::<Status>(
-                &Settings::load(),
+                &settings,
                 "GET",
                 "/api/host",
                 None,
@@ -153,8 +233,23 @@ pub(crate) fn HostPage(
             if page.is_disposed() {
                 return;
             }
+            if Settings::load() != settings {
+                continue;
+            }
             match status {
                 Ok(status) => {
+                    let other = status
+                        .peer_url
+                        .as_deref()
+                        .and_then(|url| peer_at(status.host, url));
+                    if peer.get_untracked() != other {
+                        storage::set(&peer_key(&settings), other.as_ref().map_or("", |p| &p.url));
+                        peer.set(other.clone());
+                    }
+                    offline.set(false);
+                    if status.host != status.active && status.phase != "split" {
+                        standby.set(other.map(|peer| standby::Details::new(&status, peer)));
+                    }
                     let next = Some(status.page());
                     if page.get_untracked() != next {
                         page.set(next);
@@ -170,8 +265,12 @@ pub(crate) fn HostPage(
                     gate.set(crate::state::Gate::Rejected);
                     return;
                 }
-                Err(_) if page.get_untracked().is_none() => page.set(Some(Page::Work)),
-                Err(_) => {}
+                Err(error) => {
+                    offline.set(error == api::Failure::Unreachable);
+                    if page.get_untracked().is_none() {
+                        page.set(Some(Page::Work));
+                    }
+                }
             }
             crate::dom::sleep(3000).await;
         }
@@ -186,11 +285,7 @@ pub(crate) fn HostPage(
                 })}
             }.into_any(),
             Some(Page::Standby(active)) => view! {
-                <main class="connect"><section class="connect-card">
-                    <crate::icons::Logo />
-                    <h1>"On standby"</h1>
-                    <p>{format!("Work continues on {}.", labels(active).name)}</p>
-                </section></main>
+                <standby::Standby active=active details=standby offline=offline />
             }.into_any(),
             Some(Page::Split(switch, other)) => view! { <ChooseHost switch=switch other=other /> }.into_any(),
         }}
@@ -243,6 +338,22 @@ fn ChooseHost(switch: String, other: String) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_origins_can_be_offered_as_peer_links() {
+        let peer = peer_at(HostKind::Server, "https://Mac.example:443/").unwrap();
+        assert_eq!(peer.url, "https://mac.example:443");
+        assert_eq!(peer.kind, HostKind::Mac);
+        for url in [
+            "",
+            "javascript:alert(1)",
+            "https://user@host",
+            "https://host/#token=private",
+            "https://host?data",
+        ] {
+            assert!(peer_at(HostKind::Mac, url).is_none());
+        }
+    }
 
     #[test]
     fn split_asks_for_a_choice_even_on_the_host_that_thought_it_was_active() {

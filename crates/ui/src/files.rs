@@ -1071,7 +1071,7 @@ fn ErrorLine(error: String) -> impl IntoView {
     view! {
         <div class="error-box" role="alert">
             <Icon glyph=Glyph::Alert />
-            <span>{error}</span>
+            <span>{error}<crate::host::OfflineLink /></span>
             <button type="button" class="icon-button" aria-label="Dismiss" on:click=move |_| files.error.set(None)>
                 <Icon glyph=Glyph::Close />
             </button>

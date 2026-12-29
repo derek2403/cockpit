@@ -446,6 +446,7 @@ pub(crate) fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> 
                                         } else {
                                             "Check that cockpit is running and Tailscale is connected. This page keeps trying."
                                         }}</p>
+                                        <crate::host::PeerLink />
                                         <button type="button" class="button" on:click=move |_| settings_open.set(true)>"Connection settings"</button>
                                     }.into_any()
                                 } else if no_folders() {
