@@ -381,6 +381,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
             name,
             session_id: raw,
             folder: selected_folder,
+            copy_from,
             ..
         } => {
             let name = label(&name)?;
@@ -429,7 +430,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
             blocking(move || runner::check(&shared, &check_folder, id))
                 .await?
                 .map_err(|e| bad_request(&e))?;
-            next[index].members.push(BrainMember {
+            let mut member = BrainMember {
                 session_id: key,
                 name,
                 agent: state.chats.get(id).map(|c| c.agent).unwrap_or_default(),
@@ -439,7 +440,27 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
                 max_subagents: None,
                 max_depth: None,
                 roles: vec![],
-            });
+            };
+            if let Some(source) = copy_from {
+                let original = next[index]
+                    .members
+                    .iter()
+                    .find(|m| m.session_id == source)
+                    .ok_or_else(|| bad_request("The original cluster is no longer here"))?;
+                if member.folder.is_none()
+                    || member.agent != original.agent
+                    || original.helper.is_some()
+                {
+                    return Err(bad_request(
+                        "Use a managed checkout and the same lead agent",
+                    ));
+                }
+                member.options.clone_from(&original.options);
+                member.roles.clone_from(&original.roles);
+                member.max_subagents = original.max_subagents;
+                member.max_depth = original.max_depth;
+            }
+            next[index].members.push(member);
         }
         BrainAction::AssignCheckout {
             session_id: old_raw,

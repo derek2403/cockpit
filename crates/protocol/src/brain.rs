@@ -101,6 +101,8 @@ pub enum BrainAction {
         max_depth: Option<u32>,
     },
     Attach {
+        #[serde(default)]
+        copy_from: Option<String>,
         id: String,
         name: String,
         session_id: String,

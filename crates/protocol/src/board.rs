@@ -79,6 +79,10 @@ pub enum BoardAction {
     Delete {
         card: String,
     },
+    /// Move unstarted cards together, without approving a run.
+    Distribute {
+        assignments: Vec<(String, String)>,
+    },
     Start {
         cards: Vec<String>,
     },

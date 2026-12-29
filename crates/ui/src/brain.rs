@@ -637,6 +637,7 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                 session_id: member.session_id,
             },
             Edit::Attach(_) => BrainAction::Attach {
+                copy_from: None,
                 id,
                 name,
                 session_id: session.get(),

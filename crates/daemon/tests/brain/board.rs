@@ -568,6 +568,51 @@ async fn checkout(c: &Cockpit, task: &str, name: &str) -> protocol::NewSession {
 }
 
 #[tokio::test]
+async fn distribute_shared_cards_is_atomic_and_waits_for_run() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let first = ready(&c, &id, ID, "brain hold first").await;
+    let second = ready(&c, &id, ID, "brain hold second").await;
+    let mut copies = vec![];
+    for name in ["first", "second"] {
+        let changes: Value = c.json("/api/folders/app/changes").await;
+        let chat = project_post(&c, "app/changes/worktrees",
+            json!({"action":"create","branch":"main","head":changes["head"],"agent":"claude","name":name})).await;
+        let folder = chat["folder"].as_str().unwrap();
+        project_post(&c, &format!("{folder}/trust"), json!({})).await;
+        action(
+            &c,
+            json!({"type":"attach","id":id,"name":name,"copy_from":ID,
+           "session_id":chat["session_id"],"folder":folder}),
+        )
+        .await;
+        copies.push(chat["session_id"].clone());
+    }
+    let distribute = |target: Value| json!({"type":"distribute","assignments":[[first,copies[0]],[second,target]]});
+    let before = board(&c, &id).await;
+    let invalid = request(
+        &id,
+        before["revision"].as_u64().unwrap(),
+        distribute(json!(ID)),
+    );
+    assert!(!change(&c, invalid).await.status().is_success());
+    assert_eq!(board(&c, &id).await, before);
+    let saved = apply_latest(&c, &id, distribute(copies[1].clone())).await;
+    for (i, session) in copies.iter().enumerate() {
+        assert_eq!(saved["cards"][i]["state"], "draft");
+        assert_eq!(&saved["cards"][i]["session_id"], session);
+    }
+    apply_latest(&c, &id, json!({"type":"start","cards":[first,second]})).await;
+    let both = wait_state(&c, &id, &second, "running").await;
+    assert_eq!(both["cards"][0]["state"], "running");
+    fs::write(c.path("brain-release"), "").unwrap();
+    wait_state(&c, &id, &first, "review").await;
+    wait_state(&c, &id, &second, "review").await;
+}
+
+#[tokio::test]
 async fn independent_managed_checkouts_run_together_and_later_steps_pick_up_their_commits() {
     let c = Cockpit::start();
     init_repo(&c);

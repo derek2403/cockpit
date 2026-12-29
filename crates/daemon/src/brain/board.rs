@@ -362,6 +362,30 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
             cards.retain(|c| c.id != card);
             validate_graph(cards)?;
         }
+        BoardAction::Distribute { assignments } => {
+            if cards.iter().any(reserved)
+                || assignments.is_empty()
+                || assignments.len() > cards.len()
+            {
+                return Err(bad_request("Stop the run before distributing steps"));
+            }
+            let mut seen = HashSet::new();
+            for (id, session) in assignments {
+                let card = find(cards, &id)?;
+                if !seen.insert(id)
+                    || !matches!(card.state, Draft | Interrupted)
+                    || card.attempts != 0
+                {
+                    return Err(bad_request("Choose each unstarted step once"));
+                }
+                let agent = owner(&task, card)?.agent;
+                card.draft.session_id = session;
+                let target = owner(&task, card)?;
+                if target.folder.is_none() || target.agent != agent {
+                    return Err(bad_request("Use a separate checkout with the same agent"));
+                }
+            }
+        }
         BoardAction::Start { cards: ids } => {
             if ids.is_empty() || ids.len() > cards.len() {
                 return Err(bad_request("Choose the steps to run"));
