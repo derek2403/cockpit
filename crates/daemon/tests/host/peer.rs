@@ -20,6 +20,7 @@ fn paired(home: TempDir, host: &str, bind: &str, url: &str) -> Cockpit {
             ("COCKPIT_PEER_URL", url),
             ("COCKPIT_PEER_KEY", incoming),
             ("COCKPIT_PEER_SEND_KEY", outgoing),
+            ("COCKPIT_TAKE_OVER", "on"),
         ],
     )
 }
@@ -609,3 +610,40 @@ printf '%s' '{{"copy":"last"}}' > status.json
 }
 
 mod returning;
+
+#[tokio::test]
+async fn a_mac_with_take_over_switched_off_never_yields() {
+    let address = reserved_address();
+    let home = prepare();
+    let mac = Cockpit::start_with(
+        home,
+        &[
+            ("COCKPIT_HOST", "mac"),
+            ("COCKPIT_ROLE_FILE", ROLE),
+            ("COCKPIT_PEER_URL", &format!("http://{address}")),
+            ("COCKPIT_PEER_KEY", MAC),
+            ("COCKPIT_PEER_SEND_KEY", SERVER),
+        ],
+    );
+    let server_home = prepare();
+    let role = switch(
+        &server_home.path().join(ROLE),
+        None,
+        HostKind::Server,
+        Phase::Active,
+        Some("copy".into()),
+    )
+    .unwrap();
+    let _server = paired(server_home, "server", &address, &mac.url(""));
+    let start = Instant::now();
+    while mac.json::<Value>("/api/host").await["peer_last_seen_ms"].is_null() {
+        assert!(start.elapsed() < PATIENCE);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (status, reply) = mac.call(MAC, Method::POST, DOWN, json!(role)).await;
+    assert_eq!(status, 409, "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains("switched off"));
+    let info = mac.json::<Value>("/api/host").await;
+    assert_eq!(info["active"], "mac");
+    assert!(!mac.path(ROLE).exists());
+}

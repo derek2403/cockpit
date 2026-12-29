@@ -129,12 +129,30 @@ struct StepDown {
     last: bool,
 }
 
+/// The Mac has its own switch for Take over. While it is off, nothing that the server says can
+/// stop work here. Once the server is active, both have to finish what was begun.
+fn stays_active(state: &Web) -> bool {
+    state.config.host == HostKind::Mac
+        && !state.config.take_over
+        && state.active() == HostKind::Mac
+        && state
+            .role
+            .as_ref()
+            .is_none_or(|role| role.phase == Phase::Active)
+}
+
 async fn step_down(
     Query(options): Query<StepDown>,
     State(state): State<Web>,
     Extension(connection): Extension<Connection>,
     Json(next): Json<Role>,
 ) -> Reply<Answer> {
+    if stays_active(&state) {
+        return Err(ApiFailure(
+            StatusCode::CONFLICT,
+            "Take over is switched off on the Mac.".into(),
+        ));
+    }
     if options.last
         && (state.config.host != HostKind::Mac
             || state.split()
@@ -546,6 +564,7 @@ pub(crate) async fn watch(state: Web, peer: Peer) {
         }
         let answered = answer.is_some();
         if state.config.role_file.is_some()
+            && !stays_active(&state)
             && let Some(next) = answer
                 .and_then(Answer::into_role)
                 .and_then(|role| reconcile(state.config.host, state.role.as_ref(), role))
