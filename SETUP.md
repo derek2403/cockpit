@@ -158,6 +158,30 @@ If a device is lost:
    ([section 5](#5-settings)). This signs out every device; sign in again with
    `cockpit-login`.
 
+### A standby server
+
+A home server can stand in when the Mac is down. It holds a copy of your projects and chats, made
+every 5 minutes, and runs a cockpit of its own on standby. Read [docs/FALLBACK.md](docs/FALLBACK.md)
+first: the copies are **not encrypted**, and Claude Code runs there without asking for permission.
+
+You need ssh access with a key to a Linux server on x86_64 with Docker and Compose, and Tailscale set
+up as above. In your clone, on the Mac:
+
+1. Write `~/.cockpit/standby/settings.json`, as [described there](docs/FALLBACK.md#set-up), then run
+   `deploy/standby/install.sh`. It starts the copies.
+2. After the first copy, run `deploy/standby/container.sh`.
+3. [Sign in](docs/FALLBACK.md#sign-in) on the server to Tailscale, Claude, Codex and GitHub, and
+   switch off the key expiry of `cockpit-standby` in the Tailscale console.
+4. Run `deploy/standby/pair.sh`, then press **Update** in cockpit. With nothing to update, restart
+   cockpit ([section 5](#5-settings)).
+5. The server builds the same version by itself, now and after every update. The first build takes
+   10 to 20 minutes.
+6. On each device open the server's address, which `pair.sh` prints, and sign in with
+   [the server's token](docs/FALLBACK.md#token-of-the-server). On an iPad or iPhone add it to the home
+   screen, open it from there and turn on notifications. Keep the token in your password manager.
+
+Both apps show which host is active and how old the last copy is.
+
 ### Dev site previews
 
 With Tailscale set up as above, cockpit can open what runs at localhost on the Mac from any
