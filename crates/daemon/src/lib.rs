@@ -32,6 +32,7 @@ pub mod messages;
 pub mod opened;
 pub mod options;
 pub mod outside;
+mod peer;
 pub mod previews;
 pub mod process;
 pub mod prompts;
@@ -159,6 +160,9 @@ impl Daemon {
             drop(file);
             state.tasks.spawn(host::watch(state.clone()));
         }
+        if let Some(peer) = state.config.peer.clone() {
+            state.tasks.spawn(peer::watch(state.clone(), peer));
+        }
         for (address, e) in absent {
             tracing::warn!("{address} is not available yet ({e}); will keep trying");
             tokio::spawn(bind_later(state.clone(), router.clone(), address));
@@ -173,17 +177,39 @@ impl Daemon {
     /// Stops accepting, aborts runs, hangs up terminals and waits for all of that.
     pub async fn shutdown(self) {
         self.state.shutdown.cancel();
-        self.state.tasks.close();
-        if tokio::time::timeout(SHUTDOWN_LIMIT, self.state.tasks.wait())
+        self.state.drain().await;
+        self.state.connections.close();
+        let _ = tokio::time::timeout(server::LAST_WORDS, self.state.connections.wait()).await;
+    }
+}
+
+impl Web {
+    /// The supervisor's shutdown and the peer's acknowledgement join the
+    /// same drain. A disconnected peer must not cancel the final save.
+    async fn drain(&self) -> bool {
+        *self
+            .drained
+            .get_or_init(|| async {
+                self.tasks.close();
+                if tokio::time::timeout(SHUTDOWN_LIMIT, self.tasks.wait())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("some connections did not close in time");
+                    return false;
+                }
+                if let Web::Active(app) = self
+                    && app.retired()
+                {
+                    if let Err(e) = app.brain.interrupt_board(&app.config.state_dir) {
+                        tracing::error!("Could not persist interrupted cards: {e}");
+                        return false;
+                    }
+                    return app.handover_saved();
+                }
+                true
+            })
             .await
-            .is_err()
-        {
-            tracing::warn!("some connections did not close in time");
-        } else if let Web::Active(app) = self.state
-            && app.retired()
-        {
-            app.brain.interrupt_board(&app.config.state_dir);
-        }
     }
 }
 

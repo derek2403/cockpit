@@ -57,6 +57,9 @@ pub struct WebState {
     pub shutdown: CancellationToken,
     /// Runs, terminals and other work that shutdown waits for.
     pub tasks: TaskTracker,
+    pub(crate) connections: TaskTracker,
+    pub(crate) drained: tokio::sync::OnceCell<bool>,
+    pub(crate) peer_last_seen_ms: std::sync::atomic::AtomicU64,
     pub script_hashes: ScriptHashes,
     pub started: Instant,
 }
@@ -72,6 +75,9 @@ impl WebState {
             guests: Guests::default(),
             shutdown: CancellationToken::new(),
             tasks: TaskTracker::new(),
+            connections: TaskTracker::new(),
+            drained: Default::default(),
+            peer_last_seen_ms: Default::default(),
             script_hashes: ScriptHashes::default(),
             started: Instant::now(),
             config,
@@ -98,6 +104,7 @@ impl std::ops::Deref for Web {
 
 pub struct AppState {
     web: WebState,
+    handover_save_failed: std::sync::atomic::AtomicBool,
     pub(crate) codex_cursors: crate::codex::Cursors,
     pub(crate) codex_index: crate::codex::Index,
     pub(crate) codex: crate::codex::Server,
@@ -141,9 +148,25 @@ impl std::ops::Deref for AppState {
 }
 
 impl AppState {
+    // These writes normally report failures only in the log. A peer
+    // also needs to know whether interrupted work made it to disk.
+    pub(crate) fn save_failed(&self) {
+        if self.retired() {
+            self.handover_save_failed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(crate) fn handover_saved(&self) -> bool {
+        !self
+            .handover_save_failed
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn new(web: WebState) -> Self {
         let config = &web.config;
         Self {
+            handover_save_failed: Default::default(),
             usage: UsageStore::load(&config.state_dir),
             windows: WindowStore::load(&config.state_dir),
             settings: Settings::new(&config.claude_dir),

@@ -343,7 +343,7 @@ pub async fn add(
         body.map_err(|e| ApiFailure(e.status(), e.body_text()))?;
     let name = checked(&name).map_err(bad_request)?;
     let token = match token {
-        Some(token) if is_token(&token) => token,
+        Some(token) if is_token(&token) && !state.config.is_peer_key(&token) => token,
         Some(_) => return Err(bad_request("That cannot be the token of a device")),
         None => new_token()?,
     };

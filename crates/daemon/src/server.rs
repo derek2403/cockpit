@@ -38,7 +38,7 @@ const WRITE_STALL: Duration = Duration::from_secs(300);
 const MAX_GUESTS: usize = 64;
 const MAX_HEAD: usize = 64 << 10;
 /// What responses in progress get when the daemon stops.
-const LAST_WORDS: Duration = Duration::from_secs(3);
+pub(crate) const LAST_WORDS: Duration = Duration::from_secs(3);
 /// How long to wait when out of descriptors.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(500);
 
@@ -57,6 +57,7 @@ struct Peer {
     last_active: AtomicU64,
     evicted: CancellationToken,
     upgraded: AtomicBool,
+    acknowledging: AtomicBool,
     closed: AtomicBool,
     /// Those that have used it, the latest last. `tailscale serve` may pass several clients on
     /// over one connection.
@@ -70,6 +71,7 @@ impl Peer {
             last_active: AtomicU64::new(0),
             evicted: CancellationToken::new(),
             upgraded: AtomicBool::new(false),
+            acknowledging: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             devices: Mutex::default(),
         };
@@ -124,6 +126,11 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// Only the peer that just published a new role can wait for work to drain.
+    pub(crate) fn acknowledge_after_shutdown(&self) {
+        self.peer.acknowledging.store(true, Ordering::Release);
+    }
+
     /// The token was right: this connection no longer counts as a guest.
     pub fn authenticated(&self, guests: &Guests) {
         guests.remove(self.id);
@@ -172,8 +179,10 @@ pub async fn serve(state: Web, router: Router, listener: TcpListener) {
         match accepted {
             Ok((stream, _)) => {
                 failing = false;
-                let connection = connection(state.clone(), router.clone(), stream);
-                state.tasks.spawn(connection);
+                let work = state.tasks.token();
+                state
+                    .connections
+                    .spawn(connection(state.clone(), router.clone(), stream, work));
             }
             Err(e)
                 if matches!(
@@ -195,7 +204,12 @@ pub async fn serve(state: Web, router: Router, listener: TcpListener) {
     }
 }
 
-async fn connection(state: Web, router: Router, stream: TcpStream) {
+async fn connection(
+    state: Web,
+    router: Router,
+    stream: TcpStream,
+    work: tokio_util::task::task_tracker::TaskTrackerToken,
+) {
     let local = stream.local_addr().ok();
     let (id, peer) = state.guests.admit();
     let this = Connection {
@@ -228,7 +242,16 @@ async fn connection(state: Web, router: Router, stream: TcpStream) {
         };
         if !finished {
             serving.as_mut().graceful_shutdown();
-            let _ = tokio::time::timeout(LAST_WORDS, serving).await;
+            // Ordinary requests may still be saving work. Only the step-down
+            // response depends on that work finishing, so exclude it from
+            // the drain while still tracking the socket until it flushes.
+            let limit = if peer.acknowledging.load(Ordering::Acquire) {
+                drop(work);
+                crate::SHUTDOWN_LIMIT + LAST_WORDS
+            } else {
+                LAST_WORDS
+            };
+            let _ = tokio::time::timeout(limit, serving).await;
         }
     }
     // If the stream lives on, it does so as a WebSocket, which has its own time limits.

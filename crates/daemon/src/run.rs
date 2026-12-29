@@ -412,8 +412,10 @@ async fn record(state: &Shared, key: &Key, result: RunResult) {
             Ok(())
         })
     };
-    // Its failure is in the log. The command itself is not to suffer from it.
-    let _ = blocking(save).await;
+    // A failed save must not stop the command, but it prevents a successful handover.
+    if !matches!(blocking(save).await, Ok(Ok(()))) {
+        state.save_failed();
+    }
 }
 
 async fn stop(state: &Shared, key: Key) {

@@ -67,12 +67,12 @@ pub(super) struct Store {
 impl Rooms {
     /// After all tracked tasks have drained there is no dispatcher left to
     /// record the interruption of steps still waiting in the queue.
-    pub(crate) fn interrupt_board(&self, dir: &Path) {
+    pub(crate) fn interrupt_board(&self, dir: &Path) -> std::io::Result<()> {
         Store::interrupt(
             dir,
             &mut lock(&self.board.projects),
             "Interrupted by a host switch. Run it again.",
-        );
+        )
     }
 
     pub(crate) fn checkout_in_use(&self, folder: &str) -> bool {
@@ -96,18 +96,20 @@ impl Rooms {
 impl Store {
     pub(super) fn load(dir: &Path) -> Self {
         let mut projects: Projects = read_private(&dir.join(FILE));
-        Self::interrupt(
+        if let Err(e) = Self::interrupt(
             dir,
             &mut projects,
             "Interrupted by a restart. Run it again.",
-        );
+        ) {
+            tracing::warn!("Could not persist interrupted cards: {e}");
+        }
         Self {
             projects: Mutex::new(projects),
             stops: Mutex::default(),
         }
     }
 
-    fn interrupt(dir: &Path, projects: &mut Projects, reason: &str) {
+    fn interrupt(dir: &Path, projects: &mut Projects, reason: &str) -> std::io::Result<()> {
         let mut interrupted = false;
         for project in projects.values_mut() {
             if project.active() {
@@ -119,12 +121,10 @@ impl Store {
                 }
             }
         }
-        if interrupted
-            && let Ok(bytes) = serde_json::to_vec(projects)
-            && let Err(e) = write_private(&dir.join(FILE), &bytes)
-        {
-            tracing::warn!("Could not persist interrupted cards: {e}");
+        if interrupted {
+            write_private(&dir.join(FILE), &serde_json::to_vec(projects)?)?;
         }
+        Ok(())
     }
 
     fn project(&self, task: &BrainTask) -> Project {

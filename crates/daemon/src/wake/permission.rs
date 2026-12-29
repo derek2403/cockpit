@@ -144,10 +144,11 @@ fn put(dir: &Path, text: &str) -> Result<(), String> {
 }
 
 fn check(file: &Path) -> Result<(), String> {
-    let output = Command::new("/usr/sbin/visudo")
-        .arg("-cf")
-        .arg(file)
-        .output();
+    let mut command = Command::new("/usr/sbin/visudo");
+    for key in crate::config::scrubbed_env() {
+        command.env_remove(key);
+    }
+    let output = command.arg("-cf").arg(file).output();
     let output = output.map_err(|e| format!("cannot run visudo: {e}"))?;
     if output.status.success() {
         return Ok(());

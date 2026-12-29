@@ -1,3 +1,5 @@
+mod peer;
+
 use super::*;
 use cockpit::host::{Phase, switch};
 use protocol::HostKind;
@@ -219,15 +221,7 @@ async fn handover_keeps_a_newly_due_prompt_for_the_next_host() {
     assert_eq!(c.times_sent("due during switch"), 0);
 }
 
-#[tokio::test]
-async fn handover_ends_the_turn_terminal_and_saved_command_and_saves_results() {
-    let mut c = start(prepare(), "mac");
-    let mut ws = c.chat(ID).await;
-    idle_hello(&mut ws).await;
-    prompt(&mut ws, "app", "hold").await;
-    c.wait_for_file("started").await;
-    let (mut terminal, _) = c.terminal().await;
-    let shell = c.run_in(&mut terminal, "sleep 90").await;
+async fn start_saved_command(c: &Cockpit) -> (u64, String) {
     let path = "/api/folders/app/run";
     let (status, page) = c
         .call(
@@ -247,6 +241,19 @@ async fn handover_ends_the_turn_terminal_and_saved_command_and_saves_results() {
     assert_eq!(status, 200, "{page}");
     eventually(|| !read_trimmed(&c.path("command.pid")).is_empty()).await;
     let command = read_trimmed(&c.path("command.pid"));
+    (id, command)
+}
+
+#[tokio::test]
+async fn handover_ends_the_turn_terminal_and_saved_command_and_saves_results() {
+    let mut c = start(prepare(), "mac");
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    c.wait_for_file("started").await;
+    let (mut terminal, _) = c.terminal().await;
+    let shell = c.run_in(&mut terminal, "sleep 90").await;
+    let (id, command) = start_saved_command(&c).await;
     assert!(alive(&shell) && alive(&command));
     switch(&c.path(ROLE), None, HostKind::Server, Phase::Active, None).unwrap();
     assert_eq!(done(&whole_run(&mut ws).await), (false, true));

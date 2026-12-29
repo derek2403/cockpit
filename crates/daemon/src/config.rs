@@ -30,6 +30,9 @@ const OWN_KEYS: &[&str] = &[
     "ALLOWED_ORIGIN",
     "COCKPIT_HOST",
     "COCKPIT_ROLE_FILE",
+    "COCKPIT_PEER_URL",
+    "COCKPIT_PEER_KEY",
+    "COCKPIT_PEER_SEND_KEY",
     "COCKPIT_STATE_DIR",
     "UI_DIR",
     "COCKPIT_TERMINAL_KEEP_MINUTES",
@@ -114,9 +117,62 @@ impl fmt::Debug for Token {
 }
 
 #[derive(Debug, Clone)]
+pub struct Peer {
+    pub url: String,
+    pub key: Token,
+    pub send_key: Token,
+}
+
+impl Peer {
+    fn read(get: impl Fn(&str) -> Option<String>, main: &Token) -> Result<Option<Self>, String> {
+        let settings = (
+            get("COCKPIT_PEER_URL"),
+            get("COCKPIT_PEER_KEY"),
+            get("COCKPIT_PEER_SEND_KEY"),
+        );
+        let (url, key, send_key) = match settings {
+            (None, None, None) => return Ok(None),
+            (Some(url), Some(key), Some(send)) => (url, key, send),
+            _ => {
+                return Err(
+                    "Set COCKPIT_PEER_URL, COCKPIT_PEER_KEY and COCKPIT_PEER_SEND_KEY together"
+                        .into(),
+                );
+            }
+        };
+        let url = url.trim_end_matches('/');
+        if !url.parse::<Uri>().is_ok_and(|uri| {
+            matches!(uri.scheme_str(), Some("https" | "http"))
+                && uri.host().is_some_and(|h| !h.is_empty())
+                && !url.contains(['@', '#', '?'])
+                && uri.path() == "/"
+        }) {
+            return Err("COCKPIT_PEER_URL must be an HTTP or HTTPS origin".into());
+        }
+        let validate = |name: &str, key: String| {
+            if key.len() < MIN_TOKEN_LEN || !key.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(format!(
+                    "{name} must have at least {MIN_TOKEN_LEN} visible ASCII characters"
+                ));
+            }
+            if main.matches(&key) {
+                return Err(format!("{name} must differ from AGENT_AUTH_TOKEN"));
+            }
+            Ok(Token(key))
+        };
+        Ok(Some(Self {
+            url: url.into(),
+            key: validate("COCKPIT_PEER_KEY", key)?,
+            send_key: validate("COCKPIT_PEER_SEND_KEY", send_key)?,
+        }))
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Config {
     pub host: HostKind,
     pub role_file: Option<PathBuf>,
+    pub peer: Option<Peer>,
     /// Canonical.
     pub home: PathBuf,
     /// Canonical.
@@ -199,6 +255,7 @@ impl Config {
         let token = get("AGENT_AUTH_TOKEN")
             .ok_or("AGENT_AUTH_TOKEN is not set; generate one with `openssl rand -hex 32`")?;
 
+        let token = Token::parse(&token)?;
         let permission_mode = get("CLAUDE_PERMISSION_MODE");
         if permission_mode
             .as_ref()
@@ -225,7 +282,8 @@ impl Config {
             claude_dir_is_custom,
             claude_dir,
             bind: parse_bind(get("BIND_ADDR").as_deref().unwrap_or(DEFAULT_BIND))?,
-            token: Token::parse(&token)?,
+            peer: Peer::read(get, &token)?,
+            token,
             allowed_origins: parse_origins(get("ALLOWED_ORIGIN").as_deref().unwrap_or(""))?,
             codex_bin: find_executable(
                 Some(get("CODEX_BIN").unwrap_or_else(|| "codex".into())),
@@ -244,6 +302,12 @@ impl Config {
             screen_addr: parse_screen(get("SCREEN_ADDR").as_deref())?,
             push_service: push::is_known_service,
         })
+    }
+
+    pub(crate) fn is_peer_key(&self, token: &str) -> bool {
+        self.peer
+            .as_ref()
+            .is_some_and(|peer| peer.key.matches(token) || peer.send_key.matches(token))
     }
 
     pub fn projects_dir(&self) -> PathBuf {
@@ -472,6 +536,47 @@ mod tests {
         assert_eq!(read(Some("mac")).unwrap(), HostKind::Mac);
         assert_eq!(read(Some("server")).unwrap(), HostKind::Server);
         assert!(read(Some("other")).unwrap_err().contains("COCKPIT_HOST"));
+    }
+
+    #[test]
+    fn peer_settings_are_optional_complete_and_separate_from_dashboard_access() {
+        let main = "test-dashboard-token-0123456789abcdef";
+        let token = Token::parse(main).unwrap();
+        let settings = |url: &str, key: &str, send: &str| {
+            Peer::read(
+                |name| {
+                    let value = match name {
+                        "COCKPIT_PEER_URL" => url,
+                        "COCKPIT_PEER_KEY" => key,
+                        "COCKPIT_PEER_SEND_KEY" => send,
+                        _ => unreachable!(),
+                    };
+                    (!value.is_empty()).then(|| value.to_owned())
+                },
+                &token,
+            )
+        };
+        let url = "https://standby.example/";
+        let key = "a".repeat(32);
+        let send = "b".repeat(32);
+        assert!(settings("", "", "").unwrap().is_none());
+        for bad in ["", &key[..31], main, "invalid key with whitespace inside"] {
+            assert!(settings(url, bad, &send).is_err());
+            assert!(settings(url, &key, bad).is_err());
+        }
+        for bad in [
+            "",
+            "file:///tmp",
+            "https://me@host",
+            "https://host/path",
+            "https://host?query",
+        ] {
+            assert!(settings(bad, &key, &send).is_err());
+        }
+        let peer = settings(url, &key, &send).unwrap().unwrap();
+        assert_eq!(peer.url, "https://standby.example");
+        assert!(!format!("{peer:?}").contains(&key));
+        assert!(!format!("{peer:?}").contains(&send));
     }
 
     #[test]

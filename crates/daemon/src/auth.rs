@@ -77,6 +77,9 @@ fn access(state: &WebState, token: &str, connection: Option<&Connection>) -> Opt
     if state.config.token.matches(token) {
         return Some(Access::Main);
     }
+    if state.config.is_peer_key(token) {
+        return None;
+    }
     state.devices.enter(token, connection).map(Access::Device)
 }
 
@@ -85,7 +88,7 @@ fn under(path: &str, prefix: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-fn header_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn header_token(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) = headers
         .get(header::AUTHORIZATION)?
         .to_str()

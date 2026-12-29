@@ -84,7 +84,7 @@ impl WebState {
 
     // Only after reading the replacement under lock. Latch refusal before
     // waking cancellation handlers, which may themselves try to queue work.
-    fn retire(&self) {
+    pub(crate) fn retire(&self) {
         self.retired.store(true, Ordering::Release);
         self.shutdown.cancel();
     }
@@ -203,8 +203,57 @@ pub fn switch(
         at_ms: now_ms(),
         earlier,
     };
-    write_private(path, &serde_json::to_vec(&role)?)?;
+    replace(path, &role)?;
     Ok(role)
+}
+
+fn replace(path: &Path, role: &Role) -> io::Result<()> {
+    write_private(path, &serde_json::to_vec(role)?)
+}
+
+/// Install the peer's exact switch, never a newly generated local id. Keep
+/// the lock until the caller has latched refusal and initiated shutdown.
+pub(crate) fn step_down(state: &WebState, next: &Role) -> Result<Locked, ApiFailure> {
+    let Some(path) = &state.config.role_file else {
+        return Err(ApiFailure(
+            StatusCode::CONFLICT,
+            "No role file configured".into(),
+        ));
+    };
+    let failed = |e: io::Error| {
+        tracing::error!("Cannot switch hosts: {e}");
+        ApiFailure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot update host role".into(),
+        )
+    };
+    let current = locked(path, true).map_err(failed)?;
+    let parent = current.role.as_ref().map(|r| &r.switch);
+    if state.shutdown.is_cancelled() || state.role != current.role || next.parent.as_ref() != parent
+    {
+        return Err(ApiFailure(
+            StatusCode::CONFLICT,
+            "The host role has changed".into(),
+        ));
+    }
+    if state.active() != state.config.host || next.active == state.config.host {
+        return Err(ApiFailure(
+            StatusCode::CONFLICT,
+            "Can only step down the active host".into(),
+        ));
+    }
+    let history = current.role.iter().flat_map(|r| &r.earlier).chain(parent);
+    if next.switch.trim().is_empty()
+        || next.earlier.contains(&next.switch)
+        || !history.eq(&next.earlier)
+    {
+        return Err(ApiFailure(
+            StatusCode::CONFLICT,
+            "Invalid switch history".into(),
+        ));
+    }
+    replace(path, next).map_err(failed)?;
+    Ok(current)
 }
 
 pub(crate) async fn read(path: Option<PathBuf>) -> io::Result<Option<Locked>> {
@@ -251,13 +300,19 @@ pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
         None
     };
     let role = state.role.as_ref();
-    Ok(Json(json!({
+    let mut info = json!({
         "host": state.config.host,
         "active": state.active(),
         "phase": role.map_or(Phase::Active, |r| r.phase),
         "at_ms": role.map(|r| r.at_ms),
         "status": status,
-    })))
+    });
+    if let Some(peer) = &state.config.peer {
+        let seen = state.peer_last_seen_ms.load(Ordering::Relaxed);
+        info["peer_url"] = json!(peer.url);
+        info["peer_last_seen_ms"] = json!((seen != 0).then_some(seen));
+    }
+    Ok(Json(info))
 }
 
 pub(crate) async fn standby(State(state): State<Web>) -> ApiFailure {

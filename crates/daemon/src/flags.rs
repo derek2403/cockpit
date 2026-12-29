@@ -62,21 +62,21 @@ impl FlagStore {
     }
 
     /// Blocking.
-    fn persist(&self) {
+    fn persist(&self) -> std::io::Result<()> {
         let _writer = lock(&self.writer);
         let flags = lock(&self.flags).clone();
-        let written = serde_json::to_vec(&flags)
-            .map_err(Into::into)
-            .and_then(|json| write_private(&self.path, &json));
-        if let Err(e) = written {
-            tracing::warn!("cannot save {}: {e}", self.path.display());
-        }
+        write_private(&self.path, &serde_json::to_vec(&flags)?)
     }
 }
 
 fn persist(state: &Shared) {
     let shared = Arc::clone(state);
-    state.tasks.spawn_blocking(move || shared.flags.persist());
+    state.tasks.spawn_blocking(move || {
+        if let Err(e) = shared.flags.persist() {
+            shared.save_failed();
+            tracing::warn!("cannot save {}: {e}", shared.flags.path.display());
+        }
+    });
 }
 
 /// Call before announcing the end of a run that the user has not stopped.
@@ -111,7 +111,7 @@ mod tests {
         assert!(!store.take_down(&name));
         store.raise(name.clone(), RunFlag::Finished);
         store.raise(name.clone(), RunFlag::Failed);
-        store.persist();
+        store.persist().unwrap();
 
         let store = FlagStore::load(dir.path());
         assert_eq!(store.get(id), Some(RunFlag::Failed));

@@ -3,7 +3,7 @@
 A server can hold a fresh copy of this Mac's projects, chats and cockpit data, so that work can go
 on there when the Mac is down. The copies are made every 5 minutes, with a history, and a
 [container](#the-container) on the server has the Mac's tools to work on them.
-Running cockpit there and switching over are not built yet.
+The daemons can exchange role information. Automatic takeover is disabled.
 
 **The copies are not encrypted.** Code, chats and `.env` files can be read by whoever controls the
 server or holds its disks. Wallet keys are left out, see [below](#wallet-keys).
@@ -134,7 +134,7 @@ the other fields stay as they were after the last copy.
 content:
 
 ```json
-{"active": "mac", "switch": "random id", "parent": "the switch id before", "base": null, "phase": "active"}
+{"active": "mac", "switch": "random id", "parent": null, "base": null, "phase": "active", "at_ms": 0, "earlier": []}
 ```
 
 `active` is `mac` or `server`; `phase` is `active`, `returning` or `split`; `base` is a copy id or
@@ -146,6 +146,40 @@ touch". Whoever switches must hold `control/lock` while writing it on the server
 The server's git never reads the config of a copied repository, as a config can name programs to
 run and whoever works in `home` can write it. If one of the top folders of `home` is a link, `home`
 is left alone and `status.json` says so.
+
+## Pairing the daemons
+
+Set `COCKPIT_HOST` to `mac` or `server` and point `COCKPIT_ROLE_FILE` at each host's local
+`role.json`. Without a configured path the daemon always runs as active and refuses step-down.
+Keep the daemon settings private and outside the copied projects. Set all three peer settings
+on both hosts, or leave all three unset to disable pairing and polling.
+
+| Setting | Mac | Server |
+|---|---|---|
+| `COCKPIT_PEER_URL` | Server's HTTP(S) origin | Mac's HTTP(S) origin |
+| `COCKPIT_PEER_KEY` | Mac's incoming key | Server's incoming key |
+| `COCKPIT_PEER_SEND_KEY` | Server's incoming key | Mac's incoming key |
+
+Use HTTPS over Tailscale. Generate a separate random key for each direction, for example by
+running `openssl rand -hex 32` twice. Each key must have at least 32 visible ASCII characters
+and differ from `AGENT_AUTH_TOKEN`. The daemon removes both keys from child environments.
+
+Only the incoming bearer key authorizes these two requests. Dashboard credentials and device
+sign-ins cannot make them. Peer keys grant no access to the dashboard API, sockets or Brain.
+
+- `GET /api/peer/role` returns `active`, `switch`, `parent`, `earlier` and `phase`. Before the
+  first switch both ids are null and the history is empty. Both daemons poll on startup and
+  five seconds after each attempt. A missed reply never triggers a switch.
+- `POST /api/peer/step-down` accepts the complete new role as JSON. Name the other host as
+  active, use a fresh switch id, set `parent` to the current switch and append that id to
+  `earlier` if present. Set `at_ms` to the switch time in Unix milliseconds. A stale parent
+  returns HTTP 409. The active daemon writes the role under lock, refuses new work, stops
+  running work and saves before replying. The supervisor restarts it on standby. A missing
+  or unsuccessful reply does not confirm a handover. This request never promotes the caller.
+
+On a paired host, authenticated `GET /api/host` includes `peer_url` and `peer_last_seen_ms`,
+the local time of the last valid reply in Unix milliseconds, or null until the first reply
+since startup. Public `/api/health` gives the host kind and omits the role.
 
 ## The container
 

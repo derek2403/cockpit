@@ -34,6 +34,11 @@ Settings (environment variables win over the file):
                           clipboard, screen sharing and installing updates.
   COCKPIT_ROLE_FILE       Optional path to the role JSON. Unset means always active.
                           With a path but no file, the Mac is active.
+  COCKPIT_PEER_URL        Other host's HTTP(S) origin. Set all three peer settings together.
+  COCKPIT_PEER_KEY        Incoming peer bearer key for this host
+  COCKPIT_PEER_SEND_KEY   Other host's incoming key. Each key needs at least 32 visible
+                          ASCII characters and must differ from AGENT_AUTH_TOKEN.
+                          Step-down requires COCKPIT_ROLE_FILE.
   WATCH_ROOT              Where choosing a folder to open begins [~/Developer]
   CLAUDE_DIR              Claude Code's data directory [~/.claude]
   BIND_ADDR               Comma-separated loopback or private ip:port [127.0.0.1:4123]

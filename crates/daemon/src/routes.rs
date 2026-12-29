@@ -284,6 +284,10 @@ pub fn router(state: Web) -> Router {
             .method_not_allowed_fallback(crate::host::standby)
             .fallback(get(ui::serve).fallback(crate::host::standby)),
     };
+    // Outside dashboard authentication, including on standby.
+    if state.config.peer.is_some() {
+        router = router.merge(crate::peer::router(state.clone()));
+    }
     if let Some(cors) = cors(&state.config.allowed_origins) {
         // Outside the token check: a preflight cannot carry the header.
         router = router.layer(cors);
