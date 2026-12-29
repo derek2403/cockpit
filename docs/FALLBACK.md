@@ -205,6 +205,82 @@ cd BASE && docker compose up -d                                 # brings back a 
   image's are in `/etc/codex`. Codex's own sandbox does not work in the container.
 - Do not start a project's services there while they run elsewhere with the same keys.
 
+## Codex data
+
+Do chats copied from the Mac go on in the container? Tested on 2026-12-29 with Claude Code 2.1.357
+and Codex 0.180.0, in a throwaway container of the same image with a scratch copy of `home`.
+
+**The container was not signed in, so no real model has answered yet.** The scratch container had no
+network. A stand-in for both model services on `127.0.0.1` logged each request and always answered
+`STUB-OK`. That shows what the tools find, send and store. It does not show that the real services
+accept these chats under the container's own sign-in; the last column says so.
+
+| Test | On the server's side | Real answer |
+|---|---|---|
+| (a) Claude goes on with a copied chat | **Pass** | open |
+| (b) The same, last line cut off | **Pass**, only the cut line is lost | open |
+| (c) Codex goes on with a copied thread, copied databases | **Pass** | open |
+| (d) Codex log newer than the databases: list and go on | **Pass** | open |
+| (d) The same: show the history before going on | **Fail** until `thread/resume` | not needed |
+| (e) Codex side question | **Pass** | open |
+| (e) Codex turn with full access | **Pass**, the command ran | open |
+
+### Claude Code: (a) and (b)
+
+In the chat's project folder, with a chat of 49 lines:
+
+```sh
+claude -p --resume <id> "Remember the word ALPHA. Reply OK." --output-format json --permission-mode bypassPermissions
+```
+
+- **(a)** `is_error` was false and the session id the same. The request held all 4 old texts, and a
+  second resume also sent the first one's prompt. New lines went to the end of the same file.
+- **(b)** With the last line cut in half: the same, 4 of 4. Cut within the last answer: 3 of 4, so
+  that answer is gone and the rest is there. The broken line stays in the file on a line of its own
+  and did no harm to the second resume. A whole last line without its newline lost nothing.
+
+### Codex: (c), (d) and (e)
+
+Through `codex app-server`, with the calls that cockpit makes: `thread/list` with `cwd`,
+`thread/resume` with `"sandbox":"danger-full-access"` and `"excludeTurns":true`, `turn/start` with
+`"sandboxPolicy":{"type":"dangerFullAccess"}`, and `thread/turns/list` for the history.
+
+- **(c)** The copied threads were listed. One with 2 turns was resumed, the request held both old
+  questions, and it then had 3 turns. This worked on the command line as well:
+  `codex exec --dangerously-bypass-approvals-and-sandbox resume <id> "…"`.
+- **(d)** One scratch copy added a turn to thread X and made a new thread Y with 2 turns. Its
+  `sessions` folder was then put over a fresh copy with the older databases, which had no row for Y.
+  - `thread/list` showed X and Y, X with its new date. `thread/resume` and a turn worked for both,
+    with or without listing first, and the requests held the turns made elsewhere.
+  - But `thread/turns/list`, from which cockpit shows a chat, still gave 2 turns for X instead of 3,
+    and **none for Y**, without an error. `thread/read` with `includeTurns` gave the same. So did an
+    app-server that was already running when the logs changed, and restarting it did not help.
+  - The reason: `thread_history_1.sqlite` keeps the turns, and in `thread_history_projection_state`
+    how many bytes of the log it has read. Only `thread/resume` reads on from there. After it, without
+    any turn, X had 3 turns and Y 2, also after a restart.
+  - Deleting `thread_history_1.sqlite` does not help: every thread then looks empty until it is
+    resumed. With the other side's databases copied as well, all turns were there at once.
+  - With the end of X's log cut off, it went on too, and the turn made elsewhere was sent.
+- **(e)** The side question, as cockpit asks it (`thread/fork` with `"ephemeral":true` and
+  `"sandbox":"read-only"`, tools off), sent the old questions and completed. It left no log, no
+  listed thread and no turn in the original. In a normal turn with full access, the stand-in asked for
+  a command: it ran as user 1000 in the project folder with exit code 0 and wrote a file. The same with
+  a read-only sandbox failed with `bwrap: No permissions to create a new namespace`.
+
+### For the return to the Mac
+
+- Bringing back only the logs in `sessions` loses nothing, and Codex lists and continues them. But
+  call `thread/resume` once for every added or extended thread, then `thread/unsubscribe`, or cockpit
+  shows it without the server's turns.
+- Copying the databases back avoids that, but replaces what the Mac's databases gained meanwhile.
+- Not tested: a thread that grew on both sides, archived threads, and databases newer than the logs.
+
+### Still to do
+
+After [signing in](#sign-in) to Claude and Codex, repeat the five tests with real answers. Copy the
+sign-ins into the scratch copy only while they are fresh: if a tool renews one there, the one in the
+real `home` may stop working.
+
 ## How long copies are kept
 
 The last 3 of the Mac and of the server each, and the newest of each day for 14 days. Never deleted:
