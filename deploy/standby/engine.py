@@ -218,18 +218,21 @@ class Reader:
                 pass
         read = (lambda: self.database(rel)) if db else (lambda: self.content(rel, st))
         old = self.old_seen["files"].get(rel)
-        data = None
+        data, again = None, st
         if old and old[0] == key:
             _, sha, size, held = old
+            self.seen[rel] = old
         else:
             for _ in range(3):
+                if again is not st:
+                    st = again
+                    key, mtime = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino], st.st_mtime_ns
                 data, sha, size, held = read()
                 again = os.lstat(path)
                 if db or [again.st_size, again.st_mtime_ns] == [st.st_size, st.st_mtime_ns]:
+                    self.seen[rel] = [key, sha, size, held]
                     break
-                st = again
-                key, mtime = [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino], st.st_mtime_ns
-        self.seen[rel] = [key, sha, size, held]
+            # Still being written: not remembered, so the next copy reads it again.
         if held:
             self.withheld[rel] = held
         if sha is None:

@@ -153,6 +153,25 @@ class Standby(unittest.TestCase):
         self.assertEqual(engine.read_json(os.path.join(self.history, "returns.json")), {})
         write(self.home, ".cockpit/standby/return.json", '{"confirmed":true}')
         self.run_()
+    def test_a_file_that_grows_while_it_is_read_is_read_again(self):
+        path = write(self.home, ".claude/projects/p/busy.jsonl", "{}\n")
+        tmp = os.path.join(self.tmp, "reader")
+        os.makedirs(tmp)
+
+        class Busy(engine.Reader):
+            def content(self, rel, st):
+                answer = super().content(rel, st)
+                if rel.endswith("busy.jsonl"):
+                    with open(path, "a") as f:
+                        f.write("{}\n")
+                return answer
+
+        first = Busy(self.home, [], {}, tmp)
+        list(first.run({}, []))
+        again = engine.Reader(self.home, [], {"rule": first.rule, "files": first.seen}, tmp)
+        list(again.run(first.entries, []))
+        self.assertEqual(again.entries[".claude/projects/p/busy.jsonl"][3], os.path.getsize(path))
+
 
     def test_forbidden_names_and_secrets(self):
         write(self.home, "Developer/app/wallet.json", ARRAY)
