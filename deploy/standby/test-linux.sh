@@ -93,9 +93,10 @@ run docker exec -i --user tester -e HOME=/home/tester -e USER=tester -e SHELL=/b
     # One by one, so that a crate that does not build hides nothing of the other.
     check test-protocol cargo test --locked --no-fail-fast -p protocol
     check test-daemon cargo test --locked --no-fail-fast -p cockpit
+    check test-copy python3 deploy/standby/test.py
     echo
     echo "==> Result on Linux"
-    for title in fmt clippy test-protocol test-daemon; do
+    for title in fmt clippy test-protocol test-daemon test-copy; do
         case " $failed " in
             *" $title "*) echo "FAILED  $title" ;;
             *) echo "ok      $title" ;;
@@ -109,6 +110,7 @@ run docker exec -i --user tester -e HOME=/home/tester -e USER=tester -e SHELL=/b
         { message = \"\" }
     " | sort -u -t : -k 1,1 -k 2,2n -k 3
     grep -hE "^test .* FAILED$" /tmp/test-*.log | sort -u
+    grep -hE "^FAIL " /tmp/test-copy.log | sort -u
     [ -z "$failed" ]
 '
 REMOTE
