@@ -535,6 +535,7 @@ pub(crate) async fn watch(state: Web, peer: Peer) {
         {
             host::returning::requested(&state, request);
         }
+        let answered = answer.is_some();
         if state.config.role_file.is_some()
             && let Some(next) = answer
                 .and_then(Answer::into_role)
@@ -548,7 +549,9 @@ pub(crate) async fn watch(state: Web, peer: Peer) {
         }
         {
             let mut clock = lock(&monitor.clock);
-            if generation == clock.generation {
+            // The first tries after waking often fail. Only an answer opens
+            // the gate for due jobs early, otherwise the full minute does.
+            if generation == clock.generation && answered {
                 clock.pending = None;
             }
         }

@@ -61,9 +61,9 @@ impl JobStore {
 
     pub(crate) fn load_for_host(dir: &Path, role: Option<&crate::host::Role>) -> Self {
         let store = Self::load(dir);
-        if let Some(role) =
-            role.filter(|r| r.active == protocol::HostKind::Server && r.base.is_some())
-        {
+        // Work came over from the other host, by a take over or a return. It
+        // may have sent what was due by then.
+        if let Some(role) = role.filter(|r| r.base.is_some()) {
             let mut current = lock(&store.current);
             for job in &mut current.jobs {
                 if job.next_ms.is_some_and(|at| at <= role.at_ms) {

@@ -257,10 +257,17 @@ async fn returning_mac_adopts_the_newer_server_switch_before_a_due_schedule() {
 async fn silence_leaves_work_alone_and_the_mac_checks_again_when_the_server_returns() {
     let address = reserved_address();
     let home = prepare();
-    leave_jobs(home.path(), &[due(once("still working", now_ms() - 1000))]);
+    leave_jobs(home.path(), &[due(once("already sent", now_ms() - 1000))]);
     let mut mac = paired(home, "mac", "127.0.0.1:0", &format!("http://{address}"));
-    eventually(|| mac.times_sent("still working") == 1).await;
-    let info = mac.json::<Value>("/api/host").await;
+    let start = Instant::now();
+    let info = loop {
+        assert!(start.elapsed() < PATIENCE);
+        let info = mac.json::<Value>("/api/host").await;
+        if info["note"].is_string() {
+            break info;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     assert!(info["note"].as_str().unwrap().contains("server"));
     assert_eq!(info["active"], "mac");
     assert!(!mac.path(ROLE).exists());
@@ -279,6 +286,8 @@ async fn silence_leaves_work_alone_and_the_mac_checks_again_when_the_server_retu
     .unwrap();
     let server = paired(server_home, "server", &address, &mac.url(""));
     stopped(&mut mac).await;
+    // One failed try must not release a job that the server has seen to.
+    assert_eq!(mac.times_sent("already sent"), 0);
     assert_eq!(done(&whole_run(&mut chat).await), (false, true));
     assert_eq!(
         fs::read(mac.path(ROLE)).unwrap(),

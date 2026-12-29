@@ -936,6 +936,20 @@ async fn messages_and_jobs_the_server_dealt_with_are_not_offered_again() {
     p.go_home().await;
     assert_eq!(read(left.join(runs)), json!(["from the server"]));
     assert_eq!(read(left.join(jobs)), json!(["both", "old"]));
+#[tokio::test]
+async fn jobs_due_before_the_return_wait_for_the_user() {
+    let mut p = Pair::new(|_| ());
+    p.outage().await;
+    p.mac_returns().await;
+    // The Mac's own list is kept when both changed it, with times the server has dealt with.
+    leave_jobs(
+        p.mac.home.path(),
+        &[due(once("sent by the server", now_ms() - 1000))],
+    );
+    p.go_home().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(p.mac.times_sent("sent by the server"), 0);
+    assert!(p.mac.json::<Vec<Job>>("/api/jobs").await[0].overdue);
 }
 
 #[tokio::test]
