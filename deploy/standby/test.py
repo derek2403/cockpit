@@ -326,6 +326,81 @@ class Standby(unittest.TestCase):
         self.assertIn('command = "c"', open(self.in_home(".codex/config.toml")).read())
         self.assertEqual(self.status()["withheld"]["Developer/app/.env"], ["DEPLOYER_PRIVATE_KEY"])
 
+    def test_keys_in_common_forms(self):
+        b58, phrase = "5" + "Kd3NBUAdUnhyzenEwVLy9pBKxSwXvE9FMPyR4UKZvpe6E3AgLr" + "Jz" * 18, " ".join(["abandon", "ability", "able"] * 4)
+        self.assertEqual(len(b58), 87)
+        for name in ("MINT_AUTHORITY_PRIVATE_KEY", "AUTHORITY_KEYPAIR", "SESSION_SIGNER_KEY", "DEPLOYER_SECRET", "FEE_PAYER", "ANYTHING"):
+            self.assertEqual(rules.wallet_values(name, b58), [b58], name)
+        for name in ("DEPLOYER_PK", "DEPLOYER_SECRET", "OWNER", "PK", "KEEPER_KEY"):
+            self.assertEqual(rules.wallet_values(name, "'0x%s' # mine" % HEXKEY), [HEXKEY], name)
+        self.assertEqual(rules.wallet_values("KEEPER_KEYS", "0x%s,%s" % (HEXKEY, "ef" * 32)), [HEXKEY, "ef" * 32])
+        for name, value in (("K", ARRAY[1:-1]), ("A", "suiprivkey1" + "q" * 59), ("SEED", phrase.replace(" ", "  ")), ("SOLANA_PRIVATE_KEY", b58[:44]), ("W", '{"secretKey":%s}' % ARRAY)):
+            self.assertEqual(len(rules.wallet_values(name, value)), 1, name)
+        for name, value in (("TX_HASH", HEXKEY), ("INIT_TX", b58), ("OPENAI_API_KEY", HEXKEY), ("SESSION_SECRET", HEXKEY), ("PROGRAM_ID", b58[:44]), ("URL", "https://x.y/z")):
+            self.assertEqual(rules.wallet_values(name, value), [], name)
+        token = "sk-ant-" + "ort01-" + "Ab1_" * 12
+        pem = "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIB" * 12 + "\n-----END PRIVATE KEY-----"
+        texts = [
+            ("Private key: 0x" + HEXKEY, HEXKEY), ("cast send --private-key 0x" + HEXKEY, HEXKEY), ("PK=0x" + HEXKEY, HEXKEY),
+            ("PRIVATE_KEY=" + b58, b58), ("Save this seed phrase to recover your new keypair:\n" + phrase, phrase),
+            ("token " + token, token[14:]), (pem, "MIIEvQIB"), ('{"refresh_token":"%s"}' % ("rT5" * 20), "rT5" * 20),
+        ]  # fmt: skip
+        for text, secret in texts:
+            for form in (text, json.dumps({"t": text})):
+                for rel in (".claude/projects/p/c.jsonl", "Developer/a/log.txt"):
+                    out, _ = rules.clean(rel, form.encode(), [])
+                    self.assertEqual(len(out), len(form))
+                    self.assertNotIn(json.dumps(secret)[1:-1].encode(), out, text[:20])
+                    self.assertNotIn(secret.encode(), out, text[:20])
+                    if form != text:
+                        json.loads(out)
+        code = ["privateKey: '0x%s'," % HEXKEY, "const privateKey: Hex = '0x%s'" % HEXKEY, '{"secretKey": %s}' % ARRAY, "Keypair.fromSecretKey(Uint8Array.from(%s))" % ARRAY]
+        for text in code:
+            out, held = rules.clean("Developer/a/x.ts", text.encode(), [])
+            self.assertEqual((len(out), held), (len(text), ["a key in the text"]), text[:30])
+            self.assertNotIn(HEXKEY.encode(), out)
+            self.assertNotIn(ARRAY.encode(), out)
+            self.assertEqual(rules.clean("Developer/a/x.ts", out, []), (out, []))
+        plain = ["ROLE_KEY = 0x" + HEXKEY, "sha256:" + HEXKEY, "const S = " + ARRAY, "private key of the user", "privateKey: 0xac0974bec39a17e3" + "6b" * 24, open(os.path.join(HERE, "rules.py")).read()]
+        for text in plain:
+            self.assertEqual(rules.clean("Developer/a/x.ts", text.encode(), []), (text.encode(), []), text[:30])
+        for name, text in ((".secret", phrase), ("deployer.key", HEXKEY), ("k.txt", b58)):
+            self.assertIsNone(rules.clean("Developer/a/" + name, text.encode(), [])[0], name)
+        config = b"[remote]\n\turl = https://me:hunter22@example.com/x.git\n"
+        self.assertNotIn(b"hunter22", rules.clean("Developer/a/.git/config", config, [])[0])
+        for name in ("push-key.json.tmp", "devices.unreadable.json"):
+            self.assertFalse(rules.allowed(".cockpit/state/" + name), name)
+
+    def test_a_key_that_left_its_env_file_stays_hidden(self):
+        write(self.home, ".claude/projects/p/k.jsonl", json.dumps({"t": "it was " + HEXKEY}) + "\n")
+        write(self.home, "Developer/app/notes.md", "it is " + HEXKEY)
+        self.run_()
+        known = os.path.join(self.home, ".cockpit/standby/known-keys.json")
+        self.assertNotIn(HEXKEY, open(known).read())
+        self.assertEqual(os.stat(known).st_mode & 0o777, 0o600)
+        env = os.path.join(self.app, ".env")
+        os.chmod(env, 0)
+        self.assertIn(".env", self.run_(ok=False))
+        os.chmod(env, 0o600)
+        os.unlink(env)
+        self.run_()
+        for rel in (".claude/projects/p/k.jsonl", "Developer/app/notes.md"):
+            self.assertNotIn(HEXKEY, open(self.in_home(rel)).read())
+
+    def test_a_link_beside_a_folder_of_the_same_name(self):
+        link, folder = ["l", 0, 0, 0, "/tmp"], ["d", 0o700, 0, 0, ""]
+        with self.assertRaises(engine.Stop):
+            engine.check_links({".claude/projects/A": link, ".claude/projects/a": folder})
+        engine.check_links({"Developer/A": folder, "Developer/a": folder, "Developer/l": link})
+        stream = os.path.join(self.tmp, "stream")
+        with open(stream, "wb") as f:
+            for rel, e in ((".claude", folder), (".claude/projects", folder), (".claude/projects/A", link), (".claude/projects/a", folder)):
+                engine.send(f, {"t": "e", "p": rel, "e": e})
+            engine.send(f, {"t": "end"})
+        os.mkdir(os.path.join(self.tmp, "to"))
+        with open(stream, "rb") as f, self.assertRaises(engine.Stop):
+            engine.unpack(f, os.path.join(self.tmp, "to"))
+
     def test_whole_wallet_files(self):
         self.assertTrue(rules.is_wallet(ARRAY.encode() + b"\n"))
         self.assertTrue(rules.is_wallet(b'{"crypto": {"ciphertext": "00", "kdf": "scrypt", "mac": "00"}, "version": 3}'))

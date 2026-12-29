@@ -1,11 +1,12 @@
 """What the standby copies, and what never leaves a computer. Used by both directions."""
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import stat
 
-VERSION = 2  # Raise this when a rule changes, so that every file is read again.
+VERSION = 3  # Raise this when a rule changes, so that every file is read again.
 
 PROJECT_ROOTS = ("Developer", "Cockpit Worktrees", "Cockpit Returned")
 SKIP_NAMES = {"node_modules", "target", ".next", ".venv", "__pycache__"}
@@ -36,7 +37,8 @@ def part_of(rel, kind):
 
 
 def state_never(name):
-    return name in STATE_NEVER or name.startswith("brain-mcp")
+    # Also while it is written, as push-key.json.tmp.
+    return name.split(".")[0] in {n.split(".")[0] for n in STATE_NEVER} or name.startswith("brain-mcp")
 
 
 def wallet_name(name):
@@ -233,20 +235,58 @@ def listing(home, homes=()):
                     yield part_of(r, k), r, k
 
 
-# --- Wallet keys. They stay on the Mac, also where a chat or an .env file quotes one. ---
+# --- Wallet keys and sign-ins. They stay on the Mac, also where a chat or an .env file quotes one. ---
 
-ARRAY = re.compile(rb"\[(?:\s|\\n)*(?:\d{1,3}(?:\s|\\n)*,(?:\s|\\n)*){63}\d{1,3}(?:\s|\\n)*,?(?:\s|\\n)*\]")
-QUOTE = rb"[\"'\\ ]{0,6}[:=][\"'\\ ]{0,6}"
-NAMED = re.compile(
-    rb"(?:[Pp]riv(?:ate)?_?[Kk]ey|secretKey|(?<!PUBLIC)(?<!API)_KEY)\w{0,12}" + QUOTE + rb"(?:0x)?([0-9a-fA-F]{64})(?![0-9a-fA-F])"
+NUMBERS = rb"\[(?:\s|\\n)*(?:\d{1,3}(?:\s|\\n)*,(?:\s|\\n)*){63}\d{1,3}(?:\s|\\n)*,?(?:\s|\\n)*\]"
+ARRAY = re.compile(NUMBERS)
+B58 = rb"[1-9A-HJ-NP-Za-km-z]"
+BREAK = rb"(?:\\+[nrt\"']|[\"' \t:=\n]){1,14}"
+TO = rb"\w{0,12}(?:: ?[\w.]{1,20} ?=)?" + BREAK  # What stands between a name and its value.
+VALUE = rb"(?:0x)?([0-9a-fA-F]{64}(?![0-9a-fA-F])|" + B58 + rb"{86,88}(?!" + B58 + rb")|suiprivkey1[0-9a-z]{50,70})"
+SIGNERS = rb"priv(?:ate)?[_ -]?key|secret[_ -]?key|(?:deployer|wallet|signer|keeper|owner|funder|operator|minter|payer|authority)[_-]?(?:pk|key|secret|keypair)"
+# In code only what is surely a key: a constant that is changed would break the program.
+IN_CODE = re.compile(rb"(?:(?i:" + SIGNERS + rb")|\bPK)" + TO + VALUE)
+NAMED = re.compile(rb"(?:(?i:" + SIGNERS + rb"|\bpk)|(?<!PUBLIC)(?<!API)_KEY)" + TO + VALUE)
+NAMED_ARRAY = re.compile(rb"(?i:secret|priv|keypair|wallet|signer|payer)[\w.\"'\\ \t:=(]{1,60}?(" + NUMBERS + rb")")
+GAP = rb"(?: |\n|\\n)+"
+PHRASE = re.compile(
+    rb"(?i:mnemonic|(?:seed|recovery|secret)[ _-]?phrase|new keypair)\w{0,8}" + BREAK + rb"((?:[a-z]{3,8}" + GAP + rb"){11,23}[a-z]{3,8})(?![a-z])"
 )
-PHRASE = re.compile(rb"(?:mnemonic|MNEMONIC)\w{0,8}" + QUOTE + rb"((?:[a-z]{3,8} ){11,23}[a-z]{3,8})")
+PEM = re.compile(rb"-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----([A-Za-z0-9+/=\s\\]{60,12000})-----END")
+# Sign-ins, by the marks of those who hand them out.
+TOKEN = re.compile(
+    rb"(?:\bsk-ant-[a-z]{3}\d\d-|\bgh[pousr]_|\bgithub_pat_|\bnpm_|\btskey-[a-z]+-|\bglpat-|\bxox[abprs]-|_authToken=|"
+    rb"\b(?:refresh|access|id)_token[\"'\\ :=]{1,8})([\w.-]{24,})"
+)
+URL_PASSWORD = re.compile(rb"://[^/\s\"'@]{0,100}?:([^/\s\"'@]+)@|://([^/\s\"'@:]{20,})@")
+LOOSE = re.compile(rb"\\[nrt]|([0-9a-fA-F]{64}(?![0-9a-fA-F])|" + B58 + rb"{86,88}(?!" + B58 + rb"))")
+# What a match of these begins with, in lower case. Looking for the words first is ten times faster.
+STARTS = {
+    TOKEN: (
+        b"sk-ant-", b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_", b"github_pat_", b"npm_", b"tskey-", b"glpat-",
+        b"xoxa-", b"xoxb-", b"xoxp-", b"xoxr-", b"xoxs-", b"_authtoken=", b"refresh_token", b"access_token", b"id_token",
+    ),
+    PHRASE: (b"mnemonic", b"seed", b"recovery", b"secret", b"new keypair"),
+    IN_CODE: (
+        b"priv", b"secret", b"deployer", b"wallet", b"signer", b"keeper", b"owner", b"funder", b"operator", b"minter",
+        b"payer", b"authority", b"pk",
+    ),
+}  # fmt: skip
+STARTS[NAMED] = (*STARTS[IN_CODE], b"_key")
+PUBLISHED = (b"ac0974bec39a17e3", b"59c6995e998f97a5", b"5de4111afa1a4b94")  # The test keys of Anvil and Hardhat.
 ENV_LINE = re.compile(r"(\s*(?:export\s+)?([A-Za-z_]\w*)\s*=\s*)(.*?)(\s*)$")
-KEY_NAME = re.compile(r"KEY|PRIV|SEED|MNEMONIC|WALLET|SIGNER", re.I)
-NOT_WALLET = re.compile(r"API_?KEY|PUBLIC|PUBKEY|ENCRYPTION|SESSION|AUTH", re.I)
+KEY_NAME = re.compile(
+    r"KEY|PRIV|SEED|MNEMONIC|WALLET|SIGNER|DEPLOYER|AUTHORITY|PAYER|KEEPER|FUNDER|OWNER|OPERATOR|MINTER|(?:^|_)PK\d*(?:_|$)", re.I
+)
+NOT_WALLET = re.compile(r"API_?KEY|PUBLIC|PUBKEY|ENCRYPTION|SESSION(?!_?SIGNER)|AUTH(?!ORITY)", re.I)
+NO_KEY = re.compile(r"HASH|SIGNATURE|PUBLIC|PUBKEY|(?:^|_)(?:TX|SIG)(?:_|$)", re.I)
+SECRET_NAME = re.compile(r"PRIV|SECRET|SEED", re.I)
 HEX = re.compile(r"(?:0x)?([0-9a-fA-F]{64})")
 BASE58 = re.compile(r"[1-9A-HJ-NP-Za-km-z]{86,88}")
-WORDS = re.compile(r"(?:[a-z]{3,8} ){11,23}[a-z]{3,8}")
+SHORT58 = re.compile(r"[1-9A-HJ-NP-Za-km-z]{43,44}")
+MARKED = re.compile(r"suiprivkey1[0-9a-z]{50,70}|[xyz]prv[0-9A-Za-z]{100,112}")
+WORDS = re.compile(r"(?:[a-z]{3,8}\s+){11,23}[a-z]{3,8}")
+KEY_FILE = re.compile(r"key|secret|priv|wallet|mnemonic|seed", re.I)
 
 
 def is_env(rel):
@@ -259,15 +299,27 @@ def is_private(rel):
     return is_env(rel) and not rel.endswith((".example", ".sample", ".template"))
 
 
-def wallet_value(name, value):
-    """The secret in the value of an .env line, or None when it is no wallet key."""
+def wallet_values(name, value):
+    """The wallet keys in the value of an .env line."""
     value = re.sub(r"\s+#.*$", "", value).strip().strip("\"'").strip()
-    if ARRAY.fullmatch(value.encode("utf-8", "surrogateescape")) or WORDS.fullmatch(value):
-        return value
-    if KEY_NAME.search(name) and not NOT_WALLET.search(name):
-        m = HEX.fullmatch(value)
-        return m[1] if m else value if BASE58.fullmatch(value) else None
-    return None
+    raw = value.encode("utf-8", "surrogateescape")
+    if ARRAY.fullmatch(raw) or ARRAY.fullmatch(b"[" + raw + b"]") or WORDS.fullmatch(value):
+        return [value]
+    if NAMED.search(raw) or NAMED_ARRAY.search(raw):  # Inside JSON, for example.
+        return [value]
+    found = []
+    for item in re.split(r"[\s,;]+", value):
+        item = item.strip("\"'")
+        m = HEX.fullmatch(item)
+        if MARKED.fullmatch(item) or (BASE58.fullmatch(item) and not NO_KEY.search(name)):
+            found.append(item)
+        elif NO_KEY.search(name) or NOT_WALLET.search(name):
+            continue
+        elif m and KEY_NAME.search(name):
+            found.append(m[1])
+        elif SHORT58.fullmatch(item) and SECRET_NAME.search(name):
+            found.append(item)
+    return found
 
 
 def blank_env(data):
@@ -275,25 +327,68 @@ def blank_env(data):
     out, names, secrets = [], [], []
     for line in data.decode("utf-8", "surrogateescape").split("\n"):
         m = ENV_LINE.match(line)
-        secret = m and wallet_value(m[2], m[3])
-        if secret:
+        found = wallet_values(m[2], m[3]) if m else []
+        if found:
             names.append(m[2])
-            secrets.append(secret.encode("utf-8", "surrogateescape"))
+            secrets += [s.encode("utf-8", "surrogateescape") for s in found]
             line = m[1]
         out.append(line)
-    return "\n".join(out).encode("utf-8", "surrogateescape"), names, secrets
+    data = "\n".join(out).encode("utf-8", "surrogateescape")
+    rest = hide_text(data)  # What goes over several lines.
+    return rest, names + ["a key in the text"] * (rest != data), secrets
 
 
-def mask(data, secrets, patterns=True):
-    """Wallet keys overwritten in place, so that lengths, JSON and database pages stay valid."""
+def zeros(m):
+    """The match with its one group overwritten."""
+    n = m.lastindex
+    if m[n][:16].lower() in PUBLISHED:
+        return m[0]
+    a, b = m.start(n) - m.start(), m.end(n) - m.start()
+    return m[0][:a] + b"0" * (b - a) + m[0][b:]
 
-    def group(m):
-        a, b = m.start(1) - m.start(), m.end(1) - m.start()
-        return m[0][:a] + b"0" * (b - a) + m[0][b:]
 
-    if patterns:
-        data = ARRAY.sub(lambda m: re.sub(rb"\d", b"1", m[0].replace(b"\\n", b"\\\0")).replace(b"\\\0", b"\\n"), data)
-        data = PHRASE.sub(group, NAMED.sub(group, data))
+def sub_near(pattern, data):
+    """pattern.sub(zeros, data)"""
+    low, found = data.lower(), []
+    for word in STARTS[pattern]:
+        at = low.find(word)
+        while at >= 0:
+            m = pattern.match(data, at)
+            if m:
+                found.append(m)
+            at = low.find(word, at + 1)
+    if not found:
+        return data
+    out = bytearray(data)
+    for m in found:
+        out[m.start() : m.end()] = zeros(m) if out[m.start() : m.end()] == m[0] else out[m.start() : m.end()]
+    return bytes(out)
+
+
+def ones(text):
+    return re.sub(rb"\d", b"1", text.replace(b"\\n", b"\\\0")).replace(b"\\\0", b"\\n")
+
+
+def hide_text(data):
+    """Recovery phrases and PEM keys."""
+    data = sub_near(PHRASE, data)
+    if b"PRIVATE KEY-----" in data:
+        body = lambda m: re.sub(rb"(\\[nr])|[A-Za-z0-9+/=]", lambda c: c[1] or b"0", m[1])  # noqa: E731
+        data = PEM.sub(lambda m: m[0].replace(m[1], body(m)), data)
+    return data
+
+
+def mask(data, secrets, code=False):
+    """Keys and sign-ins overwritten in place, so that lengths, JSON and database pages stay valid."""
+    if code:
+        data = NAMED_ARRAY.sub(lambda m: m[0].replace(m[1], ones(m[1])), data)
+    else:
+        data = ARRAY.sub(lambda m: ones(m[0]), data)
+    data = sub_near(TOKEN, hide_text(sub_near(IN_CODE if code else NAMED, data)))
+    return hide_known(data, secrets)
+
+
+def hide_known(data, secrets):
     low = None
     for s in secrets:
         low = data.lower() if low is None else low
@@ -301,7 +396,14 @@ def mask(data, secrets, patterns=True):
         if s in low:
             data = re.sub(re.escape(s), lambda m: re.sub(rb"[0-9A-Za-z]", b"1", m[0]), data, flags=re.I)
             low = None
+    gone = getattr(secrets, "gone", None)
+    if gone:
+        data = LOOSE.sub(lambda m: b"1" * len(m[0]) if m[1] and fingerprint(m[1]) in gone else m[0], data)
     return data
+
+
+def fingerprint(secret):
+    return hashlib.sha256(secret.lower()).hexdigest()
 
 
 def is_wallet(data):
@@ -350,6 +452,12 @@ def clean_toml(text):
     return "\n".join(out)
 
 
+class Secrets(list):
+    """The wallet keys of now, and the fingerprints of those that have left their .env file."""
+
+    gone = frozenset()
+
+
 def known_secrets(home, paths):
     """The wallet keys in the .env files, to find them again in other files."""
     found = set()
@@ -357,9 +465,20 @@ def known_secrets(home, paths):
         try:
             with open(os.path.join(home, rel), "rb") as f:
                 found.update(blank_env(f.read())[2])
-        except OSError:
+        except FileNotFoundError:
             pass
-    return sorted(found)
+        except OSError as e:  # Its keys could then not be found elsewhere.
+            raise Unreadable("%s: %s" % (rel, e.strerror))
+    return Secrets(sorted(found))
+
+
+def key_alone(rel, data):
+    """A small file with nothing but a key or a recovery phrase in it."""
+    if len(data) > 2000:
+        return False
+    text = data.decode("utf-8", "replace").strip()
+    named = HEX.fullmatch(text) and KEY_FILE.search(rel.rsplit("/", 1)[-1])
+    return bool(named or BASE58.fullmatch(text) or MARKED.fullmatch(text) or WORDS.fullmatch(text))
 
 
 def clean(rel, data, secrets):
@@ -369,13 +488,17 @@ def clean(rel, data, secrets):
     if rel.split("/")[0] not in PROJECT_ROOTS:
         return mask(data, secrets), []
     if "/.git/" in rel:
+        masked = URL_PASSWORD.sub(zeros, data) if rel.endswith("/config") else data
+        return masked, ["a password in an address"] if masked != data else []
+    if "/forge-std/" in rel:  # Its tests hold published keys.
         return data, []
-    if is_wallet(data):
+    if is_wallet(data) or key_alone(rel, data):
         return None, ["the whole file"]
     if is_env(rel):
         data, names, _ = blank_env(data)
-        return mask(data, secrets), names
-    masked = mask(data, secrets, False) if len(data) < 5_000_000 else data
+        rest = hide_known(sub_near(IN_CODE, data), secrets)  # Comments, for example.
+        return rest, names + ["a key in the text"] * (rest != data and "a key in the text" not in names)
+    masked = mask(data, secrets, True) if len(data) < 5_000_000 else data
     return masked, ["a key in the text"] if masked != data else []
 
 

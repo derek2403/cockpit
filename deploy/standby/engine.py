@@ -114,13 +114,22 @@ def digest(entries):
 class Reader:
     """Reads a home folder and hands on what differs from `have`, which the receiver has already."""
 
-    def __init__(self, home, homes, seen, tmp):
+    def __init__(self, home, homes, seen, tmp, known=None):
+        """known: a file with the fingerprints of all wallet keys so far. One that has left its .env
+        file is still in chats and code."""
         self.home, self.homes, self.tmp = home, homes, tmp
         self.old_seen, self.seen = seen, {}
         self.entries, self.problems, self.withheld = {}, {}, {}
         items = [r for p, r, k in rules.listing(home, homes) if k == "f" and "/.git/" not in r and rules.is_env(r)]
         self.secrets = rules.known_secrets(home, [r for r in items if r.split("/")[0] in rules.PROJECT_ROOTS])
-        self.rule = hashlib.sha256(b"\0".join([str(rules.VERSION).encode(), *self.secrets])).hexdigest()[:16]
+        if known:
+            before = set(read_json(known, {}).get("sha256", []))
+            now_ = {rules.fingerprint(s) for s in self.secrets}
+            self.secrets.gone = frozenset(before - now_)
+            if now_ - before:
+                write_json(known, {"sha256": sorted(before | now_)})
+        marks = [m.encode() for m in sorted(self.secrets.gone)]
+        self.rule = hashlib.sha256(b"\0".join([str(rules.VERSION).encode(), *self.secrets, *marks])).hexdigest()[:16]
         if self.old_seen.get("rule") != self.rule:
             self.old_seen = {"rule": self.rule, "files": {}}
 
@@ -957,12 +966,15 @@ def bad_json(path, lines):
 
 def unpack(inp, dest):
     """Writes a handed-out copy into an empty folder, and checks every hash."""
-    entries = {}
+    entries, names = {}, {}
     for msg, blocks in receive(inp):
         if msg["t"] != "e":
             continue
         rel, e = msg["p"], msg["e"]
         entries[rel] = e
+        name = same_name(rel)
+        if "l" in (e[0], entries[names.setdefault(name, rel)][0]) and names[name] != rel:
+            raise Stop("the copy holds a link and a second name like it: %s" % rel)
         if not rules.allowed(rel) or ("/" in rel and entries.get(os.path.dirname(rel), "-")[0] != "d"):
             raise Stop("the copy holds a name that is not allowed: %s" % rel)
 
@@ -979,13 +991,26 @@ def unpack(inp, dest):
     return len(entries)
 
 
+def same_name(rel):
+    """Names that a Mac takes for the same one."""
+    return unicodedata.normalize("NFD", rel).casefold()
+
+
+def check_links(entries):
+    """On a disk that ignores case, a link A would send what belongs into a folder a anywhere."""
+    links = {same_name(rel): rel for rel, e in entries.items() if e[0] == "l"}
+    for rel in entries:
+        if links.get(same_name(rel), rel) != rel:
+            raise Stop("the copy holds a link and a second name like it: %s" % rel)
+
+
 def case_conflicts(files):
     """Check before creating even the first directory on a case-insensitive volume."""
     names, blocked = {}, set()
     for rel, entry in files.items():
         if rel.split("/", 1)[0] not in rules.PROJECT_ROOTS:
             continue
-        key = unicodedata.normalize("NFD", rel).casefold()
+        key = same_name(rel)
         other = names.setdefault(key, rel)
         if other != rel:
             blocked.add(rules.part_of(rel, entry[0]))

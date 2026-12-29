@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,8 @@ sys.dont_write_bytecode = True
 import engine  # noqa: E402
 import rules  # noqa: E402
 from engine import Stop  # noqa: E402
+
+SPARE = 5 * 10**9  # Bytes to leave free on this disk.
 
 
 def settings(path):
@@ -126,7 +129,7 @@ def send_copy(args, home, folder):
     except ValueError:
         cache = {}
     with tempfile.TemporaryDirectory(dir=folder, prefix="tmp-") as tmp:
-        reader = engine.Reader(home, [], cache.get("seen", {}), tmp)
+        reader = engine.Reader(home, [], cache.get("seen", {}), tmp, os.path.join(folder, "known-keys.json"))
         link = Link(args, ["take"])
         try:
             out, latest = link.process.stdin, link.hello["latest"]
@@ -200,12 +203,19 @@ def return_home(args):
             raise Stop("wrong return copy")
         engine.check_names(base["files"])
         engine.check_names(final["files"])
+        engine.check_links(base["files"])
+        engine.check_links(final["files"])
+        # It is written beside the live data first, and stays there until the user has confirmed.
+        need = sum(e[3] for m in (base, final) for e in m["files"].values() if e[0] == "f")
+        free = shutil.disk_usage(args.home).free
+        if free < need + SPARE:
+            raise Stop("the return needs %d GB of free disk space, and there are %d" % ((need + SPARE) // 10**9 + 1, free // 10**9))
         # A sanitized file can be shorter than the Mac original. When its
         # copied bytes are unchanged, retain the original (including secrets).
         # Clean the original once more to see whether it is still the same.
         sizes = {}
         with tempfile.TemporaryDirectory(dir=os.path.join(args.home, ".cockpit/standby"), prefix="tmp-") as tmp:
-            reader = engine.Reader(args.home, [], {}, tmp)
+            reader = engine.Reader(args.home, [], {}, tmp, os.path.join(args.home, ".cockpit/standby/known-keys.json"))
             for rel in [".codex/config.toml", *base.get("withheld", {})]:
                 old, new = base["files"].get(rel), final["files"].get(rel)
                 if old and new and old[0] == new[0] == "f" and old[4] == new[4]:
