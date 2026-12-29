@@ -1,5 +1,6 @@
 //! The second half of a task: its steps as a flow that runs. Positions follow from what
 //! waits for what, so there is nothing to arrange.
+mod zoom;
 use super::{Room, lay_out};
 use crate::{
     agent::AgentMark,
@@ -41,6 +42,7 @@ pub(super) struct BoardRoom {
     chosen: RwSignal<Option<String>>,
     seen: RwSignal<Seen>,
     drag: RwSignal<Option<Drag>>,
+    zoom: RwSignal<f64>,
     revision: StoredValue<u64>,
     settings: RwSignal<bool>,
 }
@@ -363,7 +365,9 @@ fn show_step(canvas: &web_sys::HtmlElement, step: &web_sys::Element) {
 
 #[component]
 pub(super) fn BoardView(room: Room) -> impl IntoView {
+    let canvas = NodeRef::<html::Div>::new();
     let br = BoardRoom {
+        zoom: zoom::setup(canvas),
         room,
         board: RwSignal::default(),
         busy: RwSignal::default(),
@@ -482,7 +486,6 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         count
     });
     // The panel takes some of the room, so the step may be behind it now.
-    let canvas = NodeRef::<html::Div>::new();
     Effect::new(move || {
         let Some(id) = br.chosen.get() else { return };
         request_animation_frame(move || {
@@ -535,6 +538,9 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                         </div>
                     </Show>
                 </div>
+                <Show when=move || has_cards.get()>
+                    <zoom::Controls canvas=canvas zoom=br.zoom />
+                </Show>
                 {move || chosen.get().map(|card| view! { <Side br=br card=card /> })}
             </div>
             <Show when=move || has_cards.get()>
@@ -638,15 +644,15 @@ fn Step(br: BoardRoom, card: BoardCard, at: (f64, f64)) -> impl IntoView {
             .with_untracked(|c| c.as_ref() == Some(&id.get_value()));
         br.chosen.set((!is_chosen).then(|| id.get_value()));
     };
-    let point = |e: &web_sys::PointerEvent| {
+    let point = move |e: &web_sys::PointerEvent| {
         let target = e.current_target()?.dyn_into::<web_sys::Element>().ok()?;
         let stage = target
             .closest(".flow-stage")
             .ok()??
             .get_bounding_client_rect();
         Some((
-            f64::from(e.client_x()) - stage.left(),
-            f64::from(e.client_y()) - stage.top(),
+            (f64::from(e.client_x()) - stage.left()) / br.zoom.get_untracked(),
+            (f64::from(e.client_y()) - stage.top()) / br.zoom.get_untracked(),
         ))
     };
     let grab = move |e: web_sys::PointerEvent| {

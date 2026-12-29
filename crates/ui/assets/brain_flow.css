@@ -18,13 +18,23 @@
 .flow-error span { flex: 1; overflow-wrap: anywhere; }
 .flow-body { flex: 1; min-height: 0; display: flex; position: relative; }
 .flow-canvas {
+  touch-action: pan-x pan-y;
   flex: 1; min-width: 0; overflow: auto; overscroll-behavior: contain; display: flex;
   background: radial-gradient(var(--line-strong) 1px, transparent 1.3px) 0 0 / 20px 20px local, var(--side);
 }
 .flow-stage {
+  zoom: var(--flow-zoom, 1);
   position: relative; flex: none; margin: auto;
   width: calc(var(--cols) * 280px + 16px); height: calc(var(--rows) * 146px + 26px);
 }
+.flow-zoom {
+  position: absolute; left: 10px; bottom: 10px; display: flex; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 2px 5px #0001;
+}
+.flow-zoom button { min-width: 38px; min-height: 38px; background: none; border: 0; color: var(--text); font-size: 18px; }
+.flow-zoom button:nth-child(2) { min-width: 52px; font-size: var(--size-meta); font-variant-numeric: tabular-nums; }
+.flow-zoom button:hover { background: var(--side); border-radius: 8px; }
+.flow-canvas:has(.flow-stage) { padding-bottom: 56px; }
 .flow-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .flow-lines.is-tall { display: none; }
 .flow-lines path { fill: none; stroke: var(--edge); stroke-width: 2; }
@@ -47,7 +57,7 @@
 .flow-title, .flow-says { border: 0; background: none; padding: 0; color: var(--text); text-align: left; font: inherit; }
 .flow-title {
   font-weight: 600; font-size: var(--size-ui); line-height: 1.35; min-height: 2.7em; color: var(--strong);
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-height: 2.7em; overflow: hidden; overflow-wrap: anywhere;
 }
 .flow-who { display: flex; align-items: center; gap: 6px; min-width: 0; height: 24px; font-size: var(--size-meta); color: var(--muted); }
 .flow-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
