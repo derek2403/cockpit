@@ -497,15 +497,28 @@ def newest_server_copy():
         return 0
 
 
+RECEIVE = ["/opt/standby/receive.sh", "--base", "/standby", "--home", HOME, "--history", HISTORY]
+
+
+def cut_off():
+    """Whether a copy into the home folder stopped half way, as after a power cut. While one runs, receive.sh waits for it."""
+    return (read_json(os.path.join(CONTROL, "home.json")) or {}).get("state") == "applying"
+
+
 def keeper():
     on_signals()
-    tried = told = 0
+    tried = told = mended = 0
     while not stopping.is_set():
+        if side() == "mac" and time.time() - mended >= HOUR and cut_off():
+            mended = time.time()
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                p = subprocess.run([*RECEIVE, "finish"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=50 * 60)
+                say("finished the copy into the home folder" if p.returncode == 0 and not cut_off() else "could not finish the copy into the home folder")
         if side() == "server" and time.time() - max(newest_server_copy(), tried) >= HOUR:
             tried, problem = time.time(), None
             try:
                 p = subprocess.run(
-                    ["/opt/standby/receive.sh", "--base", "/standby", "--home", HOME, "--history", HISTORY, "keep"],
+                    [*RECEIVE, "keep"],
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=50 * 60,
                 )  # fmt: skip
                 answer = json.loads(p.stdout or b"{}")

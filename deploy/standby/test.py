@@ -153,6 +153,13 @@ class Standby(unittest.TestCase):
         self.assertEqual(engine.read_json(os.path.join(self.history, "returns.json")), {})
         write(self.home, ".cockpit/standby/return.json", '{"confirmed":true}')
         self.run_()
+    def finish(self):
+        cmd = [os.path.join(HERE, "receive.sh"), "--base", self.base, "--history", self.history, "--settings", self.settings, "finish"]
+        return subprocess.run(cmd, capture_output=True, text=True)
+
+    def control(self, name):
+        return engine.read_json(os.path.join(self.base, "control", name))
+
     def test_last_copy_is_sent_before_the_return_is_confirmed(self):
         self.run_()
         write(self.home, ".cockpit/standby/return.json", '{"confirmed":false}')
@@ -197,6 +204,21 @@ class Standby(unittest.TestCase):
         write(self.history, "incoming/blobs/" + sha, "")  # What a power cut can leave behind.
         self.run_()
         self.assertEqual(open(self.in_home("Developer/app/big.txt")).read(), "content that matters")
+
+    def test_an_interrupted_copy_into_home_is_finished_without_the_mac(self):
+        self.run_()
+        note = self.control("home.json")
+        write(self.in_home(""), "Developer/app/a.txt", "half")
+        engine.write_json(os.path.join(self.base, "control/home.json"), {**note, "state": "applying"})
+        os.unlink(os.path.join(self.base, "control/status.json"))
+        self.role("server", active="server")
+        self.finish()
+        self.assertEqual(self.control("home.json")["state"], "applying")
+        self.role("server")
+        self.assertEqual(self.finish().returncode, 0)
+        self.assertEqual(self.control("home.json")["state"], "complete")
+        self.assertEqual(self.control("status.json")["copy"], note["copy"])
+        self.assertEqual(open(self.in_home("Developer/app/a.txt")).read(), "one")
 
     def test_sizes_of_cleaned_files_do_not_need_the_cache(self):
         self.run_()

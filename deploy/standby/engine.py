@@ -53,6 +53,11 @@ def write_json(path, value):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+    folder = os.open(os.path.dirname(path), os.O_RDONLY)
+    try:
+        os.fsync(folder)  # Or a power cut could bring the old file back.
+    finally:
+        os.close(folder)
 
 
 def read_role(folder):
@@ -301,6 +306,10 @@ def place(root, rel, e, write):
 def remove_tree(path):
     if os.path.lexists(path):
         shutil.rmtree(path)
+
+
+def sync(path):
+    subprocess.run(["sync"] if os.uname().sysname == "Darwin" else ["sync", "-f", path], check=False)
 
 
 def check_names(entries):
@@ -565,7 +574,7 @@ class Store:
         if not any(s["ok"] for s in state.values()):
             raise Stop("no part is good: " + "; ".join("%s: %s" % (p, s["problem"]) for p, s in state.items()))
         write_json(os.path.join(work, "manifest.json"), {**meta, "parts": state, "projects": projects, "files": final})
-        subprocess.run(["sync"] if os.uname().sysname == "Darwin" else ["sync", "-f", work], check=False)
+        sync(work)
         if meta["host"] == "server":
             os.makedirs(os.path.join(self.history, "copies"), exist_ok=True)
             os.rename(work, os.path.join(self.history, "copies", meta["id"]))
@@ -634,27 +643,40 @@ class Store:
             kind = "late" if late else "copies"
             os.makedirs(os.path.join(self.history, kind), exist_ok=True)
             os.rename(work, os.path.join(self.history, kind, meta["id"]))
-            status = {"copy": meta["id"], "at": meta["at"], "host": meta["host"], "home": "unchanged"}
-            status.update(parts=state, withheld=meta.get("withheld", {}))
-            if late:
-                status["late"] = why
-            if not late:
-                try:
-                    status["home_problems"] = self.apply(meta, entries)
-                    status["home"] = "partly updated" if status["home_problems"] else "up to date"
-                except (OSError, Stop, rules.Unreadable) as e:
-                    status["home"] = "not updated: %s" % e
-            status["error"] = None
-            try:  # What the container has found out about itself stays.
-                status["checks"] = read_json(os.path.join(self.control, "status.json"))["checks"]
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-            write_json(os.path.join(self.control, "status.json"), status)
+            status = self.publish_home(meta, state, entries, why if late else None)
             for name in os.listdir(self.blobs):
                 os.unlink(os.path.join(self.blobs, name))
             if role is not None:
                 self.prune(role)
             return status
+    def publish_home(self, meta, state, entries, late=None):
+        status = {"copy": meta["id"], "at": meta["at"], "host": meta["host"], "home": "unchanged"}
+        status.update(parts=state, withheld=meta.get("withheld", {}))
+        if late:
+            status["late"] = late
+        else:
+            try:
+                status["home_problems"], status["put_aside"] = self.apply(meta, entries)
+                status["home"] = "partly updated" if status["home_problems"] else "up to date"
+            except (OSError, Stop, rules.Unreadable) as e:
+                status["home"] = "not updated: %s" % e
+        status["error"] = None
+        try:  # What the container has found out about itself stays.
+            status["checks"] = read_json(os.path.join(self.control, "status.json"))["checks"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        write_json(os.path.join(self.control, "status.json"), status)
+        return status
+
+    def finish(self):
+        """Completes a copy into home that was cut off, from the history. The Mac may be down for good."""
+        with lock(os.path.join(self.control, "lock"), 120):
+            role, note = read_role(self.control), read_json(os.path.join(self.control, "home.json")) or {}
+            path = self.path(note.get("copy") or "")
+            if note.get("state") != "applying" or not path or (role["active"], role["phase"]) != ("mac", "active"):
+                return None
+            manifest = read_json(os.path.join(path, "manifest.json"))
+            return self.publish_home(manifest, manifest["parts"], manifest["files"])
 
     def no_links(self):
         """The top folders must be real, or a change to home would land where a link leads."""
@@ -689,6 +711,32 @@ class Store:
             drift = [r for r, k in there.items() if k != "d" and (r not in before or not same(r, before[r]))]
             if drift:  # Somebody worked in home. Nothing is overwritten before that is in the history.
                 self.keep([meta["home"]], {"why": "home had changed before %s" % meta["id"]})
+        elif there and was:  # Half written, perhaps with work of somebody in between.
+            self.keep([meta["home"]], {"why": "home was incomplete before %s" % meta["id"]})
+        put_aside, kept = [], os.path.join(self.control, "kept", meta["id"])
+
+        def aside(rel, move):
+            to = os.path.join(kept, rel)
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            while os.path.lexists(to):  # From a run that was cut off.
+                to += "~"
+            if move:
+                shutil.move(os.path.join(self.home, rel), to)
+            else:
+                shutil.copyfile(os.path.join(self.home, rel), to)
+            put_aside.append(rel)
+
+        def holds_key(rel, e):
+            """A wallet key that somebody entered here. No copy has it."""
+            p = os.path.join(self.home, rel)
+            if there.get(rel) != "f" or rel.split("/")[0] not in rules.PROJECT_ROOTS or "/.git/" in rel:
+                return False
+            old = before.get(rel) if before else None
+            if (old and same(rel, old)) or (e and same(rel, e)) or os.path.getsize(p) >= 5_000_000:
+                return False
+            with open(p, "rb") as f:
+                return bool(rules.clean(rel, f.read(), [])[1])
+
         info = {k: meta.get(k) for k in ("commit", "claude", "codex")}
         info.update(copy=meta["id"], home=meta["home"])
         write_json(note, {**info, "state": "applying", "at": now()})
@@ -728,6 +776,7 @@ class Store:
                 problems.append("%s: %s" % (rel, err.strerror))
                 remove_tree(new) if rules.kind_of(new) == "d" else os.path.lexists(new) and os.unlink(new)
         remove_tree(tmp)
+        sync(self.home)
         write_json(note, {**info, "state": "applying" if problems else "complete", "at": now(), "problems": problems[:20]})
         return problems[:20]
 

@@ -313,6 +313,7 @@ def main_receive(argv):
     p.add_argument("--settings", default=os.path.join(HERE, "settings.json"))
     sub = p.add_subparsers(dest="do", required=True)
     sub.add_parser("take", help="take a copy in from standard input; copy.sh calls this")
+    sub.add_parser("finish", help="complete a copy into the home folder that was cut off")
     sub.add_parser("keep", help="put this server's own home folder into the history")
     sub.add_parser("list", help="name the copies")
     back = sub.add_parser("return-home")
@@ -328,7 +329,10 @@ def main_receive(argv):
         given = settings(args.settings)
         base = args.base or given["base"]
         store = engine.Store(args.home or os.path.join(base, "home"), os.path.join(base, "control"), args.history or given["history"])
-        if args.do == "return-home":
+        if args.do == "finish":
+            store.open()
+            engine.send(out, store.finish() or {"home": "nothing to finish"})
+        elif args.do == "return-home":
             store.open()
             store.return_home(args.switch, args.base_copy, sys.stdin.buffer, out)
         elif args.do == "confirm-return":
