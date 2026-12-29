@@ -2317,8 +2317,20 @@ b.state-word {
   display: grid;
   flex: none;
   grid-template-columns: minmax(0, 1fr);
+  max-height: max(120px, calc(100% - 54px));
+  grid-template-rows: minmax(0, 1fr) auto;
   gap: 8px;
   padding: 0 var(--gutter) 16px;
+}
+
+/* Keep the field, send button and popups outside the scrolling tray. */
+.composer-extras {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 8px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .activity {
@@ -2428,7 +2440,9 @@ b.state-word {
   display: block;
   width: 100%;
   min-height: 42px;
-  max-height: min(40dvh, 360px);
+  max-height: min(calc(var(--page-height, 100dvh) * .3), 360px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 12px 14px 8px;
   border: 0;
   outline: 0;
@@ -3554,8 +3568,8 @@ button.agents-item:enabled:hover { background: var(--hover); }
 .wrap-code .is-diff .diff .line i:first-child { margin-left:-8ch; }
 
 @media(max-width:620px) {
-  .composer:has(> .ask) :is(.quick,.quick-show,.activity),
-  .stage:has(.composer > .ask) > .drawer:has(.term-none) { display:none; }
+  .composer:has(.ask) :is(.quick,.quick-show,.activity),
+  .stage:has(.composer-extras > .ask) > .drawer:has(.term-none) { display:none; }
 }
 
 .agent-tabs .open-child {

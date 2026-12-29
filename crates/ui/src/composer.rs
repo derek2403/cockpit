@@ -265,9 +265,13 @@ pub fn Composer(
             if field.value() != text {
                 field.set_value(&text);
             }
+            // Measuring at auto height can move a long draft back to the first line.
+            let scroll = field.scroll_top();
+            let end = field.selection_end().ok().flatten() == Some(field.text_length());
             let style = web_sys::HtmlElement::style(&field);
             let _ = style.set_property("height", "auto");
             let _ = style.set_property("height", &format!("{}px", field.scroll_height()));
+            field.set_scroll_top(if end { field.scroll_height() } else { scroll });
         }
     });
 
@@ -436,48 +440,52 @@ pub fn Composer(
     });
     view! {
         <form class="composer" aria-label="Message" on:submit=move |event| { event.prevent_default(); submit() }>
-            <Show when=move || chat.rejected.with(Option::is_some)>
-                <div class="error-box" role="alert">
-                    <Icon glyph=Glyph::Alert />
-                    <span>{move || chat.rejected.get()}
-                        <Show when=move || !connected()><crate::host::PeerLink /></Show>
-                    </span>
-                    <button type="button" class="icon-button" aria-label="Dismiss" on:click=move |_| chat.rejected.set(None)>
-                        <Icon glyph=Glyph::Close />
-                    </button>
+            <div class="composer-extras">
+                <Show when=move || chat.rejected.with(Option::is_some)>
+                    <div class="error-box" role="alert">
+                        <Icon glyph=Glyph::Alert />
+                        <span>{move || chat.rejected.get()}
+                            <Show when=move || !connected()><crate::host::PeerLink /></Show>
+                        </span>
+                        <button type="button" class="icon-button" aria-label="Dismiss" on:click=move |_| chat.rejected.set(None)>
+                            <Icon glyph=Glyph::Close />
+                        </button>
+                    </div>
+                </Show>
+                // Always there, so that nothing moves when work starts and ends.
+                <div class="activity">
+                    <span class="time" role="status">{status}<crate::host::OfflineLink /></span>
+                    <Show when=move || tasks.with(|text| !text.is_empty())>
+                        <button type="button" class="more running-tasks" title="Show them in the panel" on:click=move |_| side.show_tasks()>
+                            <span>{tasks}</span>
+                            <Icon glyph=Glyph::Chevron />
+                        </button>
+                    </Show>
                 </div>
-            </Show>
-            // Always there, so that nothing moves when work starts and ends.
-            <div class="activity">
-                <span class="time" role="status">{status}<crate::host::OfflineLink /></span>
-                <Show when=move || tasks.with(|text| !text.is_empty())>
-                    <button type="button" class="more running-tasks" title="Show them in the panel" on:click=move |_| side.show_tasks()>
-                        <span>{tasks}</span>
-                        <Icon glyph=Glyph::Chevron />
-                    </button>
+                <Show when=blocked>
+                    <p class="elsewhere" id="elsewhere">
+                        {move || if chat.codex.get() { format!("This chat is open in Codex elsewhere on {}.", crate::host::current().name) } else { "This chat is open in another Claude Code window.".to_owned() }}
+                        " Close it there to continue here, or start a new chat."
+                    </p>
+                </Show>
+                <crate::schedule::ContinueAtReset chat=chat />
+                <AttachmentTray images=images disabled=no_images />
+                <Show when=move || !untrusted.get() fallback=move || view! {
+                    // A session elsewhere can ask all the same.
+                    <Questions chat=chat />
+                    <TrustPanel folder=name codex=chat.codex />
+                }>
+                    <Waiting chat=chat />
+                    <QuickPrompts
+                        field=field
+                        on_send=send_quick
+                        on_text=write
+                        disabled=Signal::derive(move || blocked() || chat.sending.get())
+                    />
+                    <Questions chat=chat />
                 </Show>
             </div>
-            <Show when=blocked>
-                <p class="elsewhere" id="elsewhere">
-                    {move || if chat.codex.get() { format!("This chat is open in Codex elsewhere on {}.", crate::host::current().name) } else { "This chat is open in another Claude Code window.".to_owned() }}
-                    " Close it there to continue here, or start a new chat."
-                </p>
-            </Show>
-            <crate::schedule::ContinueAtReset chat=chat />
-            <AttachmentTray images=images disabled=no_images />
-            <Show when=move || !untrusted.get() fallback=move || view! {
-                // A session elsewhere can ask all the same.
-                <Questions chat=chat />
-                <TrustPanel folder=name codex=chat.codex />
-            }>
-                <Waiting chat=chat />
-                <QuickPrompts
-                    field=field
-                    on_send=send_quick
-                    on_text=write
-                    disabled=Signal::derive(move || blocked() || chat.sending.get())
-                />
-                <Questions chat=chat />
+            <Show when=move || !untrusted.get()>
                 <div class="composer-box" class:is-blocked=blocked class:is-plan=plans>
                     <MentionList mentions=mentions />
                     <crate::commands::CommandList menu=menu />

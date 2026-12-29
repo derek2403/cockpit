@@ -367,7 +367,7 @@
 }
 
 /* Above an on-screen keyboard there is only room for what is being decided or written. */
-.has-keyboard .composer:has(.ask) > :is(.quick, .waiting, .activity),
+.has-keyboard .composer-extras:has(.ask) > :is(.quick, .waiting, .activity),
 .has-keyboard .ask-said,
 .has-keyboard .composer:has(.composer-box :focus) .ask-foot > .ask-field,
 .has-keyboard .composer:has(.ask :focus) > .composer-box {
