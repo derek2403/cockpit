@@ -103,6 +103,10 @@ BASE/tailscale/                 the key of the container's Tailscale node
 BASE/control/lock               flock: held while home is changed, and to be held to switch sides
 BASE/control/role.json          who is active; written by cockpit
 BASE/control/home.json          which copy home is made from
+BASE/control/kept/<id>/         what a copy put aside in home: entered wallet keys, folders in the way
+BASE/control/takeover.json      a Take over that was asked for; the next try uses the same switch
+BASE/control/drained.json       the switch for which all work here has ended
+BASE/control/final.json         the final copy of the last return
 BASE/control/status.json        the last copy and the last good copy of each part
 HISTORY/copies/<id>/            files/ and manifest.json
 HISTORY/late/<id>/              copies that arrived while the server was active
@@ -110,7 +114,8 @@ HISTORY/incoming/               a transfer in progress
 ```
 
 On the Mac, `~/.cockpit/standby` holds `role.json`, `status.json`, the scripts, `settings.json` and
-`cache.json`, which may be deleted at any time.
+`cache.json`, which may be deleted at any time. During a Take over `handover.json` holds the role to
+go back to if the last copy does not arrive.
 
 A **copy id** is the time in UTC, the host and a random end: `20270102T030405.678Z-mac-0a1b2c`.
 
@@ -123,14 +128,16 @@ A **copy id** is the time in UTC, the host and a random end: `20270102T030405.67
 | `commit`, `claude`, `codex` | The installed cockpit commit and the versions of the two tools |
 | `parts` | For each part `ok`, `copy` and `good_at` of its last good version, and `problem` |
 | `projects` | For each project and each git folder in it: `head`, `head_ref`, `branches`, `tags`, `stashes`, `staged` (as in `git diff --cached --raw`) and `worktrees` with `path`, `head`, `head_ref`, `staged` |
+| `unchecked` | On the server's copies: projects that failed their check. They are kept, and a return never installs them by itself |
 | `files` | For each path `[kind, mode, mtime in ns, size, SHA-256]`; the kind is `f`, `d` or `l`, and a link has its target in place of the hash |
 
 **`home.json`**: `copy`, `commit`, `claude`, `codex`, `home`, `at`, and `state`: `applying` or
 `complete`. While it says `applying`, or after a crash, do not start anything on `home`; the next
-copy finishes it. `problems` lists paths that could not be written.
+copy finishes it. Without the Mac, the container does so from the history within an hour, or
+`BASE/receive.sh finish` at once. `problems` lists paths that could not be written.
 
 **`status.json`**: `copy`, `at`, `parts` as above, `withheld`, `home` (what became of the working
-copy), `late` (why a copy was kept aside), `error` and [`checks`](#cockpit-in-the-container). On the Mac also `tried_at`; if a run fails,
+copy), `put_aside` (what went to `control/kept`), `late` (why a copy was kept aside), `error` and [`checks`](#cockpit-in-the-container). On the Mac also `tried_at`; if a run fails,
 the other fields stay as they were after the last copy.
 
 **`role.json`** is written by cockpit into `BASE/control` and `~/.cockpit/standby`, with the same
@@ -184,6 +191,24 @@ On a paired host, authenticated `GET /api/host` includes `peer_url` and `peer_la
 the local time of the last valid reply in Unix milliseconds, or null until the first reply
 since startup. Public `/api/health` gives the host kind and omits the role.
 
+### Take over
+
+The button on the standby server works only with `COCKPIT_TAKE_OVER=on` in `BASE/.env`.
+
+- **The Mac answers:** it ends its work, sends a last copy, waiting up to 5 minutes for one that is
+  running, and goes on standby. The server starts only once that copy is in `home`.
+- **The last copy breaks off:** the server stays on standby, and the Mac takes its old role back when
+  it restarts. Press Take over again; it uses the same switch, so a lost answer causes no split.
+- **The Mac does not answer:** the server asks for a confirmation and starts from the newest copy. An
+  error from Tailscale's proxy with no cockpit behind it counts as no answer.
+
+The confirmation names parts that are older than the last copy or were never copied whole. Without a
+good copy of the Claude, Codex or cockpit data there is no Take over. Take over also works while a
+return is not confirmed yet.
+
+Scheduled prompts that came due before the switch are shown as overdue and wait for you, on either
+host. Messages that waited behind an interrupted turn are offered on the host that goes on.
+
 ### When the Mac returns
 
 The Mac checks the server on startup, after sleep and as contact resumes. A gap of more
@@ -212,7 +237,11 @@ return stops, **Resume return** uses the same final copy. The journal `return.js
 beside the Mac's role file records each exchange and the location of the previous
 files. **Continue here** on the paused server puts the server back to work and
 leaves the Mac on standby. Exchanges already completed on the Mac and their backups
-stay there.
+stay there, and the next return compares those parts with what was installed, so nothing comes back
+twice. If the server stopped before it had confirmed its pause, Resume return asks it again.
+
+A part counts as changed when its content, its commits, its index or an executable bit changed. New
+times alone, `git status`, `git fetch` and `git gc` are no change. A part that is the same on both hosts stays as it is.
 
 When a project changed on both hosts, the Mac keeps its checkout and puts the
 server's version in `~/Cockpit Returned/<project> YYYY-MM-DD`. A number is added
@@ -252,6 +281,45 @@ the results show where to find each version.
 Confirmation closes the results and downloads, releases the normal history
 protection and allows scheduled copies again. Local backups and exports remain
 on disk. The Mac records their paths in `return.json`.
+
+### Tested cases
+
+Two test daemons, one as the Mac and one as the server, with made-up home folders and the real copy
+scripts; only ssh is replaced by a stand-in that can break off. Each test compares paths, kinds,
+executable bits and SHA-256 of the homes before and after. They are in
+`crates/daemon/tests/host/peer/returning/cases.rs`; the letter begins the name of the test.
+
+On 2026-12-29 all of them passed twice in a row on the Mac and twice in a row on Linux.
+
+| Case | What must come out | Mac | Linux |
+|---|---|---|---|
+| (a) The server did nothing | Not one file of the Mac is touched | passed | passed |
+| (b) Only the server changed | The Mac is as the server was: commits, new projects, chats, databases | passed | passed |
+| (c) Only the Mac changed | The Mac stays as it is | passed | passed |
+| (d) Both committed | The Mac's project stays, the server's is in `~/Cockpit Returned`, its commits also under `refs/cockpit/server/` | passed | passed |
+| (e) Both edited one file | Both versions, as in (d); other projects are not touched | passed | passed |
+| (f) One chat continued on both | Claude: the server's goes on, the Mac's is beside it as `.backup`. Codex: the Mac's stays, the server's can be downloaded | passed | passed |
+| (g) Deleted on one side | Unchanged on the other: deleted. Edited on the other: the edit is kept | passed | passed |
+| (h) Stash, detached HEAD, worktree | All return, with and without a conflict | passed | passed |
+| (i) Return broken off | Goes on where it stopped, after a broken download, a crash between two projects, a server that stopped while pausing, and Continue here. Nothing comes twice | passed | passed |
+| (j) Second outage before the confirmation | The Mac's newer work is kept, and no conflict copy is made again, with the Mac online or down | passed | passed |
+| (k) Only `git status` and `git fetch` | "Unchanged", no file touched | passed | passed |
+| (l) Names that differ in case | The Mac skips that project, the server keeps both spellings for good, other projects return | passed | passed |
+| (m) The Mac restarts while the server is active | It stays on standby, sends no copy and no scheduled prompt | passed | passed |
+| (n) Network drops during the last copy | The server stays on standby, the Mac goes on, and the same Take over works later. Cut before, during and after the upload, and with a lost answer | passed | passed |
+
+On the Mac, (l) gives the server's copy both spellings by hand, because a Mac disk cannot hold them;
+on Linux the folders are real. The same file tests what else the review of the code found, such as
+executable bits, lost worktrees, stale git locks and prompts that would have been sent twice.
+
+Known limits:
+
+- **The server fails for good while it is active.** The Mac has no button for this. Make sure that the
+  server is off, delete `~/.cockpit/standby/role.json` on the Mac and restart cockpit. The Mac then goes
+  on with what it has. What the server did since is only on its disks. If the server comes back
+  still active, the Mac goes on standby again.
+- A change only in special git refs, such as `refs/notes`, is not noticed and does not return by itself.
+- If both hosts changed the list of interrupted chats, the Mac's stays and the server's is beside it as `.backup`.
 
 ## The container
 
@@ -455,7 +523,8 @@ real `home` may stop working.
 
 Keep the last 3 copies of each host and the newest of each day for 14 days.
 Pruning always preserves the `base` in `role.json`, the copy that `home` is made from,
-late copies sent with `--last` and copies listed in `HISTORY/case-conflicts.json`.
+late copies sent with `--last`, copies listed in `HISTORY/case-conflicts.json`, and copies of a
+`home` that had changed although the server was not active.
 Unchanged files are hard links, so a copy takes little space. **Never edit a file in the history**:
 the change would show in every copy that shares it.
 
@@ -489,7 +558,8 @@ deploy/standby/test-linux.sh
 
 This sends the files of the checkout, uncommitted changes included, to the first of the `hosts` in
 `settings.json` and runs there, for `crates/daemon` and `crates/protocol`: `cargo fmt --all --check`,
-`cargo clippy --all-targets` with warnings as errors, and `cargo test`. Files that git ignores,
+`cargo clippy --all-targets` with warnings as errors, and `cargo test`. The copy tests in
+`deploy/standby/test.py` run there too. Files that git ignores,
 `target` and every `.env` file, templates too, stay on the Mac. The server needs Docker, and your
 user there the right to use it.
 
