@@ -250,8 +250,12 @@ async fn apply(
             .cloned()
             .ok_or_else(stale)
     };
+    let checkout = match &request.action {
+        WorktreeAction::Checkout { remote, .. } => Some(remote.clone()),
+        _ => None,
+    };
     match request.action {
-        WorktreeAction::Create { name, agent } => {
+        WorktreeAction::Create { name, agent } | WorktreeAction::Checkout { name, agent, .. } => {
             if agent == protocol::Agent::Codex && state.config.codex_bin.is_none() {
                 return Err(bad_request("Codex is unavailable"));
             }
@@ -279,10 +283,32 @@ async fn apply(
                 return Err(stale());
             }
             let mut command = repo.git.plain();
-            command
-                .args(["worktree", "add", "-b", &name, "--"])
-                .arg(&path)
-                .arg(&request.head);
+            command.args(["worktree", "add"]);
+            match checkout {
+                None => {
+                    command
+                        .args(["-b", &name, "--"])
+                        .arg(&path)
+                        .arg(&request.head);
+                }
+                Some(None) => {
+                    if !branches::exists(repo, &format!("refs/heads/{name}")).await? {
+                        return Err(stale());
+                    }
+                    // Git refuses a branch that another worktree already uses.
+                    command.arg("--").arg(&path).arg(&name);
+                }
+                Some(Some(remote)) => {
+                    let reference = format!("refs/remotes/{remote}/{name}");
+                    if !branches::exists(repo, &reference).await? {
+                        return Err(stale());
+                    }
+                    command
+                        .args(["-b", &name, "--track", "--"])
+                        .arg(&path)
+                        .arg(reference);
+                }
+            }
             branches::must(command).await?;
             let folder = folder(state, path.clone()).await?;
             let id = create_chat(state, &folder, agent).await?;

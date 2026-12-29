@@ -44,8 +44,23 @@ pub struct WorktreeRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum WorktreeAction {
-    Create { name: String, agent: Agent },
-    Open { folder: String },
-    Merge { tree: Worktree },
-    Remove { tree: Worktree },
+    Create {
+        name: String,
+        agent: Agent,
+    },
+    /// Check out an existing branch alongside the current folder.
+    Checkout {
+        name: String,
+        agent: Agent,
+        remote: Option<String>,
+    },
+    Open {
+        folder: String,
+    },
+    Merge {
+        tree: Worktree,
+    },
+    Remove {
+        tree: Worktree,
+    },
 }

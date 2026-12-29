@@ -114,6 +114,53 @@ async fn brain_checkout_assignment_requires_the_exact_managed_and_trusted_folder
 }
 
 #[tokio::test]
+async fn branch_chat_uses_an_existing_branch_and_leaves_the_busy_folder_alone() {
+    let (cockpit, app) = Cockpit::with_commit();
+    app.git(&["branch", "topic/existing"]);
+    app.write("local", "keep");
+    let mut request = json!({"action":"checkout","branch":"main","head":cockpit.changes().await.head,
+        "agent":"codex","name":"topic/existing"});
+    let chat = cockpit
+        .post::<NewSession>(ENDPOINT, &request)
+        .await
+        .unwrap();
+    let child = app.at(&app.home.join("Cockpit Worktrees").join(&chat.folder));
+    assert_eq!(
+        child.git(&["branch", "--show-current"]).trim(),
+        "topic/existing"
+    );
+    assert_eq!(app.git(&["branch", "--show-current"]).trim(), "main");
+    assert_eq!(chat.agent, Agent::Codex);
+    assert!(
+        cockpit
+            .post::<NewSession>(ENDPOINT, &request)
+            .await
+            .is_err()
+    );
+    request["name"] = json!("missing");
+    assert!(
+        cockpit
+            .post::<NewSession>(ENDPOINT, &request)
+            .await
+            .is_err()
+    );
+    app.git(&["remote", "add", "origin", "."]);
+    app.git(&["update-ref", "refs/remotes/origin/upstream", "HEAD"]);
+    request["name"] = json!("upstream");
+    request["remote"] = json!("origin");
+    let chat = cockpit
+        .post::<NewSession>(ENDPOINT, &request)
+        .await
+        .unwrap();
+    let linked = app.at(&app.home.join("Cockpit Worktrees").join(&chat.folder));
+    assert_eq!(linked.git(&["branch", "--show-current"]).trim(), "upstream");
+    assert_eq!(
+        linked.git(&["rev-parse", "--abbrev-ref", "@{u}"]).trim(),
+        "origin/upstream"
+    );
+}
+
+#[tokio::test]
 async fn worktree_starts_a_chat_and_merges_commits_without_switching_branches() {
     let (cockpit, app) = Cockpit::with_commit();
     let (chat, child) = start(&cockpit, &app, Agent::Codex).await;

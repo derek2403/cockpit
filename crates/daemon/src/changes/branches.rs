@@ -144,7 +144,7 @@ pub(crate) async fn must(command: Command) -> Result<(), ApiFailure> {
 }
 
 /// Whether there is a reference with this full name.
-async fn exists(repo: &Repo, name: &str) -> Result<bool, ApiFailure> {
+pub(super) async fn exists(repo: &Repo, name: &str) -> Result<bool, ApiFailure> {
     let args = ["show-ref", "--verify", "--", name];
     Ok(repo.git.line(&args).await?.is_some())
 }
