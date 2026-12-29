@@ -2,7 +2,8 @@
 
 A server can hold a fresh copy of this Mac's projects, chats and cockpit data, so that work can go
 on there when the Mac is down. The copies are made every 5 minutes, with a history, and a
-[container](#the-container) on the server has the Mac's tools to work on them.
+[container](#the-container) on the server has the Mac's tools to work on them. It runs
+[cockpit](#cockpit-in-the-container) on standby, at the Mac's version.
 The daemons can exchange role information. Automatic takeover is disabled.
 
 **The copies are not encrypted.** Code, chats and `.env` files can be read by whoever controls the
@@ -16,7 +17,9 @@ server or holds its disks. Wallet keys are left out, see [below](#wallet-keys).
 | `engine.py`, `standby.py` | Reading, checking and storing copies; the command line |
 | `install.sh`, `local.cockpit.standby.plist` | Installs both sides and starts the timer |
 | `container.sh` | On the Mac: installs, upgrades and starts the container on the server |
-| `compose.yaml`, `Dockerfile`, `entrypoint.sh`, `.env.example` | The container and its Tailscale node |
+| `compose.yaml`, `Dockerfile`, `entrypoint.sh`, `.env.example` | The containers and their Tailscale node |
+| `app.py` | In the container: builds, tests and runs cockpit, keeps its home folder, looks after itself |
+| `pair.sh` | On the Mac: makes the two keys of the pair |
 | `test.py` | Tests with fake files in temporary folders |
 | `test-linux.sh` | Checks and tests the daemon on Linux, on the server |
 
@@ -127,7 +130,7 @@ A **copy id** is the time in UTC, the host and a random end: `20270102T030405.67
 copy finishes it. `problems` lists paths that could not be written.
 
 **`status.json`**: `copy`, `at`, `parts` as above, `withheld`, `home` (what became of the working
-copy), `late` (why a copy was kept aside) and `error`. On the Mac also `tried_at`; if a run fails,
+copy), `late` (why a copy was kept aside), `error` and [`checks`](#cockpit-in-the-container). On the Mac also `tried_at`; if a run fails,
 the other fields stay as they were after the last copy.
 
 **`role.json`** is written by cockpit into `BASE/control` and `~/.cockpit/standby`, with the same
@@ -198,12 +201,14 @@ branches in `earlier`. The choice decides where work runs and does not merge any
 ## The container
 
 After `install.sh` and a first copy, run `deploy/standby/container.sh` on the Mac. The server needs
-Docker with Compose, `/dev/net/tun`, and user id 1000 for the owner of `base`. It starts two services:
+Docker with Compose, `/dev/net/tun`, and user id 1000 for the owner of `base` and `history`.
+It starts three services:
 
 | Service | What it is |
 |---|---|
 | `tailscale` | A Tailscale node `cockpit-standby`. Only it mounts `BASE/tailscale`, which holds the node's key |
-| `work` | The tools, in the network of `tailscale`. Mounts `BASE/home` at the Mac's home path and `BASE/control` at `/control`, nothing else of the server |
+| `work` | cockpit and the tools, in the network of `tailscale`. Mounts `BASE/home` at the Mac's home path, `BASE/control` at `/control` and a volume for builds at `/app`, nothing else of the server |
+| `keeper` | Keeps `home` in the history while the server is active. Only it mounts `HISTORY`; it has no network |
 
 No port is published on the server. What listens on all interfaces in `work` can be reached over
 Tailscale, as far as the tailnet policy allows; what listens on `127.0.0.1` cannot. `work` runs as
@@ -211,7 +216,9 @@ a normal user without capabilities, with at most 8 GB, 6 CPUs and 4096 processes
 Docker socket. **Claude Code runs there without asking for permission**
 (`CLAUDE_PERMISSION_MODE=bypassPermissions`), so whatever lies in `home` is within its reach.
 
-`container.sh` writes `BASE/.env` (mode 600: user name, home path and time zone) if it is missing.
+`container.sh` adds to `BASE/.env` (mode 600) what is missing there: user name, home path, time zone,
+history folder and a new random token for the server's cockpit. Token and keys reach only cockpit,
+as files in `/run/secrets`, and no shell opened with `docker exec`.
 Every run writes `~/.claude/settings.json` in the container anew from the Mac's, with known harmless
 settings only (no hooks, environment values or helper commands), and git's `user.name` and
 `user.email`.
@@ -244,6 +251,7 @@ cd BASE && docker compose up -d                                 # brings back a 
 - **Update:** no tool updates itself. Change versions, checksums and image digests in `Dockerfile`
   and `compose.yaml`, then run `container.sh`. It ends what runs in the container. Keep Claude Code
   and Codex at the Mac's versions, as they share chats and databases.
+- The versions of Claude Code and Codex in the `Dockerfile` are only for the time before the first build.
 - **Restart:** `~/.claude/sessions` is emptied at each start. When `tailscale` alone starts again,
   `work` follows about half a minute later. If `tailscale` was down for longer, Docker leaves `work`
   stopped, and it takes `docker compose up -d`.
@@ -252,6 +260,65 @@ cd BASE && docker compose up -d                                 # brings back a 
 - Do not put Codex settings into `~/.codex/config.toml` there, as the copies overwrite it; the
   image's are in `/etc/codex`. Codex's own sandbox does not work in the container.
 - Do not start a project's services there while they run elsewhere with the same keys.
+
+## Cockpit in the container
+
+`standby-app` in `work` follows `home.json`. When it names another commit, or another version of
+Claude Code or Codex, and the Mac is active, it does this by itself:
+
+1. It fetches the branches of `home/Developer/cockpit` into a clone in the volume and checks out the
+   commit, which must be on a local branch. The Update button installs from `main`, so there it is.
+   Nothing in `home` is changed.
+2. It builds the daemon and the page with at most 4 CPUs, and installs the two tools beside the old ones.
+3. **Start test:** the build runs with empty folders on another port. It must say that it is a server on
+   standby, refuse work and serve its page. A commit from before the standby existed fails here,
+   as it would work beside the Mac.
+4. It takes the place of the running build. Only when it answers there does `/app/current` move, so
+   after an interruption the old one starts. The last working build stays as `/app/previous`.
+
+If something fails, the running build stays. The same version is tried again after an hour, then ever
+less often, at most once a day. While the server is active or the two sides are split, nothing is built.
+When cockpit ends by itself, as after a switch, the container starts again, so that nothing its chats
+started runs on.
+
+`tailscale serve` offers it at `https://cockpit-standby.<tailnet>.ts.net`, inside the tailnet only.
+The tailnet needs MagicDNS and HTTPS certificates. **The name in a certificate is public** in the
+certificate logs, though the address answers only in your tailnet.
+
+`checks` in `status.json`:
+
+| Field | Meaning |
+|---|---|
+| `at`, `signed_in`, `versions`, `free_bytes`, `problems` | Once a day: sign-ins to Claude, Codex and GitHub, versions, free space of the disk with `home`. For Claude and Codex it sees only that a sign-in is stored; no prompt is sent |
+| `history_free_bytes` | Once a day: free space of the disk with the history |
+| `build` | The last build: versions, time and `problem`, or null |
+| `kept` | The last hourly copy of `home`: time and `problem`, or null |
+
+While the server is active, `keeper` calls `receive.sh keep` every hour. The last 3 stay, and
+[one a day](#how-long-copies-are-kept).
+
+```sh
+ssh my-server docker logs --tail 50 cockpit-standby-work              # what it did
+ssh my-server docker exec cockpit-standby-work tail -50 /app/build.log
+ssh my-server docker exec cockpit-standby-work standby-app check      # the daily look, now
+```
+
+### Pair
+
+Once the node is approved, run `deploy/standby/pair.sh` on the Mac. It makes both keys and writes
+them, with the addresses and the Mac's `COCKPIT_ROLE_FILE`, into `~/.cockpit/env` and `BASE/.env`,
+without showing them. The Mac uses them from cockpit's next start on, for example after an update.
+`--new` replaces the keys; restart cockpit on the Mac then.
+
+### Token of the server
+
+The server has a token of its own. This puts it on the Mac's clipboard without showing it:
+
+```sh
+ssh my-server "sed -n 's/^AGENT_AUTH_TOKEN=//p' BASE/.env" | tr -d '\n' | pbcopy
+```
+
+Keep it in your password manager: with the Mac down you cannot sign in on a new device without it.
 
 ## Codex data
 
