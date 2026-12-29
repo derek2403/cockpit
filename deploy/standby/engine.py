@@ -499,7 +499,7 @@ class Store:
             if e[0] == "f":
                 shas.setdefault(e[4], os.path.join(base_dir, "files", rel))
         mine, theirs = by_part(new), by_part(base)
-        final, state, projects = {}, {}, {}
+        final, state, projects, unchecked = {}, {}, {}, []
 
         def build(entries):
             for rel in sorted(entries):
@@ -550,7 +550,12 @@ class Store:
                 build(entries)
                 changed = [r for r in entries if entries[r] != base.get(r)]
                 gone = [r for r in theirs.get(part, ()) if r not in entries]
-                return self.check(tree, part, entries, changed, gone, old)
+                problem, info = self.check(tree, part, entries, changed, gone, old, meta["host"] == "server")
+                if problem and meta["host"] == "server" and part.split("/")[0] in rules.PROJECT_ROOTS:
+                    # The only version of this work. It is kept as it is, and never installed by itself.
+                    unchecked.append(part)
+                    return None, None
+                return problem, info
             except Stop as err:
                 return str(err), None
 
@@ -573,6 +578,7 @@ class Store:
                 projects[part] = info
         if not any(s["ok"] for s in state.values()):
             raise Stop("no part is good: " + "; ".join("%s: %s" % (p, s["problem"]) for p, s in state.items()))
+        meta = {**meta, "unchecked": unchecked}
         write_json(os.path.join(work, "manifest.json"), {**meta, "parts": state, "projects": projects, "files": final})
         sync(work)
         if meta["host"] == "server":
@@ -581,7 +587,7 @@ class Store:
             return {"copy": meta["id"], "at": meta["at"], "host": "server", "parts": state}
         return self.settle(work, meta, state, final)
 
-    def check(self, tree, part, entries, changed, gone, old):
+    def check(self, tree, part, entries, changed, gone, old, ours):
         """(problem or None, what git says about a project)"""
         if part in ("claude", "codex", "cockpit"):
             for rel in changed:
@@ -599,6 +605,8 @@ class Store:
                         answer = str(e)
                     if answer != "ok":
                         return "%s: %s" % (rel, answer), None
+                elif ours and rel.endswith(".jsonl"):
+                    continue  # A turn that was cut off leaves half a line, which Claude and Codex skip.
                 elif rel.endswith((".json", ".jsonl")) and not rel.startswith((".claude/file-history/", ".cockpit/state/uploads/")):
                     problem = bad_json(path, rel.endswith(".jsonl"))
                     if problem:

@@ -153,6 +153,13 @@ class Standby(unittest.TestCase):
         self.assertEqual(engine.read_json(os.path.join(self.history, "returns.json")), {})
         write(self.home, ".cockpit/standby/return.json", '{"confirmed":true}')
         self.run_()
+    def back(self, base, dest, **args):
+        """Return to the Mac, as far as the scripts go."""
+        self.role("server", active="server", phase="returning", base=base)
+        write(self.base, "control/drained.json", '"s1"')
+        self.run_("--return-home", "s1", "--base-copy", base, "--to", os.path.join(self.tmp, dest), **args)
+        return engine.read_json(os.path.join(self.tmp, dest, "final/manifest.json"))
+
     def finish(self):
         cmd = [os.path.join(HERE, "receive.sh"), "--base", self.base, "--history", self.history, "--settings", self.settings, "finish"]
         return subprocess.run(cmd, capture_output=True, text=True)
@@ -219,6 +226,20 @@ class Standby(unittest.TestCase):
         self.assertEqual(self.control("home.json")["state"], "complete")
         self.assertEqual(self.control("status.json")["copy"], note["copy"])
         self.assertEqual(open(self.in_home("Developer/app/a.txt")).read(), "one")
+
+    def test_a_broken_chat_line_or_repository_does_not_stop_a_return(self):
+        self.run_()
+        base = self.status()["copy"]
+        chat = '{"a":1}\n{"unfini\n{"b":2}\n'
+        write(self.in_home(""), ".claude/projects/p/chat.jsonl", chat)
+        head = git(self.app, "rev-parse", "HEAD")
+        os.unlink(self.in_home("Developer/app/.git/objects/%s/%s" % (head[:2], head[2:])))
+        write(self.in_home(""), "Developer/app/a.txt", "server")
+        final = self.back(base, "incoming")
+        self.assertEqual(final["unchecked"], ["Developer/app"])
+        files = os.path.join(self.tmp, "incoming/final/files")
+        self.assertEqual(open(files + "/.claude/projects/p/chat.jsonl").read(), chat)
+        self.assertEqual(open(files + "/Developer/app/a.txt").read(), "server")
 
     def test_sizes_of_cleaned_files_do_not_need_the_cache(self):
         self.run_()
