@@ -780,6 +780,8 @@ fn start(host: &HtmlElement, front: Front) -> Shell {
             (!media("(prefers-reduced-motion: reduce)")).into(),
         ),
         ("scrollback", 5_000.into()),
+        // Otherwise narrowing a split or rotating a phone discards the tail of the active line.
+        ("reflowCursorLine", true.into()),
         ("macOptionIsMeta", true.into()),
     ]));
     let fit = Fitter::new();
