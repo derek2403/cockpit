@@ -77,8 +77,10 @@ pub(crate) struct Manifest {
     #[serde(default)]
     pub withheld: BTreeMap<PathBuf, serde_json::Value>,
     home: PathBuf,
+    #[serde(default)]
+    pub case_conflicts: BTreeSet<PathBuf>,
     pub files: BTreeMap<PathBuf, Entry>,
-    projects: BTreeMap<PathBuf, BTreeMap<PathBuf, repository::Repo>>,
+    pub projects: BTreeMap<PathBuf, BTreeMap<PathBuf, repository::Repo>>,
 }
 
 /// kind, mode, mtime in nanoseconds, size, digest or link target.
@@ -108,7 +110,32 @@ pub async fn compare(state: &Shared, home: &Path, manifest: &Path) -> Result<Rep
     })
     .await?
     .map_err(unreadable)?;
-    for_web(&Web::Active(state.clone()), home, &base, &saved, None).await
+    Ok(
+        for_web(&Web::Active(state.clone()), home, &base, &saved, None)
+            .await?
+            .0,
+    )
+}
+
+/// Use the verified server manifest for projects. Running Git on an incoming
+/// checkout could follow a copied gitdir file back to the live Mac.
+pub(crate) fn copied(
+    source: &Path,
+    base: &Manifest,
+    saved: &Path,
+    server: &Manifest,
+) -> Result<Report, ApiFailure> {
+    let (mut report, _, _) =
+        compare_files(source, base, saved, None, Some(server)).map_err(unreadable)?;
+    for (part, change) in &mut report {
+        if let Part::Project(root) = part
+            && *change == Change::Unchanged
+            && base.projects.get(root) != server.projects.get(root)
+        {
+            *change = Change::Changed;
+        }
+    }
+    Ok(report)
 }
 
 /// A return reads the manifest once. Before an exchange, recheck just
@@ -119,13 +146,14 @@ pub(crate) async fn for_web(
     base: &Arc<Manifest>,
     saved: &Path,
     only: Option<&Part>,
-) -> Result<Report, ApiFailure> {
+) -> Result<(Report, BTreeSet<PathBuf>), ApiFailure> {
     let home = home.canonicalize().map_err(unreadable)?;
     let root = home.clone();
     let (copy, saved, only) = (base.clone(), saved.to_owned(), only.cloned());
-    let (mut report, repos) = blocking(move || compare_files(&root, &copy, &saved, only.as_ref()))
-        .await?
-        .map_err(unreadable)?;
+    let (mut report, repos, env) =
+        blocking(move || compare_files(&root, &copy, &saved, only.as_ref(), None))
+            .await?
+            .map_err(unreadable)?;
     for (part, change) in &mut report {
         let Part::Project(project) = part else {
             continue;
@@ -154,7 +182,7 @@ pub(crate) async fn for_web(
             }
         }
     }
-    Ok(report)
+    Ok((report, env))
 }
 
 fn unreadable(e: io::Error) -> ApiFailure {
@@ -174,7 +202,8 @@ fn compare_files(
     base: &Manifest,
     saved: &Path,
     only: Option<&Part>,
-) -> io::Result<(Report, Repos)> {
+    server: Option<&Manifest>,
+) -> io::Result<(Report, Repos, BTreeSet<PathBuf>)> {
     let mut scan = Scan::new(home, base)?;
     let prefix = match only {
         Some(Part::Project(p) | Part::Chat(p) | Part::State(p)) => p.clone(),
@@ -185,9 +214,20 @@ fn compare_files(
         scan.walk(&prefix)?;
     } else {
         for root in ROOTS.into_iter().chain([".cockpit", ".claude", ".codex"]) {
-            scan.walk(Path::new(root))?;
+            if server.is_none() || !ROOTS.contains(&root) {
+                scan.walk(Path::new(root))?;
+            }
         }
     }
+    let env = scan
+        .files
+        .keys()
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".env"))
+        })
+        .cloned()
+        .collect();
     let mut report = Report::new();
     for (path, entry) in base
         .files
@@ -201,10 +241,20 @@ fn compare_files(
         if report.get(&part) == Some(&Change::Changed) {
             continue;
         }
-        let change = match current {
-            None => Change::Gone,
-            Some(meta) if same(home, saved, path, entry, &meta)? => Change::Unchanged,
-            Some(_) => Change::Changed,
+        let change = if let Some(copy) = server
+            && matches!(part, Part::Project(_))
+        {
+            match copy.files.get(path) {
+                None => Change::Gone,
+                Some(e) if entry.0 == e.0 && entry.4 == e.4 => Change::Unchanged,
+                _ => Change::Changed,
+            }
+        } else {
+            match current {
+                None => Change::Gone,
+                Some(meta) if same(home, saved, path, entry, &meta)? => Change::Unchanged,
+                Some(_) => Change::Changed,
+            }
         };
         // A part is gone only when every one of its entries is gone.
         report
@@ -221,7 +271,16 @@ fn compare_files(
             report.insert(key, Change::Changed);
         }
     }
-    Ok((report, scan.repos))
+    if let Some(copy) = server {
+        for (path, entry) in &copy.files {
+            if !base.files.contains_key(path)
+                && let Some(key @ Part::Project(_)) = part(path, entry.0 == 'd')
+            {
+                report.insert(key, Change::Changed);
+            }
+        }
+    }
+    Ok((report, scan.repos, env))
 }
 
 // Use the same copy boundaries as deploy/standby/rules.py. Git's object

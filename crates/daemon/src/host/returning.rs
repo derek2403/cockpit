@@ -1,5 +1,6 @@
 //! The Mac coordinates while it has only WebState. Never hold a role lock
 //! across SSH or HTTP. The server must durably yield before the Mac starts.
+mod conflict;
 mod install;
 
 use super::{Phase, Role, read_json};
@@ -55,6 +56,8 @@ struct Journal {
     incoming: Option<PathBuf>,
     pending: Option<(Part, Vec<install::Exchange>)>,
     conflicts: Vec<Part>,
+    #[serde(default)]
+    notices: std::collections::BTreeSet<String>,
     activate: Option<Role>,
     confirmed: bool,
 }
@@ -101,7 +104,14 @@ pub(super) async fn describe(state: &Web, info: &mut Value) -> Result<(), ApiFai
         {
             status["confirm"] = json!(j.activate.as_ref() == Some(role));
             status["finished"] = json!(j.finished.len());
-            status["conflicts"] = json!(j.conflicts.iter().map(install::label).collect::<Vec<_>>());
+            status["conflicts"] = json!(
+                j.conflicts
+                    .iter()
+                    .filter(|part| !j.finished.contains(part))
+                    .map(install::label)
+                    .chain(j.notices)
+                    .collect::<Vec<_>>()
+            );
         }
     }
     if (role.active == HostKind::Server && role.base.is_some()) || status["confirm"] == true {
@@ -262,6 +272,7 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
                 incoming: None,
                 pending: None,
                 conflicts: vec![],
+                notices: Default::default(),
                 activate: None,
                 confirmed: false,
             };
@@ -301,14 +312,24 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
     let saved = folder.join("base/files");
     let source = folder.join("final/files");
     let root = folder.clone();
-    let mut snapshot = blocking(move || install::Snapshot::load(&root)).await??;
+    let (mut snapshot, server) = blocking(move || {
+        let snapshot = install::Snapshot::load(&root)?;
+        let server = compare::copied(
+            &root.join("final/files"),
+            &snapshot.base,
+            &root.join("base/files"),
+            &snapshot.server,
+        )?;
+        Ok::<_, ApiFailure>((snapshot, server))
+    })
+    .await??;
     if j.copy.as_ref().is_some_and(|id| *id != snapshot.id) {
         return Err(refuse("The final copy changed."));
     }
     j.copy = Some(snapshot.id.clone());
     j.incoming = Some(folder.clone());
     j.save(state)?;
-    let server = compare::for_web(state, &source, &snapshot.base, &saved, None).await?;
+
     snapshot.use_mac_sizes()?;
     let snapshot = std::sync::Arc::new(snapshot);
     // The server may have been restarted or the user may have chosen
@@ -338,31 +359,73 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
     }
     // If an exchange never began, discard its intent and stage afresh.
     j.pending = None;
-    let mac = compare::for_web(state, &home, &snapshot.base, &saved, None).await?;
+    let (mac, env) = compare::for_web(state, &home, &snapshot.base, &saved, None).await?;
+    let local = home.clone();
+    let copy = snapshot.clone();
+    j.notices.extend(
+        blocking(move || conflict::env_notes(&local, env, &copy.server))
+            .await?
+            .map_err(failed)?,
+    );
+    let mut sides = compare::combine(&mac, &server);
+    let mut plan = conflict::Plan::new(&snapshot.server, &mut sides);
+    for path in &plan.blocked {
+        j.notices.insert(format!(
+            "{} has names that differ only by case. Left in server history in copy {}.",
+            path.display(),
+            snapshot.id
+        ));
+    }
     j.conflicts.clear();
-    for (part, side) in compare::combine(&mac, &server) {
+    for (part, side) in sides {
         if j.finished.contains(&part) {
             continue;
         }
-        if side == Sides::Both || (side == Sides::Server && !snapshot.supported(&part)) {
-            j.conflicts.push(part);
-            continue;
-        }
-        if side != Sides::Server {
-            continue;
-        }
-        install::idle(state, &home, &part).await?;
-        let changes = snapshot.prepare(&home, &source, &part).await?;
+        let separate = match &part {
+            Part::Project(root) if plan.blocked.contains(root) || plan.skipped.contains(root) => {
+                continue;
+            }
+            Part::Project(root) if side == Sides::Both && root.components().count() == 2 => {
+                if snapshot.server.files.get(root).is_some_and(|e| e.0 == 'd') {
+                    Some(root)
+                } else {
+                    j.notices.insert(format!(
+                        "{} was deleted on the server. The Mac folder was left alone.",
+                        root.display()
+                    ));
+                    continue;
+                }
+            }
+            _ => None,
+        };
+        let changes = if let Some(root) = separate {
+            let (exchange, note) = plan.prepare(state, &home, &source, root, &snapshot).await?;
+            j.notices.insert(note);
+            j.conflicts.push(part.clone());
+            vec![exchange]
+        } else {
+            if side == Sides::Both || (side == Sides::Server && !snapshot.supported(&part)) {
+                j.conflicts.push(part);
+                continue;
+            }
+            if side != Sides::Server {
+                continue;
+            }
+            install::idle(state, &home, &part).await?;
+            snapshot.prepare(&home, &source, &part).await?
+        };
         if changes.is_empty() {
             continue;
         }
-        if matches!(&part, Part::Project(_) | Part::Codex) {
+        if separate.is_none() && matches!(&part, Part::Project(_) | Part::Codex) {
             install::idle(state, &home, &part).await?;
         }
-        if compare::for_web(state, &home, &snapshot.base, &saved, Some(&part))
-            .await?
-            .get(&part)
-            != mac.get(&part)
+        if separate.is_none()
+            && compare::for_web(state, &home, &snapshot.base, &saved, Some(&part))
+                .await?
+                .0
+                .get(&part)
+                != mac.get(&part)
         {
             return Err(refuse(format!(
                 "{} changed during the return.",

@@ -76,7 +76,7 @@ pub(crate) fn ReturnPanel(#[prop(optional)] frozen: bool) -> impl IntoView {
                 <span role="status">{note}" "{message}</span>
                 {(!s.conflicts.is_empty()).then(|| view! {
                     <details open>
-                        <summary>"Kept on the Mac for review"</summary>
+                        <summary>"Return details to review"</summary>
                         <ul>{s.conflicts.into_iter().map(|item|view!{<li>{item}</li>}).collect_view()}</ul>
                     </details>
                 })}

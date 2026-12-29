@@ -299,12 +299,27 @@ class Standby(unittest.TestCase):
         newest = [c for c in self.copies() if "server" in c][-1]
         self.assertTrue(os.path.exists(os.path.join(self.history, "copies", newest, "files/Developer/app/later.txt")))
 
+    def test_case_collisions_are_decided_before_writing_files(self):
+        files = {
+            "Developer/app/config": ["f"],
+            "Developer/app/Config": ["f"],
+            "Developer/other/config": ["f"],
+            "Developer/Lib": ["d"],
+            "Developer/lib": ["d"],
+        }
+        self.assertEqual(engine.case_conflicts(files), ["Developer/Lib", "Developer/app", "Developer/lib"])
+
     def test_history_is_linked_and_pruned(self):
         self.run_()
         first = self.copies()[0]
         old = {n: time.strftime("%Y%m%dT%H%M%S.000Z", time.gmtime(time.time() - n * 86400)) + "-mac-00000%x" % (n % 16) for n in (1, 2, 13, 15, 20)}
-        for c in old.values():
+        pinned = old[15].replace("-mac-", "-server-")
+        for c in [*old.values(), pinned]:
             shutil.copytree(os.path.join(self.history, "copies", first), os.path.join(self.history, "copies", c), symlinks=True)
+        write(self.history, "case-conflicts.json", json.dumps({pinned: ["Developer/app"]}))
+        # Enough newer server copies to age the conflicted one out of the normal retention window.
+        for n in (1, 2, 13, 20):
+            os.mkdir(os.path.join(self.history, "copies", old[n].replace("-mac-", "-server-")))
         self.role("server", base=old[20])
         for n in range(4):
             write(self.home, ".claude/projects/p/chat.jsonl", '{"a":1}\n' * (n + 2))
@@ -313,6 +328,8 @@ class Standby(unittest.TestCase):
         for n in (1, 2, 13, 20):
             self.assertIn(old[n], have)
         self.assertNotIn(old[15], have)
+        self.assertIn(pinned, have)
+        self.assertNotIn(old[20].replace("-mac-", "-server-"), have)
         self.assertEqual(len([c for c in have if c[:8] == first[:8] and c not in old.values()]), 3)
         a, b = (os.path.join(self.history, "copies", c, "files") for c in have[-2:])
         self.assertEqual(os.stat(a + "/Developer/app/a.txt").st_ino, os.stat(b + "/Developer/app/a.txt").st_ino)

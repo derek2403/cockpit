@@ -15,8 +15,8 @@ use std::{
     time::Duration,
 };
 
-#[derive(Deserialize)]
-pub(super) struct Repo {
+#[derive(Deserialize, PartialEq, Eq)]
+pub(crate) struct Repo {
     #[serde(flatten)]
     main: Checkout,
     branches: BTreeMap<String, String>,
@@ -25,14 +25,14 @@ pub(super) struct Repo {
     worktrees: BTreeMap<String, Worktree>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Worktree {
     path: PathBuf,
     #[serde(flatten)]
     checkout: Checkout,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 struct Checkout {
     head: Option<String>,
     head_ref: String,
@@ -161,6 +161,36 @@ fn line(path: &Path) -> Result<String, ApiFailure> {
 }
 
 impl Repo {
+    pub(crate) fn links(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.worktrees
+            .iter()
+            .map(|(name, w)| (name.as_str(), w.path.as_path()))
+    }
+
+    /// The stash ref only names the newest entry. Import the full reflog
+    /// and each independent checkout tip, including detached worktrees.
+    pub(crate) fn tips(&self) -> BTreeMap<String, String> {
+        let mut tips = BTreeMap::new();
+        for (branch, oid) in &self.branches {
+            tips.insert(format!("heads/{branch}"), oid.clone());
+        }
+        for (index, oid) in self.stashes.iter().enumerate() {
+            tips.insert(format!("stashes/{index}"), oid.clone());
+        }
+        let mut detached = |name: String, c: &Checkout| {
+            if !c.head_ref.starts_with("ref:")
+                && let Some(oid) = &c.head
+            {
+                tips.insert(name, oid.clone());
+            }
+        };
+        detached("detached/main".into(), &self.main);
+        for (name, wt) in &self.worktrees {
+            detached(format!("detached/worktrees/{name}"), &wt.checkout);
+        }
+        tips
+    }
+
     pub(super) async fn matches(
         &self,
         git: &Git,

@@ -21,10 +21,15 @@ pub(super) fn label(part: &Part) -> String {
 pub(super) struct Snapshot {
     pub id: String,
     pub base: Arc<Manifest>,
-    server: Manifest,
+    pub server: Manifest,
     local: BTreeMap<PathBuf, u64>,
 }
-fn excluded(path: &Path) -> bool {
+pub(super) fn is_env(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(".env"))
+}
+
+pub(super) fn excluded(path: &Path) -> bool {
     path.iter().take_while(|n| *n != ".git").any(|n| {
         matches!(
             n.to_str(),
@@ -41,15 +46,7 @@ impl Snapshot {
                 .ok_or_else(internal)
         };
         let server = read("final")?;
-        let mut base = read("base")?;
-        // A linked worktree can live below target on the Mac. It must
-        // not look deleted just because it was excluded from the return.
-        base.files.retain(|p, _| {
-            p.starts_with(".cockpit")
-                || p.starts_with(".claude")
-                || p.starts_with(".codex")
-                || !excluded(p)
-        });
+        let base = read("base")?;
         let local = read_json(&root.join("local.json"))
             .map_err(failed)?
             .ok_or_else(internal)?;
@@ -121,7 +118,7 @@ impl Snapshot {
         }
         let mut swaps = vec![];
         for rel in roots {
-            if self.local.contains_key(&rel) {
+            if self.local.contains_key(&rel) || is_env(&rel) && inode(&home.join(&rel))?.is_some() {
                 continue;
             }
             if !rel
@@ -148,7 +145,10 @@ impl Snapshot {
                     .range(rel.clone()..)
                     .take_while(|(p, _)| p.starts_with(&rel))
                 {
-                    if (excluded(p) || p.ends_with(".DS_Store") || self.local.contains_key(p))
+                    if (excluded(p)
+                        || is_env(p)
+                        || p.ends_with(".DS_Store")
+                        || self.local.contains_key(p))
                         && matches!(part, Part::Project(_))
                     {
                         continue;
@@ -188,7 +188,11 @@ impl Snapshot {
         for item in fs::read_dir(stage)? {
             let item = item?;
             let p = rel.join(item.file_name());
-            if excluded(&p) || item.file_name() == ".DS_Store" || self.local.contains_key(&p) {
+            if excluded(&p)
+                || is_env(&p)
+                || item.file_name() == ".DS_Store"
+                || self.local.contains_key(&p)
+            {
                 continue;
             }
             let target = item.path();
@@ -243,7 +247,7 @@ impl Snapshot {
     }
 }
 
-fn clone_to(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn clone_to(from: &Path, to: &Path) -> io::Result<()> {
     let name = to
         .file_name()
         .unwrap()
@@ -291,7 +295,7 @@ pub(super) struct Exchange {
     after: Option<u64>,
 }
 
-fn inode(path: &Path) -> io::Result<Option<u64>> {
+pub(super) fn inode(path: &Path) -> io::Result<Option<u64>> {
     match path.symlink_metadata() {
         Ok(m) => Ok(Some(m.ino())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -300,6 +304,16 @@ fn inode(path: &Path) -> io::Result<Option<u64>> {
 }
 
 impl Exchange {
+    pub fn publish(rel: PathBuf, stage: PathBuf) -> io::Result<Self> {
+        let after = Some(stage.symlink_metadata()?.ino());
+        Ok(Self {
+            rel,
+            stage,
+            before: None,
+            after,
+        })
+    }
+
     pub fn applied(&self, home: &Path) -> bool {
         inode(&home.join(&self.rel)).is_ok_and(|i| i == self.after)
             && inode(&self.stage).is_ok_and(|i| i == self.before)

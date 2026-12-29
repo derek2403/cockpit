@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 
 import rules
@@ -765,6 +766,7 @@ class Store:
     def prune(self, role):
         """The last 3 of each side and one a day for 14 days; never a base, nor what home was made from."""
         fixed = {role.get("base"), (read_json(os.path.join(self.control, "home.json")) or {}).get("copy")}
+        fixed.update(read_json(os.path.join(self.history, "case-conflicts.json"), {}))
         for entry in read_json(os.path.join(self.history, "returns.json"), {}).values():
             fixed.update((entry["base"], entry["final"]))
         today = calendar.timegm(time.gmtime()) // 86400
@@ -818,11 +820,19 @@ class Store:
             manifests = {name: read_json(os.path.join(root, "manifest.json")) for name, root in roots.items()}
             if manifests["final"]["from_home"] != base:
                 raise Stop("the server was made from another copy")
+            # A case-sensitive server can hold a tree the Mac cannot even
+            # stage. Keep its only complete version beyond confirmation.
+            collisions = case_conflicts(manifests["final"]["files"])
+            if collisions:
+                index = os.path.join(self.history, "case-conflicts.json")
+                saved = read_json(index, {})
+                saved[manifests["final"]["id"]] = collisions
+                write_json(index, saved)
         send(out, manifests)
         out.flush()
         for name, rel in json.loads(inp.readline())["need"]:
             e = manifests[name]["files"][rel]
-            if e[0] != "f" or not rules.allowed(rel) or excluded(rel):
+            if e[0] != "f" or not rules.allowed(rel) or (excluded(rel) and name != "final"):
                 raise Stop("invalid request for file content")
             send(out, {"t": "e", "key": [name, rel], "n": e[3]}, os.path.join(roots[name], "files", rel))
         send(out, {"t": "end"})
@@ -890,6 +900,20 @@ def unpack(inp, dest):
 
         place(dest, rel, e, write)
     return len(entries)
+
+
+def case_conflicts(files):
+    """Check before creating even the first directory on a case-insensitive volume."""
+    names, blocked = {}, set()
+    for rel, entry in files.items():
+        if rel.split("/", 1)[0] not in rules.PROJECT_ROOTS:
+            continue
+        key = unicodedata.normalize("NFD", rel).casefold()
+        other = names.setdefault(key, rel)
+        if other != rel:
+            blocked.add(rules.part_of(rel, entry[0]))
+            blocked.add(rules.part_of(other, files[other][0]))
+    return sorted(blocked)
 
 
 def excluded(rel):

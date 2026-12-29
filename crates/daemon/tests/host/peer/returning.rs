@@ -36,26 +36,29 @@ fn restart(c: &mut Cockpit, mac: bool, peer: &Cockpit) {
     *c = start_pair(home, mac, &c.address, &peer.url(""));
 }
 
-fn git(home: &Path, args: &[&str]) {
+fn git(home: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(home.join("Developer/app"))
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.org",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
     assert!(
-        Command::new("git")
-            .current_dir(home.join("Developer/app"))
-            .env_clear()
-            .env("HOME", home)
-            .env("PATH", "/usr/bin:/bin")
-            .args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.org"
-            ])
-            .args(args)
-            .status()
-            .unwrap()
-            .success()
+        output.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 fn sqlite(home: &Path, statement: &str) {
@@ -73,6 +76,7 @@ fn setup() -> (Cockpit, Cockpit) {
         .canonicalize()
         .unwrap();
     put(&mac, "Developer/app/code", "original");
+    put(&mac, "Developer/app/.env", "SETTING=original\n");
     git(&mac, &["init", "-q", "-b", "main"]);
     git(&mac, &["add", "code"]);
     git(&mac, &["commit", "-qm", "original"]);
@@ -174,10 +178,8 @@ async fn finish(mac: &mut Cockpit, server: &mut Cockpit) {
             .len()
             == 1
     );
-    assert_eq!(
-        mac.json::<Value>("/api/host").await["return_home"]["confirm"],
-        true
-    );
+    let status = mac.json::<Value>("/api/host").await;
+    assert_eq!(status["return_home"]["confirm"], true);
     action(mac, "confirm").await;
     assert_eq!(
         read(mac.path(".cockpit/standby/return.json"))["confirmed"],
@@ -354,4 +356,316 @@ async fn continue_here_after_copy_failure_keeps_the_server_active() {
     assert_eq!(server.get("/api/folders").await.status(), 200);
     assert_eq!(read(mac.path(MAC_ROLE))["active"], "server");
     assert_eq!(read(server.path(ROLE))["phase"], "active");
+}
+
+fn returned(mac: &Cockpit, name: &str) -> PathBuf {
+    let journal = read(mac.path(".cockpit/standby/return.json"));
+    let id = journal["copy"].as_str().unwrap();
+    mac.path(&format!(
+        "Cockpit Returned/{name} {}-{}-{}",
+        &id[..4],
+        &id[4..6],
+        &id[6..8]
+    ))
+}
+
+#[tokio::test]
+async fn conflict_preserves_dirty_checkouts_and_imports_all_server_tips_without_hooks() {
+    let (mut mac, mut server) = setup();
+    let left = mac.path("");
+    let right = server.path("home");
+    for (home, text) in [(&left, "mac"), (&right, "server")] {
+        put(home, "Developer/app/code", text);
+        git(home, &["commit", "-qam", text]);
+        put(home, "Developer/app/.env", text);
+    }
+    let local = git(&left, &["rev-parse", "HEAD"]);
+    let branch = git(&right, &["rev-parse", "HEAD"]);
+    let mut tips = vec![("heads/main", branch)];
+    for (text, name) in [("first stash", "stashes/1"), ("second stash", "stashes/0")] {
+        put(&right, "Developer/app/code", text);
+        git(&right, &["stash", "push", "-q"]);
+        tips.push((name, git(&right, &["rev-parse", "refs/stash"])));
+    }
+    git(&right, &["switch", "--detach", "-q"]);
+    put(&right, "Developer/app/code", "detached");
+    git(&right, &["commit", "-qam", "another"]);
+    tips.push(("detached/main", git(&right, &["rev-parse", "HEAD"])));
+    git(&right, &["worktree", "add", "-q", "--detach", "linked"]);
+    put(&right, "Developer/app/linked/code", "worktree commit");
+    git(&right, &["-C", "linked", "commit", "-qam", "linked"]);
+    let linked = git(&right, &["-C", "linked", "rev-parse", "HEAD"]);
+    tips.push(("detached/worktrees/linked", linked.clone()));
+    put(&right, "Developer/app/linked/code", "dirty worktree");
+    put(&right, "Developer/app/code", "staged");
+    git(&right, &["add", "code"]);
+    put(&right, "Developer/app/code", "dirty server");
+    put(&left, "Developer/app/code", "dirty Mac");
+    let repo = left.join("Developer/app");
+    let before = fs::read(repo.join(".git/index")).unwrap();
+    let marker = left.join("hook-fired");
+    for dir in [&left, &right] {
+        let hook = "Developer/app/.git/hooks/reference-transaction";
+        put(
+            dir,
+            hook,
+            &format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+        );
+        fs::set_permissions(dir.join(hook), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    freeze(&mac, &mut server, false).await;
+    finish(&mut mac, &mut server).await;
+    let other = returned(&mac, "app");
+    assert!(!marker.exists());
+    assert_eq!(git(&left, &["rev-parse", "HEAD"]), local);
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), before);
+    assert_eq!(fs::read(repo.join("code")).unwrap(), b"dirty Mac");
+    assert_eq!(fs::read(repo.join(".env")).unwrap(), b"mac");
+    assert_eq!(fs::read(other.join(".env")).unwrap(), b"server");
+    assert_eq!(fs::read(other.join("code")).unwrap(), b"dirty server");
+    assert_eq!(
+        fs::read(other.join("linked/code")).unwrap(),
+        b"dirty worktree"
+    );
+    let other = other.canonicalize().unwrap();
+    assert_eq!(
+        git(&left, &["-C", other.to_str().unwrap(), "show", ":code"]),
+        "staged"
+    );
+    let wt = other.join("linked");
+    assert_eq!(
+        git(&left, &["-C", wt.to_str().unwrap(), "rev-parse", "HEAD"]),
+        linked
+    );
+    assert_eq!(
+        git(
+            &left,
+            &[
+                "-C",
+                wt.to_str().unwrap(),
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir"
+            ]
+        ),
+        other.join(".git").to_str().unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(other.join(".git/worktrees/linked/gitdir"))
+            .unwrap()
+            .trim(),
+        wt.join(".git").to_str().unwrap()
+    );
+    let journal = read(mac.path(".cockpit/standby/return.json"));
+    assert!(
+        journal["notices"]
+            .to_string()
+            .contains("Developer/app/.env")
+    );
+    for (name, oid) in tips {
+        let reference = format!(
+            "refs/cockpit/server/{}/{name}",
+            journal["copy"].as_str().unwrap()
+        );
+        assert_eq!(git(&left, &["rev-parse", &reference]), oid);
+        git(&left, &["cat-file", "-e", &oid]);
+    }
+    assert!(!repo.join(".git/FETCH_HEAD").exists());
+}
+
+#[tokio::test]
+async fn deletions_do_not_erase_the_surviving_side() {
+    let (mut mac, mut server) = setup();
+    let right = server.path("home");
+    fs::remove_file(mac.path("Developer/app/code")).unwrap();
+    put(&right, "Developer/app/code", "still here");
+    fs::remove_dir_all(right.join("Developer/my_app")).unwrap();
+    put(&mac.path(""), "Developer/my_app/code", "Mac survives");
+    freeze(&mac, &mut server, false).await;
+    finish(&mut mac, &mut server).await;
+    assert!(!mac.path("Developer/app/code").exists());
+    assert_eq!(
+        fs::read(returned(&mac, "app").join("code")).unwrap(),
+        b"still here"
+    );
+    assert_eq!(
+        fs::read(mac.path("Developer/my_app/code")).unwrap(),
+        b"Mac survives"
+    );
+    assert!(!returned(&mac, "my_app").exists());
+}
+
+#[tokio::test]
+async fn server_only_edits_do_not_overwrite_mac_env() {
+    let (mut mac, mut server) = setup();
+    let right = server.path("home");
+    put(&right, "Developer/app/.env", "SETTING=remote\n");
+    put(&right, "Developer/app/code", "new content");
+    freeze(&mac, &mut server, false).await;
+    finish(&mut mac, &mut server).await;
+    assert_eq!(
+        fs::read(mac.path("Developer/app/.env")).unwrap(),
+        b"SETTING=original\n"
+    );
+    assert_eq!(
+        fs::read(mac.path("Developer/app/code")).unwrap(),
+        b"new content"
+    );
+    let journal = read(mac.path(".cockpit/standby/return.json"));
+    assert_eq!(
+        fs::read(
+            Path::new(journal["incoming"].as_str().unwrap()).join("final/files/Developer/app/.env")
+        )
+        .unwrap(),
+        b"SETTING=remote\n"
+    );
+    assert!(
+        journal["notices"]
+            .to_string()
+            .contains("Developer/app/.env")
+    );
+}
+
+#[tokio::test]
+async fn external_and_hidden_worktrees_follow_the_returned_repository() {
+    let (mut mac, mut server) = setup();
+    let right = server.path("home").canonicalize().unwrap();
+    let left = mac.path("").canonicalize().unwrap();
+    put(&left, "Developer/app/code", "local changes");
+    for path in ["Cockpit Worktrees/separate", "Developer/app/target/hidden"] {
+        git(
+            &right,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                right.join(path).to_str().unwrap(),
+            ],
+        );
+        put(&right, &format!("{path}/code"), path);
+        // This is how a copied .git looks when the container uses the Mac mount path.
+        let pointer = right.join(path).join(".git");
+        let text = fs::read_to_string(&pointer)
+            .unwrap()
+            .replace(right.to_str().unwrap(), left.to_str().unwrap());
+        fs::write(&pointer, text).unwrap();
+    }
+    freeze(&mac, &mut server, false).await;
+    finish(&mut mac, &mut server).await;
+    let other = returned(&mac, "app").canonicalize().unwrap();
+    assert!(!other.join("target").exists());
+    assert!(!left.join("Cockpit Worktrees/separate").exists());
+    for (name, original) in [
+        ("hidden", "Developer/app/target/hidden"),
+        ("separate", "Cockpit Worktrees/separate"),
+    ] {
+        let path = fs::read_to_string(other.join(format!(".git/worktrees/{name}/gitdir"))).unwrap();
+        let checkout = Path::new(path.trim()).parent().unwrap();
+        assert!(checkout.starts_with(&other));
+        assert_eq!(
+            fs::read(checkout.join("code")).unwrap(),
+            original.as_bytes()
+        );
+        assert_eq!(
+            git(
+                &left,
+                &[
+                    "-C",
+                    checkout.to_str().unwrap(),
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-common-dir"
+                ]
+            ),
+            other.join(".git").to_str().unwrap()
+        );
+    }
+    assert_eq!(
+        fs::read(left.join("Developer/app/code")).unwrap(),
+        b"local changes"
+    );
+}
+
+#[tokio::test]
+async fn case_collision_stays_in_server_history_after_confirmation() {
+    let (mut mac, mut server) = setup();
+    let home = server.path("home");
+    put(&mac.path(""), "Developer/app/code", "Mac version");
+    put(&home, "Developer/app/Docs/one", "upper");
+    put(&home, "Developer/app/docs/two", "lower");
+    put(&home, "Developer/my_app/code", "other project");
+    // Pause after the server has pinned its final snapshot. On a default
+    // Mac volume the two folders share an inode. Represent both spellings
+    // in the manifest exactly as they would arrive from Linux.
+    let script = mac.path(".cockpit/standby/copy.sh");
+    let real = fs::read_to_string(&script).unwrap();
+    fs::write(
+        &script,
+        format!(
+            "{} --to \"$HOME/fixture\"\nexit 1\n",
+            real.trim_end().replace("exec ", "")
+        ),
+    )
+    .unwrap();
+    freeze(&mac, &mut server, false).await;
+    timeout(PATIENCE, async {
+        loop {
+            let status = mac.json::<Value>("/api/host").await;
+            if status["return_home"]["error"].is_string() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    fs::write(&script, real).unwrap();
+    let pins = read(server.path("history/returns.json"));
+    let id = pins.as_object().unwrap().values().next().unwrap()["final"]
+        .as_str()
+        .unwrap();
+    let copy = server.path(&format!("history/copies/{id}"));
+    let manifest = copy.join("manifest.json");
+    let mut value = read(manifest.clone());
+    let files = value["files"].as_object_mut().unwrap();
+    if !files.contains_key("Developer/app/docs") {
+        files.insert(
+            "Developer/app/docs".into(),
+            files["Developer/app/Docs"].clone(),
+        );
+        let entry = files.remove("Developer/app/Docs/two").unwrap();
+        files.insert("Developer/app/docs/two".into(), entry);
+        fs::write(manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+    }
+    action(&mac, "return").await;
+    finish(&mut mac, &mut server).await;
+    assert_eq!(
+        fs::read(mac.path("Developer/app/code")).unwrap(),
+        b"Mac version"
+    );
+    assert_eq!(
+        fs::read(mac.path("Developer/my_app/code")).unwrap(),
+        b"other project"
+    );
+    assert!(!returned(&mac, "app").exists());
+    let j = read(mac.path(".cockpit/standby/return.json"));
+    assert!(j["notices"].to_string().contains("differ only by case"));
+    assert!(
+        !Path::new(j["incoming"].as_str().unwrap())
+            .join("final/files/Developer/app")
+            .exists()
+    );
+    assert_eq!(
+        read(server.path("history/case-conflicts.json"))[id],
+        json!(["Developer/app"])
+    );
+    assert_eq!(
+        fs::read(copy.join("files/Developer/app/Docs/one")).unwrap(),
+        b"upper"
+    );
+    assert_eq!(
+        fs::read(copy.join("files/Developer/app/docs/two")).unwrap(),
+        b"lower"
+    );
 }

@@ -214,8 +214,25 @@ files. **Continue here** on the paused server puts the server back to work and
 leaves the Mac on standby. Exchanges already completed on the Mac and their backups
 stay there.
 
-The Mac keeps its own version of items changed on both sides and lists them for
-review. The journal's `incoming` folder holds the server versions under `final/files`.
+When a project changed on both hosts, the Mac keeps its checkout and puts the
+server's version in `~/Cockpit Returned/<project> YYYY-MM-DD`. A number is added
+if the name is taken. Linked worktrees point into the returned folder. Worktrees
+from outside the project or inside excluded build folders are under a hidden
+`.worktrees-…` directory there.
+
+In the original repository, `git for-each-ref refs/cockpit/server/` lists the
+imported tips by copy ID. Each copy has `heads/<branch>`, `stashes/<number>`
+(newest first, starting at zero) and `detached/main` or
+`detached/worktrees/<name>` for detached checkouts. The return leaves the Mac's
+branches, index and stash list alone.
+
+Review the details before confirming. They list differing `.env` paths without
+showing values. Existing Mac `.env` files are never replaced. If two names in
+a project differ only by case, the Mac skips that project. The server records
+its copy ID in `HISTORY/case-conflicts.json` and keeps the full snapshot even
+after confirmation. For other conflicts, look under `final/files` in the
+journal's `incoming` folder.
+
 Codex sessions and their databases return together. Check the results on the active
 Mac and choose **Confirm return** to release the history protection and allow normal
 copies again. The local backups remain available after confirmation.
@@ -420,8 +437,9 @@ real `home` may stop working.
 
 ## How long copies are kept
 
-The last 3 of the Mac and of the server each, and the newest of each day for 14 days. Never deleted:
-the `base` in `role.json`, the copy that `home` is made from, and late copies sent with `--last`.
+Keep the last 3 copies of each host and the newest of each day for 14 days.
+Pruning always preserves the `base` in `role.json`, the copy that `home` is made from,
+late copies sent with `--last` and copies listed in `HISTORY/case-conflicts.json`.
 Unchanged files are hard links, so a copy takes little space. **Never edit a file in the history**:
 the change would show in every copy that shares it.
 

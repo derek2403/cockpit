@@ -214,6 +214,20 @@ def return_home(args):
                         sizes[rel] = key[0]
         os.makedirs(args.to)
         engine.write_json(os.path.join(args.to, "local.json"), sizes)
+        # The verified manifest is also how the daemon knows these are
+        # conflicts rather than deletions. Do not create either spelling.
+        blocked = set(engine.case_conflicts(final["files"]))
+        final["case_conflicts"] = sorted(blocked)
+        # The only entries the copy engine includes below an excluded build
+        # directory are linked worktrees and their parents. Stage separately.
+        def destination(name, rel, e):
+            if rules.part_of(rel, e[0]) in blocked:
+                return None
+            if name == "base" and not engine.semantic(rel, e):
+                return None
+            area = "linked" if engine.excluded(rel) else "files"
+            return os.path.join(args.to, name, area)
+
         # The base only needs original JSON and log bytes for semantic comparisons.
         missing = {}
         for name, manifest in (("final", final), ("base", base)):
@@ -222,9 +236,8 @@ def return_home(args):
             os.makedirs(root)
             engine.write_json(os.path.join(folder, "manifest.json"), manifest)
             for rel, e in sorted(manifest["files"].items()):
-                if engine.excluded(rel):
-                    continue
-                if name == "base" and not engine.semantic(rel, e):
+                root = destination(name, rel, e)
+                if root is None:
                     continue
                 if e[0] == "f":
                     if engine.reuse(args.home, root, rel, e):
@@ -246,13 +259,13 @@ def return_home(args):
                 with open(path, "xb") as f:
                     for block in blocks():
                         f.write(block)
-            engine.place(os.path.join(args.to, name, "files"), rel, e, write)
+            engine.place(destination(name, rel, e), rel, e, write)
         if missing:
             raise Stop("the return copy did not arrive whole")
         for name, manifest in (("final", final), ("base", base)):
-            root = os.path.join(args.to, name, "files")
             for rel, e in manifest["files"].items():
-                if not engine.excluded(rel) and (name == "final" or engine.semantic(rel, e)):
+                root = destination(name, rel, e)
+                if root is not None:
                     engine.verify_entry(root, rel, e)
     finally:
         link.close()
