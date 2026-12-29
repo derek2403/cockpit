@@ -202,6 +202,17 @@ pub(crate) async fn start(State(state): State<Web>, Json(req): Json<Request>) ->
             _ => return Err(refuse("The server role changed.")),
         }
     } else if req.action == "return" {
+        // After a Take over with both hosts on, the Mac still has to note the
+        // last copy and restarts for it. That would drop the return unseen.
+        let peer = state.config.peer.as_ref().ok_or_else(internal)?;
+        if peer::server_role(peer)
+            .await
+            .is_some_and(|r| r.switch == role.switch && r != *role)
+        {
+            return Err(refuse(
+                "The server has only just taken over. Try again in a few seconds.",
+            ));
+        }
         launch(&state);
     } else {
         return Err(refuse("Unknown return action."));

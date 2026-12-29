@@ -1248,3 +1248,45 @@ async fn a_proxy_without_a_daemon_behind_it_counts_as_no_answer() {
         502
     );
 }
+
+#[tokio::test]
+async fn a_return_right_after_a_take_over_is_refused_and_not_dropped() {
+    let home = prepare();
+    let role = home.path().canonicalize().unwrap().join(MAC_ROLE);
+    fs::create_dir_all(role.parent().unwrap()).unwrap();
+    let base = Some("first".to_owned());
+    switch(&role, None, HostKind::Server, Phase::Active, base).unwrap();
+    // A server that names the last copy only after the Mac has looked once.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let said = Arc::new(Mutex::new((read(role.clone()), 0)));
+    let shared = said.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let _ = stream.read(&mut [0; 4096]).await;
+            let body = {
+                let mut said = shared.lock().unwrap();
+                said.1 += 1;
+                said.0.to_string()
+            };
+            let text = format!(
+                "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(text.as_bytes()).await;
+        }
+    });
+    let mut mac = start_pair(home, true, "127.0.0.1:0", &url);
+    eventually(|| said.lock().unwrap().1 > 0).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    said.lock().unwrap().0["base"] = json!("last");
+    let (status, reply) = mac
+        .call(TOKEN, Method::POST, BACK, json!({"action":"return"}))
+        .await;
+    assert_eq!(status, 409, "{reply}");
+    let error = reply["error"].as_str().unwrap();
+    assert!(error.contains("Try again in a few seconds"), "{error}");
+    // It notes the last copy and stands by again.
+    stopped(&mut mac).await;
+    assert_eq!(read(role)["base"], "last");
+}
