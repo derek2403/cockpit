@@ -1,7 +1,11 @@
 //! The Mac coordinates while it has only WebState. Never hold a role lock
 //! across SSH or HTTP. The server must durably yield before the Mac starts.
 mod conflict;
+mod data;
 mod install;
+mod review;
+use review::Item;
+pub(crate) use review::{export, results};
 
 use super::{Phase, Role, read_json};
 use crate::{
@@ -56,6 +60,8 @@ struct Journal {
     incoming: Option<PathBuf>,
     pending: Option<(Part, Vec<install::Exchange>)>,
     conflicts: Vec<Part>,
+    #[serde(default)]
+    results: review::Report,
     #[serde(default)]
     notices: std::collections::BTreeSet<String>,
     activate: Option<Role>,
@@ -272,6 +278,7 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
                 incoming: None,
                 pending: None,
                 conflicts: vec![],
+                results: Default::default(),
                 notices: Default::default(),
                 activate: None,
                 confirmed: false,
@@ -381,46 +388,84 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
         if j.finished.contains(&part) {
             continue;
         }
-        let separate = match &part {
-            Part::Project(root) if plan.blocked.contains(root) || plan.skipped.contains(root) => {
-                continue;
-            }
-            Part::Project(root) if side == Sides::Both && root.components().count() == 2 => {
+        let name = install::label(&part);
+        let mac_gone = mac.get(&part) == Some(&compare::Change::Gone);
+        let server_gone = server.get(&part) == Some(&compare::Change::Gone);
+        let mut separate = false;
+        let (mut item, changes) = match (&part, side) {
+            (Part::Project(root), _) if plan.blocked.contains(root) => (
+                Item::new(format!(
+                    "Skipped because names differ only by case. Kept in server history in copy {}.",
+                    snapshot.id
+                )),
+                vec![],
+            ),
+            (Part::Project(root), _) if plan.skipped.contains(root) => (
+                Item::new("Saved with the returned project as a linked worktree."),
+                vec![],
+            ),
+            (Part::Project(root), Sides::Both) if root.components().count() == 2 => {
                 if snapshot.server.files.get(root).is_some_and(|e| e.0 == 'd') {
-                    Some(root)
+                    let (exchange, note) =
+                        plan.prepare(state, &home, &source, root, &snapshot).await?;
+                    separate = true;
+                    let mut item = Item::new(
+                        "Kept the Mac checkout and returned the server project separately.",
+                    );
+                    item.locations
+                        .push(format!("Server project — ~/{}", exchange.rel.display()));
+                    j.notices.insert(note);
+                    j.conflicts.push(part.clone());
+                    (item, vec![exchange])
                 } else {
-                    j.notices.insert(format!(
-                        "{} was deleted on the server. The Mac folder was left alone.",
-                        root.display()
-                    ));
-                    continue;
+                    (
+                        Item::new("Deleted on the server. Left the Mac folder alone."),
+                        vec![],
+                    )
                 }
             }
-            _ => None,
-        };
-        let changes = if let Some(root) = separate {
-            let (exchange, note) = plan.prepare(state, &home, &source, root, &snapshot).await?;
-            j.notices.insert(note);
-            j.conflicts.push(part.clone());
-            vec![exchange]
-        } else {
-            if side == Sides::Both || (side == Sides::Server && !snapshot.supported(&part)) {
-                j.conflicts.push(part);
-                continue;
+            (Part::Chat(_) | Part::State(_) | Part::Codex, Sides::Both) => {
+                data::prepare(&home, &source, &part, &snapshot).await?
             }
-            if side != Sides::Server {
-                continue;
+            (_, Sides::Server) if snapshot.supported(&part) => {
+                install::idle(state, &home, &part).await?;
+                let changes = snapshot.prepare(&home, &source, &part).await?;
+                let mut item = Item::new(if server_gone {
+                    "Applied the server deletion."
+                } else {
+                    "Applied the server changes."
+                });
+                item.backups(&home, &changes);
+                (item, changes)
             }
-            install::idle(state, &home, &part).await?;
-            snapshot.prepare(&home, &source, &part).await?
+            (_, Sides::Server | Sides::Both) => {
+                let mut item = Item::new("Kept the Mac version for manual review.");
+                item.incoming(&home, &source, &part);
+                j.conflicts.push(part.clone());
+                (item, vec![])
+            }
+            (_, Sides::Mac) => {
+                let mut item = Item::new(if mac_gone {
+                    "Kept the Mac deletion."
+                } else {
+                    "Kept the Mac changes."
+                });
+                if server.contains_key(&part) && !server_gone {
+                    item.incoming(&home, &source, &part);
+                }
+                (item, vec![])
+            }
+            (_, Sides::Neither) => (Item::new("Unchanged."), vec![]),
         };
+        item.unchanged = side == Sides::Neither;
+        j.results.insert(name, item);
         if changes.is_empty() {
             continue;
         }
-        if separate.is_none() && matches!(&part, Part::Project(_) | Part::Codex) {
+        if !separate && matches!(&part, Part::Project(_) | Part::Codex) {
             install::idle(state, &home, &part).await?;
         }
-        if separate.is_none()
+        if !separate
             && compare::for_web(state, &home, &snapshot.base, &saved, Some(&part))
                 .await?
                 .0

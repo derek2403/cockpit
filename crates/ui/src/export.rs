@@ -16,20 +16,24 @@ fn download(markdown: &str, session: &str) -> Option<()> {
     options.set_type("text/markdown;charset=utf-8");
     let parts = js_sys::Array::of1(&markdown.into());
     let blob = Blob::new_with_str_sequence_and_options(&parts, &options).ok()?;
+    save_blob(&blob, &format!("chat-{session}.md"))
+}
+
+pub(crate) fn save_blob(blob: &Blob, name: &str) -> Option<()> {
     let link = document()
         .create_element("a")
         .ok()?
         .dyn_into::<HtmlAnchorElement>()
         .ok()?;
     let body = document().body()?;
-    let url = Url::create_object_url_with_blob(&blob).ok()?;
+    let url = Url::create_object_url_with_blob(blob).ok()?;
     // Give the browser time to start the download before releasing the file.
     link.set_href(&url);
     spawn_local(async move {
         sleep(60_000).await;
         let _ = Url::revoke_object_url(&url);
     });
-    link.set_download(&format!("chat-{session}.md"));
+    link.set_download(name);
     body.append_child(&link).ok()?;
     link.click();
     link.remove();

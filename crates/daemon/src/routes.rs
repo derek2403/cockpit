@@ -84,6 +84,14 @@ fn work(state: Shared) -> Router<Web> {
         )
         .route("/api/agents", get(agents))
         .route(
+            "/api/host/return/results",
+            get(crate::host::returning::results),
+        )
+        .route(
+            "/api/host/return/export/{id}",
+            get(crate::host::returning::export),
+        )
+        .route(
             "/api/interrupted",
             get(crate::active_runs::list).post(crate::active_runs::recover),
         )

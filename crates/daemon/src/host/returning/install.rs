@@ -95,7 +95,12 @@ impl Snapshot {
             .map_err(failed)
     }
 
-    fn stage(&self, home: &Path, source: &Path, part: &Part) -> io::Result<Vec<Exchange>> {
+    pub(super) fn stage(
+        &self,
+        home: &Path,
+        source: &Path,
+        part: &Part,
+    ) -> io::Result<Vec<Exchange>> {
         let mut roots = BTreeSet::new();
         match part {
             Part::Codex => {
@@ -289,9 +294,9 @@ fn verify(path: &Path, e: &Entry) -> io::Result<()> {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Exchange {
-    rel: PathBuf,
-    stage: PathBuf,
-    before: Option<u64>,
+    pub rel: PathBuf,
+    pub stage: PathBuf,
+    pub before: Option<u64>,
     after: Option<u64>,
 }
 

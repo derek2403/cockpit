@@ -52,9 +52,7 @@ pub async fn export(
                     .into_iter()
                     .find(|file| file.id == id)
                     .ok_or_else(|| if other.is_some() { empty() } else { not_open() })?;
-                let mut doc = Markdown::new("Claude", commands);
-                transcript::export(&file.path, &mut doc).map_err(|_| internal())?;
-                Ok(doc.text)
+                claude(&file.path, commands).map_err(|_| internal())
             })
             .await??
         }
@@ -66,6 +64,12 @@ pub async fn export(
         [(header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
         text,
     ))
+}
+
+pub(crate) fn claude(path: &std::path::Path, commands: bool) -> std::io::Result<String> {
+    let mut doc = Markdown::new("Claude", commands);
+    transcript::export(path, &mut doc)?;
+    Ok(doc.text)
 }
 
 fn empty() -> ApiFailure {

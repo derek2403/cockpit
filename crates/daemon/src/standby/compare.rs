@@ -466,7 +466,13 @@ impl<'a> Scan<'a> {
     }
 }
 
-fn same(home: &Path, saved: &Path, rel: &Path, entry: &Entry, meta: &Metadata) -> io::Result<bool> {
+pub(crate) fn same(
+    home: &Path,
+    saved: &Path,
+    rel: &Path,
+    entry: &Entry,
+    meta: &Metadata,
+) -> io::Result<bool> {
     let Entry(kind, _mode, mtime, size, digest) = entry;
     let path = home.join(rel);
     match kind {

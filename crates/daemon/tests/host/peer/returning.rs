@@ -83,6 +83,7 @@ fn setup() -> (Cockpit, Cockpit) {
     put(&mac, "Developer/my_app/code", "original");
     put(&mac, ".claude/projects/app/session.jsonl", "{}\n");
     put(&mac, ".codex/sessions/rollout.jsonl", "{}\n");
+    put(&mac, ".codex/sessions/unchanged.jsonl", "{}\n");
     sqlite(&mac, "db.execute('create table turns (id integer)')");
     put(&mac, ".codex/auth.json", "{}");
     put(
@@ -143,7 +144,7 @@ async fn freeze(mac: &Cockpit, server: &mut Cockpit, from_server: bool) {
     assert_eq!(server.get("/api/folders").await.status(), 409);
 }
 
-async fn finish(mac: &mut Cockpit, server: &mut Cockpit) {
+async fn wait_for_review(mac: &mut Cockpit, server: &mut Cockpit) {
     for _ in 0..150 {
         if mac.process.try_wait().unwrap().is_some() {
             break;
@@ -180,6 +181,10 @@ async fn finish(mac: &mut Cockpit, server: &mut Cockpit) {
     );
     let status = mac.json::<Value>("/api/host").await;
     assert_eq!(status["return_home"]["confirm"], true);
+}
+
+async fn finish(mac: &mut Cockpit, server: &mut Cockpit) {
+    wait_for_review(mac, server).await;
     action(mac, "confirm").await;
     assert_eq!(
         read(mac.path(".cockpit/standby/return.json"))["confirmed"],
@@ -667,5 +672,136 @@ async fn case_collision_stays_in_server_history_after_confirmation() {
     assert_eq!(
         fs::read(copy.join("files/Developer/app/docs/two")).unwrap(),
         b"lower"
+    );
+}
+
+const RESULTS: &str = "/api/host/return/results";
+const CHAT: &str = ".claude/projects/app/session.jsonl";
+const DATA: &str = ".cockpit/state/data.json";
+const THREAD: &str = ".codex/sessions/rollout.jsonl";
+
+#[tokio::test]
+async fn divergent_chats_state_and_codex_survive_review_and_confirmation() {
+    let (mut mac, mut server) = setup();
+    let left = mac.path("");
+    let right = server.path("home");
+    let a = "{}\n{\"type\":\"user\",\"message\":{\"content\":\"Mac prompt\"}}\n";
+    let b = "{}\n{\"type\":\"user\",\"message\":{\"content\":\"Server prompt\"}}\n";
+    let local = r#"{"onlyMac":42,"same":true,"nested":{"jobs":[1,2]}}"#;
+    let remote = r#"{"onlyServer":"private text","same":true,"nested":{"jobs":[1,3]}}"#;
+    put(&left, CHAT, a);
+    put(&right, CHAT, b);
+    put(&left, DATA, local);
+    put(&right, DATA, remote);
+    put(&left, THREAD, "{}\n{\"mac\":true}\n");
+    let rollout = "{}\n{\"server\":true}\n";
+    put(&right, THREAD, rollout);
+    sqlite(&left, "db.execute('insert into turns values (10)')");
+    sqlite(&right, "db.execute('insert into turns values (20)')");
+    let database = fs::read(left.join(".codex/thread_history_1.sqlite")).unwrap();
+    freeze(&mac, &mut server, false).await;
+    wait_for_review(&mut mac, &mut server).await;
+    let report = mac.json::<Value>(RESULTS).await;
+    assert_eq!(report["Developer/app"]["action"], "Unchanged.");
+    assert!(
+        report[CHAT]["action"]
+            .as_str()
+            .unwrap()
+            .contains("diverged")
+    );
+    assert_eq!(
+        report[DATA]["entries"],
+        json!([
+            "/nested/jobs/1 — changed",
+            "/onlyMac — Mac only",
+            "/onlyServer — server only"
+        ])
+    );
+    assert!(!report.to_string().contains("private text"));
+    let download = |part: &str| {
+        format!(
+            "/api/host/return/export/{}",
+            report[part]["exports"][0]["id"].as_str().unwrap()
+        )
+    };
+    let md = mac.get(&download(CHAT)).await.text().await.unwrap();
+    assert!(
+        md.contains("## You") && md.contains("Mac prompt") && !md.contains("Server prompt"),
+        "{md}"
+    );
+    assert_eq!(report["Codex data"]["exports"].as_array().unwrap().len(), 1);
+    let thread = download("Codex data");
+    assert_eq!(mac.get(&thread).await.bytes().await.unwrap(), rollout);
+    assert!(
+        !mac.get("/api/host/return/export/unknown")
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(mac.json::<Value>(RESULTS).await, report);
+    action(&mac, "confirm").await;
+    assert!(!mac.get(RESULTS).await.status().is_success());
+    assert!(!mac.get(&thread).await.status().is_success());
+    let backup = |path: &str| {
+        let original = left.join(path);
+        let name = original.file_name().unwrap().to_str().unwrap();
+        fs::read_dir(original.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name().unwrap().to_str().unwrap().starts_with(name)
+                    && p.extension().unwrap() == "backup"
+            })
+            .unwrap()
+    };
+    assert_eq!(fs::read(left.join(CHAT)).unwrap(), b.as_bytes());
+    assert_eq!(fs::read(backup(CHAT)).unwrap(), a.as_bytes());
+    assert_eq!(
+        fs::read_to_string(backup(CHAT).with_extension("md")).unwrap(),
+        md
+    );
+    assert_eq!(fs::read(left.join(DATA)).unwrap(), local.as_bytes());
+    assert_eq!(fs::read(backup(DATA)).unwrap(), remote.as_bytes());
+    assert_eq!(
+        fs::read(left.join(THREAD)).unwrap(),
+        b"{}\n{\"mac\":true}\n"
+    );
+    assert_eq!(
+        fs::read(left.join(".codex/thread_history_1.sqlite")).unwrap(),
+        database
+    );
+    let copy = left.join(report["Codex data"]["exports"][0]["path"].as_str().unwrap());
+    assert_eq!(fs::read(copy).unwrap(), rollout.as_bytes());
+}
+
+#[tokio::test]
+async fn exact_chat_prefix_uses_the_longer_file_in_either_direction() {
+    let (mut mac, mut server) = setup();
+    let other = ".claude/projects/app/other.jsonl";
+    let short = format!("{{}}\n{{\"text\":\"{}\"}}\n", "a".repeat(10000));
+    let long = format!("{short}{{\"more\":true}}\n");
+    for (path, a, b) in [(CHAT, &short, &long), (other, &long, &short)] {
+        put(&mac.path(""), path, a);
+        put(&server.path("home"), path, b);
+    }
+    freeze(&mac, &mut server, false).await;
+    finish(&mut mac, &mut server).await;
+    let j = read(mac.path(".cockpit/standby/return.json"));
+    for path in [CHAT, other] {
+        assert_eq!(fs::read(mac.path(path)).unwrap(), long.as_bytes());
+        assert!(
+            j["results"][path]["action"]
+                .as_str()
+                .unwrap()
+                .contains("longer")
+        );
+        assert_eq!(j["results"][path]["exports"], json!([]));
+    }
+    assert_eq!(
+        fs::read_dir(mac.path(".claude/projects/app"))
+            .unwrap()
+            .count(),
+        2
     );
 }

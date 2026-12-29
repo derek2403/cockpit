@@ -8,7 +8,7 @@ pub(super) struct Status {
     error: Option<String>,
     pub(super) finished: Option<usize>,
     #[serde(default)]
-    confirm: bool,
+    pub(super) confirm: bool,
     #[serde(default)]
     conflicts: Vec<String>,
 }
@@ -80,12 +80,136 @@ pub(crate) fn ReturnPanel(#[prop(optional)] frozen: bool) -> impl IntoView {
                         <ul>{s.conflicts.into_iter().map(|item|view!{<li>{item}</li>}).collect_view()}</ul>
                     </details>
                 })}
-                <button class="button" type="button" disabled=move || sending.get() || s.busy
+                <button class="button" class:is-primary=s.confirm type="button" disabled=move || sending.get() || s.busy
                     on:click=move |_| send(action)>{label}</button>
                 {(frozen && s.server).then(||view!{
                     <button class="button" type="button" disabled=sending on:click=move |_|send("continue")>"Continue here"</button>
                 })}
             </section>
         })
+    }
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct Export {
+    id: String,
+    path: String,
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct Item {
+    #[serde(default)]
+    unchanged: bool,
+    action: String,
+    locations: Vec<String>,
+    entries: Vec<String>,
+    exports: Vec<Export>,
+}
+type Report = std::collections::BTreeMap<String, Item>;
+
+fn download(file: Export) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(String::new());
+    let name = file.path.rsplit('/').next().unwrap_or_default().to_owned();
+    let label = if name.ends_with(".md") {
+        "Download Markdown".into()
+    } else {
+        format!("Download {name}")
+    };
+    let save = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        error.set(String::new());
+        let (name, id) = (name.clone(), file.id.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = api::return_export(&Settings::load(), &id).await;
+            if busy.is_disposed() {
+                return;
+            }
+            busy.set(false);
+            match result {
+                Ok(blob) => {
+                    if crate::export::save_blob(&blob, &name).is_none() {
+                        error.set("Download failed.".into());
+                    }
+                }
+                Err(e) => error.set(e.message()),
+            }
+        });
+    };
+    view! {
+        <button type="button" class="button" on:click=save disabled=busy>{label}</button>
+        <span role="status">{error}</span>
+    }
+}
+
+fn row((path, item): (String, Item)) -> impl IntoView {
+    view! {
+        <li>
+            <h2>{path}</h2>
+            <p>{item.action}</p>
+            {item.locations.into_iter().map(|line| view!{<p class="return-path">{line}</p>}).collect_view()}
+            {(!item.entries.is_empty()).then(|| view!{
+                <details open>
+                    <summary>{format!("Differing entries ({})",item.entries.len())}</summary>
+                    {item.entries.into_iter().map(|key|view!{<p class="return-path">{key}</p>}).collect_view()}
+                </details>
+            })}
+            {item.exports.into_iter().map(download).collect_view()}
+        </li>
+    }
+}
+
+#[component]
+pub(super) fn Review() -> impl IntoView {
+    use crate::{icons::Logo, theme::ThemeButton};
+    let retry = RwSignal::new(0);
+    let report = LocalResource::new(move || {
+        retry.track();
+        async move {
+            api::exchange::<Report>(
+                &Settings::load(),
+                "GET",
+                "/api/host/return/results",
+                None,
+                api::REQUEST_TIMEOUT_MS,
+            )
+            .await
+        }
+    });
+    view! {
+        <div class="standby">
+            <header class="topbar">
+                <div class="brand"><Logo /><span class="wordmark">"cockpit"</span></div>
+                <ThemeButton />
+            </header>
+            <main class="return-review">
+                <section class="standby-summary">
+                    <div><h1>"Returned to the Mac"</h1><p>"The Mac is active. Review the files and download exports before confirming."</p></div>
+                </section>
+                <Suspense fallback=||view!{<p role="status">"Loading results…"</p>}>
+                    {move || report.get().map(|result| match result {
+                        Ok(items) => {
+                            let (same, changed): (Vec<_>,Vec<_>) = items.into_iter().partition(|(_,i)|i.unchanged);
+                            view!{
+                                <ul>{changed.into_iter().map(row).collect_view()}</ul>
+                                {(!same.is_empty()).then(||view!{
+                                    <details><summary>{format!("Unchanged ({})",same.len())}</summary>
+                                        <ul>{same.into_iter().map(row).collect_view()}</ul>
+                                    </details>
+                                })}
+                                <ReturnPanel />
+                            }.into_any()
+                        }
+                        Err(err) => view!{
+                            <p role="alert">{err.message()}</p>
+                            <button class="button" on:click=move |_|retry.update(|n|*n+=1)>"Retry"</button>
+                        }.into_any()
+                    })}
+                </Suspense>
+            </main>
+        </div>
     }
 }

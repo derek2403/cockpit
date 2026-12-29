@@ -230,12 +230,28 @@ Review the details before confirming. They list differing `.env` paths without
 showing values. Existing Mac `.env` files are never replaced. If two names in
 a project differ only by case, the Mac skips that project. The server records
 its copy ID in `HISTORY/case-conflicts.json` and keeps the full snapshot even
-after confirmation. For other conflicts, look under `final/files` in the
-journal's `incoming` folder.
+after confirmation.
 
-Codex sessions and their databases return together. Check the results on the active
-Mac and choose **Confirm return** to release the history protection and allow normal
-copies again. The local backups remain available after confirmation.
+The Mac shows the return results until you choose **Confirm return**. Expand
+**Unchanged** to see the items that stayed the same. For changes on both hosts,
+the results show where to find each version.
+
+- **Claude chats** keep the longer file when the shorter one matches its first
+  bytes exactly. If the histories diverge, the server chat continues under the
+  original name. The Mac transcript is saved beside it as a `.backup` file with
+  a downloadable Markdown export. The backup holds the original JSONL bytes.
+- **Codex** keeps the Mac's sessions and databases together. Download the new
+  or changed server thread logs as JSONL from the results. The server's complete
+  copied set is under `final/files/.codex` in the journal's `incoming` folder.
+  A thread edited on both hosts has no verified individual import procedure.
+  When only the server changed, its sessions and databases return together.
+- **Cockpit state** keeps the Mac file and saves the server file beside it with
+  a `.backup` suffix. Differing JSON entries appear as paths, including array
+  positions starting at zero. Values stay out of the report.
+
+Confirmation closes the results and downloads, releases the normal history
+protection and allows scheduled copies again. Local backups and exports remain
+on disk. The Mac records their paths in `return.json`.
 
 ## The container
 

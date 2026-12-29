@@ -1,7 +1,7 @@
 //! One daemon per page. Resolve it before mounting even the sign-in screen.
 mod returning;
 mod standby;
-pub(crate) use returning::ReturnPanel;
+use returning::ReturnPanel;
 
 use std::cell::Cell;
 
@@ -123,6 +123,7 @@ struct Status {
 #[derive(Clone, PartialEq)]
 enum Page {
     Work,
+    Review,
     Returning,
     Standby(HostKind),
     Split(String, String),
@@ -145,6 +146,8 @@ impl Status {
             Page::Returning
         } else if self.active != self.host {
             Page::Standby(self.active)
+        } else if self.return_home.as_ref().is_some_and(|s| s.confirm) {
+            Page::Review
         } else {
             Page::Work
         }
@@ -303,6 +306,7 @@ pub(crate) fn HostPage(
                     <p class="peer-note" role="status">{message}</p>
                 })}
             }.into_any(),
+            Some(Page::Review) => view!{<returning::Review />}.into_any(),
             Some(Page::Returning)=>view!{
                 <main class="connect"><section class="connect-card">
                     <crate::icons::Logo />
@@ -392,6 +396,18 @@ mod tests {
             .unwrap();
             assert!(status.page() == Page::Split("one".into(), "two".into()));
         }
+    }
+
+    #[test]
+    fn results_remain_the_active_page_until_confirmation() {
+        let mut status: Status = serde_json::from_value(serde_json::json!({
+            "host":"mac", "active":"mac", "phase":"active",
+            "return_home":{"confirm":true,"server":false,"busy":false}
+        }))
+        .unwrap();
+        assert!(status.page() == Page::Review);
+        status.return_home = None;
+        assert!(status.page() == Page::Work);
     }
 
     #[test]

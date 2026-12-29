@@ -123,13 +123,13 @@ pub async fn chat_markdown(
     .await
 }
 
-async fn fetch_text(
+async fn fetch_response(
     settings: &Settings,
     method: &str,
     path: &str,
     json: Option<String>,
     signal: &AbortSignal,
-) -> Result<String, Failure> {
+) -> Result<Response, Failure> {
     let unreachable = |_: JsValue| Failure::Unreachable;
     let headers = Headers::new().map_err(unreachable)?;
     if !settings.token.is_empty() {
@@ -154,6 +154,40 @@ async fn fetch_text(
         .await
         .map_err(unreachable)?;
     let response: Response = response.dyn_into().map_err(unreachable)?;
+    Ok(response)
+}
+
+pub(crate) async fn return_export(settings: &Settings, id: &str) -> Result<web_sys::Blob, Failure> {
+    let response = fetch_response(
+        settings,
+        "GET",
+        &format!("/api/host/return/export/{}", encode(id)),
+        None,
+        &AbortSignal::timeout_with_u32(120_000),
+    )
+    .await?;
+    if !response.ok() {
+        return Err(Failure::Refused(
+            "This export is no longer available.".into(),
+        ));
+    }
+    let failed = |_| Failure::Unreachable;
+    JsFuture::from(response.blob().map_err(failed)?)
+        .await
+        .map_err(failed)?
+        .dyn_into()
+        .map_err(failed)
+}
+
+async fn fetch_text(
+    settings: &Settings,
+    method: &str,
+    path: &str,
+    json: Option<String>,
+    signal: &AbortSignal,
+) -> Result<String, Failure> {
+    let response = fetch_response(settings, method, path, json, signal).await?;
+    let unreachable = |_: JsValue| Failure::Unreachable;
     let status = response.status();
     let body = JsFuture::from(response.text().map_err(unreachable)?)
         .await
