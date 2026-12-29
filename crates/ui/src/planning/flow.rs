@@ -1,5 +1,6 @@
 //! The second half of a task: its steps as a flow that runs. Positions follow from what
 //! waits for what, so there is nothing to arrange.
+mod parallel;
 mod zoom;
 use super::{Room, lay_out};
 use crate::{
@@ -326,7 +327,12 @@ impl BoardRoom {
                 let before = cards
                     .iter()
                     .find(|c| card.draft.depends_on.contains(&c.id) && c.state != CardState::Done);
-                let next = "Next, once the folder is free".to_owned();
+                let next = if self.member(session).is_some_and(|m| m.folder.is_none()) {
+                    "Waiting for the shared checkout"
+                } else {
+                    "Waiting for a free slot or checkout"
+                }
+                .to_owned();
                 (
                     before.map_or(next, |c| format!("After {}", c.draft.title)),
                     false,
@@ -366,6 +372,7 @@ fn show_step(canvas: &web_sys::HtmlElement, step: &web_sys::Element) {
 #[component]
 pub(super) fn BoardView(room: Room) -> impl IntoView {
     let canvas = NodeRef::<html::Div>::new();
+    let parallel_open = RwSignal::new(false);
     let br = BoardRoom {
         zoom: zoom::setup(canvas),
         room,
@@ -507,6 +514,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                     <Icon glyph=Glyph::Settings/>"Checks"
                 </button>
                 <Show when=move || has_cards.get() && !running.get()>
+                    <button type="button" class="button" disabled=move || br.is_locked() on:click=move |_| parallel_open.set(true)>"Parallel"</button>
                     <button type="button" class="button" disabled=move || br.is_locked() on:click=add><Icon glyph=Glyph::Plus/>"Add step"</button>
                     <button type="button" class="button" disabled=move || br.is_locked() on:click=move |_| {
                         if window().confirm_with_message("Take all steps off? What they changed in the project stays.").unwrap_or(false) {
@@ -548,7 +556,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                     <p>{move || if running.get() {
                         "The agents can change files. Nothing is pushed.".to_owned()
                     } else if ready.get() > 0 {
-                        format!("Runs every step in order. The agents can then change files and commit on {}.", crate::host::current().this)
+                        format!("Independent steps can run together in separate copies. Agents can edit and commit on {}.", crate::host::current().this)
                     } else {
                         "Look at the result under Source control. Nothing is pushed.".to_owned()
                     }}</p>
@@ -568,6 +576,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                     </Show>
                 </footer>
             </Show>
+            <Show when=move || parallel_open.get()><parallel::Parallel br=br open=parallel_open /></Show>
             <Show when=move || br.settings.get()><Checks br=br /></Show>
         </section>
     }
@@ -948,6 +957,25 @@ mod tests {
             started_ms: None,
             ended_ms: None,
         }
+    }
+
+    #[test]
+    fn parallel_copies_reuse_slots_and_leave_started_steps_alone() {
+        use CardState::*;
+        let mut cards = vec![
+            card("a", &[], Draft),
+            card("b", &[], Draft),
+            card("c", &[], Draft),
+            card("d", &["a"], Draft),
+            card("e", &[], Interrupted),
+        ];
+        cards[4].attempts = 1;
+        let groups = parallel::groups(&cards, 2);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].2, ["a", "c", "d"]);
+        assert_eq!(groups[1].2, ["b"]);
+        assert!(parallel::groups(&cards, 1).is_empty());
+        assert!(parallel::groups(&[cards[0].clone(), cards[3].clone()], 2).is_empty());
     }
 
     #[test]
