@@ -657,6 +657,7 @@ class Store:
             if role is not None:
                 self.prune(role)
             return status
+
     def publish_home(self, meta, state, entries, late=None):
         status = {"copy": meta["id"], "at": meta["at"], "host": meta["host"], "home": "unchanged"}
         status.update(parts=state, withheld=meta.get("withheld", {}))
@@ -866,6 +867,10 @@ class Store:
             role = read_role(self.control)
             if role["active"] != "mac" or role["phase"] != "active":
                 raise Stop("the Mac is not active")
+            final = read_json(os.path.join(self.control, "final.json"), {})
+            note = read_json(os.path.join(self.control, "home.json"), {})
+            if (final.get("switch"), final.get("copy")) == (role.get("parent"), copy) and note.get("copy") == final["base"]:
+                write_json(os.path.join(self.control, "home.json"), {**note, "copy": copy})
             if pins.get(role.get("parent"), {}).get("final") == copy:
                 del pins[role["parent"]]
                 write_json(path, pins)
@@ -886,6 +891,8 @@ class Store:
                 status = self.keep(extra={"why": "return to the Mac"})
                 pins[switch] = {"base": base, "final": status["copy"]}
                 write_json(path, pins)
+            # Once the Mac is active, home is as this copy has it. Cockpit cannot see the history.
+            write_json(os.path.join(self.control, "final.json"), {"switch": switch, "base": base, "copy": pins[switch]["final"]})
             roots = {name: self.find(copy) for name, copy in pins[switch].items()}
             manifests = {name: read_json(os.path.join(root, "manifest.json")) for name, root in roots.items()}
             if manifests["final"]["from_home"] != base:

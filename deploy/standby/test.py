@@ -153,6 +153,7 @@ class Standby(unittest.TestCase):
         self.assertEqual(engine.read_json(os.path.join(self.history, "returns.json")), {})
         write(self.home, ".cockpit/standby/return.json", '{"confirmed":true}')
         self.run_()
+
     def back(self, base, dest, **args):
         """Return to the Mac, as far as the scripts go."""
         self.role("server", active="server", phase="returning", base=base)
@@ -240,6 +241,20 @@ class Standby(unittest.TestCase):
         files = os.path.join(self.tmp, "incoming/final/files")
         self.assertEqual(open(files + "/.claude/projects/p/chat.jsonl").read(), chat)
         self.assertEqual(open(files + "/Developer/app/a.txt").read(), "server")
+
+    def test_a_confirmed_return_leaves_home_at_its_final_copy(self):
+        self.run_()
+        base = self.status()["copy"]
+        write(self.in_home(""), "Developer/app/a.txt", "server")
+        final = self.back(base, "incoming")["id"]
+        self.assertEqual(self.control("final.json"), {"switch": "s1", "base": base, "copy": final})
+        self.assertEqual(self.control("home.json")["copy"], base)
+        self.role("server", parent="s1", switch="s2")
+        self.run_("--confirm-return", final)
+        self.assertEqual(self.control("home.json")["copy"], final)
+        before = [c for c in self.copies() if "server" in c]
+        self.run_()  # Home is as the history has it, so nothing needs keeping again.
+        self.assertEqual([c for c in self.copies() if "server" in c], before)
 
     def test_sizes_of_cleaned_files_do_not_need_the_cache(self):
         self.run_()
