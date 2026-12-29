@@ -172,6 +172,13 @@ class Standby(unittest.TestCase):
         list(again.run(first.entries, []))
         self.assertEqual(again.entries[".claude/projects/p/busy.jsonl"][3], os.path.getsize(path))
 
+    def test_leftovers_of_a_broken_transfer_are_checked(self):
+        write(self.app, "big.txt", "content that matters")
+        sha = engine.file_hash(os.path.join(self.app, "big.txt"))
+        write(self.history, "incoming/blobs/" + sha, "")  # What a power cut can leave behind.
+        self.run_()
+        self.assertEqual(open(self.in_home("Developer/app/big.txt")).read(), "content that matters")
+
 
     def test_forbidden_names_and_secrets(self):
         write(self.home, "Developer/app/wallet.json", ARRAY)

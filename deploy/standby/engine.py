@@ -405,6 +405,9 @@ class Store:
         for name in os.listdir(self.incoming):
             if name != "blobs":
                 remove_tree(os.path.join(self.incoming, name))
+        for name in os.listdir(self.blobs):  # Of a transfer that broke off, perhaps with the power.
+            if file_hash(os.path.join(self.blobs, name)) != name:
+                os.unlink(os.path.join(self.blobs, name))
         for place_ in (self.history, self.home):
             if shutil.disk_usage(place_).free < MIN_FREE:
                 raise Stop("less than 5 GB is free on the disk of %s" % place_)
