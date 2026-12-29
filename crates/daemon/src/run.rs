@@ -243,6 +243,7 @@ async fn save(
     let (shared, place, text) = (Shared::clone(&state), root.clone(), key.clone());
     let alone = state.runs.starting.lock().await;
     let gone = blocking(move || {
+        let _role = shared.work_blocking()?;
         shared.runs.change(&text, |project| {
             if wanted.revision != project.revision {
                 return Err(ApiFailure(
@@ -355,6 +356,7 @@ async fn act(
 
 async fn start(state: &Shared, name: &str, root: &Path, key: Key) -> Result<(), ApiFailure> {
     let _alone = state.runs.starting.lock().await;
+    state.work().await?;
     let command = state.runs.command(&key.0, key.1)?;
     if state.runs.running(&key).is_some() {
         return Err(bad_request("It is running already"));
@@ -599,6 +601,7 @@ async fn prompt(
     let (root, key) = project(&state, &name).await?;
     let text = match wanted {
         FixRequest::Command { id } => {
+            state.work().await?;
             let command = state.runs.command(&key, id)?;
             let last = state.runs.project(&key).results.remove(&id);
             let live = lock(&state.runs.live);

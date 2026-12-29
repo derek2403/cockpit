@@ -110,6 +110,7 @@ struct Processes {
 impl Terminal {
     /// Blocking.
     fn spawn(
+        state: &Shared,
         cwd: PathBuf,
         folder: Option<String>,
         run: Option<Run>,
@@ -162,6 +163,7 @@ impl Terminal {
             register_io(File::from(fd)).map_err(|e| fail(&e))?
         };
 
+        let _role = state.work_blocking().map_err(|e| e.1)?;
         let mut child = pair.slave.spawn_command(command).map_err(|e| fail(&e))?;
         drop(pair.slave);
         let group = child.process_id().map(|pid| pid as i32);
@@ -694,8 +696,9 @@ async fn open(
     let slot = state.terminals.slot().ok_or_else(|| {
         format!("{MAX_TERMINALS} terminals are already running. Close one of them first.")
     })?;
+    let shared = state.clone();
     let (terminal, processes) =
-        tokio::task::spawn_blocking(move || Terminal::spawn(cwd, folder, None, size))
+        tokio::task::spawn_blocking(move || Terminal::spawn(&shared, cwd, folder, None, size))
             .await
             .unwrap_or_else(|_| Err("Cannot open a terminal".to_owned()))
             .inspect_err(|message| tracing::warn!("{message}"))?;
@@ -718,7 +721,8 @@ pub async fn run(
     let slot = state.terminals.slot().ok_or_else(|| {
         format!("{MAX_TERMINALS} terminals are already running. Close one of them first.")
     })?;
-    let spawn = move || Terminal::spawn(cwd, Some(folder), Some(run), size(120, 40));
+    let shared = state.clone();
+    let spawn = move || Terminal::spawn(&shared, cwd, Some(folder), Some(run), size(120, 40));
     let (terminal, processes) = tokio::task::spawn_blocking(spawn)
         .await
         .unwrap_or_else(|_| Err("Cannot run the command".to_owned()))?;
@@ -914,6 +918,7 @@ impl Client {
                 biased;
                 message = socket.recv() => match message.ok_or(End::Gone)? {
                     Message::Binary(bytes) => {
+                        let _role = state.work().await.map_err(|_| End::Stopping)?;
                         if !self.terminal.write(bytes) {
                             return Err(End::TooMuchInput);
                         }

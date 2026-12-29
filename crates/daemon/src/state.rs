@@ -48,6 +48,7 @@ pub type Shared = Arc<AppState>;
 /// Everything needed for the page, authentication and notifications on either host.
 pub struct WebState {
     pub role: Option<crate::host::Role>,
+    pub(crate) retired: std::sync::atomic::AtomicBool,
     pub config: Config,
     pub push: PushStore,
     pub devices: Devices,
@@ -65,6 +66,7 @@ impl WebState {
         let devices = Devices::load(&config);
         Self {
             role,
+            retired: Default::default(),
             push: PushStore::load(&config, &devices),
             devices,
             guests: Guests::default(),

@@ -65,6 +65,16 @@ pub(super) struct Store {
 }
 
 impl Rooms {
+    /// After all tracked tasks have drained there is no dispatcher left to
+    /// record the interruption of steps still waiting in the queue.
+    pub(crate) fn interrupt_board(&self, dir: &Path) {
+        Store::interrupt(
+            dir,
+            &mut lock(&self.board.projects),
+            "Interrupted by a host switch. Run it again.",
+        );
+    }
+
     pub(crate) fn checkout_in_use(&self, folder: &str) -> bool {
         let tasks = lock(&self.current);
         let projects = lock(&self.board.projects);
@@ -86,6 +96,18 @@ impl Rooms {
 impl Store {
     pub(super) fn load(dir: &Path) -> Self {
         let mut projects: Projects = read_private(&dir.join(FILE));
+        Self::interrupt(
+            dir,
+            &mut projects,
+            "Interrupted by a restart. Run it again.",
+        );
+        Self {
+            projects: Mutex::new(projects),
+            stops: Mutex::default(),
+        }
+    }
+
+    fn interrupt(dir: &Path, projects: &mut Projects, reason: &str) {
         let mut interrupted = false;
         for project in projects.values_mut() {
             if project.active() {
@@ -93,19 +115,15 @@ impl Store {
                 project.revision += 1;
                 for card in project.tasks.values_mut().flatten().filter(|c| reserved(c)) {
                     card.state = Interrupted;
-                    card.error = "Interrupted by a restart. Run it again.".into();
+                    card.error = reason.into();
                 }
             }
         }
         if interrupted
-            && let Ok(bytes) = serde_json::to_vec(&projects)
+            && let Ok(bytes) = serde_json::to_vec(projects)
             && let Err(e) = write_private(&dir.join(FILE), &bytes)
         {
             tracing::warn!("Could not persist interrupted cards: {e}");
-        }
-        Self {
-            projects: Mutex::new(projects),
-            stops: Mutex::default(),
         }
     }
 
@@ -425,6 +443,7 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
             return Ok(Json(project.view(&task.id)));
         }
     }
+    let _role = state.work().await?;
     publish(&state, &task.folder, project).await?;
     wake(&state);
     Ok(Json(store.project(&task).view(&task.id)))

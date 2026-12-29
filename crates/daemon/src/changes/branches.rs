@@ -7,11 +7,10 @@ use axum::{
 };
 use protocol::{Branch, BranchRequest, Branches, Changes, DashboardEvent};
 use sha2::{Digest, Sha256};
-use tokio::process::Command;
 
 use super::{
     COMMIT_LIMIT, PUSH_LIMIT, READERS, body, changes, finish,
-    git::{failure, run},
+    git::{Command, failure, run},
     git_in, no_repository, push_state,
     snapshot::{Place, Repo},
     stale, upstream,

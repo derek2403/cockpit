@@ -88,6 +88,7 @@ pub async fn save(
         let area = Area::new(&state);
         let path = Path::new(&wanted.path);
         let real = existing(&area, path)?;
+        let _role = state.work_blocking()?;
         let version = match (real, &wanted.version) {
             (Some(real), Some(known)) => replace(&real, known, &wanted.text)?,
             (None, None) => create(&area, path, &wanted.text)?,

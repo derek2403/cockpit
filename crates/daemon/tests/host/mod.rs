@@ -8,7 +8,7 @@ fn start(home: TempDir, host: &str) -> Cockpit {
     Cockpit::start_with(home, &[("COCKPIT_HOST", host), ("COCKPIT_ROLE_FILE", ROLE)])
 }
 
-async fn stopped(c: &mut Cockpit) {
+pub(super) async fn stopped(c: &mut Cockpit) {
     eventually(|| c.process.try_wait().unwrap().is_some()).await;
     assert!(c.process.wait().unwrap().success());
 }
@@ -177,4 +177,129 @@ async fn a_role_change_stops_an_active_mac_and_a_standby_mac() {
     )
     .unwrap();
     stopped(&mut c).await;
+}
+
+/// Hold the copy process's exclusive lock long enough for work to come due.
+/// The monitor cannot see a new role until we publish it and let go.
+pub(super) struct Handover(fs::File);
+
+impl Handover {
+    pub(super) fn begin(c: &Cockpit) -> Self {
+        let file = fs::File::options()
+            .write(true)
+            .open(c.path("control/lock"))
+            .unwrap();
+        file.lock().unwrap();
+        Self(file)
+    }
+
+    pub(super) fn finish(self, c: &Cockpit) {
+        let next = json!({
+            "active":"server","switch":uuid::Uuid::new_v4(),"parent":null,
+            "base":null,"phase":"active","at_ms":now_ms(),"earlier":[]
+        });
+        cockpit::state::write_private(&c.path(ROLE), &serde_json::to_vec(&next).unwrap()).unwrap();
+        drop(self.0);
+    }
+}
+
+#[tokio::test]
+async fn handover_keeps_a_newly_due_prompt_for_the_next_host() {
+    let mut c = start(prepare(), "mac");
+    let at = now_ms() + 1200;
+    c.save_job(once("due during switch", at)).await;
+    let jobs = c.path("state/jobs.json");
+    let before = fs::read(&jobs).unwrap();
+    let switch = Handover::begin(&c);
+    eventually(|| now_ms() > at + 300).await;
+    assert_eq!(fs::read(&jobs).unwrap(), before);
+    switch.finish(&c);
+    stopped(&mut c).await;
+    assert_eq!(fs::read(jobs).unwrap(), before);
+    assert_eq!(c.times_sent("due during switch"), 0);
+}
+
+#[tokio::test]
+async fn handover_ends_the_turn_terminal_and_saved_command_and_saves_results() {
+    let mut c = start(prepare(), "mac");
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hold").await;
+    c.wait_for_file("started").await;
+    let (mut terminal, _) = c.terminal().await;
+    let shell = c.run_in(&mut terminal, "sleep 90").await;
+    let path = "/api/folders/app/run";
+    let (status, page) = c
+        .call(
+            TOKEN,
+            Method::PUT,
+            path,
+            json!({"revision":0,"commands":[
+                {"id":0,"name":"wait","command":"echo $$ > ~/command.pid && sleep 90"}
+            ]}),
+        )
+        .await;
+    assert_eq!(status, 200, "{page}");
+    let id = page["commands"][0]["id"].as_u64().unwrap();
+    let (status, page) = c
+        .call(TOKEN, Method::POST, path, json!({"type":"start","id":id}))
+        .await;
+    assert_eq!(status, 200, "{page}");
+    eventually(|| !read_trimmed(&c.path("command.pid")).is_empty()).await;
+    let command = read_trimmed(&c.path("command.pid"));
+    assert!(alive(&shell) && alive(&command));
+    switch(&c.path(ROLE), None, HostKind::Server, Phase::Active, None).unwrap();
+    assert_eq!(done(&whole_run(&mut ws).await), (false, true));
+    stopped(&mut c).await;
+    assert!(!alive(&shell) && !alive(&command));
+    let saved = |name| serde_json::from_slice::<Value>(&fs::read(c.path(name)).unwrap()).unwrap();
+    assert_eq!(saved("state/flags.json")[ID]["flag"], "failed");
+    let runs = saved("state/run.json");
+    let last = &runs[c.path("Developer/app").to_str().unwrap()]["results"][id.to_string()];
+    assert_eq!(last["stopped"], true, "{runs}");
+    assert!(last["ended_ms"].is_number());
+}
+
+#[tokio::test]
+async fn handover_does_not_publish_an_upload_already_in_progress() {
+    let mut c = start(prepare(), "mac");
+    let dir = c.path("Developer/app");
+    let mut stream = TcpStream::connect(&c.address).await.unwrap();
+    let head = format!(
+        "POST /api/files/upload?path={}&name=late HTTP/1.1\r\nhost: x\r\n\
+         authorization: Bearer {TOKEN}\r\nconnection: close\r\ncontent-length: 8\r\n\r\nsome",
+        dir.display()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let temporary = || {
+        fs::read_dir(&dir).unwrap().flatten().any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".cockpit-upload-")
+        })
+    };
+    eventually(temporary).await;
+    let change = Handover::begin(&c);
+    stream.write_all(b"more").await.unwrap();
+    change.finish(&c);
+    let mut reply = String::new();
+    timeout(PATIENCE, stream.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 409"), "{reply}");
+    stopped(&mut c).await;
+    assert!(!dir.join("late").exists());
+    assert!(!temporary());
+}
+
+#[tokio::test]
+async fn without_a_role_setting_a_nearby_role_file_has_no_effect() {
+    let c = Cockpit::start();
+    switch(&c.path(ROLE), None, HostKind::Server, Phase::Active, None).unwrap();
+    let mut chat = c.chat(ID).await;
+    idle_hello(&mut chat).await;
+    prompt(&mut chat, "app", "ordinary work").await;
+    assert_eq!(done(&whole_run(&mut chat).await), (false, false));
+    assert_eq!(c.times_sent("ordinary work"), 1);
 }

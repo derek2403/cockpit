@@ -13,16 +13,16 @@ use std::{
 use axum::http::StatusCode;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
+    process::Command as Process,
     time::timeout,
 };
 use uuid::Uuid;
 
 use crate::{
-    config::{Config, scrubbed_env},
+    config::scrubbed_env,
     routes::ApiFailure,
     runner::signal,
-    state::lock,
+    state::{Shared, lock},
 };
 
 const READ_LIMIT: Duration = Duration::from_secs(15);
@@ -115,6 +115,7 @@ pub fn redact(text: &str) -> String {
 /// git in one directory, for reading or for work on an index of our own.
 #[derive(Clone)]
 pub struct Git {
+    pub(super) state: Shared,
     pub(super) host: protocol::HostKind,
     pub(super) confirm_push: bool,
     bin: PathBuf,
@@ -123,7 +124,8 @@ pub struct Git {
 }
 
 impl Git {
-    pub fn find(config: &Config, dir: &Path) -> Result<Self, ApiFailure> {
+    pub fn find(state: &Shared, dir: &Path) -> Result<Self, ApiFailure> {
+        let config = &state.config;
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs: Vec<PathBuf> = std::env::split_paths(&inherited).collect();
         // Hooks may need `node`, which often is where `claude` is.
@@ -149,6 +151,7 @@ impl Git {
             })?;
         Ok(Self {
             bin,
+            state: state.clone(),
             host: config.host,
             confirm_push: false,
             path: std::env::join_paths(&dirs).unwrap_or(inherited),
@@ -190,7 +193,7 @@ impl Git {
     }
 
     fn program(&self, bin: &Path) -> Command {
-        let mut command = Command::new(bin);
+        let mut command = Process::new(bin);
         for key in scrubbed_env() {
             command.env_remove(key);
         }
@@ -211,7 +214,10 @@ impl Git {
             .env("GCM_INTERACTIVE", "never")
             .process_group(0)
             .kill_on_drop(true);
-        command
+        Command {
+            state: self.state.clone(),
+            process: command,
+        }
     }
 
     /// `plain`, for talking to another machine. Nothing can answer ssh here, so it must not
@@ -320,6 +326,34 @@ async fn keep(
     false
 }
 
+/// Carry the role check to the actual spawn, including the last command
+/// of a multi-command operation. A slow remote never holds the role lock.
+pub(crate) struct Command {
+    state: Shared,
+    process: Process,
+}
+
+impl std::ops::Deref for Command {
+    type Target = Process;
+    fn deref(&self) -> &Process {
+        &self.process
+    }
+}
+impl std::ops::DerefMut for Command {
+    fn deref_mut(&mut self) -> &mut Process {
+        &mut self.process
+    }
+}
+
+impl Command {
+    pub(crate) async fn start(&mut self) -> Result<tokio::process::Child, ApiFailure> {
+        let _role = self.state.work().await?;
+        self.process
+            .spawn()
+            .map_err(|e| failure(format!("Cannot start git: {e}")))
+    }
+}
+
 /// With `max` 0 the ends of the outputs are kept, for [`Ran::words`].
 pub async fn run(
     mut command: Command,
@@ -327,12 +361,11 @@ pub async fn run(
     limit: Duration,
     max: usize,
 ) -> Result<Ran, ApiFailure> {
-    let mut child = command
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| failure(format!("Cannot start git: {e}")))?;
+        .stderr(Stdio::piped());
+    let mut child = command.start().await?;
     let group = child.id().map(|pid| pid as i32);
     let (Some(mut stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())

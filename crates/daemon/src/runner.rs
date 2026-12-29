@@ -574,6 +574,7 @@ pub async fn start(
         return Err("The daemon is shutting down".into());
     }
     let _starting = session.starting.lock().await;
+    state.work().await.map_err(|e| e.1)?;
     if session.is_active() {
         return Err("This session is already answering a prompt".into());
     }
@@ -651,6 +652,7 @@ pub async fn start(
     if abort.is_cancelled() {
         return Err("Caller stopped".into());
     }
+    let _role = state.work().await.map_err(|e| e.1)?;
     // Also for whoever helps with it.
     let has_card_limits = on_board || delegated.as_ref().is_some_and(|reply| reply.on_board);
     let mut access =
@@ -858,7 +860,11 @@ pub async fn say(
         },
         answer,
     };
-    inbox.send(Word::Said(message)).await.map_err(|_| OVER)?;
+    let slot = inbox.reserve().await.map_err(|_| OVER)?;
+    {
+        let _role = state.work().await.map_err(|e| e.1)?;
+        slot.send(Word::Said(message));
+    }
     answered.await.map_err(|_| OVER)?
 }
 
@@ -1129,6 +1135,12 @@ impl Run {
         inbox: mpsc::Receiver<Word>,
         abort: CancellationToken,
     ) {
+        let Ok(role) = self.state.work().await else {
+            self.outcome.aborted = true;
+            self.outcome.is_error = false;
+            self.review_ready(Err("The daemon is shutting down".into()));
+            return;
+        };
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -1139,6 +1151,7 @@ impl Run {
                 return;
             }
         };
+        drop(role);
         self.review_ready(Ok(()));
         tracing::info!(session = %self.session.id, folder = %self.folder, "run started");
         let group = child.id().map(|pid| pid as i32);

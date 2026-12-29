@@ -257,8 +257,11 @@ async fn apply(
             }
             branches::check(repo, &name).await?;
             let dir = directory(state);
-            fs::create_dir_all(&dir)
-                .map_err(|_| failure("Could not create the worktrees folder"))?;
+            {
+                let _role = state.work().await?;
+                fs::create_dir_all(&dir)
+                    .map_err(|_| failure("Could not create the worktrees folder"))?;
+            }
             if state.opened.permit(&dir).as_ref() != Some(&dir) {
                 return Err(failure("Could not use the worktrees folder"));
             }

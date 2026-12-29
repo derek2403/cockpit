@@ -225,7 +225,19 @@ fn work(state: Shared) -> Router<Web> {
         )
         // Without the token, for `<video>` and downloads: the ticket in it is the key.
         .route("/files/{ticket}", get(files::serve))
+        .route_layer(middleware::from_fn_with_state(state.clone(), admit))
         .with_state(state)
+}
+
+// Also covers existing connections in the interval before the role monitor
+// wakes. Long requests check again at the point where work starts.
+async fn admit(
+    State(state): State<Shared>,
+    req: Request,
+    next: Next,
+) -> Result<Response, ApiFailure> {
+    state.work().await?;
+    Ok(next.run(req).await)
 }
 
 pub fn router(state: Web) -> Router {

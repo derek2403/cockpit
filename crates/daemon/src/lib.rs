@@ -179,6 +179,10 @@ impl Daemon {
             .is_err()
         {
             tracing::warn!("some connections did not close in time");
+        } else if let Web::Active(app) = self.state
+            && app.retired()
+        {
+            app.brain.interrupt_board(&app.config.state_dir);
         }
     }
 }

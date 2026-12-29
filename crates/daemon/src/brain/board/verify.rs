@@ -15,6 +15,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::confine::{NOTE, Places, Sandbox};
+use crate::state::WebState;
 
 const LIMIT: Duration = Duration::from_secs(10 * 60);
 const GRACE: Duration = Duration::from_secs(2);
@@ -31,6 +32,7 @@ pub(super) enum Failure {
 
 /// Only macOS supports the project setting for unprotected checks.
 pub(super) async fn run(
+    state: Option<&WebState>,
     commands: &[String],
     cwd: &Path,
     places: Option<Places>,
@@ -41,14 +43,14 @@ pub(super) async fn run(
     let places = places.unwrap_or(Places);
     #[cfg(target_os = "macos")]
     let Some(places) = places else {
-        return in_order(commands, cwd, None, stop)
+        return in_order(state, commands, cwd, None, stop)
             .await
             .map_err(Failure::Check);
     };
     let sandbox = protect(cwd.to_owned(), places)
         .await
         .ok_or(Failure::Unprotected)?;
-    let result = in_order(commands, cwd, Some(&sandbox), stop).await;
+    let result = in_order(state, commands, cwd, Some(&sandbox), stop).await;
     // Its temporary folder can be large.
     #[cfg(target_os = "macos")]
     let _ = tokio::task::spawn_blocking(move || drop(sandbox)).await;
@@ -67,6 +69,7 @@ async fn protect(cwd: PathBuf, places: Places) -> Option<Sandbox> {
 }
 
 async fn in_order(
+    state: Option<&WebState>,
     commands: &[String],
     cwd: &Path,
     sandbox: Option<&Sandbox>,
@@ -85,7 +88,7 @@ async fn in_order(
         if remaining.is_zero() {
             return Err("Check timed out after 10 minutes".into());
         }
-        let result = run_shell(command, cwd, sandbox, stop.clone(), remaining).await?;
+        let result = run_shell(state, command, cwd, sandbox, stop.clone(), remaining).await?;
         if !result.success {
             return Err(if result.words.is_empty() {
                 format!("Check command {} failed", index + 1)
@@ -120,6 +123,7 @@ struct ShellResult {
 }
 
 async fn run_shell(
+    state: Option<&WebState>,
     script: &str,
     cwd: &Path,
     sandbox: Option<&Sandbox>,
@@ -147,9 +151,14 @@ async fn run_shell(
     if let Some(sandbox) = sandbox {
         sandbox.environment(&mut command);
     }
+    let role = match state {
+        Some(state) => state.work().await.map_err(|e| e.1)?,
+        None => None,
+    };
     let mut child = command
         .spawn()
         .map_err(|_| "Could not start check".to_owned())?;
+    drop(role);
     let group = child.id().ok_or("Could not identify check process")? as i32;
     let stdout = child.stdout.take().ok_or("Could not read check output")?;
     let stderr = child.stderr.take().ok_or("Could not read check output")?;
@@ -264,6 +273,7 @@ mod tests {
         let dir = tempdir().unwrap();
         for places in [Some(Places), None] {
             let result = run(
+                None,
                 &["touch ran".into()],
                 dir.path(),
                 places,
@@ -283,7 +293,7 @@ mod tests {
             "printf 'https://user:secret@example.test/path\\n'".into(),
             "printf second".into(),
         ];
-        let result = in_order(&commands, &cwd, None, CancellationToken::new())
+        let result = in_order(None, &commands, &cwd, None, CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(result, "https://example.test/path\nsecond");
@@ -295,10 +305,9 @@ mod tests {
         let cwd = dir.path().to_owned();
         let stop = CancellationToken::new();
         let cancel = stop.clone();
-        let task =
-            tokio::spawn(
-                async move { in_order(&["(sleep 30) & wait".into()], &cwd, None, stop).await },
-            );
+        let task = tokio::spawn(async move {
+            in_order(None, &["(sleep 30) & wait".into()], &cwd, None, stop).await
+        });
         sleep(Duration::from_millis(100)).await;
         cancel.cancel();
         assert_eq!(task.await.unwrap().unwrap_err(), "Check stopped");
@@ -310,7 +319,7 @@ mod tests {
         let cwd = dir.path().to_owned();
         let commands = vec!["exit 7".into(), "touch should-not-exist".into()];
         assert!(
-            in_order(&commands, &cwd, None, CancellationToken::new())
+            in_order(None, &commands, &cwd, None, CancellationToken::new())
                 .await
                 .is_err()
         );

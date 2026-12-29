@@ -65,12 +65,14 @@ impl Server {
                 command.env_remove(key);
             }
         }
+        let role = state.work().await.map_err(|e| e.1)?;
         let child = command
             .arg("app-server")
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| "Cannot start Codex")?;
+        drop(role);
         let (tx, rx) = mpsc::channel(64);
         let client = Client {
             sender: tx,
@@ -216,6 +218,9 @@ async fn serve(state: Shared, mut child: Child, mut rx: mpsc::Receiver<Message>)
                 }
             }
         };
+        // Check at the pipe, after any wait in the queue. This covers normal
+        // turns, reviews, forks, side questions and steering alike.
+        let Ok(_role) = state.work().await else { break };
         last = Instant::now();
         tokio::select! {
             _ = state.shutdown.cancelled() => break,

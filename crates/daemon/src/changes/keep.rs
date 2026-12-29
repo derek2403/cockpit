@@ -595,7 +595,8 @@ async fn restore(repo: &Repo, blob: &Blob, to: PathBuf) -> Result<(), ApiFailure
         .stdin(Stdio::null())
         .stdout(file)
         .stderr(Stdio::null());
-    let status = timeout(LIMIT, command.status()).await;
+    let mut child = command.start().await?;
+    let status = timeout(LIMIT, child.wait()).await;
     if !status.is_ok_and(|status| status.is_ok_and(|status| status.success())) {
         return Err(failure("git cannot read what was kept"));
     }
@@ -650,7 +651,12 @@ pub async fn replace_files(
 ) -> Result<(), ApiFailure> {
     let top = repo.top.clone();
     let floor = repo.top.join(&repo.prefix);
-    blocking(move || Exchange::new(&top, &floor, staging).run(&changes)).await?
+    let state = repo.git.state.clone();
+    blocking(move || {
+        let _role = state.work_blocking()?;
+        Exchange::new(&top, &floor, staging).run(&changes)
+    })
+    .await?
 }
 
 struct Exchange<'a> {

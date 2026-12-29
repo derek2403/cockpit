@@ -112,6 +112,7 @@ pub async fn new_folder(
     work(state.config.host, move || {
         check_name(&name)?;
         let folder = Area::new(&state).folder(Path::new(&path))?;
+        let _role = state.work_blocking()?;
         safe_fs::create_dir(&folder.join(&name)).map_err(|e| failed(&e))?;
         Ok(Json(StoredFile { name }))
     })
@@ -128,6 +129,7 @@ pub async fn rename(
         check_name(&name)?;
         let from = Area::new(&state).movable(Path::new(&path))?;
         let to = from.with_file_name(&name);
+        let _role = state.work_blocking()?;
         move_to(&from, &to).map_err(|e| failed(&e))?;
         Ok(Json(StoredFile { name }))
     })
@@ -142,6 +144,7 @@ pub async fn move_into(
     let wanted = json(body)?;
     work(state.config.host, move || {
         let (from, into, name) = Area::new(&state).pair(&wanted)?;
+        let _role = state.work_blocking()?;
         move_to(&from, &into.join(&name)).map_err(|e| match e.raw_os_error() {
             Some(libc::EXDEV) => bad_request("This is on another disk. Copy it on the Mac."),
             _ => failed(&e),
@@ -160,6 +163,7 @@ pub async fn copy_into(
     work(state.config.host, move || {
         let (from, into, name) = Area::new(&state).pair(&wanted)?;
         let is_duplicate = from.parent() == Some(&into);
+        let _role = state.work_blocking()?;
         let name = clone_to_free(&from, &into, &name, is_duplicate).map_err(|e| {
             match e.raw_os_error() {
                 Some(libc::EXDEV | libc::ENOTSUP) => bad_request(
@@ -185,6 +189,7 @@ pub async fn trash(
         if path.starts_with(home.join(".Trash")) {
             return Err(bad_request("This is in the Trash already"));
         }
+        let _role = state.work_blocking()?;
         trash::put(&path, home).map_err(|e| failed(&e))?;
         Ok(StatusCode::NO_CONTENT)
     })

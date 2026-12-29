@@ -90,7 +90,9 @@ pub async fn create(
             .extension()
             .to_owned()
     };
+    let role = state.work().await?;
     let id = blocking(state.config.host, move || {
+        let _role = role;
         store(&folder(&state.config.state_dir), &ext, &image)
     })
     .await?
@@ -144,7 +146,9 @@ pub async fn delete(
     if !is_document(&id) {
         parse_id(&id)?;
     }
+    let role = state.work().await?;
     let removed = blocking(state.config.host, move || {
+        let _role = role;
         let path = find_upload(&folder(&state.config.state_dir), &id)?;
         fs::remove_file(path).ok()
     });

@@ -209,6 +209,7 @@ pub(super) async fn run(
             blocking(move || {
                 let _permit = _writer;
                 idle(&state, &folder, &current.folder)?;
+                let _role = state.work_blocking()?;
                 save(&dir, &format!("{key}.json"), &current)
             })
             .await??;
@@ -283,6 +284,7 @@ pub(super) async fn run(
             // if the phone drops the connection.
             let _permit = _writer;
             idle(&state, &folder, &current.folder)?;
+            let _role = state.work_blocking()?;
             save(&dir, &format!("undo-{undo}.json"), &current)?;
             apply(&dir, &current, &wanted)
         })

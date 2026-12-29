@@ -33,6 +33,7 @@ pub async fn fork(
     Path(source): Path<String>,
     Json(wanted): Json<Fork>,
 ) -> Reply<NewSession> {
+    state.work().await?;
     let id = session_id(&source)?;
     let cwd = resolve(&state, &wanted.folder).await?;
     if !state.trust.is_trusted(&cwd) {
@@ -134,12 +135,14 @@ pub async fn fork(
         if let Some(at) = at {
             cli.arg("--resume-session-at").arg(at.to_string());
         }
+        let role = state.work().await?;
         let mut child = cli
             .kill_on_drop(true)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| bad_request("Could not start Claude"))?;
+        drop(role);
         // A local command saves the fork without asking the model a question.
         let mut input = child.stdin.take().ok_or_else(invalid)?;
         input

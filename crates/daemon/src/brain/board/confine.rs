@@ -654,7 +654,7 @@ mod tests {
 
         async fn run_with(&self, places: Places, script: &str) -> Result<String, String> {
             let stop = CancellationToken::new();
-            match run(&[script.into()], &self.root, Some(places), stop).await {
+            match run(None, &[script.into()], &self.root, Some(places), stop).await {
                 Ok(words) => Ok(words),
                 Err(Failure::Check(words)) => Err(words),
                 Err(Failure::Unprotected) => panic!("no sandbox"),
@@ -942,7 +942,7 @@ class T(unittest.TestCase):
 
         let stop = CancellationToken::new();
         let commands = ["echo $TMPDIR > temp; sleep 30".to_owned()];
-        let check = run(&commands, &f.root, Some(f.places()), stop.clone());
+        let check = run(None, &commands, &f.root, Some(f.places()), stop.clone());
         let cancel = async {
             let file = f.root.join("temp");
             while !fs::read_to_string(&file).is_ok_and(|text| text.ends_with('\n')) {
@@ -1004,7 +1004,13 @@ while ! [ -s pid ] || ! [ -s beat ]; do sleep 0.05; done; echo $TMPDIR";
         assert!(!sandbox.works().await);
         let gone = f.root.join("gone");
         let commands = ["true".to_owned()];
-        let result = run(&commands, &gone, Some(f.places()), CancellationToken::new());
+        let result = run(
+            None,
+            &commands,
+            &gone,
+            Some(f.places()),
+            CancellationToken::new(),
+        );
         assert_eq!(result.await, Err(Failure::Unprotected));
     }
 }

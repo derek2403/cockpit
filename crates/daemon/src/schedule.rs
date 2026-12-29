@@ -134,7 +134,14 @@ pub async fn keep(state: Shared) {
     while !state.shutdown.is_cancelled() {
         let mut soonest = Duration::from_millis(50);
         let shared = Arc::clone(&state);
-        match blocking(move || shared.jobs.take_due(now_ms())).await {
+        match blocking(move || {
+            let Ok(_role) = shared.work_blocking() else {
+                return Ok(Vec::new());
+            };
+            shared.jobs.take_due(now_ms())
+        })
+        .await
+        {
             Ok(Ok(due)) => {
                 for job in due {
                     state.tasks.spawn(send(Arc::clone(&state), job, false));
@@ -172,7 +179,9 @@ async fn send(state: Shared, job: Job, by_hand: bool) {
     let is_busy = |id: Uuid| state.runner.session(id).is_active();
     // Slow ones that repeat would pile up.
     let may_wait = !repeats || by_hand;
-    let result = if !may_wait && before.is_some_and(is_busy) {
+    let result = if let Err(e) = state.work().await {
+        Err(e.1)
+    } else if !may_wait && before.is_some_and(is_busy) {
         Err(BUSY.to_owned())
     } else {
         state.wake.starting(id);
@@ -227,19 +236,22 @@ async fn deliver(state: &Shared, job: &Job, id: Uuid, may_wait: bool) -> Result<
         let shared = state.clone();
         let folder = job.folder.clone();
         blocking(move || {
-            shared.chats.save(
-                id,
-                crate::sessions::Chat {
-                    folder,
-                    agent,
-                    thread: None,
-                    unconfirmed: false,
-                },
-            )
+            let _role = shared.work_blocking().map_err(|e| e.1)?;
+            shared
+                .chats
+                .save(
+                    id,
+                    crate::sessions::Chat {
+                        folder,
+                        agent,
+                        thread: None,
+                        unconfirmed: false,
+                    },
+                )
+                .map_err(|_| "Cannot save chat".to_owned())
         })
         .await
-        .map_err(|_| "Cannot create chat")?
-        .map_err(|_| "Cannot save chat")?;
+        .map_err(|_| "Cannot create chat")??;
     }
     let session = state.runner.session(id);
     let mut tries = 0;
@@ -342,6 +354,7 @@ pub async fn save(
     })?;
     blocking(move || {
         checked(&state, &mut job).map_err(|e| ApiFailure(StatusCode::BAD_REQUEST, e))?;
+        let _role = state.work_blocking()?;
         let saved = state.jobs.change(|saved| {
             if job.id == 0 {
                 if saved.jobs.len() >= MAX_JOBS {
@@ -377,6 +390,7 @@ pub async fn save(
 
 pub async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<u64>) -> Reply<Vec<Job>> {
     blocking(move || {
+        let _role = state.work_blocking()?;
         let removed = state.jobs.change(|saved| {
             let before = saved.jobs.len();
             saved.jobs.retain(|job| job.id != id);
@@ -394,6 +408,7 @@ pub async fn remove(State(state): State<Shared>, UrlPath(id): UrlPath<u64>) -> R
 pub async fn run_now(State(state): State<Shared>, UrlPath(id): UrlPath<u64>) -> Reply<Vec<Job>> {
     let shared = Arc::clone(&state);
     let job = blocking(move || {
+        let _role = shared.work_blocking()?;
         let found = shared.jobs.change(|saved| {
             let job = saved.jobs.iter_mut().find(|job| job.id == id)?;
             if matches!(job.when, When::Once { .. }) {

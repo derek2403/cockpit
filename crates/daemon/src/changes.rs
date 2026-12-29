@@ -110,7 +110,7 @@ async fn git_in(state: &Shared, name: String) -> Result<Git, ApiFailure> {
                     .into(),
             ));
         }
-        let mut git = Git::find(&state.config, &folder)?;
+        let mut git = Git::find(&state, &folder)?;
         git.confirm_push = state.brain.push_blocked();
         Ok(git)
     })
@@ -270,8 +270,10 @@ async fn finish<T: Send + 'static>(
             "Something else is still going on in git".into(),
         )
     })?;
+    let shared = state.clone();
     let task = state.tasks.spawn(async move {
         let _permit = permit;
+        shared.work().await?;
         work.await
     });
     task.await.map_err(|_| failure("The daemon is stopping"))?

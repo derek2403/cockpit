@@ -73,8 +73,10 @@ pub async fn upload(
     })?;
 
     let host = state.config.host;
+    let shared = state.clone();
     let (folder, temporary, file) = work(host, move || {
         let folder = Area::new(&state).folder(&path)?;
+        let _role = state.work_blocking()?;
         clean_up(&folder);
         let temporary = Temporary(folder.join(format!("{TEMPORARY}{}", Uuid::new_v4())));
         let file = safe_fs::create_new(&temporary.0, 0o666).map_err(|e| failed(&e))?;
@@ -85,6 +87,7 @@ pub async fn upload(
         .await
         .map_err(|e| super::file_error(host, e))?;
     let name = work(host, move || {
+        let _role = shared.work_blocking()?;
         move_to_free(&temporary.0, &folder, &name).map_err(|e| failed(&e))
     })
     .await?;

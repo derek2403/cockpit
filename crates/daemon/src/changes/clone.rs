@@ -60,11 +60,12 @@ async fn make(state: &Shared, source: Source) -> Reply<FolderInfo> {
             folders::last_part(&root)
         )));
     }
-    let git = Git::find(&state.config, &root)?;
+    let git = Git::find(state, &root)?;
     let mut command = git.remote().await?;
     command
         .args(["clone", "--quiet", "--", &source.url])
         .arg(&target);
+    state.work().await?;
     // Before anything is there, so that no failure in between leaves it trusted.
     let shared = state.clone();
     let name = source.name.clone();

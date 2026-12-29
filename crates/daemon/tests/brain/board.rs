@@ -880,3 +880,73 @@ async fn a_check_cannot_make_later_git_run_programs_from_an_inner_repository() {
     assert!(checked["cards"][0]["commit"].is_string(), "{checked}");
     assert!(!c.path("escaped").exists());
 }
+
+#[tokio::test]
+async fn handover_during_a_step_neither_commits_nor_starts_the_next_step() {
+    let mut c = Cockpit::start_with(prepare(), &[("COCKPIT_ROLE_FILE", "control/role.json")]);
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let mut ids = vec![];
+    for title in ["brain hold", "brain write second.txt"] {
+        let mut step = draft(title, ID, vec![]);
+        step["pause"] = json!(false);
+        let saved = apply_latest(&c, &id, json!({"type":"save","card":null,"draft":step})).await;
+        ids.push(saved["cards"][ids.len()]["id"].clone());
+    }
+    apply_latest(&c, &id, json!({"type":"start","cards":ids})).await;
+    c.wait_for_file("brain-started").await;
+    fs::write(c.path("Developer/app/first.txt"), "work in progress").unwrap();
+    let switch = crate::host::Handover::begin(&c);
+    fs::write(c.path("brain-release"), "").unwrap();
+    // The turn ends successfully while both the dispatcher and the role
+    // monitor are waiting to read the decision.
+    c.wait_for_file("state/flags.json").await;
+    switch.finish(&c);
+    crate::host::stopped(&mut c).await;
+    assert_eq!(in_app(&c, &["log", "--format=%s"]), "fixture\n");
+    assert_eq!(in_app(&c, &["status", "--porcelain"]), "?? first.txt\n");
+    let saved: Value =
+        serde_json::from_slice(&fs::read(c.path("state/brain-board.json")).unwrap()).unwrap();
+    let cards = &saved["app"]["tasks"][&id];
+    assert_eq!(cards[0]["state"], "interrupted", "{saved}");
+    assert_eq!(cards[1]["state"], "interrupted");
+    assert_eq!(cards[1]["attempts"], 0);
+}
+
+#[tokio::test]
+async fn handover_between_git_add_and_commit_leaves_the_step_uncommitted() {
+    let home = prepare();
+    let git = home.path().join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+if [ "$1" = add ]; then
+    /usr/bin/git "$@" || exit 1
+    touch "$HOME/staged"
+    while [ -d "$HOME" ] && [ ! -f "$HOME/release" ]; do sleep 0.02; done
+    exit 0
+fi
+exec /usr/bin/git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(git, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", home.path().display());
+    let mut c = Cockpit::start_with(
+        home,
+        &[("COCKPIT_ROLE_FILE", "control/role.json"), ("PATH", &path)],
+    );
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let card = ready(&c, &id, ID, "brain write first.txt").await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+    c.wait_for_file("staged").await;
+    let change = crate::host::Handover::begin(&c);
+    fs::write(c.path("release"), "").unwrap();
+    change.finish(&c);
+    crate::host::stopped(&mut c).await;
+    assert_eq!(in_app(&c, &["log", "--format=%s"]), "fixture\n");
+    assert_eq!(in_app(&c, &["status", "--porcelain"]), "A  first.txt\n");
+}

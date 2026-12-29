@@ -174,6 +174,7 @@ async fn claude_plugin(state: &Shared, cwd: &FsPath, args: &[&str]) -> Option<Va
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    let _role = state.work().await.ok()?;
     let done = tokio::time::timeout(Duration::from_secs(15), command.output());
     let done = done.await.ok()?.ok()?;
     if !done.status.success() {
@@ -436,6 +437,7 @@ pub async fn switch(
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let cwd = trusted(&state, &folder).await?;
     let _one = ONE.lock().await;
+    state.work().await?;
     match switched(&state, &cwd, &wanted).await {
         Some(true) => Ok(Json(())),
         Some(false) => Err(bad_request(&crate::config::host_text(
@@ -516,9 +518,12 @@ pub async fn save(
         Agent::Claude => "CLAUDE.md",
         Agent::Codex => "AGENTS.md",
     });
-    tokio::task::spawn_blocking(move || replace(&path, &edit))
-        .await
-        .map_err(|_| bad_request("Could not save instructions"))??;
+    tokio::task::spawn_blocking(move || {
+        let _role = state.work_blocking()?;
+        replace(&path, &edit)
+    })
+    .await
+    .map_err(|_| bad_request("Could not save instructions"))??;
     Ok(Json(()))
 }
 

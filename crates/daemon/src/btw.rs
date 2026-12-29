@@ -137,6 +137,7 @@ pub async fn ask(
         return Err(bad_request("The question is larger than 20 KB"));
     }
     let claim = Claim::get(&state, id).await?;
+    state.work().await?;
     if let Some(chat) = state
         .chats
         .get(id)
@@ -175,12 +176,14 @@ pub async fn ask(
     .map_err(|reason| bad_request(&reason))?;
     let prompt = prompt(question, &earlier, busy);
 
+    let role = state.work().await?;
     let child = command.spawn().map_err(|e| {
         failed(format!(
             "Cannot start {}: {e}",
             state.config.claude_bin.display()
         ))
     })?;
+    drop(role);
     let group = child.id().map(|pid| pid as i32);
     lock(&state.side_questions.open).insert(id, group);
     tracing::info!(session = %id, "side question");

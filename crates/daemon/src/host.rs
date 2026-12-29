@@ -6,6 +6,7 @@ use std::{
     io,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::atomic::Ordering,
     time::Duration,
 };
 
@@ -40,6 +41,58 @@ pub struct Role {
 }
 
 impl WebState {
+    /// Keep the shared lock through the actual admission (spawn, enqueue or
+    /// mutation), never while waiting for a running turn to finish.
+    pub(crate) async fn work(&self) -> Result<Option<Locked>, ApiFailure> {
+        let Some(path) = &self.config.role_file else {
+            return Ok(None);
+        };
+        let file = tokio::select! {
+            biased;
+            () = self.shutdown.cancelled() => return Err(refused()),
+            result = read(Some(path.clone())) => result,
+        };
+        self.confirm(file)
+    }
+
+    /// Same gate for work already on a blocking thread.
+    pub(crate) fn work_blocking(&self) -> Result<Option<Locked>, ApiFailure> {
+        let Some(path) = &self.config.role_file else {
+            return Ok(None);
+        };
+        if self.retired() || self.shutdown.is_cancelled() {
+            return Err(refused());
+        }
+        self.confirm(locked(path, false).map(Some))
+    }
+
+    fn confirm(&self, next: io::Result<Option<Locked>>) -> Result<Option<Locked>, ApiFailure> {
+        match next {
+            Ok(Some(file)) if file.role == self.role && self.active() == self.config.host => {
+                if !self.retired() && !self.shutdown.is_cancelled() {
+                    return Ok(Some(file));
+                }
+            }
+            Ok(_) => self.retire(),
+            Err(e) => {
+                tracing::error!("cannot confirm host role: {e}");
+                self.retire();
+            }
+        }
+        Err(refused())
+    }
+
+    // Only after reading the replacement under lock. Latch refusal before
+    // waking cancellation handlers, which may themselves try to queue work.
+    fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+        self.shutdown.cancel();
+    }
+
+    pub(crate) fn retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
+    }
+
     pub fn active(&self) -> HostKind {
         match &self.role {
             Some(role) => role.active,
@@ -47,6 +100,13 @@ impl WebState {
             None => self.config.host,
         }
     }
+}
+
+fn refused() -> ApiFailure {
+    ApiFailure(
+        StatusCode::CONFLICT,
+        "This host is stopping. Reconnect to the active host.".into(),
+    )
 }
 
 pub(crate) struct Locked {
@@ -170,7 +230,7 @@ pub(crate) async fn watch(state: Web) {
             Ok(_) => tracing::info!("host role changed"),
             Err(e) => tracing::error!("cannot confirm host role: {e}"),
         }
-        state.shutdown.cancel();
+        state.retire();
         return;
     }
 }

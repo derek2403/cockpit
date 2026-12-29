@@ -87,7 +87,7 @@ async fn trusted(
 
 async fn git(state: &Shared, path: PathBuf) -> Result<Git, ApiFailure> {
     let shared = state.clone();
-    blocking(move || Git::find(&shared.config, &path)).await?
+    blocking(move || Git::find(&shared, &path)).await?
 }
 
 /// The commit of the checkout and whether there is nothing on top of it.
@@ -153,7 +153,7 @@ fn secret(entry: &str) -> Option<&str> {
 }
 
 /// Commits what a step left behind, on this Mac only.
-async fn commit_rest(git: &Git, title: &str) -> Result<Option<String>, String> {
+async fn commit_rest(state: &Shared, git: &Git, title: &str) -> Result<Option<String>, String> {
     let words = |e: ApiFailure| e.1;
     let listed = git
         .read(
@@ -169,9 +169,11 @@ async fn commit_rest(git: &Git, title: &str) -> Result<Option<String>, String> {
             "{name} may hold secrets, so its changes were not committed. Look at them under Source control."
         ));
     }
+    state.work().await.map_err(words)?;
     let mut add = git.plain();
     add.args(["add", "--all"]);
     must(add).await.map_err(words)?;
+    state.work().await.map_err(words)?;
     let mut commit = git.plain();
     commit.args(["commit", "--quiet", "-m", title]);
     must(commit)
@@ -251,6 +253,9 @@ pub(crate) fn wake(state: &Shared) {
     let shared = state.clone();
     state.tasks.spawn(async move {
         let _guard = shared.brain.writer.lock().await;
+        if shared.work().await.is_err() {
+            return;
+        }
         let tasks = lock(&shared.brain.current).clone();
         let folders: Vec<_> = lock(&shared.brain.board.projects)
             .iter()
@@ -278,6 +283,7 @@ async fn dispatch(
     tasks: &[BrainTask],
     folder_name: &str,
 ) -> Result<(), ApiFailure> {
+    state.work().await?;
     let store = &state.brain.board;
     let mut project = lock(&store.projects)[folder_name].clone();
     let mut active = Vec::new();
@@ -385,6 +391,7 @@ async fn dispatch(
             });
         }
     }
+    let _role = state.work().await?;
     if changed {
         publish(state, folder_name, project).await?
     }
@@ -493,7 +500,11 @@ impl Job {
             .get_mut(&self.task.id)
             .ok_or_else(routes::internal)?;
         let c = find(cards, &self.card.id)?;
-        if let Some(reason) = blocked(state, &self.task, &self.member) {
+        let role = state.work().await;
+        if let Err(e) = &role {
+            c.state = Interrupted;
+            c.error = e.1.clone();
+        } else if let Some(reason) = blocked(state, &self.task, &self.member) {
             c.state = Interrupted;
             c.error = reason;
         } else if self.stop.is_cancelled() {
@@ -546,16 +557,23 @@ impl Job {
             };
             Some(confine::Places::new(&state.config, inner))
         };
-        verify::run(&self.commands, &self.path, places, self.stop.clone()).await
+        verify::run(
+            Some(state),
+            &self.commands,
+            &self.path,
+            places,
+            self.stop.clone(),
+        )
+        .await
     }
 
     /// Without a commit, only steps in the same folder can build on this one.
-    async fn commit(&self, git: &Git) -> Result<Option<String>, String> {
+    async fn commit(&self, state: &Shared, git: &Git) -> Result<Option<String>, String> {
         let (head, is_clean) = look(git).await.map_err(|e| e.1)?;
         if is_clean {
             Ok(head)
         } else if self.was_clean {
-            commit_rest(git, &self.card.draft.title).await
+            commit_rest(state, git, &self.card.draft.title).await
         } else {
             Ok(None)
         }
@@ -589,7 +607,7 @@ impl Job {
         }
         let outcome = self.check(state).await;
         let commit = match git(state, self.path.clone()).await {
-            Ok(git) if outcome.is_ok() => self.commit(&git).await,
+            Ok(git) if outcome.is_ok() => self.commit(state, &git).await,
             _ => Ok(None),
         };
         self.update(state, |c| match outcome {

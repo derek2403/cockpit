@@ -116,7 +116,7 @@ async fn head(git: &Git, name: &str) -> Option<String> {
 
 /// Moves the checkout to `main`, unless that would touch somebody's work, and says where
 /// that is.
-async fn move_to_main(git: &Git) -> Result<String, String> {
+async fn move_to_main(state: &Shared, git: &Git) -> Result<String, String> {
     let main = head(git, "refs/heads/main")
         .await
         .ok_or("The checkout that cockpit comes from has no main branch.")?;
@@ -153,6 +153,7 @@ async fn move_to_main(git: &Git) -> Result<String, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    let _role = state.work().await.map_err(|e| e.1)?;
     match command.status().await {
         Ok(status) if status.success() => Ok(main),
         _ => Err("Git could not move the checkout that cockpit comes from to main.".into()),
@@ -192,7 +193,7 @@ async fn describe(state: &Shared) -> UpdateStatus {
     let Some(source) = Source::read(&state.config.state_dir) else {
         return status;
     };
-    let Ok(git) = Git::find(&state.config, &source.repo) else {
+    let Ok(git) = Git::find(state, &source.repo) else {
         return status;
     };
     let show = ["log", "-1", "--format=%h%x1f%ct%x1f%s", &source.commit];
@@ -239,7 +240,7 @@ pub async fn set(
     }
     let source = Source::read(&state.config.state_dir)
         .ok_or_else(|| bad_request("cockpit was not installed from a Git checkout."))?;
-    let git = Git::find(&state.config, &source.repo)?;
+    let git = Git::find(&state, &source.repo)?;
     let cancel = CancellationToken::new();
     {
         let mut current = lock(&state.updates.0);
@@ -282,7 +283,7 @@ impl Drop for Group {
 }
 
 async fn update(state: &Shared, source: &Source, git: &Git) -> Result<(), String> {
-    let target = move_to_main(git).await?;
+    let target = move_to_main(state, git).await?;
     let log = || {
         source
             .log()
@@ -296,9 +297,12 @@ async fn update(state: &Shared, source: &Source, git: &Git) -> Result<(), String
         .stdin(Stdio::null())
         .stdout(log()?)
         .stderr(log()?);
-    let mut child = build
-        .spawn()
-        .map_err(|e| format!("Cannot start the build: {e}"))?;
+    let mut child = {
+        let _role = state.work().await.map_err(|e| e.1)?;
+        build
+            .spawn()
+            .map_err(|e| format!("Cannot start the build: {e}"))?
+    };
     let mut group = Group(child.id().map(|id| id as i32));
     let built = child.wait().await;
     group.0 = None;
@@ -335,7 +339,10 @@ async fn update(state: &Shared, source: &Source, git: &Git) -> Result<(), String
         .stdin(Stdio::null())
         .stdout(log()?)
         .stderr(log()?);
-    let started = install.status().await;
+    let started = {
+        let _role = state.work().await.map_err(|e| e.1)?;
+        install.status().await
+    };
     if !started.is_ok_and(|status| status.success()) {
         return Err("Cannot start the installer.".into());
     }
