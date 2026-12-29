@@ -34,7 +34,9 @@
 .flow-zoom button { min-width: 38px; min-height: 38px; background: none; border: 0; color: var(--text); font-size: 18px; }
 .flow-zoom button:nth-child(2) { min-width: 52px; font-size: var(--size-meta); font-variant-numeric: tabular-nums; }
 .flow-zoom button:hover { background: var(--side); border-radius: 8px; }
-.flow-canvas:has(.flow-stage) { padding-bottom: 56px; }
+.flow-canvas:has(.flow-stage) { padding-bottom: 56px; cursor: grab; }
+.flow-canvas:has(.flow-stage):active { cursor: grabbing; }
+.flow-step { cursor: auto; }
 .flow-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .flow-lines.is-tall { display: none; }
 .flow-lines path { fill: none; stroke: var(--edge); stroke-width: 2; }
@@ -118,13 +120,17 @@
   .flow-lines.is-tall { display: block; }
   .flow-step { width: 198px; left: calc(14px + var(--row) * 208px); top: calc(20px + var(--col) * 156px); }
   .flow-port { right: calc(50% - 8px); top: auto; bottom: -8px; }
-  .flow-head { padding-inline: 12px; }
+  .flow-head { padding-inline: 10px; gap: 6px; }
+  .flow-head .button { padding-inline: 8px; gap: 4px; }
   .flow-head p { flex: 1 1 100%; }
   .flow-head { flex-wrap: wrap; }
   .flow-side {
     position: absolute; inset: auto 0 0; z-index: 2; width: auto; max-height: 82%;
     border: 0; border-top: 1px solid var(--line); border-radius: 14px 14px 0 0; box-shadow: 0 -8px 24px #0003;
   }
+}
+@container (max-width: 365px) {
+  .flow-head .button .icon { display: none; }
 }
 @media (pointer: coarse) {
   .flow-buttons .button { min-height: 40px; }

@@ -63,6 +63,43 @@ pub(super) fn setup(canvas: NodeRef<html::Div>) -> RwSignal<f64> {
                 scale(&el, zoom, (-e.delta_y() * units * speed).exp(), at, at);
             }
         });
+        // The wheel now zooms. Drag empty space to reach any row without a scrollbar.
+        let origin = Rc::new(Cell::new((0, 0)));
+        let down = origin.clone();
+        listen(&el, "pointerdown", move |event| {
+            let e: web_sys::PointerEvent = event.unchecked_into();
+            if e.pointer_type() != "mouse" || e.button() != 0 {
+                return;
+            }
+            let Some(target) = e
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            else {
+                return;
+            };
+            if !target.matches(".flow-stage, .flow-canvas").unwrap_or(false) {
+                return;
+            }
+            if let Some(el) = canvas.get_untracked() {
+                down.set((
+                    el.scroll_left() + e.client_x(),
+                    el.scroll_top() + e.client_y(),
+                ));
+                let _ = el.set_pointer_capture(e.pointer_id());
+                e.prevent_default();
+            }
+        });
+        listen(&el, "pointermove", move |event| {
+            let e: web_sys::PointerEvent = event.unchecked_into();
+            if e.pointer_type() == "mouse"
+                && let Some(el) = canvas.get_untracked()
+                && el.has_pointer_capture(e.pointer_id())
+            {
+                let (x, y) = origin.get();
+                el.set_scroll_left(x - e.client_x());
+                el.set_scroll_top(y - e.client_y());
+            }
+        });
         let previous = Rc::new(Cell::new(None));
         for name in ["touchstart", "touchmove", "touchend", "touchcancel"] {
             let previous = previous.clone();
