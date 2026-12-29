@@ -494,6 +494,51 @@ button:disabled {
   height: 100%;
 }
 
+.app:has(> .interrupted-bar) {
+  --review-height: 40px;
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.interrupted-bar {
+  height: var(--review-height);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  color: var(--high);
+  font-weight: 600;
+}
+
+.interrupted-dialog {
+  overflow-wrap: anywhere;
+}
+
+.interrupted-dialog section {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.interrupted-dialog small {
+  display: block;
+  color: var(--muted);
+}
+
+.interrupted-dialog .queued-text {
+  background: var(--surface);
+  border-radius: var(--radius);
+  margin-top: 10px;
+  padding: 10px;
+  white-space: pre-wrap;
+  max-height: 28vh;
+  overflow: auto;
+  user-select: text;
+}
+
+.interrupted-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
 .topbar {
   display: flex;
   align-items: center;
@@ -2933,7 +2978,7 @@ kbd {
   .sidebar {
     position: fixed;
     z-index: 11;
-    top: calc(var(--bar) + var(--top));
+    top: calc(var(--bar) + var(--top) + var(--review-height, 0px));
     bottom: 0;
     left: 0;
     width: min(360px, 92vw);
@@ -2955,7 +3000,7 @@ kbd {
     position: fixed;
     z-index: 10;
     display: block;
-    inset: calc(var(--bar) + var(--top)) 0 0;
+    inset: calc(var(--bar) + var(--top) + var(--review-height, 0px)) 0 0;
     background: var(--veil);
   }
 
@@ -3257,7 +3302,7 @@ kbd {
     grid-template-rows: minmax(0, 1fr);
   }
 
-  .has-keyboard .app:has(.stage:focus-within) .topbar {
+  .has-keyboard .app:has(.stage:focus-within) :is(.topbar, .interrupted-bar) {
     display: none;
   }
 }

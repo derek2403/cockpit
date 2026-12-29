@@ -1010,6 +1010,27 @@ pub enum QuestionOutcome {
     Withdrawn,
 }
 
+/// A turn that was still running when the previous daemon stopped.
+/// These messages are for review only. They never enter the live queue on load.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterruptedRun {
+    pub run_id: u64,
+    pub session_id: String,
+    pub folder: String,
+    pub title: Option<String>,
+    pub started_ms: u64,
+    pub messages: Vec<LiveMessage>,
+}
+
+/// Only the saved text can be sent, as a fresh prompt in its original chat.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Recovery {
+    Send { message_id: String },
+    Drop { message_id: String },
+    Dismiss { run_id: u64, session_id: String },
+}
+
 /// Something the user said during a run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveMessage {
@@ -1290,6 +1311,7 @@ pub enum DashboardCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DashboardEvent {
+    InterruptedChanged,
     BrainChanged,
     AgentsChanged,
     /// Sent on connect.

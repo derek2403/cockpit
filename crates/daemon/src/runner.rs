@@ -503,6 +503,10 @@ impl SessionState {
 type ReviewStart = (oneshot::Sender<Result<(), String>>, serde_json::Value);
 
 pub enum Prompt {
+    Recovered {
+        text: String,
+        message_id: String,
+    },
     Text(String),
     Scheduled(String),
     Followup(String),
@@ -529,7 +533,12 @@ pub async fn start(
     let mut card = None;
     let mut planning = None;
     let mut delegated = None;
+    let mut recovered = None;
     let (text, review) = match prompt {
+        Prompt::Recovered { text, message_id } => {
+            recovered = Some(message_id);
+            (text, None)
+        }
         Prompt::Text(text) | Prompt::Scheduled(text) | Prompt::Followup(text) => (text, None),
         Prompt::Delegated(text, reply) => {
             options.ask_first |= reply.on_board && state.chats.is_codex(session.id);
@@ -667,11 +676,23 @@ pub async fn start(
     let started_ms = now_ms();
     let (turns, activity) = Turns::begin(started_ms);
     let (sender, inbox) = mpsc::channel(1);
+    let run_id = state.runner.next_run_id();
+    let title = title_from_prompt(&text).or((!images.is_empty()).then(|| IMAGE_TITLE.into()));
+    state.active_runs.begin(
+        protocol::InterruptedRun {
+            run_id,
+            session_id: session.id.to_string(),
+            folder: folder.clone(),
+            title: title.clone(),
+            started_ms,
+            messages: Vec::new(),
+        },
+        options.clone(),
+        recovered.as_deref(),
+    )?;
     {
         let mut session_state = lock(&session.state);
-        let run_id = state.runner.next_run_id();
         *lock(&session.codex_turn) = (run_id, None);
-        let title = title_from_prompt(&text).or((!images.is_empty()).then(|| IMAGE_TITLE.into()));
         session.begin_agents(run_id, &folder, options.model.clone(), title.clone());
         session_state.active = Some(ActiveRun {
             run_id,
@@ -1677,10 +1698,19 @@ impl Run {
         Some(self.unread.remove(at))
     }
 
+    fn save_queue(&self, messages: Option<&[LiveMessage]>) {
+        if let Err(e) = self.state.active_runs.update(self.session.id, messages) {
+            self.state.save_failed();
+            tracing::warn!("cannot save active runs: {e}");
+        }
+    }
+
     fn publish_unread(&self) {
         let unread = self.dropped.iter().chain(&self.unread).chain(&self.held);
+        let messages: Vec<_> = unread.map(|unread| unread.message.clone()).collect();
+        self.save_queue(Some(&messages));
         self.publish(ChatEvent::Waiting {
-            messages: unread.map(|unread| unread.message.clone()).collect(),
+            messages,
             can_change: true,
         });
     }
@@ -1845,6 +1875,7 @@ impl Drop for Run {
         // Before the session is free, as the next run sets it again.
         lock(&self.session.children).clear();
         self.session.open_tasks.send_replace(None);
+        self.save_queue(None);
         let mut ended = {
             let mut state = lock(&self.session.state);
             state.publish(ChatEvent::Done {

@@ -31,6 +31,7 @@ mod header;
 mod highlight;
 mod host;
 mod icons;
+mod interrupted;
 mod inventory;
 mod keyrow;
 mod left;

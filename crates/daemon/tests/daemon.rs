@@ -1189,6 +1189,7 @@ async fn a_run_streams_and_lands_in_history() {
             | DashboardEvent::UpdateChanged
             | DashboardEvent::JobsChanged
             | DashboardEvent::CommandsChanged { .. }
+            | DashboardEvent::InterruptedChanged
             | DashboardEvent::Lagged => {}
         }
     }
@@ -2268,6 +2269,112 @@ async fn work_elsewhere_is_followed() {
 
 async fn next_event(events: &mut Ws) -> DashboardEvent {
     serde_json::from_str(next(events).await.to_text().unwrap()).unwrap()
+}
+
+const INTERRUPTED: &str = "/api/interrupted";
+
+#[tokio::test]
+async fn interrupted_queue_survives_a_kill_and_waits_for_the_user() {
+    let c = Cockpit::start();
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let before = now_ms();
+    prompt(&mut ws, "app", "queue").await;
+    c.wait_for_file("started").await;
+    say(&mut ws, "withdraw me", None).await;
+    let removed = next_list(&mut ws).await.0.remove(0);
+    say(&mut ws, "first waiting", None).await;
+    next_list(&mut ws).await;
+    say(&mut ws, "second waiting", None).await;
+    next_list(&mut ws).await;
+    change(&mut ws, "withdraw", &removed.id).await;
+    let (waiting, _) = next_list(&mut ws).await;
+    assert_eq!(waiting.len(), 2);
+    let path = c.path("state/active-runs.json");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(c.json::<Value>(INTERRUPTED).await, json!([]));
+
+    // restart kills the binary without letting the turn finish.
+    let c = c.restart();
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let runs = c.json::<Vec<protocol::InterruptedRun>>(INTERRUPTED).await;
+    assert_eq!(runs.len(), 1);
+    let run = &runs[0];
+    assert_eq!(run.session_id, ID);
+    assert_eq!(run.folder, "app");
+    assert!((before..=now_ms()).contains(&run.started_ms));
+    assert_eq!(run.messages, waiting);
+    assert_eq!(c.times_sent("queue"), 1);
+    assert_eq!(c.times_sent("first waiting"), 0);
+    assert_eq!(c.times_sent("second waiting"), 0);
+
+    // Even an unrelated new turn in that chat must leave the old queue alone.
+    prompt(&mut ws, "app", "another turn").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    assert_eq!(
+        c.json::<Vec<protocol::InterruptedRun>>(INTERRUPTED).await,
+        runs
+    );
+    let drop_one = json!({"action":"drop", "message_id":waiting[1].id});
+    assert_eq!(
+        c.call(TOKEN, Method::POST, INTERRUPTED, drop_one).await.0,
+        200
+    );
+    let c = c.restart();
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    let left = c.json::<Vec<protocol::InterruptedRun>>(INTERRUPTED).await;
+    assert_eq!(left[0].messages, waiting[..1]);
+    assert_eq!(c.times_sent("first waiting"), 0);
+    let send_one = json!({"action":"send", "message_id":waiting[0].id});
+    let (status, body) = c
+        .call(TOKEN, Method::POST, INTERRUPTED, send_one.clone())
+        .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    assert_eq!(
+        c.call(TOKEN, Method::POST, INTERRUPTED, send_one).await.0,
+        400
+    );
+    assert_eq!(c.times_sent("first waiting"), 1);
+    assert_eq!(c.times_sent("second waiting"), 0);
+    assert_eq!(c.json::<Value>(INTERRUPTED).await, json!([]));
+}
+
+#[tokio::test]
+async fn interrupted_chat_without_a_queue_can_be_dismissed() {
+    let c = Cockpit::start();
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "queue").await;
+    c.wait_for_file("started").await;
+    let c = c.restart();
+    let runs = c.json::<Vec<protocol::InterruptedRun>>(INTERRUPTED).await;
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].messages.is_empty());
+    let dismiss = json!({"action":"dismiss", "session_id":ID, "run_id":runs[0].run_id});
+    assert_eq!(
+        c.call(TOKEN, Method::POST, INTERRUPTED, dismiss).await.0,
+        200
+    );
+    assert_eq!(c.restart().json::<Value>(INTERRUPTED).await, json!([]));
+}
+
+#[tokio::test]
+async fn clean_turn_leaves_no_interrupted_run() {
+    let c = Cockpit::start();
+    let mut ws = c.chat(ID).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, "app", "hello").await;
+    assert_eq!(done(&whole_run(&mut ws).await), (false, false));
+    let saved = fs::read(c.path("state/active-runs.json")).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), json!([]));
+    let c = c.restart();
+    assert_eq!(c.json::<Value>(INTERRUPTED).await, json!([]));
 }
 
 #[tokio::test]
@@ -6275,6 +6382,14 @@ async fn codex_keeps_the_queue_without_a_device_and_returns_it_on_stop() {
         say(&mut ws, text, None).await;
         next_list(&mut ws).await;
     }
+    let saved = || {
+        let bytes = fs::read(cockpit.path("state/active-runs.json")).unwrap();
+        serde_json::from_slice::<Vec<protocol::InterruptedRun>>(&bytes).unwrap()
+    };
+    let runs = saved();
+    assert_eq!(runs[0].session_id, id);
+    assert_eq!(runs[0].messages[0].text, "one");
+    assert_eq!(runs[0].messages[1].text, "two");
     drop(ws);
     let mut ws = cockpit.chat(&id).await;
     answer(&mut ws, &q.id, json!({"decision":"allow"})).await;
@@ -6292,6 +6407,7 @@ async fn codex_keeps_the_queue_without_a_device_and_returns_it_on_stop() {
     let frames = whole_run(&mut ws).await;
     assert!(waiting(&frames).is_empty());
     assert_eq!(done(&frames), (false, true));
+    assert!(saved().is_empty());
 }
 
 #[tokio::test]

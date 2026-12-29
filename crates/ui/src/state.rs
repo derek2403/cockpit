@@ -86,6 +86,7 @@ pub struct Cockpit {
     pub gate: RwSignal<Gate>,
     pub route: RwSignal<Route>,
     pub connection: RwSignal<Connection>,
+    pub interrupted: crate::interrupted::Interrupted,
     pub usage: RwSignal<UsageSnapshot>,
     pub codex_usage: RwSignal<UsageSnapshot>,
     pub codex_models: RwSignal<Option<Vec<protocol::CodexModel>>>,
@@ -245,6 +246,7 @@ impl Cockpit {
             gate,
             route: RwSignal::new(Route::parse(&fragment())),
             connection: RwSignal::new(Connection::Connecting),
+            interrupted: Default::default(),
             usage: RwSignal::default(),
             codex_usage: RwSignal::default(),
             codex_models: RwSignal::default(),
@@ -416,6 +418,7 @@ impl Cockpit {
                     self.mac.refresh(self);
                     self.update.connected(self);
                 }
+                Ok(DashboardEvent::InterruptedChanged) => self.interrupted.refresh(self),
                 Ok(DashboardEvent::BrainChanged) => self.refresh_brain(),
                 Ok(DashboardEvent::AgentsChanged) => self.refresh_agents(),
                 Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
@@ -517,6 +520,7 @@ impl Cockpit {
     }
 
     fn refresh_all(self) {
+        self.interrupted.refresh(self);
         self.refresh_brain();
         self.quick.refresh(self);
         self.schedule.refresh(self);
