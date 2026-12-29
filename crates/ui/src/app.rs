@@ -425,6 +425,7 @@ pub(crate) fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> 
     view! {
         <div class="app" class:wrap-code=cockpit.wrap_code inert=move || cockpit.mac.screen_open.get() class:has-sidebar=move || cockpit.sidebar_open.get() class:has-side=move || side.is_open()>
             <Header />
+            <crate::host::ReturnPanel />
             <crate::interrupted::InterruptedChats />
             <div class="body">
                 <LeftPanel on_settings=move |()| settings_open.set(true) />

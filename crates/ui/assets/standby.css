@@ -218,3 +218,52 @@
     gap: 9px;
   }
 }
+
+.return-home {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0;
+  font-size: var(--size-ui);
+  overflow-wrap: anywhere;
+}
+
+.return-home details {
+  flex-basis: 100%;
+  color: var(--high);
+}
+
+.app:has(> .return-home) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+
+.app:has(> .return-home):has(> .interrupted-bar) {
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+}
+
+.app > .return-home {
+  padding: 5px 14px;
+  max-height: 30dvh;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+}
+
+@media (max-width: 800px) {
+  /* Anchor the drawer below the return controls even with conflicts open. */
+  .app:has(> .return-home) > .body {
+    position: relative;
+  }
+
+  .app:has(> .return-home) .sidebar,
+  .app.has-sidebar:has(> .return-home) .scrim:not(.side-scrim) {
+    position: absolute;
+    top: 0;
+  }
+}
+
+@media (max-height: 500px) {
+  .has-keyboard .app:has(.stage:focus-within) > .return-home {
+    display: none;
+  }
+}

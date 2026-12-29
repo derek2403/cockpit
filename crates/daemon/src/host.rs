@@ -1,6 +1,7 @@
 //! The copy process and cockpit coordinate via flock on a stable sibling of
 //! the role file. The role itself is replaced, so locking its inode would race.
 
+pub(crate) mod returning;
 pub(crate) mod takeover;
 
 use std::{
@@ -73,9 +74,7 @@ impl WebState {
 
     fn confirm(&self, next: io::Result<Option<Locked>>) -> Result<Option<Locked>, ApiFailure> {
         match next {
-            Ok(Some(file))
-                if file.role == self.role && !self.split() && self.active() == self.config.host =>
-            {
+            Ok(Some(file)) if file.role == self.role && self.working() => {
                 if !self.retired() && !self.shutdown.is_cancelled() {
                     return Ok(Some(file));
                 }
@@ -98,6 +97,26 @@ impl WebState {
 
     pub(crate) fn retired(&self) -> bool {
         self.retired.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn working(&self) -> bool {
+        self.active() == self.config.host
+            && self.role.as_ref().is_none_or(|r| r.phase == Phase::Active)
+    }
+
+    pub(crate) async fn return_guard(&self) -> Result<Option<Locked>, ApiFailure> {
+        let current = read(self.config.role_file.clone())
+            .await
+            .map_err(|_| refused())?;
+        if self.shutdown.is_cancelled()
+            || self.config.host != HostKind::Mac
+            || self.active() != HostKind::Server
+            || self.split()
+            || current.as_ref().and_then(|l| l.role.as_ref()) != self.role.as_ref()
+        {
+            return Err(refused());
+        }
+        Ok(current)
     }
 
     pub(crate) fn split(&self) -> bool {
@@ -269,9 +288,16 @@ pub(crate) async fn adopt(state: &Web, next: Role) -> Result<(), ApiFailure> {
 /// recorded first, with its switch as parent and both branches in history.
 pub(crate) fn step_down(state: &WebState, next: &Role) -> Result<Locked, ApiFailure> {
     let parent = state.role.as_ref().map(|r| &r.switch);
-    if next.parent.as_ref() != parent
+    let freeze = next.phase == Phase::Returning
+        && next.active == HostKind::Server
+        && state.config.host == HostKind::Server
+        && state.working()
+        && next.base.is_some()
+        && next.base == state.role.as_ref().and_then(|r| r.base.clone());
+    if (next.phase != Phase::Active && !freeze)
+        || next.parent.as_ref() != parent
         || (!state.split() && state.active() != state.config.host)
-        || next.active == state.config.host
+        || (next.active == state.config.host && !freeze)
     {
         return Err(ApiFailure(
             StatusCode::CONFLICT,
@@ -372,6 +398,7 @@ pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
         "status": status,
     });
     if let Some(peer) = &state.config.peer {
+        returning::describe(&state, &mut info).await?;
         let (seen, note) = state.peer.status();
         info["note"] = json!(note.or(warning));
         if state.config.host == HostKind::Server && state.active() == HostKind::Mac {

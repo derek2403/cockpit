@@ -143,6 +143,27 @@ fn find(dir: &Path, end: &str, depth: usize) -> Option<PathBuf> {
     })
 }
 
+/// The standby Mac has no AppState. A writer can resume at any time, even
+/// when its last turn has ended. An unknown checkout blocks the exchange.
+pub(crate) fn open_in(config: &Config, project: Option<&Path>) -> std::io::Result<bool> {
+    let home = config.codex_home();
+    let files = match fs::read_dir(dir(&home)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        result => result?,
+    };
+    for entry in files {
+        let name = entry?.file_name();
+        if let Some(thread) = name.to_str().and_then(|s| s.strip_suffix(".lock"))
+            && is_held(config, thread)
+            && project
+                .is_none_or(|p| Log::find(&home, thread).is_none_or(|log| log.cwd.starts_with(p)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The chats elsewhere in which Codex works right now, and their folders. Blocking.
 fn busy(state: &AppState) -> Vec<(String, PathBuf)> {
     if state.config.codex_bin.is_none() {

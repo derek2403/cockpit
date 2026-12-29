@@ -22,7 +22,7 @@ use crate::{
     config::scrubbed_env,
     routes::ApiFailure,
     runner::signal,
-    state::{Shared, lock},
+    state::{Shared, Web, lock},
 };
 
 const READ_LIMIT: Duration = Duration::from_secs(15);
@@ -115,7 +115,7 @@ pub fn redact(text: &str) -> String {
 /// git in one directory, for reading or for work on an index of our own.
 #[derive(Clone)]
 pub struct Git {
-    pub(super) state: Shared,
+    pub(super) state: Web,
     pub(super) host: protocol::HostKind,
     pub(super) confirm_push: bool,
     bin: PathBuf,
@@ -125,6 +125,10 @@ pub struct Git {
 
 impl Git {
     pub fn find(state: &Shared, dir: &Path) -> Result<Self, ApiFailure> {
+        Self::for_web(&Web::Active(state.clone()), dir)
+    }
+
+    pub(crate) fn for_web(state: &Web, dir: &Path) -> Result<Self, ApiFailure> {
         let config = &state.config;
         let inherited = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs: Vec<PathBuf> = std::env::split_paths(&inherited).collect();
@@ -217,6 +221,7 @@ impl Git {
         Command {
             state: self.state.clone(),
             process: command,
+            reading: false,
         }
     }
 
@@ -242,6 +247,7 @@ impl Git {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_LITERAL_PATHSPECS", "1")
             .env("LC_ALL", "C");
+        command.reading = true;
         if let Some(index) = index {
             command.env("GIT_INDEX_FILE", index);
         }
@@ -329,8 +335,9 @@ async fn keep(
 /// Carry the role check to the actual spawn, including the last command
 /// of a multi-command operation. A slow remote never holds the role lock.
 pub(crate) struct Command {
-    state: Shared,
+    state: Web,
     process: Process,
+    reading: bool,
 }
 
 impl std::ops::Deref for Command {
@@ -347,7 +354,10 @@ impl std::ops::DerefMut for Command {
 
 impl Command {
     pub(crate) async fn start(&mut self) -> Result<tokio::process::Child, ApiFailure> {
-        let _role = self.state.work().await?;
+        let _role = match &self.state {
+            Web::Standby(_) if self.reading => self.state.return_guard().await?,
+            _ => self.state.work().await?,
+        };
         self.process
             .spawn()
             .map_err(|e| failure(format!("Cannot start git: {e}")))

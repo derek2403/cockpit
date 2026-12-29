@@ -83,6 +83,9 @@ class Link:
 
 
 def may_send(folder, last):
+    journal = engine.read_json(os.path.join(folder, "return.json"), {})
+    if journal and not journal.get("confirmed") and not journal.get("abandoned"):
+        raise Stop("confirm the return to the Mac before sending another copy")
     role = engine.read_role(folder)
     if not last and (role["active"] == "server" or role["phase"] == "split"):
         raise Stop("nothing sent: " + ("the server is active" if role["active"] == "server" else "the two sides are split"))
@@ -180,8 +183,86 @@ def fetch(args):
     print("%s: %d files and folders in %s" % (link.hello["id"], count, dest))
 
 
+def return_home(args):
+    """Request only missing content. No hard links to live files or to the base."""
+    os.umask(0o077)
+    if args.confirm_return:
+        link = Link(args, ["confirm-return", args.confirm_return])
+        link.close()
+        return
+    if os.path.realpath(args.to) != os.path.abspath(args.to) or os.path.lexists(args.to):
+        raise Stop("the incoming folder must be new and have no links in its path")
+    link = Link(args, ["return-home", args.return_home, args.base_copy])
+    try:
+        base, final = link.hello["base"], link.hello["final"]
+        if base["id"] != args.base_copy or final["switch"] != args.return_home or final["host"] != "server":
+            raise Stop("wrong return copy")
+        engine.check_names(base["files"])
+        engine.check_names(final["files"])
+        # A sanitized file can be shorter than the Mac original. When its
+        # copied bytes are unchanged, retain the original (including secrets).
+        # The sender cache records its actual size and timestamp at takeover.
+        cache = engine.read_json(os.path.join(args.home, ".cockpit/standby/cache.json"), {})
+        sizes = {}
+        if cache.get("copy") == args.base_copy:
+            seen = cache["seen"]["files"]
+            for rel in [".codex/config.toml", *base.get("withheld", {})]:
+                old, new = base["files"].get(rel), final["files"].get(rel)
+                if old and new and old[0] == new[0] == "f" and old[4] == new[4] and rel in seen:
+                    key, sha, _, _ = seen[rel]
+                    if sha == old[4] and old[2] == key[1]:
+                        sizes[rel] = key[0]
+        os.makedirs(args.to)
+        engine.write_json(os.path.join(args.to, "local.json"), sizes)
+        # The base only needs original JSON and log bytes for semantic comparisons.
+        missing = {}
+        for name, manifest in (("final", final), ("base", base)):
+            folder = os.path.join(args.to, name)
+            root = os.path.join(folder, "files")
+            os.makedirs(root)
+            engine.write_json(os.path.join(folder, "manifest.json"), manifest)
+            for rel, e in sorted(manifest["files"].items()):
+                if engine.excluded(rel):
+                    continue
+                if name == "base" and not engine.semantic(rel, e):
+                    continue
+                if e[0] == "f":
+                    if engine.reuse(args.home, root, rel, e):
+                        continue
+                    if name == "base" and rel in final["files"] and final["files"][rel] == e:
+                        if engine.reuse(os.path.join(args.to, "final/files"), root, rel, e):
+                            continue
+                    missing[(name, rel)] = e
+                else:
+                    engine.place(root, rel, e, None)
+        engine.send(link.process.stdin, {"need": list(missing)})
+        link.process.stdin.flush()
+        for msg, blocks in engine.receive(link.process.stdout):
+            if msg["t"] == "end":
+                break
+            name, rel = msg["key"]
+            e = missing.pop((name, rel))
+            def write(path):
+                with open(path, "xb") as f:
+                    for block in blocks():
+                        f.write(block)
+            engine.place(os.path.join(args.to, name, "files"), rel, e, write)
+        if missing:
+            raise Stop("the return copy did not arrive whole")
+        for name, manifest in (("final", final), ("base", base)):
+            root = os.path.join(args.to, name, "files")
+            for rel, e in manifest["files"].items():
+                if not engine.excluded(rel) and (name == "final" or engine.semantic(rel, e)):
+                    engine.verify_entry(root, rel, e)
+    finally:
+        link.close()
+
+
 def main_copy(argv):
     p = argparse.ArgumentParser(prog="copy.sh", description="Sends a copy of this Mac to the standby server, or fetches one.")
+    p.add_argument("--return-home", metavar="SWITCH")
+    p.add_argument("--base-copy")
+    p.add_argument("--confirm-return", metavar="COPY")
     p.add_argument("--last", action="store_true", help="the Mac's final copy: send it also when the server is active")
     p.add_argument("--list", action="store_true", help="show the copies on the server")
     p.add_argument("--fetch", metavar="COPY", help="fetch a copy by its id, or latest")
@@ -194,7 +275,9 @@ def main_copy(argv):
     p.add_argument("--settings", default=os.path.join(HERE, "settings.json"))
     args = p.parse_args(argv)
     args.set = settings(args.settings)
-    if args.list:
+    if args.return_home or args.confirm_return:
+        return_home(args)
+    elif args.list:
         link = Link(args, ["list"])
         link.close()
         for c in link.hello["copies"]:
@@ -215,6 +298,10 @@ def main_receive(argv):
     sub.add_parser("take", help="take a copy in from standard input; copy.sh calls this")
     sub.add_parser("keep", help="put this server's own home folder into the history")
     sub.add_parser("list", help="name the copies")
+    back = sub.add_parser("return-home")
+    back.add_argument("switch")
+    back.add_argument("base_copy")
+    sub.add_parser("confirm-return").add_argument("copy")
     give = sub.add_parser("give", help="hand a copy out on standard output; copy.sh --fetch calls this")
     give.add_argument("copy")
     give.add_argument("--only", action="append", default=[])
@@ -224,7 +311,14 @@ def main_receive(argv):
         given = settings(args.settings)
         base = args.base or given["base"]
         store = engine.Store(args.home or os.path.join(base, "home"), os.path.join(base, "control"), args.history or given["history"])
-        if args.do == "list":
+        if args.do == "return-home":
+            store.open()
+            store.return_home(args.switch, args.base_copy, sys.stdin.buffer, out)
+        elif args.do == "confirm-return":
+            store.open()
+            store.confirm_return(args.copy)
+            engine.send(out, {"confirmed": args.copy})
+        elif args.do == "list":
             engine.send(out, {"copies": store.copies() + ["late/" + c for c in store.copies("late")]})
         elif args.do == "give":
             store.give(args.copy, args.only, out)

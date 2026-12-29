@@ -596,3 +596,5 @@ printf '%s' '{{"copy":"last"}}' > status.json
     assert_eq!(role(&mac)["switch"], role(&server)["switch"]);
     assert_eq!(role(&server)["base"], "last");
 }
+
+mod returning;

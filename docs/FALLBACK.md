@@ -198,6 +198,28 @@ work. Once both are online, choose which host should continue on either signed-i
 The host staying on standby records the choice first. The new switch includes both
 branches in `earlier`. The choice decides where work runs and does not merge any files.
 
+### Return to Mac
+
+Use matching versions of the daemons and standby scripts on both hosts. With the Mac
+online and on standby, choose **Return to Mac** on either host. The Mac pauses the
+server, waits for its work to stop and asks it to keep a final copy. The server
+protects that copy and the takeover base from pruning in `HISTORY/returns.json`.
+The Mac reuses matching local files and verifies the download in
+`~/.cockpit/standby/incoming` before installing anything.
+
+Close terminals, commands and chat tools working in the affected folders. If the
+return stops, **Resume return** uses the same final copy. The journal `return.json`
+beside the Mac's role file records each exchange and the location of the previous
+files. **Continue here** on the paused server puts the server back to work and
+leaves the Mac on standby. Exchanges already completed on the Mac and their backups
+stay there.
+
+The Mac keeps its own version of items changed on both sides and lists them for
+review. The journal's `incoming` folder holds the server versions under `final/files`.
+Codex sessions and their databases return together. Check the results on the active
+Mac and choose **Confirm return** to release the history protection and allow normal
+copies again. The local backups remain available after confirmation.
+
 ## The container
 
 After `install.sh` and a first copy, run `deploy/standby/container.sh` on the Mac. The server needs

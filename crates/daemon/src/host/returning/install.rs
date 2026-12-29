@@ -1,0 +1,412 @@
+//! Prepare in a private directory on the Mac. The old inode takes the
+//! staged inode's place and stays outside every copied project root.
+use super::*;
+use crate::{
+    safe_fs,
+    standby::compare::{Entry, Manifest},
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    os::unix::fs::MetadataExt,
+    sync::Arc,
+};
+
+pub(super) fn label(part: &Part) -> String {
+    match part {
+        Part::Codex => "Codex data".into(),
+        Part::Project(p) | Part::Chat(p) | Part::State(p) => p.display().to_string(),
+    }
+}
+pub(super) struct Snapshot {
+    pub id: String,
+    pub base: Arc<Manifest>,
+    server: Manifest,
+    local: BTreeMap<PathBuf, u64>,
+}
+fn excluded(path: &Path) -> bool {
+    path.iter().take_while(|n| *n != ".git").any(|n| {
+        matches!(
+            n.to_str(),
+            Some("target" | "node_modules" | ".next" | ".venv" | "__pycache__")
+        )
+    })
+}
+
+impl Snapshot {
+    pub fn load(root: &Path) -> Result<Self, ApiFailure> {
+        let read = |name: &str| {
+            read_json::<Manifest>(&root.join(name).join("manifest.json"))
+                .map_err(failed)?
+                .ok_or_else(internal)
+        };
+        let server = read("final")?;
+        let mut base = read("base")?;
+        // A linked worktree can live below target on the Mac. It must
+        // not look deleted just because it was excluded from the return.
+        base.files.retain(|p, _| {
+            p.starts_with(".cockpit")
+                || p.starts_with(".claude")
+                || p.starts_with(".codex")
+                || !excluded(p)
+        });
+        let local = read_json(&root.join("local.json"))
+            .map_err(failed)?
+            .ok_or_else(internal)?;
+        Ok(Self {
+            id: server.id.clone(),
+            base: Arc::new(base),
+            server,
+            local,
+        })
+    }
+
+    pub fn use_mac_sizes(&mut self) -> Result<(), ApiFailure> {
+        let base = Arc::get_mut(&mut self.base).ok_or_else(internal)?;
+        for (path, size) in &self.local {
+            if let Some(entry) = base.files.get_mut(path) {
+                entry.3 = *size;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn supported(&self, part: &Part) -> bool {
+        if let Part::Project(root) = part {
+            // Never replace a root shared by several projects or overwrite
+            // private values removed by the copy engine.
+            return !self
+                .base
+                .withheld
+                .keys()
+                .chain(self.server.withheld.keys())
+                .any(|p| p.starts_with(root) && !self.local.contains_key(p));
+        }
+        true
+    }
+
+    pub async fn prepare(
+        self: &Arc<Self>,
+        home: &Path,
+        source: &Path,
+        part: &Part,
+    ) -> Result<Vec<Exchange>, ApiFailure> {
+        let snapshot = self.clone();
+        let (home, source, part) = (home.to_owned(), source.to_owned(), part.clone());
+        blocking(move || snapshot.stage(&home, &source, &part))
+            .await?
+            .map_err(failed)
+    }
+
+    fn stage(&self, home: &Path, source: &Path, part: &Part) -> io::Result<Vec<Exchange>> {
+        let mut roots = BTreeSet::new();
+        match part {
+            Part::Codex => {
+                // Bring logs and matching databases together, before any Codex
+                // process starts. Sign-ins and all other local files stay put.
+                for p in self.base.files.keys().chain(self.server.files.keys()) {
+                    if p.starts_with(".codex") && p.components().count() == 2 {
+                        roots.insert(p.clone());
+                        if p.extension().is_some_and(|ext| ext == "sqlite") {
+                            for suffix in ["sqlite-wal", "sqlite-shm", "sqlite-journal"] {
+                                roots.insert(p.with_extension(suffix));
+                            }
+                        }
+                    }
+                }
+            }
+            Part::Project(p) | Part::State(p) | Part::Chat(p) => {
+                roots.insert(p.clone());
+            }
+        }
+        let mut swaps = vec![];
+        for rel in roots {
+            if self.local.contains_key(&rel) {
+                continue;
+            }
+            if !rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+                || rel.components().count() < 2
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let path = home.join(&rel);
+            let before = inode(&path)?;
+            let stage = source.parent().unwrap().join(Uuid::new_v4().to_string());
+            let project = matches!(part,Part::Project(root) if root==&rel);
+            if self.server.files.contains_key(&rel) {
+                if project && before.is_some() {
+                    clone_to(&path, &stage)?;
+                    self.overlay(&stage, source, &rel)?;
+                } else {
+                    clone_to(&source.join(&rel), &stage)?;
+                }
+                for (p, entry) in self
+                    .server
+                    .files
+                    .range(rel.clone()..)
+                    .take_while(|(p, _)| p.starts_with(&rel))
+                {
+                    if (excluded(p) || p.ends_with(".DS_Store") || self.local.contains_key(p))
+                        && matches!(part, Part::Project(_))
+                    {
+                        continue;
+                    }
+                    let rest = p.strip_prefix(&rel).unwrap();
+                    let target = if rest.as_os_str().is_empty() {
+                        stage.clone()
+                    } else {
+                        stage.join(rest)
+                    };
+                    verify(&target, entry)?;
+                }
+            } else if before.is_some() && project {
+                // Moving a deleted project away must not remove local build trees.
+                clone_to(&path, &stage)?;
+                self.overlay(&stage, source, &rel)?;
+                if fs::read_dir(&stage)?.next().is_none() {
+                    safe_fs::remove_dir(&stage)?;
+                }
+            }
+            let after = inode(&stage)?;
+            if after != before {
+                swaps.push(Exchange {
+                    rel,
+                    stage,
+                    before,
+                    after,
+                });
+            }
+        }
+        Ok(swaps)
+    }
+
+    // Prune only copied entries in the private clone. In particular, never
+    // follow links or clear a folder that holds local build products.
+    fn overlay(&self, stage: &Path, source: &Path, rel: &Path) -> io::Result<()> {
+        for item in fs::read_dir(stage)? {
+            let item = item?;
+            let p = rel.join(item.file_name());
+            if excluded(&p) || item.file_name() == ".DS_Store" || self.local.contains_key(&p) {
+                continue;
+            }
+            let target = item.path();
+            if item.file_type()?.is_dir() {
+                self.overlay(&target, source, &p)?;
+                if self.server.files.get(&p).is_none_or(|e| e.0 != 'd') {
+                    match safe_fs::remove_dir(&target) {
+                        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => (),
+                        result => result?,
+                    }
+                }
+            } else if self.base.files.contains_key(&p)
+                || self.server.files.contains_key(&p)
+                || p.iter().any(|n| n == ".git")
+            {
+                // Leave matching clone entries intact, including Mac ACLs.
+                if !self
+                    .server
+                    .files
+                    .get(&p)
+                    .is_some_and(|entry| verify(&target, entry).is_ok())
+                {
+                    safe_fs::remove_file(&target)?;
+                }
+            }
+        }
+        for (p, entry) in self
+            .server
+            .files
+            .range(rel.to_owned()..)
+            .take_while(|(p, _)| p.starts_with(rel))
+        {
+            if p.parent() != Some(rel)
+                || excluded(p)
+                || p.ends_with(".DS_Store")
+                || self.local.contains_key(p)
+            {
+                continue;
+            }
+            let dest = stage.join(p.file_name().unwrap());
+            if inode(&dest)?.is_some() {
+                continue;
+            }
+            if entry.0 == 'd' {
+                safe_fs::create_dir(&dest)?;
+                self.overlay(&dest, source, p)?;
+            } else {
+                clone_to(&source.join(p), &dest)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn clone_to(from: &Path, to: &Path) -> io::Result<()> {
+    let name = to
+        .file_name()
+        .unwrap()
+        .to_str()
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let got = safe_fs::copy_to_free(from, to.parent().unwrap(), |n| {
+        if n == 1 {
+            name.to_owned()
+        } else {
+            String::new()
+        }
+    })?;
+    if got != name {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(())
+}
+
+fn verify(path: &Path, e: &Entry) -> io::Result<()> {
+    let meta = path.symlink_metadata()?;
+    let ok = match e.0 {
+        'd' => meta.is_dir(),
+        'l' => meta.is_symlink() && fs::read_link(path)? == Path::new(&e.4),
+        'f' if meta.is_file() && meta.len() == e.3 && meta.mode() & 0o777 == e.1 => {
+            let mut hash = Sha256::new();
+            io::copy(&mut safe_fs::open(path)?, &mut hash)?;
+            format!("{:x}", hash.finalize()) == e.4
+        }
+        _ => false,
+    };
+    if !ok {
+        return Err(io::Error::other(format!(
+            "Cannot verify {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Exchange {
+    rel: PathBuf,
+    stage: PathBuf,
+    before: Option<u64>,
+    after: Option<u64>,
+}
+
+fn inode(path: &Path) -> io::Result<Option<u64>> {
+    match path.symlink_metadata() {
+        Ok(m) => Ok(Some(m.ino())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+impl Exchange {
+    pub fn applied(&self, home: &Path) -> bool {
+        inode(&home.join(&self.rel)).is_ok_and(|i| i == self.after)
+            && inode(&self.stage).is_ok_and(|i| i == self.before)
+    }
+    fn apply(&self, home: &Path) -> io::Result<()> {
+        if self.applied(home) {
+            return Ok(());
+        }
+        let path = home.join(&self.rel);
+        if inode(&path)? != self.before || inode(&self.stage)? != self.after {
+            return Err(io::Error::other("Files changed during exchange"));
+        }
+        match (self.before, self.after) {
+            (Some(_), Some(_)) => safe_fs::swap(&self.stage, &path),
+            (Some(_), None) => safe_fs::move_to(&path, &self.stage),
+            (None, Some(_)) => {
+                let mut parent = home.to_owned();
+                for name in self.rel.parent().unwrap() {
+                    parent.push(name);
+                    match safe_fs::create_dir(&parent) {
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                        other => other?,
+                    }
+                }
+                safe_fs::move_to(&self.stage, &path)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+pub(super) async fn idle(state: &Web, home: &Path, part: &Part) -> Result<(), ApiFailure> {
+    if matches!(part, Part::Project(_) | Part::Codex) {
+        let root = match part {
+            Part::Project(p) => Some(home.join(p)),
+            _ => None,
+        };
+        let state = state.clone();
+        if blocking(move || crate::codex::writers::open_in(&state.config, root.as_deref()))
+            .await?
+            .map_err(failed)?
+        {
+            return Err(refuse("Close the open Codex chats on the Mac and resume."));
+        }
+    }
+    if let Part::Project(root) = part {
+        let project = home.join(root);
+        let sessions = state.config.claude_dir.join("sessions");
+        blocking(move || {
+            let mut cmd = std::process::Command::new(if cfg!(target_os = "macos") {
+                "/usr/sbin/lsof"
+            } else {
+                "lsof"
+            });
+            for key in scrubbed_env() {
+                cmd.env_remove(key);
+            }
+            let out = cmd
+                .args(["-nP", "-d", "cwd", "-Fn0"])
+                .output()
+                .map_err(failed)?;
+            if !out.status.success() {
+                return Err(refuse("Cannot check open terminals."));
+            }
+            let busy = String::from_utf8_lossy(&out.stdout)
+                .split('\0')
+                .filter_map(|v| v.strip_prefix('n'))
+                .any(|p| Path::new(p).starts_with(&project));
+            if busy
+                || crate::live::list(&sessions, &[])
+                    .iter()
+                    .any(|s| Path::new(&s.cwd).starts_with(&project))
+            {
+                return Err(refuse(format!(
+                    "Close terminals, commands and chats in {} and resume.",
+                    project.display()
+                )));
+            }
+            Ok(())
+        })
+        .await??;
+    }
+    Ok(())
+}
+
+pub(super) async fn finish(
+    state: &Web,
+    home: &Path,
+    changes: &[Exchange],
+) -> Result<(), ApiFailure> {
+    let _guard = state.return_guard().await?;
+    for change in changes {
+        if !change
+            .stage
+            .starts_with(home.join(".cockpit/standby/incoming"))
+            || !change
+                .rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            || change
+                .stage
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(refuse("Invalid paths in the return journal."));
+        }
+        change.apply(home).map_err(failed)?;
+    }
+    Ok(())
+}

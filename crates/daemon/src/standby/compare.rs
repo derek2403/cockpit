@@ -12,6 +12,7 @@ use std::{
     io::{self, BufReader, Read},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use serde::Deserialize;
@@ -21,11 +22,11 @@ use crate::{
     changes::git::{Git, failure},
     routes::{ApiFailure, blocking},
     safe_fs,
-    state::Shared,
+    state::{Shared, Web},
 };
 
 /// Paths are relative to home, so both sides have the same keys.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, Deserialize)]
 pub enum Part {
     Project(PathBuf),
     Chat(PathBuf),
@@ -70,15 +71,19 @@ pub fn combine(mac: &Report, server: &Report) -> BTreeMap<Part, Sides> {
 }
 
 #[derive(Deserialize)]
-struct Manifest {
+pub(crate) struct Manifest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub withheld: BTreeMap<PathBuf, serde_json::Value>,
     home: PathBuf,
-    files: BTreeMap<PathBuf, Entry>,
+    pub files: BTreeMap<PathBuf, Entry>,
     projects: BTreeMap<PathBuf, BTreeMap<PathBuf, repository::Repo>>,
 }
 
 /// kind, mode, mtime in nanoseconds, size, digest or link target.
 #[derive(Deserialize)]
-struct Entry(char, u32, i64, u64, String);
+pub(crate) struct Entry(pub char, pub u32, pub i64, pub u64, pub String);
 
 const ROOTS: [&str; 3] = ["Developer", "Cockpit Worktrees", "Cockpit Returned"];
 const STATE: &str = ".cockpit/state";
@@ -89,10 +94,36 @@ type Repos = BTreeMap<PathBuf, BTreeSet<PathBuf>>;
 /// Git needs the daemon's ordinary process and role guards. Neither the home
 /// nor the saved copy is used as a state directory by the comparison.
 pub async fn compare(state: &Shared, home: &Path, manifest: &Path) -> Result<Report, ApiFailure> {
-    let home = home.canonicalize().map_err(unreadable)?;
     let path = manifest.to_owned();
+    let (base, saved) = blocking(move || {
+        let folder = path
+            .parent()
+            .ok_or(io::ErrorKind::InvalidInput)?
+            .canonicalize()?;
+        let file = regular(&folder.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?))?;
+        Ok::<_, io::Error>((
+            Arc::new(serde_json::from_reader(BufReader::new(file))?),
+            folder.join("files"),
+        ))
+    })
+    .await?
+    .map_err(unreadable)?;
+    for_web(&Web::Active(state.clone()), home, &base, &saved, None).await
+}
+
+/// A return reads the manifest once. Before an exchange, recheck just
+/// that item, including its repositories, rather than every open project.
+pub(crate) async fn for_web(
+    state: &Web,
+    home: &Path,
+    base: &Arc<Manifest>,
+    saved: &Path,
+    only: Option<&Part>,
+) -> Result<Report, ApiFailure> {
+    let home = home.canonicalize().map_err(unreadable)?;
     let root = home.clone();
-    let (mut report, base, repos) = blocking(move || compare_files(&root, &path))
+    let (copy, saved, only) = (base.clone(), saved.to_owned(), only.cloned());
+    let (mut report, repos) = blocking(move || compare_files(&root, &copy, &saved, only.as_ref()))
         .await?
         .map_err(unreadable)?;
     for (part, change) in &mut report {
@@ -113,7 +144,7 @@ pub async fn compare(state: &Shared, home: &Path, manifest: &Path) -> Result<Rep
             continue;
         }
         for (dir, repo) in expected.into_iter().flatten() {
-            let git = Git::find(state, &home)?;
+            let git = Git::for_web(state, &home)?;
             if !repo
                 .matches(&git, &home.join(project).join(dir), &base.home, &home)
                 .await?
@@ -138,31 +169,41 @@ fn regular(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn compare_files(home: &Path, path: &Path) -> io::Result<(Report, Manifest, Repos)> {
-    let folder = path
-        .parent()
-        .ok_or(io::ErrorKind::InvalidInput)?
-        .canonicalize()?;
-    let mut base: Manifest = serde_json::from_reader(BufReader::new(regular(
-        &folder.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?),
-    )?))?;
-    let mut scan = Scan::new(home, &base)?;
-    for root in ROOTS.into_iter().chain([".cockpit", ".claude", ".codex"]) {
-        scan.walk(Path::new(root))?;
+fn compare_files(
+    home: &Path,
+    base: &Manifest,
+    saved: &Path,
+    only: Option<&Part>,
+) -> io::Result<(Report, Repos)> {
+    let mut scan = Scan::new(home, base)?;
+    let prefix = match only {
+        Some(Part::Project(p) | Part::Chat(p) | Part::State(p)) => p.clone(),
+        Some(Part::Codex) => PathBuf::from(".codex"),
+        None => PathBuf::new(),
+    };
+    if only.is_some() {
+        scan.walk(&prefix)?;
+    } else {
+        for root in ROOTS.into_iter().chain([".cockpit", ".claude", ".codex"]) {
+            scan.walk(Path::new(root))?;
+        }
     }
-    let saved = folder.join("files");
     let mut report = Report::new();
-    for (path, entry) in std::mem::take(&mut base.files) {
-        let Some(part) = part(&path, entry.0 == 'd') else {
+    for (path, entry) in base
+        .files
+        .range(prefix.clone()..)
+        .take_while(|(k, _)| k.starts_with(&prefix))
+    {
+        let Some(part) = part(path, entry.0 == 'd') else {
             continue;
         };
-        let current = scan.files.remove(&path);
+        let current = scan.files.remove(path);
         if report.get(&part) == Some(&Change::Changed) {
             continue;
         }
         let change = match current {
             None => Change::Gone,
-            Some(meta) if same(home, &saved, &path, &entry, &meta)? => Change::Unchanged,
+            Some(meta) if same(home, saved, path, entry, &meta)? => Change::Unchanged,
             Some(_) => Change::Changed,
         };
         // A part is gone only when every one of its entries is gone.
@@ -180,7 +221,7 @@ fn compare_files(home: &Path, path: &Path) -> io::Result<(Report, Manifest, Repo
             report.insert(key, Change::Changed);
         }
     }
-    Ok((report, base, scan.repos))
+    Ok((report, scan.repos))
 }
 
 // Use the same copy boundaries as deploy/standby/rules.py. Git's object

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import time
@@ -764,6 +765,8 @@ class Store:
     def prune(self, role):
         """The last 3 of each side and one a day for 14 days; never a base, nor what home was made from."""
         fixed = {role.get("base"), (read_json(os.path.join(self.control, "home.json")) or {}).get("copy")}
+        for entry in read_json(os.path.join(self.history, "returns.json"), {}).values():
+            fixed.update((entry["base"], entry["final"]))
         today = calendar.timegm(time.gmtime()) // 86400
         for kind in ("copies", "late"):
             for host in ("mac", "server"):
@@ -783,6 +786,46 @@ class Store:
                         continue  # The Mac's final copy may hold work that is nowhere else.
                     os.rename(p, os.path.join(self.incoming, c))
                     remove_tree(os.path.join(self.incoming, c))
+
+    def confirm_return(self, copy):
+        path = os.path.join(self.history, "returns.json")
+        pins = read_json(path, {})
+        with lock(os.path.join(self.control, "lock"), 60):
+            role = read_role(self.control)
+            if role["active"] != "mac" or role["phase"] != "active":
+                raise Stop("the Mac is not active")
+            if pins.get(role.get("parent"), {}).get("final") == copy:
+                del pins[role["parent"]]
+                write_json(path, pins)
+            elif copy in [p["final"] for p in pins.values()]:
+                raise Stop("the switch changed")
+
+    def return_home(self, switch, base, inp, out):
+        # History lock first, then control, exactly as for a normal copy.
+        path = os.path.join(self.history, "returns.json")
+        with lock(os.path.join(self.control, "lock"), 60):
+            role = read_role(self.control)
+            if (role["active"], role["phase"], role["switch"], role["base"]) != ("server", "returning", switch, base):
+                raise Stop("the return is no longer current")
+            if read_json(os.path.join(self.control, "drained.json")) != switch:
+                raise Stop("the server has not confirmed shutdown")
+            pins = read_json(path, {})
+            if switch not in pins:
+                status = self.keep(extra={"why": "return to the Mac"})
+                pins[switch] = {"base": base, "final": status["copy"]}
+                write_json(path, pins)
+            roots = {name: self.find(copy) for name, copy in pins[switch].items()}
+            manifests = {name: read_json(os.path.join(root, "manifest.json")) for name, root in roots.items()}
+            if manifests["final"]["from_home"] != base:
+                raise Stop("the server was made from another copy")
+        send(out, manifests)
+        out.flush()
+        for name, rel in json.loads(inp.readline())["need"]:
+            e = manifests[name]["files"][rel]
+            if e[0] != "f" or not rules.allowed(rel) or excluded(rel):
+                raise Stop("invalid request for file content")
+            send(out, {"t": "e", "key": [name, rel], "n": e[3]}, os.path.join(roots[name], "files", rel))
+        send(out, {"t": "end"})
 
     def give(self, name, only, out):
         path = self.find(name)
@@ -847,3 +890,67 @@ def unpack(inp, dest):
 
         place(dest, rel, e, write)
     return len(entries)
+
+
+def excluded(rel):
+    parts = rel.split("/")
+    if parts[0] not in rules.PROJECT_ROOTS:
+        return False
+    for name in parts:
+        if name == ".git":
+            break
+        if name in rules.SKIP_NAMES:
+            return True
+    return False
+
+
+def semantic(rel, entry):
+    return rel.split("/")[0] in (".cockpit", ".claude", ".codex") and (
+        entry[0] == "d" or rel.endswith((".json", ".jsonl"))
+    )
+
+
+def reuse(home, dest, rel, e):
+    """Only reuse a regular file reached without traversing links, even during a rename."""
+    parts = rel.split("/")
+    folder = os.open(home, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        for part in parts[:-1]:
+            sub = os.open(part, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
+            os.close(folder)
+            folder = sub
+        source = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError:
+        return False
+    finally:
+        os.close(folder)
+    with os.fdopen(source, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size != e[3]:
+            return False
+        h = hashlib.sha256()
+
+        def write(path):
+            with open(path, "xb") as out:
+                for block in iter(lambda: f.read(BLOCK), b""):
+                    out.write(block)
+                    h.update(block)
+
+        place(dest, rel, e, write)
+        if h.hexdigest() == e[4]:
+            return True
+        os.unlink(os.path.join(dest, rel))
+        return False
+
+
+def verify_entry(root, rel, e):
+    path = os.path.join(root, rel)
+    if rules.kind_of(path) != e[0]:
+        raise Stop("wrong file type for %s" % rel)
+    if e[0] == "l":
+        if os.readlink(path) != e[4]:
+            raise Stop("wrong link for %s" % rel)
+        return
+    st = os.stat(path)
+    if (st.st_mode & 0o777) != e[1] or (e[0] == "f" and (st.st_size != e[3] or st.st_mtime_ns != e[2] or file_hash(path) != e[4])):
+        raise Stop("the copy of %s failed verification" % rel)

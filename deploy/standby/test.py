@@ -129,6 +129,31 @@ class Standby(unittest.TestCase):
     def in_home(self, rel):
         return os.path.join(self.base, "home", rel)
 
+    def test_pinned_return_and_confirmation(self):
+        self.run_()
+        base = self.status()["copy"]
+        self.role("server", active="server", phase="returning", base=base)
+        args = ["--return-home", "s1", "--base-copy", base, "--to"]
+        self.run_(*args, os.path.join(self.tmp, "failed"), ok=False)
+        write(self.base, "control/drained.json", '"s1"')
+        write(self.in_home(""), "Developer/app/new", "server")
+        dest = os.path.join(self.tmp, "incoming")
+        self.run_(*args, dest)
+        final = engine.read_json(os.path.join(dest, "final/manifest.json"))["id"]
+        self.assertFalse(os.path.exists(os.path.join(dest, "final/files/Developer/app/target")))
+        self.assertEqual(open(os.path.join(dest, "final/files/Developer/app/new")).read(), "server")
+        # A damaged pinned blob must fail verification on a retry.
+        write(self.history, "copies/" + final + "/files/Developer/app/new", "broken")
+        self.run_(*args, dest + "-again", ok=False)
+        write(self.home, ".cockpit/standby/return.json", '{"confirmed":false}')
+        self.run_(ok=False)
+        self.run_("--confirm-return", final, ok=False)
+        self.role("server", parent="s1", switch="s2")
+        self.run_("--confirm-return", final)
+        self.assertEqual(engine.read_json(os.path.join(self.history, "returns.json")), {})
+        write(self.home, ".cockpit/standby/return.json", '{"confirmed":true}')
+        self.run_()
+
     def test_forbidden_names_and_secrets(self):
         write(self.home, "Developer/app/wallet.json", ARRAY)
         write(self.home, ".claude/projects/p/keys.jsonl", json.dumps({"t": "key 0x%s and %s" % (HEXKEY.upper(), ARRAY)}) + "\n")

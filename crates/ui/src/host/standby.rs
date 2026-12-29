@@ -130,6 +130,7 @@ pub(super) fn Standby(
                             }}</span>
                         </p>
                         {(active==HostKind::Mac).then(||view!{<TakeOver details=details offline=offline />})}
+                        <super::ReturnPanel />
                         <section class="standby-copies">
                             <h2>"Last good copies"</h2>
                             <Show when=move || stale.get()>

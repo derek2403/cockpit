@@ -72,6 +72,8 @@ pub(crate) struct Answer {
     base: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     split_with: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_return: Option<String>,
 }
 
 impl Answer {
@@ -84,6 +86,7 @@ impl Answer {
             at_ms: None,
             base: None,
             split_with: None,
+            request_return: None,
             phase: role.map_or(Phase::Active, |r| r.phase),
         }
     }
@@ -112,6 +115,7 @@ async fn role(State(state): State<Web>, Query(details): Query<Details>) -> Reply
     if details.full
         && let Some(role) = &state.role
     {
+        answer.request_return = state.returning.request();
         answer.at_ms = Some(role.at_ms);
         answer.base = role.base.clone();
         answer.split_with = role.split_with.clone();
@@ -168,6 +172,16 @@ async fn step_down(
             StatusCode::CONFLICT,
             "Host role changed during shutdown".into(),
         ));
+    }
+    if next.phase == Phase::Returning {
+        let path = state
+            .config
+            .role_file
+            .as_ref()
+            .unwrap()
+            .with_file_name("drained.json");
+        crate::state::write_private(&path, &serde_json::to_vec(&next.switch).unwrap())
+            .map_err(|_| internal())?;
     }
     Ok(Json(Answer::new(next.active, Some(&next))))
 }
@@ -375,6 +389,14 @@ fn reconcile(host: HostKind, local: Option<&Role>, remote: Role) -> Option<Role>
             && remote.phase != Phase::Split)
             .then_some(remote);
     };
+    // The standby Mac keeps its predecessor role until its journal is complete.
+    if host == HostKind::Mac
+        && local.active == HostKind::Server
+        && remote.phase == Phase::Returning
+        && remote.parent.as_ref() == Some(&local.switch)
+    {
+        return None;
+    }
     if local.switch == remote.switch {
         // On a live takeover the Mac stopped before the final copy had an
         // id. Pick up its definitive base and time from the active server.
@@ -460,6 +482,12 @@ pub(crate) async fn watch(state: Web, peer: Peer) {
             } else if monitor.mac {
                 clock.note = Some("The server did not answer. Retrying in the background.");
             }
+        }
+        if let Some(answer) = &answer
+            && answer.active == HostKind::Server
+            && let Some(request) = &answer.request_return
+        {
+            host::returning::requested(&state, request);
         }
         if state.config.role_file.is_some()
             && let Some(next) = answer
@@ -566,3 +594,20 @@ pub(crate) async fn resolve(State(state): State<Web>, Json(choice): Json<Choice>
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) async fn server_role(peer: &Peer) -> Option<Role> {
+    Remote::new(peer).ask().await?.into_role()
+}
+
+pub(crate) async fn stop_server(peer: &Peer, role: &Role) -> bool {
+    tokio::time::timeout(
+        crate::SHUTDOWN_LIMIT + POLL,
+        Remote::new(peer).request(Some(role)),
+    )
+    .await
+    .ok()
+    .flatten()
+    .is_some_and(|a| {
+        a.switch.as_ref() == Some(&role.switch) && a.active == role.active && a.phase == role.phase
+    })
+}

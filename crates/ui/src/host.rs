@@ -1,5 +1,7 @@
 //! One daemon per page. Resolve it before mounting even the sign-in screen.
+mod returning;
 mod standby;
+pub(crate) use returning::ReturnPanel;
 
 use std::cell::Cell;
 
@@ -107,6 +109,7 @@ struct Status {
     phase: String,
     #[serde(default)]
     take_over: bool,
+    return_home: Option<returning::Status>,
     peer_url: Option<String>,
     at_ms: Option<u64>,
     peer_last_seen_ms: Option<u64>,
@@ -120,6 +123,7 @@ struct Status {
 #[derive(Clone, PartialEq)]
 enum Page {
     Work,
+    Returning,
     Standby(HostKind),
     Split(String, String),
 }
@@ -131,6 +135,14 @@ impl Status {
                 self.switch.clone().unwrap_or_default(),
                 self.split_with.clone().unwrap_or_default(),
             )
+        } else if self.phase == "returning"
+            || (self.host != self.active
+                && self
+                    .return_home
+                    .as_ref()
+                    .is_some_and(|s| s.finished.is_some()))
+        {
+            Page::Returning
         } else if self.active != self.host {
             Page::Standby(self.active)
         } else {
@@ -220,6 +232,8 @@ pub(crate) fn HostPage(
 
     let standby = RwSignal::new(None);
     let offline = RwSignal::new(false);
+    let returning = RwSignal::new(None::<returning::Status>);
+    provide_context(returning);
     provide_context(Pairing { peer, offline });
     spawn_local(async move {
         while !page.is_disposed() {
@@ -251,6 +265,9 @@ pub(crate) fn HostPage(
                     offline.set(false);
                     if status.host != status.active && status.phase != "split" {
                         standby.set(other.map(|peer| standby::Details::new(&status, peer)));
+                    }
+                    if status.return_home != returning.get_untracked() {
+                        returning.set(status.return_home.clone());
                     }
                     let next = Some(status.page());
                     if page.get_untracked() != next {
@@ -285,6 +302,15 @@ pub(crate) fn HostPage(
                 {move || note.get().map(|message| view! {
                     <p class="peer-note" role="status">{message}</p>
                 })}
+            }.into_any(),
+            Some(Page::Returning)=>view!{
+                <main class="connect"><section class="connect-card">
+                    <crate::icons::Logo />
+                    <h1>"Returning to the Mac"</h1>
+                    <p>"Work is paused. Resume the return on the Mac or continue on the server."</p>
+                    <ReturnPanel frozen=true />
+                    <PeerLink />
+                </section></main>
             }.into_any(),
             Some(Page::Standby(active)) => view! {
                 <standby::Standby active=active details=standby offline=offline />
