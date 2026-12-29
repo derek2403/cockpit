@@ -18,13 +18,13 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
-use crate::state::{Shared, lock};
+use crate::state::{Web, lock};
 
 /// `script-src` hashes of `index.html`, for as long as that file is unchanged.
 #[derive(Default)]
 pub struct ScriptHashes(Mutex<Option<(SystemTime, u64, String)>>);
 
-pub async fn serve(State(state): State<Shared>, mut req: Request) -> Response {
+pub async fn serve(State(state): State<Web>, mut req: Request) -> Response {
     // Select the asset before ServeDir handles compression, HEAD and validators.
     if state.config.host == HostKind::Server {
         let asset = match req.uri().path() {
@@ -85,7 +85,7 @@ pub async fn serve(State(state): State<Shared>, mut req: Request) -> Response {
     res
 }
 
-async fn index(state: &Shared, headers: &HeaderMap) -> Response {
+async fn index(state: &Web, headers: &HeaderMap) -> Response {
     let path = state.config.ui_dir.join("index.html");
     let shared = state.clone();
     let loaded = tokio::task::spawn_blocking(move || load(&shared.script_hashes, path)).await;

@@ -4,7 +4,7 @@
 use std::{
     io,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -25,7 +25,7 @@ use crate::{
     config::Config,
     routes::{ApiFailure, Reply, bad_request, blocking, internal},
     server::Connection,
-    state::{Shared, lock, now_ms, read_private, write_private},
+    state::{Web, lock, now_ms, read_private, write_private},
 };
 
 const MAX_DEVICES: usize = 50;
@@ -260,9 +260,11 @@ impl Known {
 }
 
 /// Takes away what else would outlive the sign-out. Tickets for files ask for themselves.
-async fn clean_up(state: &Shared, gone: Vec<Uuid>) -> Result<(), ApiFailure> {
-    state.previews.sign_out(&gone);
-    let state = Arc::clone(state);
+async fn clean_up(state: &Web, gone: Vec<Uuid>) -> Result<(), ApiFailure> {
+    if let Web::Active(app) = state {
+        app.previews.sign_out(&gone);
+    }
+    let state = state.clone();
     // Goes on if the client leaves.
     blocking(move || {
         // Both, even if one fails.
@@ -315,7 +317,7 @@ fn is_token(token: &str) -> bool {
 
 /// `GET /api/devices`
 pub async fn list(
-    State(state): State<Shared>,
+    State(state): State<Web>,
     Extension(access): Extension<Access>,
 ) -> Json<Vec<DeviceInfo>> {
     Json(state.devices.list(access.device()))
@@ -324,7 +326,7 @@ pub async fn list(
 /// `POST /api/devices`, only with the main token: a device cannot make itself a second way in
 /// that would outlive its sign-out.
 pub async fn add(
-    State(state): State<Shared>,
+    State(state): State<Web>,
     Extension(access): Extension<Access>,
     body: Result<Json<NewDevice>, JsonRejection>,
 ) -> Result<(StatusCode, Json<DeviceToken>), ApiFailure> {
@@ -358,7 +360,7 @@ pub async fn add(
 
 /// `DELETE /api/devices/{id}`, where `this` is the device that asks.
 pub async fn sign_out(
-    State(state): State<Shared>,
+    State(state): State<Web>,
     Extension(access): Extension<Access>,
     connection: Option<Extension<Connection>>,
     Path(id): Path<String>,
@@ -380,7 +382,7 @@ pub async fn sign_out(
 
 /// `DELETE /api/devices`: all but the one that asks.
 pub async fn sign_out_others(
-    State(state): State<Shared>,
+    State(state): State<Web>,
     Extension(access): Extension<Access>,
     connection: Option<Extension<Connection>>,
 ) -> Reply<Vec<DeviceInfo>> {
@@ -393,7 +395,7 @@ pub async fn sign_out_others(
 }
 
 async fn end(
-    state: &Shared,
+    state: &Web,
     access: Access,
     connection: Option<Extension<Connection>>,
     gone: Vec<Uuid>,

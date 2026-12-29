@@ -32,6 +32,8 @@ Settings (environment variables win over the file):
   AGENT_AUTH_TOKEN        Required bearer token, 32 or more characters
   COCKPIT_HOST            mac (default) or server. Server mode disables wake, keep-awake,
                           clipboard, screen sharing and installing updates.
+  COCKPIT_ROLE_FILE       Optional path to the role JSON. Unset means always active.
+                          With a path but no file, the Mac is active.
   WATCH_ROOT              Where choosing a folder to open begins [~/Developer]
   CLAUDE_DIR              Claude Code's data directory [~/.claude]
   BIND_ADDR               Comma-separated loopback or private ip:port [127.0.0.1:4123]
@@ -195,6 +197,7 @@ fn run(env_file: Option<PathBuf>) -> Result<(), String> {
         let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
         let daemon = Daemon::start(config).await.map_err(|e| e.to_string())?;
         tokio::select! {
+            _ = daemon.stopping() => {}
             _ = terminate.recv() => {}
             _ = tokio::signal::ctrl_c() => {}
         }

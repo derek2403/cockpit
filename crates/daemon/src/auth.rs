@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     routes::ApiFailure,
     server::Connection,
-    state::{AppState, Shared},
+    state::{Web, WebState},
 };
 
 /// Who asks. An extension of every request that was let in.
@@ -34,7 +34,7 @@ impl Access {
     }
 }
 
-pub async fn require_token(State(state): State<Shared>, mut req: Request, next: Next) -> Response {
+pub async fn require_token(State(state): State<Web>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path();
     let is_ws = under(path, "/ws");
     if !is_ws && (!under(path, "/api") || path == "/api/health") {
@@ -73,7 +73,7 @@ pub async fn require_token(State(state): State<Shared>, mut req: Request, next: 
     res
 }
 
-fn access(state: &AppState, token: &str, connection: Option<&Connection>) -> Option<Access> {
+fn access(state: &WebState, token: &str, connection: Option<&Connection>) -> Option<Access> {
     if state.config.token.matches(token) {
         return Some(Access::Main);
     }

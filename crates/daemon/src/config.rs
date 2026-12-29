@@ -29,6 +29,7 @@ const OWN_KEYS: &[&str] = &[
     "BIND_ADDR",
     "ALLOWED_ORIGIN",
     "COCKPIT_HOST",
+    "COCKPIT_ROLE_FILE",
     "COCKPIT_STATE_DIR",
     "UI_DIR",
     "COCKPIT_TERMINAL_KEEP_MINUTES",
@@ -115,6 +116,7 @@ impl fmt::Debug for Token {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub host: HostKind,
+    pub role_file: Option<PathBuf>,
     /// Canonical.
     pub home: PathBuf,
     /// Canonical.
@@ -174,13 +176,14 @@ impl Config {
                 .filter(|v| !v.is_empty())
         };
         let home = get("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
-        let path = |key: &str, default: PathBuf| {
-            get(key).map_or(default, |raw| match raw.strip_prefix("~/") {
+        let optional_path = |key: &str| {
+            get(key).map(|raw| match raw.strip_prefix("~/") {
                 Some(rest) => home.join(rest),
                 None => cwd.join(raw),
             })
         };
 
+        let path = |key: &str, default: PathBuf| optional_path(key).unwrap_or(default);
         let watch_root = path("WATCH_ROOT", home.join("Developer"));
         let watch_root = watch_root
             .canonicalize()
@@ -210,6 +213,7 @@ impl Config {
                 Some("server") => HostKind::Server,
                 Some(_) => return Err("COCKPIT_HOST must be mac or server".into()),
             },
+            role_file: optional_path("COCKPIT_ROLE_FILE"),
             home: canonical_prefix(&home),
             watch_root,
             // Beside the default directory, but inside one set with CLAUDE_CONFIG_DIR.

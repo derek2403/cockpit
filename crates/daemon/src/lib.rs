@@ -20,6 +20,7 @@ pub mod folders;
 mod fork;
 pub mod hook;
 pub mod hooks;
+pub mod host;
 mod inventory;
 pub mod library;
 pub mod live;
@@ -69,7 +70,7 @@ use tokio::net::TcpListener;
 
 use crate::{
     config::Config,
-    state::{AppState, Shared},
+    state::{AppState, Web, WebState},
 };
 
 /// Longer than an aborted run or terminal takes to be killed.
@@ -80,7 +81,7 @@ const REBIND_EVERY: Duration = Duration::from_secs(30);
 /// A running daemon.
 pub struct Daemon {
     pub addresses: Vec<SocketAddr>,
-    state: Shared,
+    state: Web,
 }
 
 impl Daemon {
@@ -115,26 +116,35 @@ impl Daemon {
                 config.ui_dir.display()
             );
         }
-        let state = Arc::new(AppState::new(config));
-        if let Err(e) = watcher::spawn(state.clone()).await {
-            tracing::error!("live updates are off: {e}");
-        }
-        let expiring = state.clone();
-        state
-            .tasks
-            .spawn_blocking(move || uploads::clean_up(&expiring.config.state_dir));
-        if state.config.host == protocol::HostKind::Mac {
-            state.tasks.spawn(mac::keep_awake(state.clone()));
-            state.tasks.spawn(wake::keep(state.clone()));
-        }
-        state.tasks.spawn(schedule::keep(state.clone()));
-        let changed = state.runner.agent_changes();
-        state
-            .tasks
-            .spawn(chat::agent_updates(state.clone(), changed));
-        for listener in &listeners {
-            state.brain.tools.listen(listener.local_addr()?);
-        }
+        // Hold the role lock through startup so a switch cannot race work loading.
+        let locked = host::read(config.role_file.clone()).await?;
+        let role = locked.as_ref().and_then(|file| file.role.clone());
+        let web = WebState::new(config, role);
+        let state = if web.config.host == web.active() {
+            let state = Arc::new(AppState::new(web));
+            if let Err(e) = watcher::spawn(state.clone()).await {
+                tracing::error!("live updates are off: {e}");
+            }
+            let expiring = state.clone();
+            state
+                .tasks
+                .spawn_blocking(move || uploads::clean_up(&expiring.config.state_dir));
+            if state.config.host == protocol::HostKind::Mac {
+                state.tasks.spawn(mac::keep_awake(state.clone()));
+                state.tasks.spawn(wake::keep(state.clone()));
+            }
+            state.tasks.spawn(schedule::keep(state.clone()));
+            let changed = state.runner.agent_changes();
+            state
+                .tasks
+                .spawn(chat::agent_updates(state.clone(), changed));
+            for listener in &listeners {
+                state.brain.tools.listen(listener.local_addr()?);
+            }
+            Web::Active(state)
+        } else {
+            Web::Standby(Arc::new(web))
+        };
         let router = routes::router(state.clone());
         let mut addresses = Vec::new();
         for listener in listeners {
@@ -142,12 +152,22 @@ impl Daemon {
             addresses.push(address);
             serve(&state, router.clone(), listener, address);
         }
-        previews::begin(&state, &addresses);
+        if let Web::Active(app) = &state {
+            previews::begin(app, &addresses);
+        }
+        if let Some(file) = locked {
+            drop(file);
+            state.tasks.spawn(host::watch(state.clone()));
+        }
         for (address, e) in absent {
             tracing::warn!("{address} is not available yet ({e}); will keep trying");
             tokio::spawn(bind_later(state.clone(), router.clone(), address));
         }
         Ok(Self { addresses, state })
+    }
+
+    pub async fn stopping(&self) {
+        self.state.shutdown.cancelled().await;
     }
 
     /// Stops accepting, aborts runs, hangs up terminals and waits for all of that.
@@ -163,14 +183,14 @@ impl Daemon {
     }
 }
 
-fn serve(state: &Shared, router: Router, listener: TcpListener, address: SocketAddr) {
+fn serve(state: &Web, router: Router, listener: TcpListener, address: SocketAddr) {
     tracing::info!("listening on http://{address}");
     state
         .tasks
         .spawn(server::serve(state.clone(), router, listener));
 }
 
-async fn bind_later(state: Shared, router: Router, address: SocketAddr) {
+async fn bind_later(state: Web, router: Router, address: SocketAddr) {
     loop {
         tokio::select! {
             () = state.shutdown.cancelled() => return,

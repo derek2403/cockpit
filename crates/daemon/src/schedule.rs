@@ -464,7 +464,10 @@ mod tests {
             };
             Some(value.to_str().unwrap().to_owned())
         });
-        Arc::new(AppState::new(config.unwrap()))
+        Arc::new(AppState::new(crate::state::WebState::new(
+            config.unwrap(),
+            None,
+        )))
     }
 
     #[tokio::test]

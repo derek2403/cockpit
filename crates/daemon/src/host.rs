@@ -1,0 +1,297 @@
+//! The copy process and cockpit coordinate via flock on a stable sibling of
+//! the role file. The role itself is replaced, so locking its inode would race.
+
+use std::{
+    fs::{self, File},
+    io,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use axum::{Json, extract::State, http::StatusCode};
+use protocol::HostKind;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{
+    routes::{ApiFailure, Reply, blocking},
+    state::{Web, WebState, now_ms, write_private},
+};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    Active,
+    Returning,
+    Split,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Role {
+    pub active: HostKind,
+    pub switch: String,
+    pub parent: Option<String>,
+    pub base: Option<String>,
+    pub phase: Phase,
+    pub at_ms: u64,
+    pub earlier: Vec<String>,
+}
+
+impl WebState {
+    pub fn active(&self) -> HostKind {
+        match &self.role {
+            Some(role) => role.active,
+            None if self.config.role_file.is_some() => HostKind::Mac,
+            None => self.config.host,
+        }
+    }
+}
+
+pub(crate) struct Locked {
+    _lock: File,
+    pub role: Option<Role>,
+}
+
+fn locked(path: &Path, write: bool) -> io::Result<Locked> {
+    if matches!(
+        path.file_name().and_then(|s| s.to_str()),
+        None | Some("lock" | "status.json")
+    ) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid COCKPIT_ROLE_FILE",
+        ));
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path.parent().unwrap())?;
+    let lock = File::options()
+        .read(true)
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path.with_file_name("lock"))?;
+    if write {
+        lock.lock()?;
+    } else {
+        lock.lock_shared()?;
+    }
+    let role = read_json::<Role>(path)?;
+    if role.as_ref().is_some_and(|r| r.switch.is_empty()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty switch id",
+        ));
+    }
+    Ok(Locked { _lock: lock, role })
+}
+
+/// Only absence has a default. A dangling link or pipe must not make the
+/// Mac active or stall the role monitor.
+fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    let file = match File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular file",
+        ));
+    }
+    serde_json::from_reader(io::BufReader::new(file))
+        .map(Some)
+        .map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid JSON in {}: {e}", path.display()),
+            )
+        })
+}
+
+/// Compare and replace under one exclusive lock. A stale decision must never
+/// overwrite a switch made by the other host.
+pub fn switch(
+    path: &Path,
+    expected: Option<&str>,
+    active: HostKind,
+    phase: Phase,
+    base: Option<String>,
+) -> io::Result<Role> {
+    let current = locked(path, true)?;
+    let parent = current.role.as_ref().map(|r| r.switch.clone());
+    if parent.as_deref() != expected {
+        return Err(io::Error::other("the active host changed meanwhile"));
+    }
+    let mut earlier = current.role.map(|r| r.earlier).unwrap_or_default();
+    earlier.extend(parent.iter().cloned());
+    let role = Role {
+        active,
+        switch: Uuid::new_v4().to_string(),
+        parent,
+        base,
+        phase,
+        at_ms: now_ms(),
+        earlier,
+    };
+    write_private(path, &serde_json::to_vec(&role)?)?;
+    Ok(role)
+}
+
+pub(crate) async fn read(path: Option<PathBuf>) -> io::Result<Option<Locked>> {
+    let Some(path) = path else { return Ok(None) };
+    tokio::task::spawn_blocking(move || locked(&path, false))
+        .await?
+        .map(Some)
+}
+
+/// The supervisor restarts us. Never promote a running standby in place.
+pub(crate) async fn watch(state: Web) {
+    loop {
+        tokio::select! {
+            () = state.shutdown.cancelled() => return,
+            () = tokio::time::sleep(Duration::from_millis(500)) => {}
+        }
+        let next = tokio::select! {
+            () = state.shutdown.cancelled() => return,
+            next = read(state.config.role_file.clone()) => next,
+        };
+        match next {
+            Ok(Some(file)) if file.role == state.role => continue,
+            Ok(_) => tracing::info!("host role changed"),
+            Err(e) => tracing::error!("cannot confirm host role: {e}"),
+        }
+        state.shutdown.cancel();
+        return;
+    }
+}
+
+pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
+    // The copy process updates status independently, without switching roles.
+    let status = if let Some(path) = &state.config.role_file {
+        let path = path.with_file_name("status.json");
+        blocking(move || read_json::<Value>(&path))
+            .await?
+            .map_err(|_| {
+                ApiFailure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Cannot read the copy status".into(),
+                )
+            })?
+    } else {
+        None
+    };
+    let role = state.role.as_ref();
+    Ok(Json(json!({
+        "host": state.config.host,
+        "active": state.active(),
+        "phase": role.map_or(Phase::Active, |r| r.phase),
+        "at_ms": role.map(|r| r.at_ms),
+        "status": status,
+    })))
+}
+
+pub(crate) async fn standby(State(state): State<Web>) -> ApiFailure {
+    let active = match state.active() {
+        HostKind::Mac => "the Mac",
+        HostKind::Server => "the server",
+    };
+    ApiFailure(
+        StatusCode::CONFLICT,
+        format!("This host is on standby because {active} is active."),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn switches_replace_the_file_and_keep_the_whole_ancestry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("role.json");
+        let first = switch(
+            &path,
+            None,
+            HostKind::Server,
+            Phase::Active,
+            Some("copy".into()),
+        )
+        .unwrap();
+        assert!(first.parent.is_none() && first.earlier.is_empty());
+        assert_eq!(first.base.as_deref(), Some("copy"));
+        let old = File::open(&path).unwrap();
+        let second = switch(
+            &path,
+            Some(&first.switch),
+            HostKind::Server,
+            Phase::Returning,
+            first.base.clone(),
+        )
+        .unwrap();
+        assert_ne!(
+            old.metadata().unwrap().ino(),
+            path.metadata().unwrap().ino()
+        );
+        assert_ne!(first.switch, second.switch);
+        // A stale writer cannot overwrite a newer switch.
+        assert!(
+            switch(
+                &path,
+                Some(&first.switch),
+                HostKind::Mac,
+                Phase::Active,
+                None
+            )
+            .is_err()
+        );
+        let third = switch(
+            &path,
+            Some(&second.switch),
+            HostKind::Mac,
+            Phase::Active,
+            None,
+        )
+        .unwrap();
+        assert_eq!(third.parent.as_ref(), Some(&second.switch));
+        assert_eq!(third.earlier, [first.switch, second.switch]);
+        assert_eq!(locked(&path, false).unwrap().role, Some(third));
+    }
+
+    #[test]
+    fn readers_and_writers_lock_the_sibling_and_bad_roles_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("role.json");
+        let reader = locked(&path, false).unwrap();
+        assert!(reader.role.is_none());
+        let other = File::open(dir.path().join("lock")).unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(reader);
+        let writer = locked(&path, true).unwrap();
+        assert!(matches!(
+            other.try_lock_shared(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        std::os::unix::fs::symlink("missing", &path).unwrap();
+        drop(writer);
+        assert!(locked(&path, false).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"invalid").unwrap();
+        assert!(locked(&path, false).is_err());
+        assert!(switch(&path, None, HostKind::Mac, Phase::Active, None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"invalid");
+    }
+}

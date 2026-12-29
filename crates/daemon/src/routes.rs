@@ -31,7 +31,7 @@ use crate::{
     outside, previews,
     prompts::Refusal,
     push, schedule, screen, sessions,
-    state::Shared,
+    state::{Shared, Web},
     terminal::{self, Caller, Target},
     transcript::{self, HistoryError, Page},
     ui, uploads, wake,
@@ -60,7 +60,7 @@ impl IntoResponse for ApiFailure {
 
 pub type Reply<T> = Result<Json<T>, ApiFailure>;
 
-pub fn router(state: Shared) -> Router {
+fn work(state: Shared) -> Router<Web> {
     // Refuse before extracting a body or upgrading a socket, inside the token check.
     let mac_only = |route: MethodRouter<Shared>| match state.config.host {
         HostKind::Mac => route,
@@ -105,7 +105,6 @@ pub fn router(state: Shared) -> Router {
                 .post(crate::brain::change)
                 .layer(DefaultBodyLimit::max(MAX_JOB_BODY)),
         )
-        .route("/api/health", get(health))
         .route("/api/codex/models", get(crate::codex::models))
         .route("/api/codex/usage", get(crate::codex::usage))
         .route("/api/usage", get(usage))
@@ -161,21 +160,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/previews/{port}", delete(previews::stop))
         .route("/api/terminals", get(terminals))
         .route("/api/terminals/{id}", delete(end_terminal))
-        .route(
-            "/api/push",
-            get(push::key)
-                .post(push::subscribe)
-                .delete(push::unsubscribe),
-        )
         .route("/api/push/test", post(push::test))
-        .route(
-            "/api/devices",
-            get(devices::list)
-                .post(devices::add)
-                .delete(devices::sign_out_others)
-                .layer(DefaultBodyLimit::max(devices::MAX_BODY)),
-        )
-        .route("/api/devices/{id}", delete(devices::sign_out))
         .route(
             "/api/hooks/permission",
             post(outside::ask).layer(DefaultBodyLimit::max(outside::MAX_EVENT)),
@@ -231,7 +216,7 @@ pub fn router(state: Shared) -> Router {
         .route("/ws", any(unknown))
         .route("/ws/{*rest}", any(unknown));
 
-    let mut router = Router::new()
+    Router::new()
         .merge(api)
         .merge(sockets)
         .route(
@@ -240,14 +225,53 @@ pub fn router(state: Shared) -> Router {
         )
         // Without the token, for `<video>` and downloads: the ticket in it is the key.
         .route("/files/{ticket}", get(files::serve))
-        .method_not_allowed_fallback(|| async {
-            ApiFailure(StatusCode::METHOD_NOT_ALLOWED, "method not allowed".into())
-        })
-        .fallback(ui::serve)
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            auth::require_token,
-        ));
+        .with_state(state)
+}
+
+pub fn router(state: Web) -> Router {
+    let common = Router::new()
+        .route("/api/health", get(health))
+        .route("/api/host", get(crate::host::get))
+        .route(
+            "/api/push",
+            get(push::key)
+                .post(push::subscribe)
+                .delete(push::unsubscribe),
+        )
+        .route(
+            "/api/devices",
+            get(devices::list)
+                .post(devices::add)
+                .delete(devices::sign_out_others)
+                .layer(DefaultBodyLimit::max(devices::MAX_BODY)),
+        )
+        .layer(CompressionLayer::new());
+    let auth = middleware::from_fn_with_state(state.clone(), auth::require_token);
+    let mut router = match &state {
+        Web::Active(app) => common
+            .merge(work(app.clone()))
+            .route(
+                "/api/devices/{id}",
+                delete(devices::sign_out).layer(CompressionLayer::new()),
+            )
+            .method_not_allowed_fallback(|| async {
+                ApiFailure(StatusCode::METHOD_NOT_ALLOWED, "method not allowed".into())
+            })
+            .fallback(ui::serve)
+            .layer(auth),
+        // Only the common routes take credentials. Reject everything else before
+        // decoding any body, ticket, tool request or WebSocket upgrade.
+        Web::Standby(_) => common
+            .layer(auth)
+            .route("/api", any(crate::host::standby))
+            .route("/api/{*rest}", any(crate::host::standby))
+            .route("/ws", any(crate::host::standby))
+            .route("/ws/{*rest}", any(crate::host::standby))
+            .route("/files/{*rest}", any(crate::host::standby))
+            .route("/brain/mcp", any(crate::host::standby))
+            .method_not_allowed_fallback(crate::host::standby)
+            .fallback(get(ui::serve).fallback(crate::host::standby)),
+    };
     if let Some(cors) = cors(&state.config.allowed_origins) {
         // Outside the token check: a preflight cannot carry the header.
         router = router.layer(cors);
@@ -292,7 +316,7 @@ async fn unknown() -> ApiFailure {
     ApiFailure(StatusCode::NOT_FOUND, "no such endpoint".into())
 }
 
-async fn health(State(state): State<Shared>) -> Json<Health> {
+async fn health(State(state): State<Web>) -> Json<Health> {
     Json(Health {
         host: state.config.host,
         status: "ok".into(),

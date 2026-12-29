@@ -33,7 +33,7 @@ use crate::{
     devices::Devices,
     folders,
     routes::ApiFailure,
-    state::{AppState, Shared, lock, now_ms, write_private},
+    state::{AppState, Shared, Web, lock, now_ms, write_private},
 };
 use crypto::VapidKey;
 
@@ -413,7 +413,7 @@ fn contact(config: &Config) -> Option<&str> {
 }
 
 /// `GET /api/push`
-pub async fn key(State(state): State<Shared>) -> Result<Json<PushKey>, ApiFailure> {
+pub async fn key(State(state): State<Web>) -> Result<Json<PushKey>, ApiFailure> {
     let key = blocking(move || state.push.key()).await?.map_err(unsaved)?;
     Ok(Json(PushKey {
         public_key: key.public(),
@@ -422,7 +422,7 @@ pub async fn key(State(state): State<Shared>) -> Result<Json<PushKey>, ApiFailur
 
 /// `POST /api/push`
 pub async fn subscribe(
-    State(state): State<Shared>,
+    State(state): State<Web>,
     Extension(access): Extension<Access>,
     body: Result<Json<PushDevice>, JsonRejection>,
 ) -> Result<StatusCode, ApiFailure> {
@@ -451,7 +451,7 @@ pub async fn subscribe(
 
 /// `DELETE /api/push`
 pub async fn unsubscribe(
-    State(state): State<Shared>,
+    State(state): State<Web>,
     target: Result<Json<PushTarget>, JsonRejection>,
 ) -> Result<StatusCode, ApiFailure> {
     let target = parsed(target)?;

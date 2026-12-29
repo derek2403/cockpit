@@ -25,7 +25,7 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-use crate::state::{Shared, lock, now_ms};
+use crate::state::{Web, lock, now_ms};
 
 /// For a whole request head. An idle keep-alive connection is closed after this, too.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -162,7 +162,7 @@ impl Connection {
 }
 
 /// Serves until shutdown.
-pub async fn serve(state: Shared, router: Router, listener: TcpListener) {
+pub async fn serve(state: Web, router: Router, listener: TcpListener) {
     let mut failing = false;
     loop {
         let accepted = tokio::select! {
@@ -195,7 +195,7 @@ pub async fn serve(state: Shared, router: Router, listener: TcpListener) {
     }
 }
 
-async fn connection(state: Shared, router: Router, stream: TcpStream) {
+async fn connection(state: Web, router: Router, stream: TcpStream) {
     let local = stream.local_addr().ok();
     let (id, peer) = state.guests.admit();
     let this = Connection {

@@ -1701,6 +1701,7 @@ async fn tasks_are_followed_live_and_in_history() {
 
 mod brain;
 mod command_menu;
+mod host;
 mod single_task;
 
 /// Waits until this is at work: tasks, each with its agents, as `w(One,Two) a`.

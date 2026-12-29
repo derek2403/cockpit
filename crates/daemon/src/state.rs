@@ -45,8 +45,57 @@ use crate::{
 
 pub type Shared = Arc<AppState>;
 
-pub struct AppState {
+/// Everything needed for the page, authentication and notifications on either host.
+pub struct WebState {
+    pub role: Option<crate::host::Role>,
     pub config: Config,
+    pub push: PushStore,
+    pub devices: Devices,
+    pub guests: Guests,
+    /// Cancelled once when the daemon stops.
+    pub shutdown: CancellationToken,
+    /// Runs, terminals and other work that shutdown waits for.
+    pub tasks: TaskTracker,
+    pub script_hashes: ScriptHashes,
+    pub started: Instant,
+}
+
+impl WebState {
+    pub fn new(config: Config, role: Option<crate::host::Role>) -> Self {
+        let devices = Devices::load(&config);
+        Self {
+            role,
+            push: PushStore::load(&config, &devices),
+            devices,
+            guests: Guests::default(),
+            shutdown: CancellationToken::new(),
+            tasks: TaskTracker::new(),
+            script_hashes: ScriptHashes::default(),
+            started: Instant::now(),
+            config,
+        }
+    }
+}
+
+/// A standby daemon has no work state, even behind its HTTP handlers.
+#[derive(Clone)]
+pub enum Web {
+    Active(Shared),
+    Standby(Arc<WebState>),
+}
+
+impl std::ops::Deref for Web {
+    type Target = WebState;
+    fn deref(&self) -> &WebState {
+        match self {
+            Self::Active(app) => &app.web,
+            Self::Standby(web) => web,
+        }
+    }
+}
+
+pub struct AppState {
+    web: WebState,
     pub(crate) codex_cursors: crate::codex::Cursors,
     pub(crate) codex_index: crate::codex::Index,
     pub(crate) codex: crate::codex::Server,
@@ -71,35 +120,33 @@ pub struct AppState {
     pub prompts: PromptStore,
     pub jobs: JobStore,
     pub previews: PreviewStore,
-    pub push: PushStore,
-    pub devices: Devices,
     pub mac: Mac,
     pub wake: Wake,
     pub updates: crate::update::Updates,
     pub screens: Screens,
-    pub guests: Guests,
     pub transcripts: TranscriptCache,
     pub events: broadcast::Sender<DashboardEvent>,
     pub stir: Stir,
-    /// Cancelled once when the daemon stops.
-    pub shutdown: CancellationToken,
-    /// Runs, terminals and other work that shutdown waits for.
-    pub tasks: TaskTracker,
-    pub script_hashes: ScriptHashes,
     /// Limits how many transcripts are read at once.
     pub scan_slots: Semaphore,
-    pub started: Instant,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = WebState;
+    fn deref(&self) -> &WebState {
+        &self.web
+    }
 }
 
 impl AppState {
-    pub fn new(config: Config) -> Self {
-        let devices = Devices::load(&config);
+    pub fn new(web: WebState) -> Self {
+        let config = &web.config;
         Self {
             usage: UsageStore::load(&config.state_dir),
             windows: WindowStore::load(&config.state_dir),
             settings: Settings::new(&config.claude_dir),
-            trust: TrustStore::new(&config),
-            opened: OpenFolders::load(&config),
+            trust: TrustStore::new(config),
+            opened: OpenFolders::load(config),
             tickets: Tickets::default(),
             flags: FlagStore::load(&config.state_dir),
             mentions: Mentions::default(),
@@ -107,14 +154,11 @@ impl AppState {
             inventory: crate::inventory::Claude::load(&config.state_dir),
             prompts: PromptStore::load(&config.state_dir),
             jobs: JobStore::load(&config.state_dir),
-            previews: PreviewStore::load(&config),
-            push: PushStore::load(&config, &devices),
-            devices,
+            previews: PreviewStore::load(config),
             mac: Mac::load(&config.state_dir),
             wake: Wake::load(&config.state_dir),
             updates: Default::default(),
             screens: Screens::default(),
-            guests: Guests::default(),
             codex_cursors: Default::default(),
             codex_index: Default::default(),
             codex: Default::default(),
@@ -129,12 +173,8 @@ impl AppState {
             transcripts: TranscriptCache::default(),
             events: broadcast::channel(256).0,
             stir: Stir::default(),
-            shutdown: CancellationToken::new(),
-            tasks: TaskTracker::new(),
-            script_hashes: ScriptHashes::default(),
             scan_slots: Semaphore::new(4),
-            started: Instant::now(),
-            config,
+            web,
         }
     }
 
