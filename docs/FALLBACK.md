@@ -4,7 +4,7 @@ A server can hold a fresh copy of this Mac's projects, chats and cockpit data, s
 on there when the Mac is down. The copies are made every 5 minutes, with a history, and a
 [container](#the-container) on the server has the Mac's tools to work on them. It runs
 [cockpit](#cockpit-in-the-container) on standby, at the Mac's version.
-The daemons can exchange role information. Automatic takeover is disabled.
+You switch by hand, with *Take over* and *Return to Mac*.
 
 **The copies are not encrypted.** Code, chats and `.env` files can be read by whoever controls the
 server or holds its disks. Wallet keys are left out, see [below](#wallet-keys).
@@ -66,12 +66,19 @@ Never copied: `~/.cockpit/env` and `signing`; in the state folder `devices.json`
 
 ### Wallet keys
 
-- In `.env` files the value of a wallet key is blank: a private key in hex or base58 under a name
-  such as `..._KEY`, a Solana key array or a recovery phrase. **After a restore these must be filled in by hand.**
-- Files that are a whole Solana keypair or Ethereum keystore, and `keyshare*.json` and
-  `share-p*.json`, are left out.
+- In `.env` files the value of a wallet key is blank: a private key in hex under a name such as
+  `..._KEY`, `..._PK` or `DEPLOYER_...`, one in base58 or in Sui's form under any name, a Solana key
+  array or a recovery phrase. **After a restore these must be filled in by hand.**
+- Files that are nothing but a key, a recovery phrase, a Solana keypair or an Ethereum keystore, and
+  `keyshare*.json` and `share-p*.json`, are left out.
 - Where a chat, a state file or a Codex database quotes such a key, its characters are overwritten
-  with `1` or `0`. The file keeps its length, but is not identical to the Mac's.
+  with `1` or `0`. The same goes for PEM keys, and for sign-ins that show what they are, such as those of
+  Claude, GitHub, npm and Tailscale. The file keeps its length, but is not identical to the Mac's.
+- In project files below 5 MB this is done for every key of an `.env` file, and for what is named
+  as a private key. Passwords in the addresses of a `.git/config` are overwritten too.
+- A hex or base58 key stays hidden after it has left its `.env` file. `known-keys.json` on the Mac
+  holds SHA-256 fingerprints for that, not the keys.
+- An `.env` file that cannot be read stops the copy, as its keys could not be found elsewhere.
 - `status.json` lists under `withheld` which files in projects lost what, by name only.
 - This goes by patterns. It cannot see a key that is committed to git, is inside an image or an
   archive, or is written in an unusual way.
@@ -193,7 +200,9 @@ since startup. Public `/api/health` gives the host kind and omits the role.
 
 ### Take over
 
-The button on the standby server works only with `COCKPIT_TAKE_OVER=on` in `BASE/.env`.
+The button on the standby server works only with `COCKPIT_TAKE_OVER=on` in `BASE/.env`. The Mac needs
+the same line in `~/.cockpit/env`. Without it the Mac stays active, whatever the server says. If the
+Mac is ever stuck on standby, remove that line and `~/.cockpit/standby/role.json`, and restart cockpit.
 
 - **The Mac answers:** it ends its work, sends a last copy, waiting up to 5 minutes for one that is
   running, and goes on standby. The server starts only once that copy is in `home`.
@@ -257,7 +266,8 @@ imported tips by copy ID. Each copy has `heads/<branch>`, `stashes/<number>`
 branches, index and stash list alone.
 
 Review the details before confirming. They list differing `.env` paths without
-showing values. Existing Mac `.env` files are never replaced. If two names in
+showing values. Existing Mac `.env` files, `.git/config` and git hooks are never replaced, and hooks
+from the server do not come along. If two names in
 a project differ only by case, the Mac skips that project. The server records
 its copy ID in `HISTORY/case-conflicts.json` and keeps the full snapshot even
 after confirmation.
