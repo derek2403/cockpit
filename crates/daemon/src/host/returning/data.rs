@@ -145,7 +145,7 @@ fn state(home: &Path, source: &Path, path: &Path) -> io::Result<Decision> {
         (false, true) => "Kept the Mac deletion and saved the server file separately.",
         (false, false) => "Deleted on both hosts.",
     });
-    if path.extension().is_some_and(|s| s == "json") {
+    if path.starts_with(".cockpit") && path.extension().is_some_and(|s| s == "json") {
         let read = |file: &Path| -> io::Result<Value> {
             Ok(serde_json::from_reader(BufReader::new(safe_fs::open(
                 file,

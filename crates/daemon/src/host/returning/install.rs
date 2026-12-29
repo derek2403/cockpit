@@ -23,6 +23,10 @@ pub(super) struct Snapshot {
     pub base: Arc<Manifest>,
     pub server: Arc<Manifest>,
     local: BTreeMap<PathBuf, u64>,
+    /// Left out of copies by the user's settings.
+    skip: BTreeSet<PathBuf>,
+    /// Linked checkouts inside build folders, which copies hold nevertheless.
+    trees: BTreeSet<PathBuf>,
 }
 pub(super) fn is_env(path: &Path) -> bool {
     path.file_name()
@@ -39,7 +43,7 @@ pub(super) fn excluded(path: &Path) -> bool {
 }
 
 impl Snapshot {
-    pub fn load(root: &Path) -> Result<Self, ApiFailure> {
+    pub fn load(root: &Path, home: &Path) -> Result<Self, ApiFailure> {
         let read = |name: &str| {
             read_json::<Manifest>(&root.join(name).join("manifest.json"))
                 .map_err(failed)?
@@ -47,6 +51,24 @@ impl Snapshot {
         };
         let server = read("final")?;
         let base = read("base")?;
+        #[derive(Deserialize, Default)]
+        struct Settings {
+            #[serde(default)]
+            skip: BTreeSet<PathBuf>,
+        }
+        let skip = read_json::<Settings>(&home.join(".cockpit/standby/settings.json"))
+            .map_err(failed)?
+            .unwrap_or_default()
+            .skip;
+        let trees = server
+            .files
+            .iter()
+            .chain(&base.files)
+            .filter(|(p, e)| e.0 == 'f' && p.ends_with(".git"))
+            .filter_map(|(p, _)| p.parent())
+            .filter(|p| excluded(p) || skip.iter().any(|s| p.starts_with(s)))
+            .map(Path::to_owned)
+            .collect();
         let local = read_json(&root.join("local.json"))
             .map_err(failed)?
             .ok_or_else(internal)?;
@@ -55,6 +77,8 @@ impl Snapshot {
             base: Arc::new(base),
             server: Arc::new(server),
             local,
+            skip,
+            trees,
         })
     }
 
@@ -62,8 +86,10 @@ impl Snapshot {
         let base = Arc::get_mut(&mut self.base).ok_or_else(internal)?;
         let server = Arc::get_mut(&mut self.server).ok_or_else(internal)?;
         for (path, size) in &self.local {
-            if let Some(entry) = base.files.get_mut(path) {
-                entry.3 = *size;
+            for files in [&mut base.files, &mut server.files] {
+                if let Some(entry) = files.get_mut(path) {
+                    entry.3 = *size;
+                }
             }
         }
         Ok(())
@@ -140,13 +166,16 @@ impl Snapshot {
     pub fn supported(&self, part: &Part) -> bool {
         if let Part::Project(root) = part {
             // Never replace a root shared by several projects or overwrite
-            // private values removed by the copy engine.
-            return !self
-                .base
-                .withheld
-                .keys()
-                .chain(self.server.withheld.keys())
-                .any(|p| p.starts_with(root) && !self.local.contains_key(p));
+            // private values removed by the copy engine. A broken repository
+            // is for the user to look at.
+            return root.components().count() > 1
+                && !self.server.unchecked.contains(root)
+                && !self
+                    .base
+                    .withheld
+                    .keys()
+                    .chain(self.server.withheld.keys())
+                    .any(|p| p.starts_with(root) && !self.local.contains_key(p));
         }
         true
     }
@@ -207,11 +236,14 @@ impl Snapshot {
             let stage = source.parent().unwrap().join(Uuid::new_v4().to_string());
             let project = matches!(part,Part::Project(root) if root==&rel);
             if self.server.files.contains_key(&rel) {
-                if project && before.is_some() {
-                    clone_to(&path, &stage)?;
-                    self.overlay(&stage, source, &rel)?;
+                let from = if project && before.is_some() {
+                    &path
                 } else {
-                    clone_to(&source.join(&rel), &stage)?;
+                    &source.join(&rel)
+                };
+                clone_to(from, &stage)?;
+                if project && stage.symlink_metadata()?.is_dir() {
+                    self.overlay(&stage, source, &rel)?;
                 }
                 for (p, entry) in self
                     .server
@@ -219,7 +251,7 @@ impl Snapshot {
                     .range(rel.clone()..)
                     .take_while(|(p, _)| p.starts_with(&rel))
                 {
-                    if (excluded(p)
+                    if (self.left_out(p)
                         || is_env(p)
                         || p.ends_with(".DS_Store")
                         || self.local.contains_key(p))
@@ -262,7 +294,7 @@ impl Snapshot {
         for item in fs::read_dir(stage)? {
             let item = item?;
             let p = rel.join(item.file_name());
-            if excluded(&p)
+            if self.left_out(&p)
                 || is_env(&p)
                 || item.file_name() == ".DS_Store"
                 || self.local.contains_key(&p)
@@ -272,7 +304,12 @@ impl Snapshot {
             let target = item.path();
             if item.file_type()?.is_dir() {
                 self.overlay(&target, source, &p)?;
-                if self.server.files.get(&p).is_none_or(|e| e.0 != 'd') {
+                let wanted = self.server.files.get(&p).map(|e| e.0);
+                if wanted.is_some_and(|kind| kind != 'd') {
+                    // Only build products are left in this clone. The folder
+                    // itself stays whole in the backup of the project.
+                    fs::remove_dir_all(&target)?;
+                } else if wanted.is_none() {
                     match safe_fs::remove_dir(&target) {
                         Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => (),
                         result => result?,
@@ -300,7 +337,7 @@ impl Snapshot {
             .take_while(|(p, _)| p.starts_with(rel))
         {
             if p.parent() != Some(rel)
-                || excluded(p)
+                || self.left_out(p)
                 || p.ends_with(".DS_Store")
                 || self.local.contains_key(p)
             {
@@ -314,7 +351,7 @@ impl Snapshot {
                 safe_fs::create_dir(&dest)?;
                 self.overlay(&dest, source, p)?;
             } else {
-                clone_to(&source.join(p), &dest)?;
+                clone_to(&self.arrived(source, p), &dest)?;
             }
         }
         Ok(())

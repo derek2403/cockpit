@@ -385,3 +385,24 @@ async fn comparison_does_not_run_hooks_or_refresh_the_index() {
     assert!(!app.join("ran").exists() && !c.mac.join("ran").exists());
     assert_eq!(fs::read(index).unwrap(), before);
 }
+
+#[test]
+fn a_database_whose_newest_pages_are_only_in_the_log_is_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let rel = Path::new(".codex/state_5.sqlite");
+    write(dir.path(), ".codex/state_5.sqlite", "short");
+    write(dir.path(), ".codex/state_5.sqlite-wal", "newest pages");
+    let time = |name: &str| {
+        let meta = dir.path().join(name).symlink_metadata().unwrap();
+        meta.mtime() * 1_000_000_000 + meta.mtime_nsec()
+    };
+    let newest = time(".codex/state_5.sqlite").max(time(".codex/state_5.sqlite-wal"));
+    let meta = dir.path().join(rel).symlink_metadata().unwrap();
+    for (at, unchanged) in [(newest, true), (newest - 1, false)] {
+        let entry = Entry('f', 0o600, at, 4096, "of the whole database".into());
+        assert_eq!(
+            same(dir.path(), dir.path(), rel, &entry, &meta).unwrap(),
+            unchanged
+        );
+    }
+}

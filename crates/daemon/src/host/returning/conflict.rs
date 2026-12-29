@@ -294,6 +294,7 @@ fn stage(
         handled.insert(link.admin);
     }
     let mut imports = vec![];
+    let mut gone = vec![];
     for (dir, repo) in server.projects.get(root).into_iter().flatten() {
         if !relative(dir) || !dir.iter().any(|n| n == ".git") {
             return Err(invalid());
@@ -302,8 +303,15 @@ fn stage(
             continue;
         }
         for (name, _) in repo.links() {
-            if !handled.contains(&dir.join("worktrees").join(name)) {
-                return Err(invalid());
+            let admin = dir.join("worktrees").join(name);
+            if !handled.contains(&admin) {
+                // Its checkout is in no copy: deleted, or outside the copied
+                // folders. The commits are imported below.
+                if !relative(&admin) || !stage.join(&admin).symlink_metadata()?.is_dir() {
+                    return Err(invalid());
+                }
+                fs::remove_dir_all(stage.join(&admin))?;
+                gone.push(name.to_owned());
             }
         }
         let mac = home.join(root).join(dir);
@@ -322,11 +330,17 @@ fn stage(
             imports.push(Import::new(scratch, &stage.join(dir), mac, tips)?);
         }
     }
-    let note = format!(
+    let mut note = format!(
         "{} — server version saved in ~/{}",
         root.display(),
         rel.display()
     );
+    if !gone.is_empty() {
+        note += &format!(
+            ". Without the files of these worktrees: {}",
+            gone.join(", ")
+        );
+    }
     Ok((Exchange::publish(rel, stage)?, imports, note))
 }
 
@@ -374,6 +388,9 @@ impl Import {
         {
             return Err(failed(invalid()));
         }
+        // Locks of an import that was cut off. Only this import writes here.
+        let refs = self.mac.join("refs/cockpit/server").join(id);
+        blocking(move || unlock(&refs)).await?.map_err(failed)?;
         let mut cmd = Git::for_web(state, home)?.reading(None);
         cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -407,4 +424,21 @@ impl Import {
         }
         Ok(())
     }
+}
+
+fn unlock(dir: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            unlock(&entry.path())?;
+        } else if kind.is_file() && entry.path().extension().is_some_and(|e| e == "lock") {
+            safe_fs::remove_file(&entry.path())?;
+        }
+    }
+    Ok(())
 }

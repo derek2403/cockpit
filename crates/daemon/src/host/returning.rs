@@ -13,7 +13,7 @@ use crate::{
     peer,
     routes::{ApiFailure, Reply, blocking, internal},
     standby::compare::{self, Part, Sides},
-    state::{Web, lock, now_ms, write_private},
+    state::{Web, lock, now_ms, write_durable},
 };
 use axum::{Json, extract::State, http::StatusCode};
 use protocol::HostKind;
@@ -84,7 +84,7 @@ fn journal(state: &Web) -> PathBuf {
 }
 impl Journal {
     fn save(&self, state: &Web) -> Result<(), ApiFailure> {
-        write_private(
+        write_durable(
             &journal(state),
             &serde_json::to_vec(self).map_err(|_| internal())?,
         )
@@ -293,7 +293,7 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
             let mut installed = vec![];
             if let Some(previous) = previous {
                 let path = journal(state).with_file_name(format!("return-{}.json", Uuid::new_v4()));
-                write_private(
+                write_durable(
                     &path,
                     &serde_json::to_vec(&previous).map_err(|_| internal())?,
                 )
@@ -517,6 +517,10 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
             (_, Sides::Neither) => (Item::new("Unchanged."), vec![]),
         };
         item.unchanged = side == Sides::Neither;
+        // Claude keeps thousands of small files. Name only those that differ.
+        if item.unchanged && matches!(&part, Part::State(path) if path.starts_with(".claude")) {
+            continue;
+        }
         j.results.insert(name, item);
         if changes.is_empty() {
             continue;

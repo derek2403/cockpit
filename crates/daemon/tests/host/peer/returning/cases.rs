@@ -763,6 +763,7 @@ async fn j_a_second_outage_before_the_confirmation() {
     }
 }
 
+#[tokio::test]
 async fn k_git_status_and_fetch_are_no_change() {
     let mut p = Pair::new(|home| {
         git(
@@ -914,6 +915,20 @@ async fn n_a_last_copy_that_breaks_off_leaves_the_mac_at_work() {
 }
 
 #[tokio::test]
+async fn a_file_made_executable_on_the_server_returns() {
+    let mut p = Pair::new(|_| ());
+    let (left, right) = p.homes();
+    p.outage().await;
+    let code = right.join("Developer/app/code");
+    fs::set_permissions(&code, fs::Permissions::from_mode(0o755)).unwrap();
+    let done = tree(&right);
+    p.mac_returns().await;
+    p.go_home().await;
+    same(&tree(&left), &done);
+}
+
+/// A repository and its worktree are two folders. A stop between them must not look like a conflict.
+#[tokio::test]
 async fn a_return_stopped_between_a_repository_and_its_worktree() {
     for tree_at in ["Developer/zz-linked", "Cockpit Worktrees/linked"] {
         let mut p = Pair::new(|home| {
@@ -951,6 +966,102 @@ async fn a_return_stopped_between_a_repository_and_its_worktree() {
 }
 
 #[tokio::test]
+async fn unusual_files_neither_block_a_return_nor_get_lost() {
+    let mut p = Pair::new(|home| {
+        put(home, "Developer/notes.md", "loose");
+        put(home, "Developer/ui/lib/index", "a folder");
+        put(home, "Developer/linked_build/code", "original");
+        put(home, "Developer/wallet/code", "original");
+        put(home, ".claude/projects/app/memory/note.md", "old note");
+        let hidden = home.join("Developer/app/target/wt");
+        git(
+            home,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                hidden.to_str().unwrap(),
+            ],
+        );
+    });
+    let (left, right) = p.homes();
+    // Things no copy holds, so they are no change either.
+    put(&left, "Developer/ui/lib/node_modules/local", "local");
+    put(&left, "elsewhere/x", "x");
+    std::os::unix::fs::symlink(
+        left.join("elsewhere"),
+        left.join("Developer/linked_build/node_modules"),
+    )
+    .unwrap();
+    let key: Vec<_> = (0..64).map(|n| (n % 200).to_string()).collect();
+    put(
+        &left,
+        "Developer/wallet/deployer.json",
+        &format!("[{}]", key.join(",")),
+    );
+    assert!(p.copy(&[]));
+    p.outage().await;
+    put(&right, "Developer/notes.md", "loose on the server");
+    fs::remove_dir_all(right.join("Developer/ui/lib")).unwrap();
+    std::os::unix::fs::symlink("../app", right.join("Developer/ui/lib")).unwrap();
+    put(&right, "Developer/linked_build/code", "server");
+    put(
+        &right,
+        "Developer/app/target/wt/code",
+        "server in a build folder",
+    );
+    put(&right, ".claude/projects/app/memory/note.md", "new note");
+    put(&right, ".claude/plans/plan.md", "a plan");
+    p.mac_returns().await;
+    p.go_home().await;
+    let text = |path: &str| fs::read_to_string(left.join(path)).unwrap();
+    assert!(p.returned().is_empty(), "{:?}", p.returned());
+    assert_eq!(text("Developer/notes.md"), "loose");
+    assert!(p.result("Developer").contains("manual review"));
+    assert_eq!(
+        fs::read_link(left.join("Developer/ui/lib")).unwrap(),
+        Path::new("../app")
+    );
+    assert_eq!(text("Developer/linked_build/code"), "server");
+    assert_eq!(text("Developer/linked_build/node_modules/x"), "x");
+    assert_eq!(
+        text("Developer/app/target/wt/code"),
+        "server in a build folder"
+    );
+    assert_eq!(p.result("Developer/wallet"), "Unchanged.");
+    assert!(left.join("Developer/wallet/deployer.json").exists());
+    assert_eq!(text(".claude/projects/app/memory/note.md"), "new note");
+    assert_eq!(text(".claude/plans/plan.md"), "a plan");
+}
+
+#[tokio::test]
+async fn a_repository_in_a_folder_left_out_of_copies_survives_an_install() {
+    let mut p = Pair::new(|_| ());
+    let (left, right) = p.homes();
+    let settings = left.join(".cockpit/standby/settings.json");
+    let mut value = read(settings.clone());
+    value["skip"] = json!(["Developer/app/large"]);
+    fs::write(settings, value.to_string()).unwrap();
+    put(
+        &left,
+        "Developer/app/large/.git/HEAD",
+        "ref: refs/heads/main\n",
+    );
+    put(&left, "Developer/app/large/file", "large");
+    assert!(p.copy(&[]));
+    p.outage().await;
+    put(&right, "Developer/app/code", "server");
+    let before = below(&tree(&left), "Developer/app/large");
+    p.mac_returns().await;
+    p.go_home().await;
+    same(&below(&tree(&left), "Developer/app/large"), &before);
+    assert_eq!(
+        fs::read(left.join("Developer/app/code")).unwrap(),
+        b"server"
+    );
+}
+
 #[tokio::test]
 async fn a_conflict_with_a_lost_worktree_and_a_stale_lock_is_resolved() {
     let mut p = Pair::new(|home| {
@@ -994,6 +1105,7 @@ async fn a_conflict_with_a_lost_worktree_and_a_stale_lock_is_resolved() {
     );
 }
 
+#[tokio::test]
 async fn messages_and_jobs_the_server_dealt_with_are_not_offered_again() {
     let runs = ".cockpit/state/active-runs.json";
     let jobs = ".cockpit/state/jobs.json";
@@ -1008,6 +1120,8 @@ async fn messages_and_jobs_the_server_dealt_with_are_not_offered_again() {
     p.go_home().await;
     assert_eq!(read(left.join(runs)), json!(["from the server"]));
     assert_eq!(read(left.join(jobs)), json!(["both", "old"]));
+}
+
 #[tokio::test]
 async fn jobs_due_before_the_return_wait_for_the_user() {
     let mut p = Pair::new(|_| ());

@@ -93,6 +93,8 @@ pub(crate) struct Entry(pub char, pub u32, pub i64, pub u64, pub String);
 const ROOTS: [&str; 3] = ["Developer", "Cockpit Worktrees", "Cockpit Returned"];
 const STATE: &str = ".cockpit/state";
 const CHATS: &str = ".claude/projects";
+/// The rest of what Claude keeps and the copy carries, file by file like the state.
+const CLAUDE: [&str; 3] = [CHATS, ".claude/plans", ".claude/file-history"];
 
 type Repos = BTreeMap<PathBuf, BTreeSet<PathBuf>>;
 
@@ -262,7 +264,9 @@ fn compare_files(
         {
             match copy.files.get(path) {
                 None => Change::Gone,
-                Some(e) if entry.0 == e.0 && entry.4 == e.4 => Change::Unchanged,
+                Some(e) if entry.0 == e.0 && entry.4 == e.4 && runs(entry.1) == runs(e.1) => {
+                    Change::Unchanged
+                }
                 _ => Change::Changed,
             }
         } else {
@@ -283,6 +287,9 @@ fn compare_files(
             .or_insert(change);
     }
     for (path, meta) in scan.files {
+        if server.is_none() && base.withheld.contains_key(&path) {
+            continue; // A whole wallet file, which no copy holds.
+        }
         if let Some(key) = part(&path, meta.is_dir()) {
             report.insert(key, Change::Changed);
         }
@@ -324,8 +331,13 @@ fn part(path: &Path, directory: bool) -> Option<Part> {
             ))
         .then(|| Part::State(path.to_owned()));
     }
-    if path.starts_with(CHATS) {
-        return (!directory && name.ends_with(".jsonl")).then(|| Part::Chat(path.to_owned()));
+    if CLAUDE.iter().any(|folder| path.starts_with(folder)) {
+        let part = if path.starts_with(CHATS) && name.ends_with(".jsonl") {
+            Part::Chat
+        } else {
+            Part::State
+        };
+        return (!directory && !name.ends_with(".lock")).then(|| part(path.to_owned()));
     }
     if let Ok(rest) = path.strip_prefix(".codex") {
         return (!directory && !name.ends_with(".lock") && codex(rest)).then_some(Part::Codex);
@@ -347,6 +359,11 @@ fn part(path: &Path, directory: bool) -> Option<Part> {
         project.push(first);
     }
     Some(Part::Project(project))
+}
+
+/// Whether a file can be executed, the only part of a mode that git records.
+fn runs(mode: u32) -> bool {
+    mode & 0o111 != 0
 }
 
 fn wallet_name(name: &str) -> bool {
@@ -445,7 +462,7 @@ impl<'a> Scan<'a> {
 
     fn include(&self, path: &Path, dir: bool) -> bool {
         if path.starts_with(".claude") {
-            return path.starts_with(CHATS);
+            return CLAUDE.iter().any(|folder| path.starts_with(folder));
         }
         if path.starts_with(".cockpit") {
             return path.starts_with(STATE);
@@ -456,18 +473,28 @@ impl<'a> Scan<'a> {
         if repository::internal(path) {
             return false;
         }
-        let folders = if dir {
+        // A link in place of a build folder is left out like the folder.
+        let build = |p: &Path| {
+            matches!(
+                p.file_name().and_then(|n| n.to_str()),
+                Some("target" | "node_modules" | ".next" | ".venv" | "__pycache__")
+            )
+        };
+        let link = || {
+            (build(path) || self.skip.contains(path))
+                && self
+                    .home
+                    .join(path)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_symlink())
+        };
+        let folders = if dir || link() {
             path
         } else {
             path.parent().unwrap_or(path)
         };
         let excluded = folders.ancestors().find(|p| {
-            p.file_name().is_some_and(|n| n == ".git")
-                || self.skip.contains(*p)
-                || matches!(
-                    p.file_name().and_then(|n| n.to_str()),
-                    Some("target" | "node_modules" | ".next" | ".venv" | "__pycache__")
-                )
+            p.file_name().is_some_and(|n| n == ".git") || self.skip.contains(*p) || build(p)
         });
         // Traverse only the route to a hidden checkout and its own files.
         // Once inside it, nested build folders are excluded again.
@@ -488,12 +515,16 @@ pub(crate) fn same(
     entry: &Entry,
     meta: &Metadata,
 ) -> io::Result<bool> {
-    let Entry(kind, _mode, mtime, size, digest) = entry;
+    let Entry(kind, mode, mtime, size, digest) = entry;
     let path = home.join(rel);
     match kind {
         'd' => return Ok(meta.is_dir()),
         'l' => return Ok(meta.is_symlink() && fs::read_link(path)? == Path::new(digest)),
-        'f' if meta.is_file() => {}
+        'f' if meta.is_file() => {
+            if ROOTS.iter().any(|root| rel.starts_with(root)) && runs(meta.mode()) != runs(*mode) {
+                return Ok(false);
+            }
+        }
         _ => return Ok(false),
     }
     let modified = |m: &Metadata| m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128;
@@ -511,6 +542,11 @@ pub(crate) fn same(
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
+        }
+        // The copy has the size of the whole database. After a crash its
+        // newest pages are only in the WAL, and this file is shorter.
+        if time == i128::from(*mtime) {
+            return Ok(true);
         }
     }
     if meta.len() == *size && time == i128::from(*mtime) {
