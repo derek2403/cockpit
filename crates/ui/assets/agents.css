@@ -497,3 +497,27 @@
   .task-actions { gap:12px; flex-wrap:wrap; }
   .task-actions .task-stop { margin-left:auto; }
 }
+
+.chat-checkout, .chat-checkout label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.chat-checkout {
+  padding: 8px 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.chat-checkout :is(input, select) {
+  width: 100%;
+  min-height: 38px;
+  padding: 4px 8px;
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-size: 16px;
+}

@@ -1,5 +1,7 @@
 //! The chat on screen in the top bar: folder, session picker and new chat.
 
+mod checkout;
+
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
@@ -242,21 +244,7 @@ pub fn ChatBar() -> impl IntoView {
     };
     let list = move || {
         if choosing.get() {
-            let last = cockpit.last_agent();
-            let agents = [Agent::Claude, Agent::Codex];
-            let buttons = agents.into_iter().map(|agent| view! {
-                <li class="session-row">
-                    <button type="button" class="session" aria-current=(last == agent).then_some("true")
-                        on:click=move |_| {
-                            close(false);
-                            cockpit.new_chat(agent);
-                        }>
-                        <span class="session-title"><AgentMark agent=agent />"New chat with " {agent_name(agent)}</span>
-                        {(last == agent).then(|| view! { <span class="session-meta">"Last choice"</span> })}
-                    </button>
-                </li>
-            });
-            return view! { <ul>{buttons.collect_view()}</ul> }.into_any();
+            return view! { <checkout::NewChat folder=folder() open=open /> }.into_any();
         }
         let sessions = cockpit.sessions.get();
         if let (None, error) = (&sessions.value, &sessions.error) {
@@ -316,10 +304,6 @@ pub fn ChatBar() -> impl IntoView {
     };
 
     let new_chat = move |_| {
-        if !untrack(|| cockpit.has_codex()) {
-            cockpit.new_chat(Agent::Claude);
-            return;
-        }
         let show = !open.get_untracked() || !choosing.get_untracked();
         asking.set(None);
         choosing.set(true);

@@ -697,7 +697,12 @@ impl Cockpit {
         Ok(())
     }
 
-    async fn create_session(self, folder: String, replace: bool, agent: protocol::Agent) {
+    pub(crate) async fn create_session(
+        self,
+        folder: String,
+        replace: bool,
+        agent: protocol::Agent,
+    ) {
         let Some(settings) = self.settings.try_get_value() else {
             return;
         };
