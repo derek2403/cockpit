@@ -426,7 +426,7 @@ pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
                     .ok()
                     .flatten()
                     .and_then(|home| {
-                        takeover::version_warning(&home, status.as_ref().unwrap_or(&Value::Null))
+                        takeover::warning(&home, status.as_ref().unwrap_or(&Value::Null))
                     })
             } else {
                 None
@@ -454,7 +454,7 @@ pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
     if let Some(peer) = &state.config.peer {
         returning::describe(&state, &mut info).await?;
         let (seen, note) = state.peer.status();
-        info["note"] = json!(note.or(warning));
+        info["note"] = json!(note.map(str::to_owned).or(warning));
         if state.config.host == HostKind::Server && state.active() == HostKind::Mac {
             info["take_over"] = json!(state.config.take_over);
         }

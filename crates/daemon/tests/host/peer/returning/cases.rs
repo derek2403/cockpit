@@ -879,6 +879,49 @@ async fn a_return_stopped_between_a_repository_and_its_worktree() {
 }
 
 #[tokio::test]
+#[tokio::test]
+async fn a_conflict_with_a_lost_worktree_and_a_stale_lock_is_resolved() {
+    let mut p = Pair::new(|home| {
+        let gone = home.join("gone");
+        git(
+            home,
+            &["worktree", "add", "-q", "--detach", gone.to_str().unwrap()],
+        );
+        fs::remove_dir_all(gone).unwrap();
+    });
+    let (left, right) = p.homes();
+    put(&left, "Developer/app/code", "Mac");
+    p.outage().await;
+    put(&right, "Developer/app/code", "server");
+    p.mac_returns().await;
+    p.cut("answer");
+    freeze(&p.mac, &mut p.server, false).await;
+    paused(&p.mac, "could not be transferred").await;
+    p.cut("");
+    // Left by a power cut in the middle of the import.
+    let pins = read(p.server.path("history/returns.json"));
+    let id = pins.as_object().unwrap().values().next().unwrap()["final"].clone();
+    let refs = format!(
+        "Developer/app/.git/refs/cockpit/server/{}",
+        id.as_str().unwrap()
+    );
+    put(&left, &format!("{refs}/heads/main.lock"), "");
+    action(&p.mac, "return").await;
+    p.review().await;
+    assert_eq!(p.returned().len(), 1);
+    let notices = read(p.mac.path(JOURNAL))["notices"].to_string();
+    assert!(notices.contains("worktrees: gone"), "{notices}");
+    let other = left.join("Cockpit Returned").join(&p.returned()[0]);
+    assert_eq!(fs::read(other.join("code")).unwrap(), b"server");
+    let other = other.to_str().unwrap();
+    assert_eq!(
+        git(&left, &["-C", other, "worktree", "list"])
+            .lines()
+            .count(),
+        1
+    );
+}
+
 async fn messages_and_jobs_the_server_dealt_with_are_not_offered_again() {
     let runs = ".cockpit/state/active-runs.json";
     let jobs = ".cockpit/state/jobs.json";
@@ -969,3 +1012,39 @@ async fn a_server_that_forgot_the_end_of_the_return_learns_it_again() {
     p.confirm().await;
 }
 
+#[tokio::test]
+async fn a_proxy_without_a_daemon_behind_it_counts_as_no_answer() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let answer = Arc::new(Mutex::new("502 Bad Gateway\r\ncontent-length: 0\r\n\r\n"));
+    let said = answer.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0; 4096];
+            let _ = stream.read(&mut buf).await;
+            let text = format!("HTTP/1.1 {}", said.lock().unwrap());
+            let _ = stream.write_all(text.as_bytes()).await;
+        }
+    });
+    let server = standby(prepare(), &url);
+    copy_note(&server, "one", "complete");
+    let status = r#"{"copy":"one","parts":{"Developer/a":{"ok":false,"copy":null,"good_at":null},"Developer/b":{"ok":false,"copy":"x","good_at":"yesterday"}}}"#;
+    fs::write(server.path("control/status.json"), status).unwrap();
+    let (code, reply) = server.call(TOKEN, Method::POST, TAKE, json!({})).await;
+    assert_eq!(code, 200, "{reply}");
+    assert!(reply["confirm"].is_string());
+    let warning = reply["warning"].as_str().unwrap();
+    assert!(
+        warning.contains("Developer/b (from yesterday)"),
+        "{warning}"
+    );
+    assert!(
+        warning.contains("Never copied whole: Developer/a"),
+        "{warning}"
+    );
+    *answer.lock().unwrap() = "503 Unavailable\r\ncontent-type: application/json\r\ncontent-length: 13\r\n\r\n{\"error\":\"x\"}";
+    assert_eq!(
+        server.call(TOKEN, Method::POST, TAKE, json!({})).await.0,
+        502
+    );
+}

@@ -336,10 +336,17 @@ impl<'a> Remote<'a> {
         };
         let request = builder.header(header::AUTHORIZATION, key).body(body).ok()?;
         let response = self.client.request(request).await.ok()?;
-        if response.status() != StatusCode::OK {
-            return Some(Err(()));
-        }
+        let status = response.status();
         let bytes = to_bytes(Body::new(response.into_body()), 2 << 20).await;
+        if status != StatusCode::OK {
+            // Tailscale answers in place of a daemon that is down. Ours names an error.
+            let gateway = matches!(status.as_u16(), 502..=504)
+                && !bytes.is_ok_and(|b| {
+                    serde_json::from_slice::<serde_json::Value>(&b)
+                        .is_ok_and(|v| v["error"].is_string())
+                });
+            return if gateway { None } else { Some(Err(())) };
+        }
         Some(
             bytes
                 .map_err(|_| ())

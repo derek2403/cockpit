@@ -204,7 +204,7 @@ async fn take_over(state: Web, body: Option<Json<Request>>) -> Reply<Value> {
 
 struct CopyInfo {
     id: String,
-    warning: Option<&'static str>,
+    warning: Option<String>,
 }
 
 fn inspect(state: &Web) -> Result<(Locked, CopyInfo), ApiFailure> {
@@ -233,27 +233,58 @@ fn inspect(state: &Web) -> Result<(Locked, CopyInfo), ApiFailure> {
         || (!status["copy"].is_null() && status["copy"] != id)
         || status["parts"].as_object().is_some_and(|parts| {
             parts
-                .values()
-                .any(|part| part["ok"] == false && part["copy"].is_null())
+                .iter()
+                .filter(|(name, _)| matches!(name.as_str(), "claude" | "codex" | "cockpit"))
+                .any(|(_, part)| part["ok"] == false && part["copy"].is_null())
         })
     {
         return Err(incomplete());
     }
     validate_state(&crate::config::canonical_prefix(&state.config.state_dir))?;
-    let warning = version_warning(&home, &status);
-    if let Some(note) = warning {
+    let warning = warning(&home, &status);
+    if let Some(note) = &warning {
         tracing::warn!("{note}");
     }
-    Ok((
-        lock,
-        CopyInfo {
-            id: id.to_string(),
-            warning,
-        },
-    ))
+    let parent = state.role.as_ref().and_then(|r| r.parent.as_ref());
+    let id = last
+        .filter(|l| Some(&l.switch) == parent && l.base == id)
+        .map_or_else(|| id.to_owned(), |l| l.copy);
+    Ok((lock, CopyInfo { id, warning }))
 }
 
-pub(super) fn version_warning(home: &Value, status: &Value) -> Option<&'static str> {
+/// Written by engine.py when it keeps the final copy of a return.
+#[derive(Deserialize)]
+struct Final {
+    switch: String,
+    base: String,
+    copy: String,
+}
+
+pub(super) fn warning(home: &Value, status: &Value) -> Option<String> {
+    let mut old = vec![];
+    let mut missing = vec![];
+    for (name, part) in status["parts"].as_object().into_iter().flatten() {
+        if part["ok"] == false {
+            match part["good_at"].as_str() {
+                Some(at) => old.push(format!("{name} (from {at})")),
+                None => missing.push(name.as_str()),
+            }
+        }
+    }
+    let mut notes: Vec<String> = version_warning(home, status)
+        .map(Into::into)
+        .into_iter()
+        .collect();
+    if !old.is_empty() {
+        notes.push(format!("Older than the last copy: {}.", old.join(", ")));
+    }
+    if !missing.is_empty() {
+        notes.push(format!("Never copied whole: {}.", missing.join(", ")));
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+fn version_warning(home: &Value, status: &Value) -> Option<&'static str> {
     let installed = std::env::current_exe().ok().and_then(|exe| {
         read_json::<Value>(&exe.with_file_name("versions.json"))
             .ok()
