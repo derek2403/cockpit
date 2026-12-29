@@ -762,6 +762,8 @@ class Store:
                 except OSError:
                     pass  # It still holds something that is not on the list.
             elif not (there[rel] == "f" and rel not in entries and "/.git/" not in rel and os.path.getsize(p) < 20000 and self.wallet(p)):
+                if rel not in entries and holds_key(rel, None):
+                    aside(rel, False)
                 os.unlink(p)
         files = os.path.join(self.path(meta["id"]), "files")
         for rel in sorted(entries):
@@ -774,6 +776,10 @@ class Store:
                         os.mkdir(p)
                     os.chmod(p, e[1])
                     continue
+                if rules.kind_of(p) == "d":  # It still holds something that is not on the list.
+                    aside(rel, True)
+                elif holds_key(rel, e):
+                    aside(rel, False)
                 place(tmp, "new", e, lambda q: shutil.copyfile(os.path.join(files, rel), q))
                 os.replace(new, p)
                 if rel.endswith(".sqlite") and rel.startswith(".codex/"):
@@ -786,7 +792,7 @@ class Store:
         remove_tree(tmp)
         sync(self.home)
         write_json(note, {**info, "state": "applying" if problems else "complete", "at": now(), "problems": problems[:20]})
-        return problems[:20]
+        return problems[:20], put_aside
 
     @staticmethod
     def wallet(path):
@@ -847,8 +853,9 @@ class Store:
                     if c in keep:
                         continue
                     p = os.path.join(self.history, kind, c)
-                    if kind == "late" and read_json(os.path.join(p, "manifest.json"), {}).get("last"):
-                        continue  # The Mac's final copy may hold work that is nowhere else.
+                    about = read_json(os.path.join(p, "manifest.json"), {})
+                    if (kind == "late" and about.get("last")) or (about.get("why") or "").startswith("home had changed"):
+                        continue  # The Mac's final copy, or what was found in home, may hold work that is nowhere else.
                     os.rename(p, os.path.join(self.incoming, c))
                     remove_tree(os.path.join(self.incoming, c))
 

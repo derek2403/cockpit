@@ -253,6 +253,41 @@ class Standby(unittest.TestCase):
         self.back(base, "again")
         self.assertNotIn("Developer/app/.env", engine.read_json(os.path.join(self.tmp, "again/local.json")))
 
+    def test_a_wallet_key_made_on_the_server_is_put_aside(self):
+        self.run_()
+        made = "URL=http://x\nDEPLOYER_PRIVATE_KEY=0x%s\n" % ("de" * 32)
+        write(self.in_home(""), "Developer/app/.env", made)
+        self.run_()
+        kept = os.path.join(self.base, "control/kept", self.status()["copy"], "Developer/app/.env")
+        self.assertEqual(open(kept).read(), made)
+        self.assertEqual(os.stat(kept).st_mode & 0o777, 0o600)
+        self.assertEqual(self.control("status.json")["put_aside"], ["Developer/app/.env"])
+        for c in self.copies():
+            for rel, (_, _, _, body) in tree(os.path.join(self.history, "copies", c, "files")).items():
+                self.assertFalse(isinstance(body, bytes) and b"de" * 32 in body, rel)
+
+    def test_a_folder_that_became_a_file(self):
+        write(self.app, "web/page.js")
+        self.run_()
+        write(self.in_home(""), "Developer/app/web/node_modules/m.js", "server's own")
+        shutil.rmtree(os.path.join(self.app, "web"))
+        write(self.app, "web", "a file now")
+        self.run_()
+        self.assertEqual(self.control("home.json")["state"], "complete")
+        self.assertEqual(open(self.in_home("Developer/app/web")).read(), "a file now")
+        self.assertTrue(os.path.exists(os.path.join(self.base, "control/kept", self.status()["copy"], "Developer/app/web/node_modules/m.js")))
+
+    def test_work_found_in_home_is_never_pruned(self):
+        self.run_()
+        write(self.in_home(""), "Developer/app/a.txt", "of a split")
+        self.run_()
+        kept = [c for c in self.copies() if "server" in c][-1]
+        old = "20200101T000000.000Z-server-00000a"
+        os.rename(os.path.join(self.history, "copies", kept), os.path.join(self.history, "copies", old))
+        for n in range(4):
+            os.mkdir(os.path.join(self.history, "copies", time.strftime("%Y%m%dT%H%M%S") + ".00%dZ-server-00000b" % n))
+        self.run_()
+        self.assertIn(old, self.copies())
 
     def test_forbidden_names_and_secrets(self):
         write(self.home, "Developer/app/wallet.json", ARRAY)
