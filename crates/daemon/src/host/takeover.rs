@@ -23,7 +23,7 @@ use crate::{
     peer,
     routes::{ApiFailure, Reply, blocking},
     safe_fs,
-    state::{Web, now_ms},
+    state::{Web, now_ms, write_durable},
 };
 
 pub(crate) const COPY_LIMIT: Duration = Duration::from_secs(10 * 60);
@@ -109,9 +109,20 @@ async fn take_over(state: Web, body: Option<Json<Request>>) -> Reply<Value> {
         .map(|r| r.earlier.clone())
         .unwrap_or_default();
     earlier.extend(parent.iter().cloned());
+    // The Mac may have recorded this switch although its answer was lost. A
+    // second switch beside it would look like a split, so use the same again.
+    let pending = config
+        .role_file
+        .as_ref()
+        .unwrap()
+        .with_file_name("takeover.json");
+    let asked = read_json::<Role>(&pending)
+        .ok()
+        .flatten()
+        .filter(|r| r.parent == parent && r.earlier == earlier);
     let mut next = Role {
         active: HostKind::Server,
-        switch: Uuid::new_v4().to_string(),
+        switch: asked.map_or_else(|| Uuid::new_v4().to_string(), |r| r.switch),
         parent,
         earlier,
         base: Some(initial.id.clone()),
@@ -119,6 +130,8 @@ async fn take_over(state: Web, body: Option<Json<Request>>) -> Reply<Value> {
         phase: Phase::Active,
         split_with: None,
     };
+    write_durable(&pending, &serde_json::to_vec(&next).unwrap())
+        .map_err(|_| refuse("Cannot save the server role."))?;
     let online = peer::ask_mac(&state, peer, &next).await?;
     if !online {
         let confirm = body.and_then(|Json(req)| req.confirm);
@@ -162,6 +175,22 @@ async fn take_over(state: Web, body: Option<Json<Request>>) -> Reply<Value> {
             file.set_len(len)
                 .and_then(|()| file.sync_all())
                 .map_err(|_| refuse("Cannot trim a partial chat log."))?;
+        }
+        // Home comes from this copy, which a later return compares with.
+        let home = state
+            .config
+            .role_file
+            .as_ref()
+            .unwrap()
+            .with_file_name("home.json");
+        let mut note = read_json::<Value>(&home)
+            .ok()
+            .flatten()
+            .ok_or_else(|| refuse("Cannot read the copy."))?;
+        if note["copy"] != copy.id {
+            note["copy"] = json!(copy.id);
+            write_durable(&home, &serde_json::to_vec(&note).unwrap())
+                .map_err(|_| refuse("Cannot save the copy."))?;
         }
         next.base = Some(copy.id);
         next.at_ms = now_ms();

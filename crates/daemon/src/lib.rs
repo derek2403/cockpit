@@ -119,6 +119,7 @@ impl Daemon {
                 config.ui_dir.display()
             );
         }
+        host::undo_handover(&config)?;
         // Hold the role lock through startup so a switch cannot race work loading.
         let locked = host::read(config.role_file.clone()).await?;
         let role = locked.as_ref().and_then(|file| file.role.clone());

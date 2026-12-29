@@ -670,6 +670,27 @@ async fn i_a_return_broken_off_continues_where_it_stopped() {
 }
 
 #[tokio::test]
+async fn i_a_server_stopped_while_pausing_can_be_asked_again() {
+    let mut p = Pair::new(|_| ());
+    let (left, right) = p.homes();
+    p.outage().await;
+    put(&right, "Developer/app/code", "server");
+    p.mac_returns().await;
+    p.cut("gone");
+    freeze(&p.mac, &mut p.server, false).await;
+    paused(&p.mac, "could not be transferred").await;
+    // The power went after the server had written its role, before the note that all work ended.
+    fs::remove_file(p.server.path("control/drained.json")).unwrap();
+    p.cut("");
+    action(&p.mac, "return").await;
+    p.review().await;
+    assert_eq!(
+        fs::read(left.join("Developer/app/code")).unwrap(),
+        b"server"
+    );
+    p.confirm().await;
+}
+
 async fn k_git_status_and_fetch_are_no_change() {
     let mut p = Pair::new(|home| {
         git(
@@ -790,6 +811,161 @@ async fn m_a_mac_that_restarts_stays_out_of_the_way() {
         fs::read(left.join("Developer/app/code")).unwrap(),
         b"server"
     );
+    p.confirm().await;
+}
+
+#[tokio::test]
+async fn n_a_last_copy_that_breaks_off_leaves_the_mac_at_work() {
+    for how in ["gone", "up 300", "answer"] {
+        let mut p = Pair::new(|_| ());
+        let (left, right) = p.homes();
+        put(&left, "Developer/app/code", "Mac just now");
+        let before = tree(&left);
+        p.cut(how);
+        let (status, reply) = p.press().await;
+        assert_eq!(status, 502, "{how}: {reply}");
+        stopped(&mut p.mac).await;
+        restart(&mut p.mac, true, &p.server);
+        // The server never took over, so the Mac goes on.
+        assert_eq!(p.mac.get("/api/folders").await.status(), 200, "{how}");
+        assert_eq!(p.server.get("/api/folders").await.status(), 409, "{how}");
+        same(&tree(&left), &before);
+        p.cut("");
+        p.take_over_live().await;
+        same(&tree(&right), &before);
+        put(&right, "Developer/my_app/code", "server");
+        let done = tree(&right);
+        p.go_home().await;
+        same(&tree(&left), &done);
+        p.confirm().await;
+    }
+}
+
+#[tokio::test]
+async fn a_return_stopped_between_a_repository_and_its_worktree() {
+    for tree_at in ["Developer/zz-linked", "Cockpit Worktrees/linked"] {
+        let mut p = Pair::new(|home| {
+            fs::create_dir_all(home.join("Cockpit Worktrees")).unwrap();
+            let path = home.join(tree_at);
+            let path = path.to_str().unwrap();
+            git(home, &["worktree", "add", "-q", "--detach", path]);
+        });
+        let (left, right) = p.homes();
+        p.outage().await;
+        put(&right, "Developer/app/code", "server");
+        put(&right, &format!("{tree_at}/code"), "server in the worktree");
+        let done = tree(&right);
+        p.mac_returns().await;
+        // The first of the two is installed, then a terminal in the second stops the return.
+        let second = if tree_at.starts_with("Dev") {
+            tree_at
+        } else {
+            "Developer/app"
+        };
+        let mut busy = Command::new("/bin/sleep")
+            .arg("60")
+            .current_dir(left.join(second))
+            .spawn()
+            .unwrap();
+        freeze(&p.mac, &mut p.server, false).await;
+        paused(&p.mac, "Close terminals").await;
+        busy.kill().unwrap();
+        busy.wait().unwrap();
+        action(&p.mac, "return").await;
+        p.review().await;
+        assert!(p.returned().is_empty(), "{tree_at}: {:?}", p.returned());
+        same(&tree(&left), &done);
+    }
+}
+
+#[tokio::test]
+async fn messages_and_jobs_the_server_dealt_with_are_not_offered_again() {
+    let runs = ".cockpit/state/active-runs.json";
+    let jobs = ".cockpit/state/jobs.json";
+    let mut p = Pair::new(|home| {
+        put(home, runs, r#"["from the Mac"]"#);
+        put(home, jobs, r#"["both", "old"]"#);
+    });
+    let (left, right) = p.homes();
+    p.outage().await;
+    put(&right, runs, r#"["from the server"]"#);
+    p.mac_returns().await;
+    p.go_home().await;
+    assert_eq!(read(left.join(runs)), json!(["from the server"]));
+    assert_eq!(read(left.join(jobs)), json!(["both", "old"]));
+}
+
+#[tokio::test]
+async fn n_an_answer_that_is_lost_allows_the_same_take_over_again() {
+    for live in [true, false] {
+        let mut p = Pair::new(|_| ());
+        let (left, right) = p.homes();
+        put(&left, "Developer/app/code", "Mac just now");
+        // The whole last copy arrives, but the server dies before it hears so.
+        let script = p.mac.path(".cockpit/standby/copy.sh");
+        let real = fs::read_to_string(&script).unwrap();
+        let end = real.trim_end().replace(
+            "exit $status",
+            &format!("kill -9 {}\nexit $status", p.server.process.id()),
+        );
+        fs::write(&script, end).unwrap();
+        let asked = p
+            .server
+            .http
+            .post(p.server.url(TAKE))
+            .bearer_auth(TOKEN)
+            .json(&json!({}))
+            .send()
+            .await;
+        assert!(asked.is_err());
+        fs::write(&script, real).unwrap();
+        stopped(&mut p.mac).await;
+        restart(&mut p.server, false, &p.mac);
+        assert_eq!(read(p.mac.path(MAC_ROLE))["active"], "server");
+        if live {
+            restart(&mut p.mac, true, &p.server);
+            let (status, reply) = p.press().await;
+            assert_eq!(
+                (status, &reply["active"]),
+                (200, &json!("server")),
+                "{reply}"
+            );
+            p.server_restarts().await;
+            p.settled().await;
+        } else {
+            p.take_over_offline().await;
+            // It comes back with the same switch, so there is no split.
+            p.mac_returns().await;
+        }
+        assert_eq!(
+            fs::read(right.join("Developer/app/code")).unwrap(),
+            b"Mac just now"
+        );
+        put(&right, "Developer/my_app/code", "server");
+        let done = tree(&right);
+        p.go_home().await;
+        same(&tree(&left), &done);
+        p.confirm().await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_forgot_the_end_of_the_return_learns_it_again() {
+    let mut p = Pair::new(|_| ());
+    p.outage().await;
+    p.mac_returns().await;
+    freeze(&p.mac, &mut p.server, false).await;
+    let paused = fs::read(p.server.path(ROLE)).unwrap();
+    wait_for_review(&mut p.mac, &mut p.server).await;
+    let want = read(p.server.path(ROLE));
+    // A power cut can undo the last rename.
+    let _ = p.server.process.kill();
+    let _ = p.server.process.wait();
+    fs::write(p.server.path(ROLE), paused).unwrap();
+    restart(&mut p.server, false, &p.mac);
+    stopped(&mut p.server).await;
+    assert_eq!(read(p.server.path(ROLE)), want);
+    restart(&mut p.server, false, &p.mac);
     p.confirm().await;
 }
 

@@ -298,6 +298,12 @@ pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// For what another host is told next: the new name survives a power cut too.
+pub(crate) fn write_durable(path: &Path, content: &[u8]) -> io::Result<()> {
+    write_private(path, content)?;
+    fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+}
+
 pub fn now_ms() -> u64 {
     millis(SystemTime::now())
 }

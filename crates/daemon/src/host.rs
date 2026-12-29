@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::{
     routes::{ApiFailure, Reply, blocking},
-    state::{Web, WebState, now_ms, write_private},
+    state::{Web, WebState, now_ms, write_durable},
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -244,7 +244,7 @@ pub fn switch(
 }
 
 fn replace(path: &Path, role: &Role) -> io::Result<()> {
-    write_private(path, &serde_json::to_vec(role)?)
+    write_durable(path, &serde_json::to_vec(role)?)
 }
 
 /// Check the exact role seen before any network request under the writer lock.
@@ -336,6 +336,60 @@ pub(crate) async fn read(path: Option<PathBuf>) -> io::Result<Option<Locked>> {
     tokio::task::spawn_blocking(move || locked(&path, false))
         .await?
         .map(Some)
+}
+
+/// What the Mac was before a live Take over. It is on disk until the last
+/// copy has arrived, and only then does the server hear that it may start.
+#[derive(Serialize, Deserialize)]
+struct Handover {
+    previous: Option<Role>,
+    switch: String,
+}
+
+const HANDOVER: &str = "handover.json";
+
+pub(crate) fn begin_handover(state: &WebState, next: &Role) -> io::Result<()> {
+    let path = state.config.role_file.as_ref().unwrap();
+    let note = Handover {
+        previous: state.role.clone(),
+        switch: next.switch.clone(),
+    };
+    write_durable(&path.with_file_name(HANDOVER), &serde_json::to_vec(&note)?)
+}
+
+pub(crate) fn finish_handover(state: &WebState) -> io::Result<()> {
+    let path = state.config.role_file.as_ref().unwrap();
+    match fs::remove_file(path.with_file_name(HANDOVER)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => File::open(path.parent().unwrap())?.sync_all(),
+    }
+}
+
+/// The last copy broke off, so the server was never told to start. The Mac
+/// goes back to the role it had, as if nobody had asked.
+pub(crate) fn undo_handover(config: &crate::config::Config) -> io::Result<()> {
+    let Some(path) = config
+        .role_file
+        .as_ref()
+        .filter(|_| config.host == HostKind::Mac)
+    else {
+        return Ok(());
+    };
+    let note = path.with_file_name(HANDOVER);
+    if !note.exists() {
+        return Ok(());
+    }
+    let current = locked(path, true)?;
+    if let Some(Handover { previous, switch }) = read_json(&note)?
+        && current.role.is_some_and(|r| r.switch == switch)
+    {
+        tracing::warn!("the last copy did not reach the server; this Mac goes on working");
+        match previous {
+            Some(role) => replace(path, &role)?,
+            None => fs::remove_file(path)?,
+        }
+    }
+    fs::remove_file(note)
 }
 
 /// The supervisor restarts us. Never promote a running standby in place.

@@ -146,6 +146,18 @@ async fn step_down(
             "Cannot send a final copy".into(),
         ));
     }
+    if let Some(role) = &state.role
+        && role.switch == next.switch
+        && role.parent == next.parent
+        && role.earlier == next.earlier
+        && !state.retired()
+        && matches!(state, Web::Standby(_))
+    {
+        return again(&state, role, &next, options.last).await;
+    }
+    if options.last {
+        host::begin_handover(&state, &next).map_err(|_| internal())?;
+    }
     let shared = state.clone();
     let next = blocking(move || {
         let _lock = host::step_down(&shared, &next)?;
@@ -173,17 +185,44 @@ async fn step_down(
             "Host role changed during shutdown".into(),
         ));
     }
+    if options.last {
+        host::finish_handover(&state).map_err(|_| internal())?;
+    }
     if next.phase == Phase::Returning {
-        let path = state
-            .config
-            .role_file
-            .as_ref()
-            .unwrap()
-            .with_file_name("drained.json");
-        crate::state::write_private(&path, &serde_json::to_vec(&next.switch).unwrap())
-            .map_err(|_| internal())?;
+        drained(&state, &next)?;
     }
     Ok(Json(Answer::new(next.active, Some(&next))))
+}
+
+fn drained(state: &Web, role: &Role) -> Result<(), ApiFailure> {
+    let path = state.config.role_file.as_ref().unwrap();
+    let note = serde_json::to_vec(&role.switch).unwrap();
+    crate::state::write_durable(&path.with_file_name("drained.json"), &note).map_err(|_| internal())
+}
+
+/// The other host did not hear our answer, or we stopped before giving it.
+/// This process began on standby with that switch, so no work is left here.
+async fn again(state: &Web, role: &Role, next: &Role, last: bool) -> Reply<Answer> {
+    let conflict = |text: &str| ApiFailure(StatusCode::CONFLICT, text.into());
+    if role.phase != next.phase || role.active != next.active {
+        return Err(conflict("The host role has changed"));
+    }
+    if last && !host::takeover::send_last(&state.config).await {
+        return Err(ApiFailure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Could not send the final copy".into(),
+        ));
+    }
+    let current = host::read(state.config.role_file.clone())
+        .await
+        .map_err(|_| internal())?;
+    if current.as_ref().and_then(|file| file.role.as_ref()) != Some(role) {
+        return Err(conflict("The host role has changed"));
+    }
+    if role.phase == Phase::Returning {
+        drained(state, role)?;
+    }
+    Ok(Json(Answer::new(role.active, Some(role))))
 }
 
 const POLL: Duration = Duration::from_secs(5);
@@ -334,9 +373,9 @@ pub(crate) async fn ask_mac(state: &Web, peer: &Peer, next: &Role) -> Result<boo
         )
     })?;
     lock(&state.peer.clock).seen = now_ms();
-    if answer.active != HostKind::Mac
-        || answer.phase != Phase::Active
-        || answer.switch != next.parent
+    let stopped = answer.active == HostKind::Server && answer.switch.as_ref() == Some(&next.switch);
+    if answer.phase != Phase::Active
+        || !(stopped || answer.active == HostKind::Mac && answer.switch == next.parent)
     {
         return Err(ApiFailure(
             StatusCode::BAD_REQUEST,
@@ -356,7 +395,7 @@ pub(crate) async fn ask_mac(state: &Web, peer: &Peer, next: &Role) -> Result<boo
     }) {
         return Err(ApiFailure(
             StatusCode::BAD_GATEWAY,
-            "The Mac did not confirm shutdown and a final copy. Check both hosts.".into(),
+            "No complete last copy arrived from the Mac, so the server did not take over. Try again.".into(),
         ));
     }
     Ok(true)
