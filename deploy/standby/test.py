@@ -201,7 +201,10 @@ class Standby(unittest.TestCase):
         self.run_()
         self.assertEqual(tree(self.in_home("")), before)
         self.role("server", switch="s2")
+        status = os.path.join(self.base, "control/status.json")
+        engine.write_json(status, {**engine.read_json(status), "checks": {"at": "then"}})
         self.run_()
+        self.assertEqual(engine.read_json(status)["checks"], {"at": "then"})
         self.assertIn("newer", open(self.in_home("Developer/app/a.txt")).read())
 
     def test_mac_sends_nothing_when_not_active(self):

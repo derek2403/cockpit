@@ -637,6 +637,10 @@ class Store:
                 except (OSError, Stop, rules.Unreadable) as e:
                     status["home"] = "not updated: %s" % e
             status["error"] = None
+            try:  # What the container has found out about itself stays.
+                status["checks"] = read_json(os.path.join(self.control, "status.json"))["checks"]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
             write_json(os.path.join(self.control, "status.json"), status)
             for name in os.listdir(self.blobs):
                 os.unlink(os.path.join(self.blobs, name))
