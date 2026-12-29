@@ -49,6 +49,7 @@ pub mod scrollback;
 mod search;
 pub mod server;
 pub mod sessions;
+pub mod standby;
 pub mod state;
 pub mod stream;
 pub mod tasks;
