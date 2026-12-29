@@ -1,52 +1,96 @@
-/* Paired hosts share the existing header height, including in the phone layout. */
-.host-badge,
-.host-badge > span,
-.host-badge a,
-.peer-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
+/* The logo swaps between paired hosts. The dot on its corner holds the device. */
+.swap {
+  --ring: var(--bg);
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--control);
+  height: var(--control);
+  margin-left: -4px;
+  color: var(--strong);
+  border-radius: var(--radius);
+  -webkit-touch-callout: none;
 }
 
-.host-badge {
-  gap: 10px;
-  font-size: var(--size-meta);
+.swap-mark {
+  position: relative;
+  width: 20px;
+  height: 20px;
 }
 
-.host-badge > span::before {
-  content: "";
-  width: 6px;
-  height: 6px;
+.swap .logo {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.swap-dot {
+  position: absolute;
+  right: -6px;
+  bottom: -5px;
+  width: 14px;
+  height: 14px;
+  fill: var(--bg);
   background: var(--ok);
   border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--ring);
 }
 
-.host-badge.is-standby > span::before {
+.swap.is-standby .swap-dot {
   background: var(--quiet);
 }
 
-.host-badge.is-offline > span::before {
+.swap.is-offline .swap-dot {
   background: var(--error);
 }
 
-.host-badge a,
+.swap:active .swap-mark {
+  opacity: 0.6;
+}
+
+@media (hover: hover) {
+  .swap:hover {
+    --ring: var(--hover);
+    background: var(--hover);
+  }
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .swap {
+    width: 44px;
+    height: 44px;
+    margin-left: -8px;
+  }
+
+  .swap-mark {
+    width: 24px;
+    height: 24px;
+  }
+
+  .swap-dot {
+    width: 16px;
+    height: 16px;
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+}
+
+@media (max-width: 800px) {
+  .app .swap {
+    margin-left: 0;
+  }
+}
+
 .peer-link {
+  display: inline-flex;
+  align-items: center;
   gap: 3px;
-  color: var(--link);
-  text-decoration: none;
-  font-weight: 500;
-}
-
-.host-badge a {
-  min-height: var(--control);
-}
-
-.peer-link {
   margin-inline-start: 0.4em;
+  color: var(--link);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
 }
 
-.host-badge a:hover,
 .peer-link:hover {
   text-decoration: underline;
 }
@@ -170,33 +214,6 @@
 .copy-warning,
 .standby-copies .is-stale strong {
   color: var(--high);
-}
-
-@media (max-width: 800px) {
-  .app .brand:has(.host-badge) .logo {
-    display: none;
-  }
-
-  .app .host-badge {
-    position: relative;
-    flex-direction: column;
-    align-items: start;
-    gap: 0;
-    padding-inline: 3px;
-    font-size: var(--size-label);
-    line-height: 16px;
-  }
-
-  .app .host-badge a {
-    min-height: auto;
-    padding-left: 11px;
-  }
-
-  .app .host-badge a::before {
-    content: "";
-    position: absolute;
-    inset: -6px 0;
-  }
 }
 
 @media (max-width: 520px) {

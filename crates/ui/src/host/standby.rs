@@ -7,7 +7,7 @@ use super::{Peer, Status, labels};
 use crate::{
     dom::{local_clock, local_minute, local_time, now_ms, parse_local, sleep},
     format::age_words,
-    header::HostBadge,
+    header::Swap,
     icons::{Glyph, Icon, Logo},
     theme::ThemeButton,
 };
@@ -109,8 +109,8 @@ pub(super) fn Standby(
                 <div class="standby">
                     <header class="topbar">
                         <div class="brand">
-                            <Logo /><span class="wordmark">"cockpit"</span>
-                            <HostBadge peer=peer.clone() standby=true offline=offline.into() />
+                            <Swap peer=peer.clone() standby=true offline=offline.into() />
+                            <span class="wordmark">"cockpit"</span>
                         </div>
                         <ThemeButton />
                     </header>
