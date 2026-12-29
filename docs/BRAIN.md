@@ -124,10 +124,18 @@ with the title of the step, if the folder had no other changes before it. Files 
 hold secrets are never committed this way: the step waits for you instead.
 
 **At the same time.** Steps in the same folder run one after the other, and wait for any
-other chat that works there. Give clusters their own copy in the Brain panel to run
-steps side by side, up to the limit under **Checks**. A step that builds on work from another
+other chat that works there. When several clusters have steps, **Run** asks whether each
+should get its own branch. **Own branches and run** makes a trusted copy of the project for each
+from the last commit, moves its steps there and raises the limit under **Checks**, so that all work
+side by side. Commit your own changes first. Each cluster goes on in a new chat, and the former one
+stays in Chats. Files that git ignores, such as `.env`, are not in the copies. A step that builds on work from another
 copy gets those commits merged into its own first. If both changed the same lines, it
 stops and says so, and no file is touched.
+
+**Merge branches** under the steps then brings the branches into the project, one after the
+other, and moves them up to the result. A branch with an unfinished step, or that changed the
+same lines as another, is left as it is, with the reason. Nothing is pushed. The branches and their
+folders stay until you remove them under Source control → Worktrees.
 
 **Checks** are optional: one trusted shell command per line, for every step of the
 project. A failed check sends its output to the same cluster for one repair. After a
