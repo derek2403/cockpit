@@ -28,6 +28,7 @@ fn start_pair(home: TempDir, mac: bool, addr: &str, url: &str) -> Cockpit {
             ("COCKPIT_PEER_KEY", key),
             ("COCKPIT_PEER_SEND_KEY", outgoing),
             ("BIND_ADDR", addr),
+            ("COCKPIT_TAKE_OVER", "on"),
         ],
     )
 }
@@ -67,6 +68,11 @@ fn sqlite(home: &Path, statement: &str) {
 }
 
 fn setup() -> (Cockpit, Cockpit) {
+    prepared(true)
+}
+
+/// A Mac with a complete copy on its server, before or after Take over.
+fn prepared(away: bool) -> (Cockpit, Cockpit) {
     let home = prepare();
     let server = prepare();
     let mac = home.path().canonicalize().unwrap();
@@ -111,19 +117,21 @@ exec "{}/copy.sh" --local --base "{}" --history "{}/history" --settings "$HOME/.
             .unwrap()
             .success()
     );
-    let id = read(base.join("control/home.json"))["copy"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    switch(
-        &base.join(ROLE),
-        None,
-        HostKind::Server,
-        Phase::Active,
-        Some(id),
-    )
-    .unwrap();
-    fs::copy(base.join(ROLE), mac.join(MAC_ROLE)).unwrap();
+    if away {
+        let id = read(base.join("control/home.json"))["copy"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        switch(
+            &base.join(ROLE),
+            None,
+            HostKind::Server,
+            Phase::Active,
+            Some(id),
+        )
+        .unwrap();
+        fs::copy(base.join(ROLE), mac.join(MAC_ROLE)).unwrap();
+    }
     let port = reserved_address();
     let a = start_pair(home, true, "127.0.0.1:0", &format!("http://{port}"));
     let b = start_pair(server, false, &port, &a.url(""));
@@ -172,12 +180,13 @@ async fn wait_for_review(mac: &mut Cockpit, server: &mut Cockpit) {
     assert_eq!(read(server.path(ROLE)), next);
     restart(server, false, mac);
     restart(mac, true, server);
+    let copy = read(mac.path(".cockpit/standby/return.json"))["copy"].clone();
     assert!(
         read(server.path("history/returns.json"))
             .as_object()
             .unwrap()
-            .len()
-            == 1
+            .values()
+            .any(|pin| pin["final"] == copy)
     );
     let status = mac.json::<Value>("/api/host").await;
     assert_eq!(status["return_home"]["confirm"], true);
@@ -805,3 +814,5 @@ async fn exact_chat_prefix_uses_the_longer_file_in_either_direction() {
         2
     );
 }
+
+mod cases;
