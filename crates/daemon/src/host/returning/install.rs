@@ -29,8 +29,29 @@ pub(super) struct Snapshot {
     trees: BTreeSet<PathBuf>,
 }
 pub(super) fn is_env(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case(".env"))
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    // As in rules.py: copies hold these without their wallet keys.
+    (name.starts_with(".env") || name.ends_with(".env") || name == ".dev.vars")
+        && ![".example", ".sample", ".template"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
+/// What git runs or takes programs from. The Mac's own stays, so that nothing written on the
+/// server is run by the next git command here.
+fn runs(path: &Path) -> bool {
+    let inside: Vec<_> = path.iter().skip_while(|n| *n != ".git").skip(1).collect();
+    // A branch may be called config or hooks.
+    if inside.iter().any(|n| *n == "refs" || *n == "logs") {
+        return false;
+    }
+    inside.iter().any(|n| *n == "hooks")
+        || inside
+            .last()
+            .is_some_and(|n| *n == "config" || *n == "config.worktree")
 }
 
 pub(super) fn excluded(path: &Path) -> bool {
@@ -175,9 +196,19 @@ impl Snapshot {
                     .withheld
                     .keys()
                     .chain(self.server.withheld.keys())
-                    .any(|p| p.starts_with(root) && !self.local.contains_key(p));
+                    .any(|p| {
+                        p.starts_with(root) && !self.local.contains_key(p) && !self.absent(p)
+                    });
         }
         true
+    }
+
+    /// A file that was left out of the copy as a whole, such as a wallet. The server never had
+    /// it, and an install does not touch what is in neither copy.
+    fn absent(&self, path: &Path) -> bool {
+        self.base.withheld.contains_key(path)
+            && !self.base.files.contains_key(path)
+            && !self.server.files.contains_key(path)
     }
 
     pub async fn prepare(
@@ -253,6 +284,7 @@ impl Snapshot {
                 {
                     if (self.left_out(p)
                         || is_env(p)
+                        || project && before.is_some() && runs(p)
                         || p.ends_with(".DS_Store")
                         || self.local.contains_key(p))
                         && matches!(part, Part::Project(_))
@@ -296,6 +328,7 @@ impl Snapshot {
             let p = rel.join(item.file_name());
             if self.left_out(&p)
                 || is_env(&p)
+                || runs(&p) && !item.file_type()?.is_dir()
                 || item.file_name() == ".DS_Store"
                 || self.local.contains_key(&p)
             {
@@ -338,6 +371,7 @@ impl Snapshot {
         {
             if p.parent() != Some(rel)
                 || self.left_out(p)
+                || runs(p) && entry.0 != 'd' && p.iter().any(|name| name == "hooks")
                 || p.ends_with(".DS_Store")
                 || self.local.contains_key(p)
             {

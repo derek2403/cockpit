@@ -1006,6 +1006,7 @@ async fn unusual_files_neither_block_a_return_nor_get_lost() {
     fs::remove_dir_all(right.join("Developer/ui/lib")).unwrap();
     std::os::unix::fs::symlink("../app", right.join("Developer/ui/lib")).unwrap();
     put(&right, "Developer/linked_build/code", "server");
+    put(&right, "Developer/wallet/code", "server");
     put(
         &right,
         "Developer/app/target/wt/code",
@@ -1029,7 +1030,7 @@ async fn unusual_files_neither_block_a_return_nor_get_lost() {
         text("Developer/app/target/wt/code"),
         "server in a build folder"
     );
-    assert_eq!(p.result("Developer/wallet"), "Unchanged.");
+    assert_eq!(text("Developer/wallet/code"), "server");
     assert!(left.join("Developer/wallet/deployer.json").exists());
     assert_eq!(text(".claude/projects/app/memory/note.md"), "new note");
     assert_eq!(text(".claude/plans/plan.md"), "a plan");

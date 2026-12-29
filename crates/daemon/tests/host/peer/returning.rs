@@ -233,6 +233,11 @@ async fn server_only_changes_return_and_conflicts_keep_both_versions() {
     git(&root, &["add", "code"]);
     sqlite(&root, "db.execute('insert into turns values (1)')");
     put(&root, "Developer/app/new/file", "new");
+    // What git would run on the Mac does not come along, but a branch of such a name does.
+    git(&root, &["branch", "hooks/config"]);
+    let config = fs::read(mac.path("Developer/app/.git/config")).unwrap();
+    git(&root, &["config", "core.fsmonitor", "/bin/false"]);
+    put(&root, "Developer/app/.git/hooks/pre-commit", "x");
     put(&root, "Developer/my_app/code", "their edit");
     put(&mac.path(""), "Developer/my_app/code", "my edit");
     for name in ["node_modules", "target", ".next", ".venv"] {
@@ -293,6 +298,12 @@ async fn server_only_changes_return_and_conflicts_keep_both_versions() {
             "{path}"
         );
     }
+    assert_eq!(
+        fs::read(mac.path("Developer/app/.git/config")).unwrap(),
+        config
+    );
+    assert!(!mac.path("Developer/app/.git/hooks/pre-commit").exists());
+    git(&mac.path(""), &["rev-parse", "--verify", "hooks/config"]);
     for name in ["node_modules", "target", ".next", ".venv"] {
         assert!(mac.path(&format!("Developer/app/{name}/local")).exists());
         assert!(!mac.path(&format!("Developer/app/{name}/remote")).exists());
