@@ -397,7 +397,7 @@ class Store:
         self.incoming = os.path.join(self.history, "incoming")
         self.blobs = os.path.join(self.incoming, "blobs")
 
-    def open(self, wait=60):
+    def open(self, wait=300):
         os.umask(0o077)
         for d in (self.home, self.control, self.history, self.blobs):
             os.makedirs(d, exist_ok=True)

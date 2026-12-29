@@ -153,6 +153,25 @@ class Standby(unittest.TestCase):
         self.assertEqual(engine.read_json(os.path.join(self.history, "returns.json")), {})
         write(self.home, ".cockpit/standby/return.json", '{"confirmed":true}')
         self.run_()
+    def test_last_copy_is_sent_before_the_return_is_confirmed(self):
+        self.run_()
+        write(self.home, ".cockpit/standby/return.json", '{"confirmed":false}')
+        self.run_(ok=False)
+        write(self.app, "a.txt", "after the return")
+        self.run_("--last")
+        self.assertEqual(open(self.in_home("Developer/app/a.txt")).read(), "after the return")
+
+    def test_last_copy_waits_for_the_one_that_runs(self):
+        os.makedirs(os.path.join(self.home, ".cockpit/standby"), exist_ok=True)
+        held = engine.lock(os.path.join(self.home, ".cockpit/standby/copy.lock"), 0)
+        self.assertIn("locked", self.run_(ok=False))
+        with ThreadPoolExecutor(1) as pool:
+            last = pool.submit(self.run_, "--last")
+            time.sleep(1)
+            self.assertFalse(last.done())
+            held.close()
+            last.result()
+
     def test_a_file_that_grows_while_it_is_read_is_read_again(self):
         path = write(self.home, ".claude/projects/p/busy.jsonl", "{}\n")
         tmp = os.path.join(self.tmp, "reader")

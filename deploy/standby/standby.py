@@ -84,7 +84,8 @@ class Link:
 
 def may_send(folder, last):
     journal = engine.read_json(os.path.join(folder, "return.json"), {})
-    if journal and not journal.get("confirmed") and not journal.get("abandoned"):
+    # Take over asks for the last copy. The work of the server that came back is safe in the history.
+    if not last and journal and not journal.get("confirmed"):
         raise Stop("confirm the return to the Mac before sending another copy")
     role = engine.read_role(folder)
     if not last and (role["active"] == "server" or role["phase"] == "split"):
@@ -97,7 +98,7 @@ def copy(args):
     home = os.path.abspath(args.home)
     folder = os.path.join(home, ".cockpit/standby")
     os.makedirs(folder, exist_ok=True)
-    with engine.lock(os.path.join(folder, "copy.lock"), 0):
+    with engine.lock(os.path.join(folder, "copy.lock"), 300 if args.last else 0):
         status_file = os.path.join(folder, "status.json")
         tried = engine.now()
         try:
