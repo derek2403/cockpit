@@ -30,6 +30,7 @@ pub enum Glyph {
     Rows,
     Columns,
     Laptop,
+    Server,
     Globe,
     Menu,
     Minus,
@@ -99,6 +100,7 @@ impl Glyph {
             }
             Glyph::Rows => "M2.5 3.5h11M2.5 8h11M2.5 12.5h11",
             Glyph::Columns => "M2 3h12v10H2zM6 3v10M10 3v10",
+            Glyph::Server => "M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.01M5 11h.01",
             Glyph::Laptop => "M3 3.5h10v7H3zM1.5 13h13",
             Glyph::Globe => {
                 "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM2 8h12M8 2c2 1.8 2.6 3.8 2.6 6S10 12.2 8 14C6 12.2 5.4 10.2 5.4 8S6 3.8 8 2Z"

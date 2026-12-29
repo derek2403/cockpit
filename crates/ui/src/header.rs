@@ -3,7 +3,7 @@
 use leptos::prelude::*;
 
 use crate::files::FilesButton;
-use crate::host::{Pairing, Peer, labels};
+use crate::host::{Pairing, Swap};
 use crate::icons::{Glyph, Icon, Logo};
 use crate::mac::MacButton;
 use crate::opener::{Standing, standing};
@@ -84,46 +84,5 @@ pub fn Header() -> impl IntoView {
             <MacButton />
             <ThemeButton />
         </header>
-    }
-}
-
-/// The logo of paired hosts. Its dot shows which one this is, and pressing it
-/// opens the other. This only changes the page: work moves with Take over.
-#[component]
-pub(crate) fn Swap(peer: Peer, standby: bool, offline: Signal<bool>) -> impl IntoView {
-    let here = crate::host::current().title;
-    let other = labels(peer.kind).name;
-    let status = move || {
-        if offline.get() {
-            format!("{here} offline")
-        } else if standby {
-            format!("{here} on standby")
-        } else {
-            format!("{here} active")
-        }
-    };
-    let device = if crate::host::is_mac() {
-        "M5 3.8h6a1 1 0 0 1 1 1v4.7H4V4.8a1 1 0 0 1 1-1ZM5.4 5.2v2.9h5.2V5.2ZM2.8 10.4h10.4v.5a1 1 0 0 1-1 1H3.8a1 1 0 0 1-1-1Z"
-    } else {
-        "M4.7 3.7h6.6a.9.9 0 0 1 .9.9v1.8a.9.9 0 0 1-.9.9H4.7a.9.9 0 0 1-.9-.9V4.6a.9.9 0 0 1 .9-.9ZM9.2 4.9v1.2h1.6V4.9ZM4.7 8.7h6.6a.9.9 0 0 1 .9.9v1.8a.9.9 0 0 1-.9.9H4.7a.9.9 0 0 1-.9-.9V9.6a.9.9 0 0 1 .9-.9ZM9.2 9.9v1.2h1.6V9.9Z"
-    };
-    view! {
-        <a
-            class="swap"
-            class:is-offline=offline
-            class:is-standby=standby
-            href=peer.url
-            rel="noreferrer"
-            aria-label=format!("Swap to {other}")
-            title=move || format!("{}. Press to swap to {other}.", status())
-        >
-            <span class="swap-mark">
-                <Logo />
-                <svg class="swap-dot" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                    <path fill-rule="evenodd" d=device />
-                </svg>
-            </span>
-        </a>
-        <span class="visually-hidden" role="status">{status}</span>
     }
 }

@@ -1,15 +1,21 @@
-/* The logo swaps between paired hosts. The dot on its corner holds the device. */
+/* The logo of paired hosts opens a list of both. The dot on its corner holds the device. */
 .swap {
-  --ring: var(--bg);
-  display: inline-grid;
+  position: relative;
   flex: none;
+  margin-left: -4px;
+}
+
+.swap-button {
+  --ring: var(--bg);
+  display: grid;
   place-items: center;
   width: var(--control);
   height: var(--control);
-  margin-left: -4px;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--strong);
   border-radius: var(--radius);
-  -webkit-touch-callout: none;
 }
 
 .swap-mark {
@@ -36,30 +42,95 @@
   box-shadow: 0 0 0 1.5px var(--ring);
 }
 
-.swap.is-standby .swap-dot {
+.swap-button.is-standby .swap-dot {
   background: var(--quiet);
 }
 
-.swap.is-offline .swap-dot {
+.swap-button.is-offline .swap-dot {
   background: var(--error);
 }
 
-.swap:active .swap-mark {
+.swap-button:active .swap-mark {
   opacity: 0.6;
 }
 
 @media (hover: hover) {
-  .swap:hover {
+  .swap-button:hover {
     --ring: var(--hover);
     background: var(--hover);
   }
 }
 
+.swap-button[aria-expanded="true"] {
+  --ring: var(--selected);
+  background: var(--selected);
+}
+
+.swap-list {
+  position: absolute;
+  z-index: 14;
+  top: calc(100% + 6px);
+  left: 0;
+  width: 220px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-block);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+
+.swap-row {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius);
+  outline: 0;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  text-decoration: none;
+}
+
+.swap-row small {
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.swap-row:is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+
+.swap-row[aria-current] {
+  background: var(--selected);
+  color: var(--strong);
+  font-weight: 600;
+}
+
+.swap-row[aria-current] small {
+  font-weight: 400;
+}
+
+.swap-row + .swap-row {
+  margin-top: 2px;
+}
+
 @media (max-width: 800px), (pointer: coarse) {
   .swap {
+    margin-left: -8px;
+  }
+
+  .swap-button {
     width: 44px;
     height: 44px;
-    margin-left: -8px;
+  }
+
+  .swap-row {
+    min-height: 44px;
   }
 
   .swap-mark {

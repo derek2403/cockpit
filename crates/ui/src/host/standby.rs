@@ -3,11 +3,10 @@ use leptos::prelude::*;
 use protocol::HostKind;
 use serde_json::Value;
 
-use super::{Peer, Status, labels};
+use super::{Peer, Status, Swap, labels};
 use crate::{
     dom::{local_clock, local_minute, local_time, now_ms, parse_local, sleep},
     format::age_words,
-    header::Swap,
     icons::{Glyph, Icon, Logo},
     theme::ThemeButton,
 };

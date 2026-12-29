@@ -1,7 +1,9 @@
 //! One daemon per page. Resolve it before mounting even the sign-in screen.
 mod returning;
 mod standby;
+mod swap;
 use returning::ReturnPanel;
+pub(crate) use swap::Swap;
 
 use std::cell::Cell;
 
