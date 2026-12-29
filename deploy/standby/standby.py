@@ -202,17 +202,20 @@ def return_home(args):
         engine.check_names(final["files"])
         # A sanitized file can be shorter than the Mac original. When its
         # copied bytes are unchanged, retain the original (including secrets).
-        # The sender cache records its actual size and timestamp at takeover.
-        cache = engine.read_json(os.path.join(args.home, ".cockpit/standby/cache.json"), {})
+        # Clean the original once more to see whether it is still the same.
         sizes = {}
-        if cache.get("copy") == args.base_copy:
-            seen = cache["seen"]["files"]
+        with tempfile.TemporaryDirectory(dir=os.path.join(args.home, ".cockpit/standby"), prefix="tmp-") as tmp:
+            reader = engine.Reader(args.home, [], {}, tmp)
             for rel in [".codex/config.toml", *base.get("withheld", {})]:
                 old, new = base["files"].get(rel), final["files"].get(rel)
-                if old and new and old[0] == new[0] == "f" and old[4] == new[4] and rel in seen:
-                    key, sha, _, _ = seen[rel]
-                    if sha == old[4] and old[2] == key[1]:
-                        sizes[rel] = key[0]
+                if old and new and old[0] == new[0] == "f" and old[4] == new[4]:
+                    try:
+                        entry = reader.entry(rel, "f", {})
+                        size = os.lstat(os.path.join(args.home, rel)).st_size
+                    except OSError:
+                        continue
+                    if entry and entry[0][2] == old[2] and entry[0][4] == old[4]:
+                        sizes[rel] = size
         os.makedirs(args.to)
         engine.write_json(os.path.join(args.to, "local.json"), sizes)
         # The verified manifest is also how the daemon knows these are

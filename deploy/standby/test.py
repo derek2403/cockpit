@@ -198,6 +198,18 @@ class Standby(unittest.TestCase):
         self.run_()
         self.assertEqual(open(self.in_home("Developer/app/big.txt")).read(), "content that matters")
 
+    def test_sizes_of_cleaned_files_do_not_need_the_cache(self):
+        self.run_()
+        base = self.status()["copy"]
+        os.unlink(os.path.join(self.home, ".cockpit/standby/cache.json"))
+        self.back(base, "incoming")
+        sizes = engine.read_json(os.path.join(self.tmp, "incoming/local.json"))
+        for rel in (".codex/config.toml", "Developer/app/.env"):
+            self.assertEqual(sizes[rel], os.path.getsize(os.path.join(self.home, rel)))
+        write(self.home, "Developer/app/.env", "OTHER=1\n")
+        self.back(base, "again")
+        self.assertNotIn("Developer/app/.env", engine.read_json(os.path.join(self.tmp, "again/local.json")))
+
 
     def test_forbidden_names_and_secrets(self):
         write(self.home, "Developer/app/wallet.json", ARRAY)
