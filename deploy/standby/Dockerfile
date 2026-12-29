@@ -10,7 +10,7 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates curl git less lsof openssh-client openssl pkg-config \
+        build-essential ca-certificates curl git less libssl-dev lsof openssh-client openssl pkg-config \
         procps python3 python3-venv ripgrep sqlite3 tzdata zsh \
     && rm -rf /var/lib/apt/lists/*
 
@@ -51,12 +51,17 @@ ARG STANDBY_USER
 ARG STANDBY_HOME
 RUN groupmod -n "$STANDBY_USER" node \
     && usermod -l "$STANDBY_USER" -d "$STANDBY_HOME" -s /bin/zsh node \
-    && mkdir -p "$STANDBY_HOME" /control \
-    && chown 1000:1000 "$STANDBY_HOME" /control
+    && mkdir -p "$STANDBY_HOME" /control /app /history /opt/standby \
+    && chown 1000:1000 "$STANDBY_HOME" /control /app /history
+# In a shell too, claude and codex are those that cockpit uses; the ones above are for the start.
+RUN echo 'path=(/app/current/tools/bin $path)' >>/etc/zsh/zprofile
 
 COPY --chmod=755 entrypoint.sh /usr/local/bin/standby-entrypoint
+COPY --chmod=755 app.py /usr/local/bin/standby-app
+COPY --chmod=644 rules.py engine.py standby.py /opt/standby/
+COPY --chmod=755 receive.sh /opt/standby/
 
-ENV HOME=$STANDBY_HOME SHELL=/bin/zsh LANG=C.UTF-8 \
+ENV PATH=/app/current/tools/bin:$PATH HOME=$STANDBY_HOME SHELL=/bin/zsh LANG=C.UTF-8 \
     RUSTUP_HOME=/usr/local/rustup \
     DISABLE_AUTOUPDATER=1 GH_NO_UPDATE_NOTIFIER=1 NPM_CONFIG_UPDATE_NOTIFIER=false
 USER 1000:1000

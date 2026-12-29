@@ -1,3 +1,8 @@
-# The folder also holds the working copy and sign-ins: nothing but this file goes into the build.
+# The folder also holds the working copy and sign-ins: only these files go into the build.
 *
+!app.py
+!engine.py
 !entrypoint.sh
+!receive.sh
+!rules.py
+!standby.py
