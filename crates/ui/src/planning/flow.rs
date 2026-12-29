@@ -77,6 +77,24 @@ impl BoardRoom {
         let Some(board) = self.board.get_untracked() else {
             return;
         };
+        if let BoardAction::Start { cards } = &action {
+            let checkout =
+                |c: &BoardCard| untrack(|| self.member(&c.draft.session_id)).and_then(|m| m.folder);
+            let crosses = board
+                .cards
+                .iter()
+                .filter(|c| cards.contains(&c.id))
+                .any(|c| {
+                    board.cards.iter().any(|dep| {
+                        c.draft.depends_on.contains(&dep.id) && checkout(c) != checkout(dep)
+                    })
+                });
+            if crosses && !window().confirm_with_message(
+                "Run these steps and allow Cockpit to merge completed dependencies into the checkouts that need them? Nothing is pushed."
+            ).unwrap_or(false) {
+                return;
+            }
+        }
         self.busy.set(true);
         self.error.set(None);
         let req = BoardRequest {
@@ -975,6 +993,16 @@ mod tests {
         assert_eq!(groups[0].2, ["a", "c", "d"]);
         assert_eq!(groups[1].2, ["b"]);
         assert!(parallel::groups(&cards, 1).is_empty());
+        cards[1].draft.session_id = "second".into();
+        assert!(
+            parallel::groups(&cards, 2)
+                .iter()
+                .all(|(_, slot, _)| *slot == 0)
+        );
+        cards[1].draft.session_id.clear();
+        cards[0].state = Done;
+        assert_eq!(parallel::groups(&cards, 2)[0].2, ["b", "d"]);
+        cards[0].state = Draft;
         assert!(parallel::groups(&[cards[0].clone(), cards[3].clone()], 2).is_empty());
     }
 

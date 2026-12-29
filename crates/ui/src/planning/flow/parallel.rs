@@ -5,18 +5,47 @@ use protocol::{BrainAction, BrainTask, Changes, NewSession, WorktreeAction, Work
 /// Distribute each cluster's cards across copies at each dependency level. This only
 /// suggests ownership. The daemon still decides readiness and enforces the project limit.
 pub(super) fn groups(cards: &[BoardCard], limit: u8) -> Vec<(String, usize, Vec<String>)> {
-    let mut counts = HashMap::new();
     let mut groups: Vec<(String, usize, Vec<String>)> = vec![];
+    // Completed dependencies no longer separate two otherwise ready cards.
+    let pending: Vec<_> = cards
+        .iter()
+        .filter(|c| c.state != CardState::Done)
+        .cloned()
+        .collect();
+    let levels = places(&pending);
+    let eligible: Vec<_> = pending
+        .iter()
+        .zip(levels)
+        .filter(|(card, _)| {
+            matches!(card.state, CardState::Draft | CardState::Interrupted) && card.attempts == 0
+        })
+        .map(|(card, (level, _))| (card, level as usize))
+        .collect();
     let mut widths = HashMap::new();
-    for (card, (level, _)) in cards.iter().zip(places(cards)) {
-        if !matches!(card.state, CardState::Draft | CardState::Interrupted) || card.attempts != 0 {
-            continue;
-        }
-        let id = &card.draft.session_id;
-        let level = level as usize;
+    let mut slots = HashMap::new();
+    let mut used = HashMap::new();
+    for &(card, level) in &eligible {
         *widths.entry(level).or_insert(0) += 1;
+        slots.insert((&card.draft.session_id, level), 1usize);
+    }
+    if limit < 2 || widths.values().all(|&n| n < 2) {
+        return groups;
+    }
+    // Count the existing leads first. Opening Parallel again must not keep cloning them.
+    for &(_, level) in slots.keys() {
+        *used.entry(level).or_insert(0) += 1;
+    }
+    let mut counts = HashMap::new();
+    for (card, level) in eligible {
+        let id = &card.draft.session_id;
         let count = counts.entry((id, level)).or_insert(0);
-        let slot = *count % usize::from(limit.max(1));
+        let capacity = slots.get_mut(&(id, level)).unwrap();
+        let occupied = used.get_mut(&level).unwrap();
+        if *count >= *capacity && *occupied < limit {
+            *capacity += 1;
+            *occupied += 1;
+        }
+        let slot = *count % *capacity;
         *count += 1;
         if let Some(group) = groups
             .iter_mut()
@@ -26,9 +55,6 @@ pub(super) fn groups(cards: &[BoardCard], limit: u8) -> Vec<(String, usize, Vec<
         } else {
             groups.push((id.clone(), slot, vec![card.id.clone()]));
         }
-    }
-    if limit < 2 || widths.values().all(|&n| n < 2) {
-        groups.clear()
     }
     groups
 }
@@ -118,8 +144,14 @@ async fn prepare(
 
 #[component]
 pub(super) fn Parallel(br: BoardRoom, open: RwSignal<bool>) -> impl IntoView {
+    br.room
+        .task
+        .get_untracked()
+        .map(|task| panel(br, open, task))
+}
+
+fn panel(br: BoardRoom, open: RwSignal<bool>, task: BrainTask) -> impl IntoView {
     let board = br.board.get_untracked().unwrap_or_default();
-    let task = br.room.task.get_untracked().expect("task open");
     let mut workers = vec![];
     let stamp = dom::now_ms();
     for (id, slot, cards) in groups(&board.cards, board.max_parallel) {
@@ -184,7 +216,7 @@ pub(super) fn Parallel(br: BoardRoom, open: RwSignal<bool>) -> impl IntoView {
             }
         });
     };
-    Some(view! {
+    view! {
         <dialog class="dialog brain-dialog" node_ref=dialog aria-label="Parallel steps" on:close=move |_| close()
             on:cancel=move |e: web_sys::Event| if busy.get_untracked() { e.prevent_default() }>
             <div class="dialog-head"><h2>"Parallel steps"</h2></div>
@@ -214,5 +246,5 @@ pub(super) fn Parallel(br: BoardRoom, open: RwSignal<bool>) -> impl IntoView {
                 })}
             </div>
         </dialog>
-    })
+    }
 }
