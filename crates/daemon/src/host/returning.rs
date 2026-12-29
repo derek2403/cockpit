@@ -60,6 +60,12 @@ struct Journal {
     incoming: Option<PathBuf>,
     pending: Option<(Part, Vec<install::Exchange>)>,
     conflicts: Vec<Part>,
+    /// Finished by putting the server's version beside the Mac's.
+    #[serde(default)]
+    separate: Vec<Part>,
+    /// What earlier returns finished before Continue here, and their copy.
+    #[serde(default)]
+    installed: Vec<(Part, PathBuf)>,
     #[serde(default)]
     results: review::Report,
     #[serde(default)]
@@ -83,6 +89,20 @@ impl Journal {
             &serde_json::to_vec(self).map_err(|_| internal())?,
         )
         .map_err(failed)
+    }
+    /// Where each part stands for the next return if this one is given up.
+    fn installed(mut self, home: &Path) -> Vec<(Part, PathBuf)> {
+        if let Some((part, changes)) = self.pending
+            && changes.iter().all(|c| c.applied(home))
+        {
+            self.finished.push(part);
+        }
+        let mut all = self.installed;
+        if let Some(copy) = self.incoming.map(|folder| folder.join("final")) {
+            all.retain(|(part, _)| !self.finished.contains(part));
+            all.extend(self.finished.into_iter().map(|part| (part, copy.clone())));
+        }
+        all
     }
     fn current(&self, role: &Role) -> bool {
         self.returning.parent.as_ref() == Some(&role.switch)
@@ -264,11 +284,13 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
     let remote = peer::server_role(peer)
         .await
         .ok_or_else(|| refuse("The server did not answer."))?;
+    let home = state.config.home.canonicalize().map_err(failed)?;
     let mut j = match read_json::<Journal>(&journal(state)).map_err(failed)? {
         Some(j) if j.current(local) => j,
         previous if remote == *local && local.phase == Phase::Active => {
             // Keep an index of any earlier backups, including returns
             // abandoned by choosing Continue here on the server.
+            let mut installed = vec![];
             if let Some(previous) = previous {
                 let path = journal(state).with_file_name(format!("return-{}.json", Uuid::new_v4()));
                 write_private(
@@ -276,6 +298,10 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
                     &serde_json::to_vec(&previous).map_err(|_| internal())?,
                 )
                 .map_err(failed)?;
+                // Only for the same outage. After a finished return the base is newer.
+                if previous.returning.base == local.base {
+                    installed = previous.installed(&home);
+                }
             }
             let j = Journal {
                 returning: child(local, HostKind::Server, Phase::Returning),
@@ -285,6 +311,8 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
                 incoming: None,
                 pending: None,
                 conflicts: vec![],
+                separate: vec![],
+                installed,
                 results: Default::default(),
                 notices: Default::default(),
                 activate: None,
@@ -309,7 +337,6 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
     } else {
         return Err(refuse("The server changed roles."));
     }
-    let home = state.config.home.canonicalize().map_err(failed)?;
     let incoming = home.join(".cockpit/standby/incoming");
     let folder = incoming.join(Uuid::new_v4().to_string());
     let dir = folder.to_str().ok_or_else(internal)?;
@@ -327,9 +354,12 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
     .await?;
     let saved = folder.join("base/files");
     let source = folder.join("final/files");
-    let root = folder.clone();
+    let (root, mac, installed) = (folder.clone(), home.clone(), j.installed.clone());
     let (mut snapshot, server) = blocking(move || {
-        let snapshot = install::Snapshot::load(&root)?;
+        let mut snapshot = install::Snapshot::load(&root, &mac)?;
+        snapshot
+            .rebase(&root.join("base/files"), &installed)
+            .map_err(failed)?;
         let server = compare::copied(
             &root.join("final/files"),
             &snapshot.base,
@@ -375,6 +405,7 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
     }
     // If an exchange never began, discard its intent and stage afresh.
     j.pending = None;
+    j.separate.retain(|part| j.finished.contains(part));
     let (mac, env) = compare::for_web(state, &home, &snapshot.base, &saved, None).await?;
     let local = home.clone();
     let copy = snapshot.clone();
@@ -384,6 +415,25 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
             .map_err(failed)?,
     );
     let mut sides = compare::combine(&mac, &server);
+    for (part, side) in &mut sides {
+        // The Mac has the server's version by now, which is no change of its own.
+        if j.finished.contains(part) {
+            *side = if j.separate.contains(part) {
+                Sides::Both
+            } else {
+                Sides::Server
+            };
+        } else if *side == Sides::Both
+            && matches!(part, Part::Project(_))
+            && compare::for_web(state, &home, &snapshot.server, &source, Some(part))
+                .await?
+                .0
+                .get(part)
+                .is_none_or(|change| *change == compare::Change::Unchanged)
+        {
+            *side = Sides::Neither;
+        }
+    }
     let mut plan = conflict::Plan::new(&snapshot.server, &mut sides);
     for path in &plan.blocked {
         j.notices.insert(format!(
@@ -485,6 +535,9 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
                 "{} changed during the return.",
                 install::label(&part)
             )));
+        }
+        if separate {
+            j.separate.push(part.clone());
         }
         j.pending = Some((part.clone(), changes));
         j.save(state)?;

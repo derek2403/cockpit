@@ -691,6 +691,78 @@ async fn i_a_server_stopped_while_pausing_can_be_asked_again() {
     p.confirm().await;
 }
 
+#[tokio::test]
+async fn i_continue_here_after_a_part_returned_does_not_double_it() {
+    let mut p = Pair::new(|home| put(home, "Developer/still/code", "original"));
+    let (left, right) = p.homes();
+    p.outage().await;
+    for app in ["app", "my_app", "still"] {
+        put(&right, &format!("Developer/{app}/code"), "server");
+    }
+    p.mac_returns().await;
+    let mut busy = Command::new("/bin/sleep")
+        .arg("60")
+        .current_dir(left.join("Developer/still"))
+        .spawn()
+        .unwrap();
+    freeze(&p.mac, &mut p.server, false).await;
+    paused(&p.mac, "Close terminals").await;
+    busy.kill().unwrap();
+    busy.wait().unwrap();
+    action(&p.server, "continue").await;
+    p.server_restarts().await;
+    p.settled().await;
+    // One returned project stays as it is, the other goes on.
+    put(&right, "Developer/app/code", "server again");
+    let done = tree(&right);
+    p.go_home().await;
+    assert!(p.returned().is_empty(), "{:?}", p.returned());
+    same(&tree(&left), &done);
+    p.confirm().await;
+}
+
+#[tokio::test]
+async fn j_a_second_outage_before_the_confirmation() {
+    for live in [false, true] {
+        let mut p = Pair::new(|home| put(home, "Developer/both/code", "original"));
+        let (left, right) = p.homes();
+        put(&left, "Developer/both/code", "Mac");
+        p.outage().await;
+        put(&right, "Developer/app/code", "server");
+        put(&right, "Developer/both/code", "server");
+        put(&right, "Developer/my_app/code", "server");
+        p.mac_returns().await;
+        p.go_home().await;
+        let first = p.returned();
+        assert_eq!(first.len(), 1);
+        // Not confirmed. The Mac works on, and goes down again.
+        put(&left, "Developer/app/code", "Mac after the return");
+        let before = tree(&left);
+        if live {
+            p.take_over_live().await;
+            assert_eq!(
+                fs::read(right.join("Developer/app/code")).unwrap(),
+                b"Mac after the return"
+            );
+        } else {
+            p.outage().await;
+        }
+        put(&right, "Developer/my_app/code", "server again");
+        if !live {
+            p.mac_returns().await;
+        }
+        p.go_home().await;
+        let mut want = before;
+        want.insert(
+            "Developer/my_app/code".into(),
+            tree(&right)["Developer/my_app/code"].clone(),
+        );
+        assert_eq!(p.returned(), first, "live: {live}");
+        same(&tree(&left), &want);
+        p.confirm().await;
+    }
+}
+
 async fn k_git_status_and_fetch_are_no_change() {
     let mut p = Pair::new(|home| {
         git(

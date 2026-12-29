@@ -21,7 +21,7 @@ pub(super) fn label(part: &Part) -> String {
 pub(super) struct Snapshot {
     pub id: String,
     pub base: Arc<Manifest>,
-    pub server: Manifest,
+    pub server: Arc<Manifest>,
     local: BTreeMap<PathBuf, u64>,
 }
 pub(super) fn is_env(path: &Path) -> bool {
@@ -53,19 +53,88 @@ impl Snapshot {
         Ok(Self {
             id: server.id.clone(),
             base: Arc::new(base),
-            server,
+            server: Arc::new(server),
             local,
         })
     }
 
     pub fn use_mac_sizes(&mut self) -> Result<(), ApiFailure> {
         let base = Arc::get_mut(&mut self.base).ok_or_else(internal)?;
+        let server = Arc::get_mut(&mut self.server).ok_or_else(internal)?;
         for (path, size) in &self.local {
             if let Some(entry) = base.files.get_mut(path) {
                 entry.3 = *size;
             }
         }
         Ok(())
+    }
+
+    /// An earlier return was given up with Continue here after it had
+    /// installed some parts. Both sides went on from that copy, not from the
+    /// one the server had started with.
+    pub fn rebase(&mut self, saved: &Path, installed: &[(Part, PathBuf)]) -> io::Result<()> {
+        let base = Arc::get_mut(&mut self.base).ok_or(io::ErrorKind::InvalidData)?;
+        let mut read = BTreeMap::new();
+        for (part, copy) in installed {
+            if !read.contains_key(copy) {
+                read.insert(copy, read_json::<Manifest>(&copy.join("manifest.json"))?);
+            }
+            let Some(last) = &read[copy] else {
+                continue; // Tidied up. The older base only finds more conflicts.
+            };
+            base.files.retain(|path, _| !part.holds(path));
+            for (path, entry) in last.files.iter().filter(|(path, _)| part.holds(path)) {
+                base.files.insert(path.clone(), entry.clone());
+                // The content is only needed where it is compared by meaning.
+                if entry.0 == 'f' && !matches!(part, Part::Project(_)) {
+                    let mut parent = saved.to_owned();
+                    for name in path.parent().unwrap() {
+                        parent.push(name);
+                        match safe_fs::create_dir(&parent) {
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                            other => other?,
+                        }
+                    }
+                    let target = saved.join(path);
+                    if inode(&target)?.is_some() {
+                        safe_fs::remove_file(&target)?;
+                    }
+                    clone_to(&copy.join("files").join(path), &target)?;
+                }
+            }
+            if let Part::Project(root) = part {
+                base.projects.remove(root);
+                if let Some(repos) = last.projects.get(root) {
+                    base.projects.insert(root.clone(), repos.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// What a copy never holds, so an install leaves the Mac's alone.
+    fn left_out(&self, path: &Path) -> bool {
+        let tree = self
+            .trees
+            .iter()
+            .filter(|tree| path.starts_with(tree))
+            .max_by_key(|tree| tree.components().count());
+        match tree {
+            Some(tree) => excluded(path.strip_prefix(tree).unwrap()),
+            None => {
+                !self.trees.iter().any(|tree| tree.starts_with(path))
+                    && (excluded(path) || self.skip.iter().any(|s| path.starts_with(s)))
+            }
+        }
+    }
+
+    /// The transfer keeps checkouts from build folders in a place of their own.
+    fn arrived(&self, source: &Path, path: &Path) -> PathBuf {
+        if excluded(path) {
+            source.with_file_name("linked").join(path)
+        } else {
+            source.join(path)
+        }
     }
 
     pub fn supported(&self, part: &Part) -> bool {

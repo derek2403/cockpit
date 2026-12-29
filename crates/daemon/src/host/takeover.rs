@@ -214,6 +214,10 @@ fn inspect(state: &Web) -> Result<(Locked, CopyInfo), ApiFailure> {
     if lock.role != state.role || state.shutdown.is_cancelled() {
         return Err(refuse("The role changed. Check both hosts."));
     }
+    // After a return home is as its final copy has it, not the one it began with.
+    let last = read_json::<Final>(&path.with_file_name("final.json"))
+        .ok()
+        .flatten();
     let incomplete = || refuse("The last copy is incomplete. Wait for a complete copy.");
     let home = read_json::<Value>(&path.with_file_name("home.json"))
         .map_err(|_| incomplete())?
@@ -230,7 +234,11 @@ fn inspect(state: &Web) -> Result<(Locked, CopyInfo), ApiFailure> {
         || home["home"]
             .as_str()
             .is_some_and(|p| Path::new(p) != state.config.home)
-        || (!status["copy"].is_null() && status["copy"] != id)
+        || (!status["copy"].is_null()
+            && status["copy"] != id
+            && !last
+                .as_ref()
+                .is_some_and(|l| l.copy == id && status["copy"] == l.base))
         || status["parts"].as_object().is_some_and(|parts| {
             parts
                 .iter()

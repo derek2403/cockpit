@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 pub(crate) struct Repo {
     #[serde(flatten)]
     main: Checkout,
@@ -25,14 +25,14 @@ pub(crate) struct Repo {
     worktrees: BTreeMap<String, Worktree>,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 struct Worktree {
     path: PathBuf,
     #[serde(flatten)]
     checkout: Checkout,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 struct Checkout {
     head: Option<String>,
     head_ref: String,

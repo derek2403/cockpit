@@ -70,10 +70,13 @@ pub fn combine(mac: &Report, server: &Report) -> BTreeMap<Part, Sides> {
         .collect()
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct Manifest {
     #[serde(default)]
     pub id: String,
+    /// Projects whose repository git finds broken. Never installed by themselves.
+    #[serde(default)]
+    pub unchecked: BTreeSet<PathBuf>,
     #[serde(default)]
     pub withheld: BTreeMap<PathBuf, serde_json::Value>,
     home: PathBuf,
@@ -84,7 +87,7 @@ pub(crate) struct Manifest {
 }
 
 /// kind, mode, mtime in nanoseconds, size, digest or link target.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct Entry(pub char, pub u32, pub i64, pub u64, pub String);
 
 const ROOTS: [&str; 3] = ["Developer", "Cockpit Worktrees", "Cockpit Returned"];
@@ -115,6 +118,19 @@ pub async fn compare(state: &Shared, home: &Path, manifest: &Path) -> Result<Rep
             .await?
             .0,
     )
+}
+
+impl Part {
+    /// Whether an entry of a manifest belongs to this part, git's own files included.
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        match self {
+            Part::Project(root) if root.components().count() < 2 => {
+                path.parent() == Some(root) || path == root
+            }
+            Part::Project(p) | Part::Chat(p) | Part::State(p) => path.starts_with(p),
+            Part::Codex => path.starts_with(".codex"),
+        }
+    }
 }
 
 /// Use the verified server manifest for projects. Running Git on an incoming
