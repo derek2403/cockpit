@@ -137,6 +137,20 @@ pub(super) async fn accept(
     Ok(())
 }
 
+/// Whether what a step committed is in the folder of its cluster.
+pub(super) async fn has_work(state: &Shared, task: &BrainTask, card: &BoardCard) -> bool {
+    let (Some(commit), Ok(member)) = (&card.commit, owner(task, card)) else {
+        return false;
+    };
+    let Ok(path) = resolve(state, folder(task, member)).await else {
+        return false;
+    };
+    match git(state, path).await {
+        Ok(git) => is_in(&git, commit).await,
+        Err(_) => false,
+    }
+}
+
 async fn is_in(git: &Git, commit: &str) -> bool {
     git.read_some(None, ["merge-base", "--is-ancestor", commit, "HEAD"], 128)
         .await

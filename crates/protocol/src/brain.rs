@@ -115,6 +115,15 @@ pub enum BrainAction {
         checkout_session_id: String,
         folder: String,
     },
+    /// Give every cluster with steps to run a branch and a folder of its own, and trust
+    /// those folders as the project is trusted.
+    Separate {
+        id: String,
+    },
+    /// Merge those branches into the one of the project.
+    Combine {
+        id: String,
+    },
     Remove {
         id: String,
         session_id: String,

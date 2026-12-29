@@ -656,6 +656,245 @@ async fn independent_managed_checkouts_run_together_and_later_steps_pick_up_thei
     assert!(c.path("Developer/app/feature.txt").exists());
 }
 
+fn git_in(c: &Cockpit, folder: &str, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .env_clear()
+        .env("HOME", c.home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .current_dir(c.path("Cockpit Worktrees").join(folder))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn clusters_get_branches_run_together_and_are_merged() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    for name in ["Web", "Docs & help"] {
+        action(
+            &c,
+            json!({"type":"cluster","id":id,"name":name,"agent":"claude"}),
+        )
+        .await;
+    }
+    let separate = json!({"type":"separate","id":id});
+    let combine = json!({"type":"combine","id":id});
+    let refused = async |body: &Value| {
+        let reply = post(&c, body.clone()).await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        reply.text().await.unwrap()
+    };
+    // Without steps there is nobody to give a branch to.
+    refused(&separate).await;
+    let rooms: Value = c.json("/api/brain").await;
+    let old: Vec<String> = rooms[0]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["session_id"].as_str().unwrap().to_owned())
+        .collect();
+    let mut cards = vec![];
+    for session in &old {
+        cards.push(ready(&c, &id, session, "brain hold").await);
+    }
+    // Work that is not committed would be missing from the branches.
+    fs::write(c.path("Developer/app/open.txt"), "open").unwrap();
+    let why = refused(&separate).await;
+    assert!(why.contains("Commit or discard"), "{why}");
+    fs::remove_file(c.path("Developer/app/open.txt")).unwrap();
+
+    let room = action(&c, separate.clone()).await;
+    let folders: Vec<String> = room
+        .members
+        .iter()
+        .map(|m| m.folder.clone().unwrap())
+        .collect();
+    let branches: Vec<_> = folders
+        .iter()
+        .map(|f| {
+            git_in(&c, f, &["branch", "--show-current"])
+                .trim()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        branches,
+        [
+            "brain/checkout-developer",
+            "brain/checkout-web",
+            "brain/checkout-docs-help"
+        ]
+    );
+    let now = board(&c, &id).await;
+    assert_eq!(now["max_parallel"], 3);
+    for (i, member) in room.members.iter().enumerate() {
+        assert_ne!(member.session_id, old[i]);
+        assert_eq!(now["cards"][i]["session_id"], member.session_id);
+        assert_eq!(now["cards"][i]["state"], "draft");
+    }
+    // Asking again changes nothing.
+    assert_eq!(action(&c, separate.clone()).await, room);
+    assert_eq!(board(&c, &id).await, now);
+    let why = refused(&combine).await;
+    assert!(why.contains("nothing to merge"), "{why}");
+
+    apply_latest(&c, &id, json!({"type":"start","cards":cards})).await;
+    for card in &cards {
+        wait_state(&c, &id, card, "running").await;
+    }
+    let all = board(&c, &id).await;
+    let mut all = all["cards"].as_array().unwrap().iter();
+    assert!(all.all(|card| card["state"] == "running"));
+    let why = refused(&combine).await;
+    assert!(why.contains("steps that run"), "{why}");
+    // The first two add a file each, and the last one changes a line the first changed too.
+    for (i, (name, text)) in [
+        ("README.md", "one"),
+        ("web.txt", "two"),
+        ("README.md", "three"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let folder = c.path("Cockpit Worktrees").join(&folders[i]);
+        fs::write(folder.join(name), text).unwrap();
+        git_in(&c, &folders[i], &["add", "-A"]);
+        git_in(&c, &folders[i], &["commit", "-qm", text]);
+    }
+    fs::write(c.path("brain-release"), "").unwrap();
+    for card in &cards {
+        wait_state(&c, &id, card, "review").await;
+    }
+    let why = refused(&combine).await;
+    assert_eq!(why.matches("is not finished").count(), 3, "{why}");
+    for card in &cards {
+        apply_latest(&c, &id, json!({"type":"accept","card":card})).await;
+    }
+    let why = refused(&combine).await;
+    assert!(
+        why.contains("Merged into main: Developer, Web.")
+            && why.contains("Docs & help: It changed"),
+        "{why}"
+    );
+    let read = |name: &str| fs::read_to_string(c.path("Developer/app").join(name)).unwrap();
+    assert_eq!(
+        (read("README.md"), read("web.txt")),
+        ("one".into(), "two".into())
+    );
+    let head = in_app(&c, &["rev-parse", "HEAD"]);
+    assert_eq!(git_in(&c, &folders[0], &["rev-parse", "HEAD"]), head);
+    assert_eq!(git_in(&c, &folders[1], &["rev-parse", "HEAD"]), head);
+    // Left as it was, for its cluster to settle.
+    assert_eq!(
+        git_in(&c, &folders[2], &["show", "HEAD:README.md"]),
+        "three"
+    );
+    assert!(git_in(&c, &folders[2], &["status", "--porcelain"]).is_empty());
+}
+
+#[tokio::test]
+async fn a_finished_step_counts_as_done_for_clusters_that_get_a_branch() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let room = action(
+        &c,
+        json!({"type":"cluster","id":id,"name":"Web","agent":"claude"}),
+    )
+    .await;
+    let web = &room.members[1].session_id;
+    fs::write(c.path("brain-release"), "").unwrap();
+    // It runs beside a change of the user, so nothing is recorded as its commit.
+    fs::write(c.path("Developer/app/mine.txt"), "mine").unwrap();
+    let first = ready(&c, &id, ID, "brain hold").await;
+    apply_latest(&c, &id, json!({"type":"start","cards":[first]})).await;
+    wait_state(&c, &id, &first, "review").await;
+    apply_latest(&c, &id, json!({"type":"accept","card":first})).await;
+    assert!(board(&c, &id).await["cards"][0]["commit"].is_null());
+    c.git_in_app(&["add", "-A"]);
+    c.git_in_app(&["commit", "-qm", "mine"]);
+    let next = draft("brain hold", web, vec![&first]);
+    let saved = apply_latest(&c, &id, json!({"type":"save","card":null,"draft":next})).await;
+    let second = saved["cards"][1]["id"].as_str().unwrap().to_owned();
+    let room = action(&c, json!({"type":"separate","id":id})).await;
+    // Only the one with something to do moves.
+    assert!(room.members[0].folder.is_none() && room.members[1].folder.is_some());
+    apply_latest(&c, &id, json!({"type":"start","cards":[second]})).await;
+    wait_state(&c, &id, &second, "review").await;
+}
+
+#[tokio::test]
+async fn a_folder_inside_a_repository_gets_no_branches() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    fs::create_dir(c.path("Developer/app/web")).unwrap();
+    fs::write(c.path("Developer/app/web/a.txt"), "a").unwrap();
+    c.git_in_app(&["add", "-A"]);
+    c.git_in_app(&["commit", "-qm", "web"]);
+    let open = json!({"path": c.path("Developer/app/web")});
+    let opened: Value = c
+        .http
+        .post(c.url("/api/folders"))
+        .bearer_auth(TOKEN)
+        .json(&open)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let folder = opened["name"].as_str().unwrap();
+    project_post(&c, &format!("{folder}/trust"), json!({})).await;
+    let room = action(
+        &c,
+        json!({"type":"create","folder":folder,"title":"Web","goal":"Work"}),
+    )
+    .await;
+    let room = action(
+        &c,
+        json!({"type":"cluster","id":room.id,"name":"Web","agent":"claude"}),
+    )
+    .await;
+    ready(&c, &room.id, &room.members[0].session_id, "brain hold").await;
+    let reply = post(&c, json!({"type":"separate","id":room.id})).await;
+    assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    assert!(reply.text().await.unwrap().contains("top folder"));
+    assert!(!c.path("Cockpit Worktrees").exists());
+}
+
+#[tokio::test]
+async fn steps_follow_a_cluster_into_its_own_copy() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    ready(&c, &id, ID, "brain hold").await;
+    let changes: Value = c.json("/api/folders/app/changes").await;
+    let chat = project_post(&c, "app/changes/worktrees",
+        json!({"action":"create","branch":"main","head":changes["head"],"agent":"claude","name":"copy"})).await;
+    let folder = chat["folder"].as_str().unwrap();
+    project_post(&c, &format!("{folder}/trust"), json!({})).await;
+    action(
+        &c,
+        json!({"type":"assign_checkout","id":id,"session_id":ID,
+        "checkout_session_id":chat["session_id"],"folder":folder}),
+    )
+    .await;
+    assert_eq!(
+        board(&c, &id).await["cards"][0]["session_id"],
+        chat["session_id"]
+    );
+}
+
 /// Asks for the steps and waits until the reply has been dealt with.
 async fn lay_out(c: &Cockpit, id: &str, lead: &str) -> String {
     planning_submit(c, json!({"type":"layout","id":id,"session_id":lead})).await;

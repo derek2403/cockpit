@@ -212,10 +212,17 @@ pub(super) async fn act(
     Path(name): Path<String>,
     wanted: Result<Json<WorktreeRequest>, JsonRejection>,
 ) -> Reply<Option<NewSession>> {
-    let wanted = body(wanted)?;
-    let git = git_in(&state, name.clone()).await?;
+    run(&state, name, body(wanted)?).await.map(Json)
+}
+
+pub(crate) async fn run(
+    state: &Shared,
+    name: String,
+    wanted: WorktreeRequest,
+) -> Result<Option<NewSession>, ApiFailure> {
+    let git = git_in(state, name.clone()).await?;
     let shared = state.clone();
-    finish(&state, async move {
+    finish(state, async move {
         let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
         let place = repo.place().await?;
         if place.head.as_ref() != Some(&wanted.head)
@@ -232,7 +239,89 @@ pub(super) async fn act(
         result
     })
     .await
-    .map(Json)
+}
+
+/// Where new branches of a project start.
+pub(crate) struct Base {
+    pub branch: String,
+    pub head: String,
+    pub clean: bool,
+    /// Whether the project is the repository, and not a folder in it.
+    pub is_whole: bool,
+    repo: Repo,
+}
+
+impl Base {
+    pub(crate) async fn of(state: &Shared, folder: &str) -> Result<Self, ApiFailure> {
+        let git = git_in(state, folder.to_owned()).await?;
+        let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
+        let place = repo.place().await?;
+        let (Some(branch), Some(head)) = (place.branch, place.head) else {
+            return Err(bad_request(
+                "Switch the project to a branch with a commit first",
+            ));
+        };
+        let clean = repo.unfinished().is_none() && clean(&repo.git, false).await?;
+        Ok(Self {
+            branch,
+            head,
+            clean,
+            is_whole: repo.within().is_empty(),
+            repo,
+        })
+    }
+
+    pub(crate) async fn has_branch(&self, name: &str) -> Result<bool, ApiFailure> {
+        branches::exists(&self.repo, &format!("refs/heads/{name}")).await
+    }
+
+    pub(crate) fn request(&self, action: WorktreeAction) -> WorktreeRequest {
+        WorktreeRequest {
+            branch: self.branch.clone(),
+            head: self.head.clone(),
+            action,
+        }
+    }
+}
+
+pub(crate) async fn managed(state: &Shared, name: &str) -> Result<Vec<Worktree>, ApiFailure> {
+    Ok(scan(state.clone(), name.to_owned(), false).await?.managed)
+}
+
+/// Moves a merged branch up to the commit of the project, so that what comes next builds on
+/// the work of all. Only forward, and never while something is going on in it.
+pub(crate) async fn follow(state: &Shared, owner: &str, folder: &str) -> Result<(), ApiFailure> {
+    let git = git_in(state, owner.to_owned()).await?;
+    let (shared, owner, folder) = (state.clone(), owner.to_owned(), folder.to_owned());
+    finish(state, async move {
+        let repo = Repo::open(&git).await?.ok_or_else(no_repository)?;
+        let head = repo.place().await?.head.ok_or_else(stale)?;
+        let path = registry(&shared);
+        let trees: Vec<Tree> = blocking(move || read_private(&path)).await?;
+        let tree = trees
+            .iter()
+            .find(|t| t.owner == owner && t.chat.folder == folder)
+            .ok_or_else(stale)?;
+        let now = inspect(&shared, &repo, tree, &head).await?;
+        if !now.clean
+            || now.ahead != 0
+            || now.behind == 0
+            || shared.brain.checkout_in_use(&folder)
+            || !shared.runner.active_in(&folder).is_empty()
+        {
+            return Ok(());
+        }
+        let mut command = repo.git.at(tree.path.clone()).plain();
+        command.args([
+            "merge",
+            "--ff-only",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            &head,
+        ]);
+        branches::must(command).await
+    })
+    .await
 }
 
 async fn apply(
@@ -397,7 +486,7 @@ async fn apply(
                         .await?;
                     if !preview.is_ok() {
                         return Err(failure(
-                            "Git could not merge these branches cleanly. Resolve the differences in the worktree first.",
+                            "It changed the same lines as the project. Ask its agent to merge the project’s branch into its own and settle the differences, then merge again",
                         ));
                     }
                 }

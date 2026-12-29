@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 const FILE: &str = "brain-board.json";
 type Projects = HashMap<String, Project>;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Project {
     revision: u64,
     commands: Vec<String>,
@@ -178,6 +178,71 @@ async fn publish(state: &Shared, folder: &str, mut project: Project) -> Result<(
     *lock(&state.brain.board.projects) = saved;
     state.notify(DashboardEvent::BrainChanged);
     Ok(())
+}
+
+/// The leads who have a step that can start, unless something runs in this task.
+pub(super) fn waiting_leads(state: &Shared, task: &BrainTask) -> Result<Vec<String>, ApiFailure> {
+    let project = state.brain.board.project(task);
+    let cards = project.tasks.get(&task.id).map_or(&[][..], Vec::as_slice);
+    if cards.iter().any(reserved) {
+        return Err(bad_request(
+            "Wait for the steps that run, or stop them first",
+        ));
+    }
+    let ready = cards
+        .iter()
+        .filter(|c| matches!(c.state, Draft | Failed | Interrupted));
+    Ok(ready.map(|c| c.draft.session_id.clone()).collect())
+}
+
+/// What keeps the branch of a lead out of the project: a step that was begun and not
+/// brought to an end, or that waits for the user.
+pub(super) fn unfinished(state: &Shared, task: &BrainTask, lead: &str) -> Option<String> {
+    let project = state.brain.board.project(task);
+    let mut cards = project.tasks.get(&task.id)?.iter();
+    let card = cards.find(|c| {
+        c.draft.session_id == lead
+            && (c.state == Review || matches!(c.state, Failed | Interrupted) && c.attempts > 0)
+    })?;
+    Some(card.draft.title.clone())
+}
+
+/// Steps go on with the chat that takes the place of another. With `base` all chats that
+/// moved start from this commit, which has everything that was done in the project. A
+/// finished step stays behind if its work is not in the new folder, so that the steps
+/// after it get it merged, or say what is missing. The caller holds the writer.
+pub(super) async fn reassign(
+    state: &Shared,
+    task: &BrainTask,
+    moved: &[(String, String)],
+    base: Option<&str>,
+) -> Result<(), ApiFailure> {
+    let mut project = state.brain.board.project(task);
+    let before = project.clone();
+    for card in project.tasks.get_mut(&task.id).into_iter().flatten() {
+        let new = moved
+            .iter()
+            .find(|(old, _)| *old == card.draft.session_id)
+            .map(|(_, new)| new);
+        let is_over = matches!(card.state, Done | Review);
+        let in_project = new.is_some() || owner(task, card).is_ok_and(|m| m.folder.is_none());
+        if is_over && in_project && card.commit.is_none() {
+            card.commit = base.map(str::to_owned);
+        }
+        let Some(new) = new else { continue };
+        let old = std::mem::replace(&mut card.draft.session_id, new.clone());
+        if is_over && !engine::has_work(state, task, card).await {
+            card.draft.session_id = old;
+        }
+    }
+    if base.is_some() {
+        let own = task.members.iter().filter(|m| m.folder.is_some());
+        project.max_parallel = project.max_parallel.max(own.count().min(8) as u8);
+    }
+    if project == before {
+        return Ok(());
+    }
+    publish(state, &task.folder, project).await
 }
 
 pub(super) async fn forget(state: &Shared, task: &BrainTask) -> Result<(), ApiFailure> {

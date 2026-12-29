@@ -20,6 +20,7 @@ use crate::{
 };
 
 pub(crate) mod board;
+mod branches;
 mod budget;
 pub(crate) mod clusters;
 pub(crate) mod mcp;
@@ -279,6 +280,8 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
         | BrainAction::Configure { id, .. }
         | BrainAction::Attach { id, .. }
         | BrainAction::AssignCheckout { id, .. }
+        | BrainAction::Separate { id }
+        | BrainAction::Combine { id }
         | BrainAction::Remove { id, .. }
         | BrainAction::Close { id }
         | BrainAction::DeleteClusters { id }
@@ -299,6 +302,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
                 | BrainAction::Cluster { .. }
                 | BrainAction::Configure { .. }
                 | BrainAction::AssignCheckout { .. }
+                | BrainAction::Separate { .. }
         )
     {
         return Err(bad_request("Reopen the task before changing a cluster"));
@@ -308,6 +312,11 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
         return delete(&state, next, index, whole).await;
     }
     rooms.board.protect_plan(&next[index], &action)?;
+    match action {
+        BrainAction::Separate { .. } => return branches::separate(&state, next, index, path).await,
+        BrainAction::Combine { .. } => return branches::combine(&state, &next[index]).await,
+        _ => {}
+    }
     if let BrainAction::Close { .. } = action {
         return planning::close(&state, next, index).await;
     }
@@ -318,8 +327,11 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     let previous;
     let _previous_start;
     let mut first = None;
+    let mut moved = None;
     match action {
         BrainAction::Create { .. }
+        | BrainAction::Separate { .. }
+        | BrainAction::Combine { .. }
         | BrainAction::Close { .. }
         | BrainAction::DeleteClusters { .. }
         | BrainAction::Delete { .. } => {}
@@ -528,6 +540,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
             blocking(move || runner::check(&shared, &check_folder, new_id))
                 .await?
                 .map_err(|e| bad_request(&e))?;
+            moved = Some((old_key, new_key.clone()));
             next[index].members[position].session_id = new_key;
             next[index].members[position].folder = Some(checkout_folder);
         }
@@ -579,6 +592,9 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     }
     let updated = next[index].clone();
     rooms.save(next).await?;
+    if let Some(moved) = moved {
+        board::reassign(&state, &updated, &[moved], None).await?;
+    }
     state.notify(DashboardEvent::BrainChanged);
     // Members are listed under their task.
     state.notify(DashboardEvent::FoldersChanged);
