@@ -350,6 +350,13 @@ impl Exchange {
     }
 }
 
+/// The folders in the output of `lsof -d cwd -Fn0`. On macOS a path follows
+/// the descriptor on one line, on Linux it begins a line of its own.
+fn folders(out: &str) -> impl Iterator<Item = &str> {
+    out.split('\0')
+        .filter_map(|field| field.strip_prefix('\n').unwrap_or(field).strip_prefix('n'))
+}
+
 pub(super) async fn idle(state: &Web, home: &Path, part: &Part) -> Result<(), ApiFailure> {
     if matches!(part, Part::Project(_) | Part::Codex) {
         let root = match part {
@@ -383,9 +390,7 @@ pub(super) async fn idle(state: &Web, home: &Path, part: &Part) -> Result<(), Ap
             if !out.status.success() {
                 return Err(refuse("Cannot check open terminals."));
             }
-            let busy = String::from_utf8_lossy(&out.stdout)
-                .split('\0')
-                .filter_map(|v| v.strip_prefix('n'))
+            let busy = folders(&String::from_utf8_lossy(&out.stdout))
                 .any(|p| Path::new(p).starts_with(&project));
             if busy
                 || crate::live::list(&sessions, &[])
@@ -428,4 +433,17 @@ pub(super) async fn finish(
         change.apply(home).map_err(failed)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn open_folders_are_found_in_the_output_of_both_systems() {
+        for out in [
+            "p7\0\nfcwd\0n/home/app\0\np9\0\nfcwd\0n/\0\n",
+            "p7\0\nn/home/app\0\np9\0\nn/\0\n",
+        ] {
+            assert_eq!(super::folders(out).collect::<Vec<_>>(), ["/home/app", "/"]);
+        }
+    }
 }
