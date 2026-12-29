@@ -244,6 +244,7 @@ pub fn router(state: Web) -> Router {
     let common = Router::new()
         .route("/api/health", get(health))
         .route("/api/host", get(crate::host::get))
+        .route("/api/host/resolve", post(crate::peer::resolve))
         .route(
             "/api/push",
             get(push::key)

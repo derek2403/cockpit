@@ -38,6 +38,9 @@ pub struct Role {
     pub phase: Phase,
     pub at_ms: u64,
     pub earlier: Vec<String>,
+    /// The other branch is not an ancestor until the user resolves the split.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_with: Option<String>,
 }
 
 impl WebState {
@@ -68,7 +71,9 @@ impl WebState {
 
     fn confirm(&self, next: io::Result<Option<Locked>>) -> Result<Option<Locked>, ApiFailure> {
         match next {
-            Ok(Some(file)) if file.role == self.role && self.active() == self.config.host => {
+            Ok(Some(file))
+                if file.role == self.role && !self.split() && self.active() == self.config.host =>
+            {
                 if !self.retired() && !self.shutdown.is_cancelled() {
                     return Ok(Some(file));
                 }
@@ -91,6 +96,10 @@ impl WebState {
 
     pub(crate) fn retired(&self) -> bool {
         self.retired.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn split(&self) -> bool {
+        self.role.as_ref().is_some_and(|r| r.phase == Phase::Split)
     }
 
     pub fn active(&self) -> HostKind {
@@ -202,6 +211,7 @@ pub fn switch(
         phase,
         at_ms: now_ms(),
         earlier,
+        split_with: None,
     };
     replace(path, &role)?;
     Ok(role)
@@ -211,9 +221,9 @@ fn replace(path: &Path, role: &Role) -> io::Result<()> {
     write_private(path, &serde_json::to_vec(role)?)
 }
 
-/// Install the peer's exact switch, never a newly generated local id. Keep
-/// the lock until the caller has latched refusal and initiated shutdown.
-pub(crate) fn step_down(state: &WebState, next: &Role) -> Result<Locked, ApiFailure> {
+/// Check the exact role seen before any network request under the writer lock.
+/// Never hold this lock across a round trip.
+fn update(state: &WebState, next: &Role) -> Result<Locked, ApiFailure> {
     let Some(path) = &state.config.role_file else {
         return Err(ApiFailure(
             StatusCode::CONFLICT,
@@ -228,32 +238,64 @@ pub(crate) fn step_down(state: &WebState, next: &Role) -> Result<Locked, ApiFail
         )
     };
     let current = locked(path, true).map_err(failed)?;
-    let parent = current.role.as_ref().map(|r| &r.switch);
-    if state.shutdown.is_cancelled() || state.role != current.role || next.parent.as_ref() != parent
-    {
+    if state.shutdown.is_cancelled() || state.role != current.role {
         return Err(ApiFailure(
             StatusCode::CONFLICT,
             "The host role has changed".into(),
         ));
     }
-    if state.active() != state.config.host || next.active == state.config.host {
+    replace(path, next).map_err(failed)?;
+    Ok(current)
+}
+
+pub(crate) async fn adopt(state: &Web, next: Role) -> Result<(), ApiFailure> {
+    let state = state.clone();
+    blocking(move || {
+        let _lock = update(&state, &next)?;
+        state.retire();
+        Ok(())
+    })
+    .await?
+}
+
+/// A peer may only move us to standby. In a split the losing host is
+/// recorded first, with its switch as parent and both branches in history.
+pub(crate) fn step_down(state: &WebState, next: &Role) -> Result<Locked, ApiFailure> {
+    let parent = state.role.as_ref().map(|r| &r.switch);
+    if next.parent.as_ref() != parent
+        || (!state.split() && state.active() != state.config.host)
+        || next.active == state.config.host
+    {
         return Err(ApiFailure(
             StatusCode::CONFLICT,
             "Can only step down the active host".into(),
         ));
     }
-    let history = current.role.iter().flat_map(|r| &r.earlier).chain(parent);
+    let history = state.role.iter().flat_map(|r| &r.earlier).chain(parent);
+    let valid = if state.split() {
+        next.phase == Phase::Active
+            && state
+                .role
+                .as_ref()
+                .and_then(|r| r.split_with.as_ref())
+                .is_some_and(|other| next.earlier.contains(other))
+            && next
+                .earlier
+                .starts_with(&history.cloned().collect::<Vec<_>>())
+    } else {
+        history.eq(&next.earlier)
+    };
     if next.switch.trim().is_empty()
         || next.earlier.contains(&next.switch)
-        || !history.eq(&next.earlier)
+        || !valid
+        || next.split_with.is_some()
     {
         return Err(ApiFailure(
             StatusCode::CONFLICT,
             "Invalid switch history".into(),
         ));
     }
-    replace(path, next).map_err(failed)?;
-    Ok(current)
+    update(state, next)
 }
 
 pub(crate) async fn read(path: Option<PathBuf>) -> io::Result<Option<Locked>> {
@@ -308,7 +350,12 @@ pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
         "status": status,
     });
     if let Some(peer) = &state.config.peer {
-        let seen = state.peer_last_seen_ms.load(Ordering::Relaxed);
+        let (seen, note) = state.peer.status();
+        info["note"] = json!(note);
+        if state.split() {
+            info["switch"] = json!(role.map(|r| &r.switch));
+            info["split_with"] = json!(role.and_then(|r| r.split_with.as_ref()));
+        }
         info["peer_url"] = json!(peer.url);
         info["peer_last_seen_ms"] = json!((seen != 0).then_some(seen));
     }
@@ -316,6 +363,12 @@ pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
 }
 
 pub(crate) async fn standby(State(state): State<Web>) -> ApiFailure {
+    if state.split() {
+        return ApiFailure(
+            StatusCode::CONFLICT,
+            "The hosts disagree. Choose which host should continue.".into(),
+        );
+    }
     let active = match state.active() {
         HostKind::Mac => "the Mac",
         HostKind::Server => "the server",

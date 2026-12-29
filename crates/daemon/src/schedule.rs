@@ -138,7 +138,12 @@ pub async fn keep(state: Shared) {
             let Ok(_role) = shared.work_blocking() else {
                 return Ok(Vec::new());
             };
-            shared.jobs.take_due(now_ms())
+            // The timer can resume before the peer poller notices a wake.
+            let now = now_ms();
+            if shared.peer.hold_schedules(now) {
+                return Ok(Vec::new());
+            }
+            shared.jobs.take_due(now)
         })
         .await
         {
@@ -546,5 +551,92 @@ mod tests {
         }
         let due = JobStore::load(dir.path()).take_due(2000).unwrap();
         assert_eq!(due.iter().map(|job| job.id).collect::<Vec<_>>(), [1, 2]);
+    }
+    fn config(home: &std::path::Path, kind: &str, bind: &str, peer: &str) -> Config {
+        Config::from_lookup(home, |name| {
+            Some(match name {
+                "HOME" | "WATCH_ROOT" => home.display().to_string(),
+                "TAILSCALE_BIN" => "/nonexistent/tailscale".into(),
+                "CLAUDE_BIN" => "/usr/bin/false".into(),
+                "COCKPIT_HOST" => kind.into(),
+                "COCKPIT_ROLE_FILE" => "control/role.json".into(),
+                "COCKPIT_STATE_DIR" => "state".into(),
+                "AGENT_AUTH_TOKEN" => "test-0123456789".repeat(3),
+                "COCKPIT_PEER_KEY" => kind.repeat(12),
+                "COCKPIT_PEER_SEND_KEY" => if kind == "mac" { "server" } else { "mac" }.repeat(12),
+                "COCKPIT_PEER_URL" => format!("http://{peer}"),
+                "BIND_ADDR" => bind.into(),
+                _ => return None,
+            })
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn waking_scheduler_checks_the_server_before_taking_a_job() {
+        use crate::{
+            Daemon,
+            host::{self, Phase},
+            state::Web,
+        };
+        use protocol::HostKind;
+
+        let mac_home = tempfile::tempdir().unwrap();
+        let server_home = tempfile::tempdir().unwrap();
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .to_string();
+        let config_mac = config(mac_home.path(), "mac", "127.0.0.1:0", &address);
+        let path = config_mac.state_dir.join("jobs.json");
+        let mac = Daemon::start(config_mac).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while mac.state.peer.status().1.is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let config_server = config(
+            server_home.path(),
+            "server",
+            &address,
+            &mac.addresses[0].to_string(),
+        );
+        let switch = host::switch(
+            config_server.role_file.as_ref().unwrap(),
+            None,
+            HostKind::Server,
+            Phase::Active,
+            None,
+        )
+        .unwrap();
+        let server = Daemon::start(config_server).await.unwrap();
+        // Let the scheduler notice the sleep before the next periodic poll.
+        let Web::Active(app) = &mac.state else {
+            panic!("Mac started on standby")
+        };
+        app.peer.simulate_sleep();
+        app.jobs
+            .change(|saved| saved.jobs.push(job(1, When::Once { at_ms: 1000 })))
+            .unwrap();
+        let jobs = fs::read_to_string(&path).unwrap();
+        app.jobs.changed.notify_one();
+        tokio::time::timeout(Duration::from_secs(4), mac.stopping())
+            .await
+            .unwrap();
+        assert_eq!(app.jobs.due(), [1000]);
+        assert_eq!(
+            host::read(mac.state.config.role_file.clone())
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            Some(switch)
+        );
+        mac.shutdown().await;
+        server.shutdown().await;
+        assert_eq!(fs::read_to_string(path).unwrap(), jobs);
     }
 }

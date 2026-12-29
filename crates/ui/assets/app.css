@@ -3501,3 +3501,25 @@ button.agents-item:enabled:hover { background: var(--hover); }
   min-width: 0;
   min-height: 0;
 }
+
+.peer-note {
+  position: fixed;
+  z-index: 50;
+  bottom: calc(var(--bottom) + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-block);
+  background: var(--bg);
+  color: var(--muted);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  animation: peer-note-away 0s 8s forwards;
+}
+
+@keyframes peer-note-away {
+  to { visibility: hidden; }
+}

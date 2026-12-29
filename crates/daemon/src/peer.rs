@@ -1,28 +1,35 @@
-//! A peer can ask for the switch history and relinquish this host's work.
-//! Hearing from it (or failing to) never changes the local role.
-use std::{sync::atomic::Ordering, time::Duration};
+//! Compare switch histories, never wall-clock timestamps. Silence grants no authority.
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Extension, Json, Router,
     body::{Body, to_bytes},
-    extract::{Request, State},
+    extract::{Query, Request, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use hyper_tls::HttpsConnector;
-use hyper_util::{client::legacy::Client, rt::TokioExecutor};
+use hyper_util::{
+    client::legacy::{Client, connect::HttpConnector},
+    rt::TokioExecutor,
+};
 use protocol::HostKind;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
+use uuid::Uuid;
 
 use crate::{
     auth,
-    config::Peer,
+    config::{Config, Peer},
     host::{self, Phase, Role},
     routes::{ApiFailure, Reply, blocking, internal},
     server::Connection,
-    state::{Web, now_ms},
+    state::{Web, lock, now_ms},
 };
 
 const ROLE: &str = "/api/peer/role";
@@ -53,12 +60,18 @@ async fn require_key(State(state): State<Web>, req: Request, next: Next) -> Resp
 }
 
 #[derive(Serialize, Deserialize)]
-struct Answer {
+pub(crate) struct Answer {
     active: HostKind,
     switch: Option<String>,
     parent: Option<String>,
     earlier: Vec<String>,
     phase: Phase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_with: Option<String>,
 }
 
 impl Answer {
@@ -68,12 +81,21 @@ impl Answer {
             switch: role.map(|r| r.switch.clone()),
             parent: role.and_then(|r| r.parent.clone()),
             earlier: role.map(|r| r.earlier.clone()).unwrap_or_default(),
+            at_ms: None,
+            base: None,
+            split_with: None,
             phase: role.map_or(Phase::Active, |r| r.phase),
         }
     }
 }
 
-async fn role(State(state): State<Web>) -> Reply<Answer> {
+#[derive(Deserialize)]
+struct Details {
+    #[serde(default)]
+    full: bool,
+}
+
+async fn role(State(state): State<Web>, Query(details): Query<Details>) -> Reply<Answer> {
     // A switch may already be on disk before the monitor notices it.
     let current = host::read(state.config.role_file.clone())
         .await
@@ -86,7 +108,15 @@ async fn role(State(state): State<Web>) -> Reply<Answer> {
             "Host role is changing".into(),
         ));
     }
-    Ok(Json(Answer::new(state.active(), state.role.as_ref())))
+    let mut answer = Answer::new(state.active(), state.role.as_ref());
+    if details.full
+        && let Some(role) = &state.role
+    {
+        answer.at_ms = Some(role.at_ms);
+        answer.base = role.base.clone();
+        answer.split_with = role.split_with.clone();
+    }
+    Ok(Json(answer))
 }
 
 async fn step_down(
@@ -121,37 +151,333 @@ async fn step_down(
     Ok(Json(Answer::new(next.active, Some(&next))))
 }
 
-pub(crate) async fn watch(state: Web, peer: Peer) {
-    let client = Client::builder(TokioExecutor::new()).build(HttpsConnector::new());
-    let mut key = HeaderValue::from_str(&peer.send_key.bearer()).expect("validated bearer key");
-    key.set_sensitive(true);
-    loop {
-        let ask = async {
-            // Hyper does not follow redirects. Never forward our key to another origin.
-            let request = hyper::Request::get(format!("{}{ROLE}", peer.url))
-                .header(header::AUTHORIZATION, key.clone())
-                .body(Body::empty())
-                .ok()?;
-            let response = client.request(request).await.ok()?;
-            if response.status() != StatusCode::OK {
-                return None;
-            }
-            let bytes = to_bytes(Body::new(response.into_body()), 2 << 20)
-                .await
-                .ok()?;
-            serde_json::from_slice::<Answer>(&bytes).ok()
+const POLL: Duration = Duration::from_secs(5);
+
+/// Both the scheduler and the poller can be the first task to run after a
+/// sleep. A response to a request sent before sleep cannot open the gate.
+pub(crate) struct Monitor {
+    mac: bool,
+    clock: Mutex<Clock>,
+    wake: Notify,
+}
+
+struct Clock {
+    wall: u64,
+    instant: Instant,
+    generation: u64,
+    pending: Option<Instant>,
+    seen: u64,
+    note: Option<&'static str>,
+}
+
+impl Clock {
+    fn sample(&mut self, wall: u64, instant: Instant) -> bool {
+        let elapsed = instant.duration_since(self.instant).as_millis() as u64;
+        let woke = wall.saturating_sub(self.wall) > elapsed + 30_000;
+        self.wall = wall;
+        self.instant = instant;
+        if woke {
+            self.generation += 1;
+            self.pending = Some(instant);
+        }
+        woke
+    }
+
+    fn waiting(&self, now: Instant) -> bool {
+        self.pending
+            .is_some_and(|start| now.duration_since(start) < Duration::from_secs(60))
+    }
+}
+
+impl Monitor {
+    pub fn new(config: &Config) -> Self {
+        let paired = config.peer.is_some() && config.role_file.is_some();
+        let instant = Instant::now();
+        Self {
+            mac: paired && config.host == HostKind::Mac,
+            clock: Mutex::new(Clock {
+                wall: now_ms(),
+                instant,
+                generation: 0,
+                pending: paired.then_some(instant),
+                seen: 0,
+                note: None,
+            }),
+            wake: Notify::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulate_sleep(&self) {
+        lock(&self.clock).wall -= 31_000;
+    }
+
+    pub fn status(&self) -> (u64, Option<&'static str>) {
+        let clock = lock(&self.clock);
+        (clock.seen, clock.note)
+    }
+
+    pub fn hold_schedules(&self, wall: u64) -> bool {
+        let mut clock = lock(&self.clock);
+        let now = Instant::now();
+        if self.mac && clock.sample(wall, now) {
+            self.wake.notify_one();
+        }
+        clock.waiting(now)
+    }
+}
+
+struct Remote<'a> {
+    peer: &'a Peer,
+    client: Client<HttpsConnector<HttpConnector>, Body>,
+}
+
+impl<'a> Remote<'a> {
+    fn new(peer: &'a Peer) -> Self {
+        Self {
+            peer,
+            client: Client::builder(TokioExecutor::new()).build(HttpsConnector::new()),
+        }
+    }
+
+    async fn request(&self, down: Option<&Role>) -> Option<Answer> {
+        // Hyper does not follow redirects. Never forward the key to another origin.
+        let mut key = HeaderValue::from_str(&self.peer.send_key.bearer()).ok()?;
+        key.set_sensitive(true);
+        let (builder, body) = match down {
+            None => (
+                hyper::Request::get(format!("{}{ROLE}?full=true", self.peer.url)),
+                Body::empty(),
+            ),
+            Some(role) => (
+                hyper::Request::post(format!("{}/api/peer/step-down", self.peer.url))
+                    .header(header::CONTENT_TYPE, "application/json"),
+                Body::from(serde_json::to_vec(role).ok()?),
+            ),
         };
-        tokio::select! {
-            () = state.shutdown.cancelled() => return,
-            result = tokio::time::timeout(Duration::from_secs(5), ask) => {
-                if let Ok(Some(_)) = result {
-                    state.peer_last_seen_ms.store(now_ms(), Ordering::Relaxed);
+        let request = builder.header(header::AUTHORIZATION, key).body(body).ok()?;
+        let response = self.client.request(request).await.ok()?;
+        if response.status() != StatusCode::OK {
+            return None;
+        }
+        let bytes = to_bytes(Body::new(response.into_body()), 2 << 20)
+            .await
+            .ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    async fn ask(&self) -> Option<Answer> {
+        tokio::time::timeout(POLL, self.request(None))
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
+impl Answer {
+    fn into_role(self) -> Option<Role> {
+        let switch = self.switch?;
+        if switch.is_empty() || self.earlier.contains(&switch) {
+            return None;
+        }
+        Some(Role {
+            switch,
+            active: self.active,
+            parent: self.parent,
+            earlier: self.earlier,
+            at_ms: self.at_ms.unwrap_or_else(now_ms),
+            base: self.base,
+            phase: self.phase,
+            split_with: self.split_with,
+        })
+    }
+}
+
+fn reconcile(host: HostKind, local: Option<&Role>, remote: Role) -> Option<Role> {
+    let Some(local) = local else {
+        // Before the first switch, a missing role file means the Mac.
+        return (host == HostKind::Mac
+            && remote.active == HostKind::Server
+            && remote.phase != Phase::Split)
+            .then_some(remote);
+    };
+    if local.switch == remote.switch {
+        return None;
+    }
+    let newer = remote.earlier.contains(&local.switch);
+    let older = local.earlier.contains(&remote.switch);
+    if local.phase == Phase::Split
+        && newer
+        && !older
+        && remote.phase == Phase::Active
+        && local.split_with.is_some()
+        && remote.parent == local.split_with
+        && remote.active == host
+        && remote
+            .parent
+            .as_ref()
+            .is_some_and(|p| remote.earlier.contains(p))
+    {
+        // The losing host published the user's choice and knows both branches.
+        return Some(remote);
+    }
+    if local.parent == remote.parent || newer == older {
+        if local.phase == Phase::Split && local.split_with.as_ref() == Some(&remote.switch) {
+            return None;
+        }
+        return Some(Role {
+            phase: Phase::Split,
+            split_with: Some(remote.switch),
+            ..local.clone()
+        });
+    }
+    // Never promote a standby just because the peer is reachable again.
+    (newer
+        && local.phase != Phase::Split
+        && remote.phase != Phase::Split
+        && host == HostKind::Mac
+        && remote.active == HostKind::Server)
+        .then_some(remote)
+}
+
+pub(crate) async fn watch(state: Web, peer: Peer) {
+    let remote = Remote::new(&peer);
+    let monitor = &state.peer;
+    loop {
+        let generation = {
+            let mut clock = lock(&monitor.clock);
+            if monitor.mac {
+                let now = Instant::now();
+                clock.sample(now_ms(), now);
+                // An answer after silence may carry a switch made offline.
+                // Keep due jobs behind that retry, but never block a turn.
+                if clock.note.is_some() {
+                    clock.pending.get_or_insert(now);
                 }
+            }
+            clock.generation
+        };
+        let answer = tokio::select! {
+            () = state.shutdown.cancelled() => return,
+            () = monitor.wake.notified() => continue,
+            answer = remote.ask() => answer,
+        };
+        {
+            let mut clock = lock(&monitor.clock);
+            if monitor.mac
+                && (clock.sample(now_ms(), Instant::now()) || clock.generation != generation)
+            {
+                continue;
+            }
+            if answer.is_some() {
+                clock.seen = now_ms();
+                clock.note = None;
+            } else if monitor.mac {
+                clock.note = Some("The server did not answer. Retrying in the background.");
+            }
+        }
+        if state.config.role_file.is_some()
+            && let Some(next) = answer
+                .and_then(Answer::into_role)
+                .and_then(|role| reconcile(state.config.host, state.role.as_ref(), role))
+        {
+            if let Err(e) = host::adopt(&state, next).await {
+                tracing::error!("Cannot reconcile host roles: {}", e.1);
+                state.retire();
+            }
+            return;
+        }
+        {
+            let mut clock = lock(&monitor.clock);
+            if generation == clock.generation {
+                clock.pending = None;
             }
         }
         tokio::select! {
             () = state.shutdown.cancelled() => return,
-            () = tokio::time::sleep(Duration::from_secs(5)) => {}
+            () = monitor.wake.notified() => {},
+            () = tokio::time::sleep(POLL) => {}
         }
     }
 }
+
+#[derive(Deserialize)]
+pub(crate) struct Choice {
+    active: HostKind,
+    switch: String,
+    split_with: String,
+}
+
+fn conflict() -> ApiFailure {
+    ApiFailure(
+        StatusCode::CONFLICT,
+        "Both hosts must agree on the split. Try again.".into(),
+    )
+}
+
+/// Only an authenticated dashboard can make this decision. Record the
+/// losing side first. Concurrent opposite choices can leave two standbys,
+/// never two winners. A stale page cannot resolve a different split.
+pub(crate) async fn resolve(State(state): State<Web>, Json(choice): Json<Choice>) -> Reply<Answer> {
+    let local = state
+        .role
+        .as_ref()
+        .filter(|r| {
+            r.phase == Phase::Split
+                && r.switch == choice.switch
+                && r.split_with.as_ref() == Some(&choice.split_with)
+        })
+        .ok_or_else(conflict)?;
+    let remote = Remote::new(state.config.peer.as_ref().ok_or_else(conflict)?);
+    let other = remote
+        .ask()
+        .await
+        .and_then(Answer::into_role)
+        .filter(|r| {
+            r.phase == Phase::Split
+                && r.switch == choice.split_with
+                && r.split_with.as_ref() == Some(&local.switch)
+        })
+        .ok_or_else(conflict)?;
+    let keep_here = choice.active == state.config.host;
+    let (winner, loser) = if keep_here {
+        (local, &other)
+    } else {
+        (&other, local)
+    };
+    let mut earlier = loser.earlier.clone();
+    earlier.push(loser.switch.clone());
+    for id in winner.earlier.iter().chain([&winner.switch]) {
+        if !earlier.contains(id) {
+            earlier.push(id.clone());
+        }
+    }
+    let next = Role {
+        active: choice.active,
+        switch: Uuid::new_v4().to_string(),
+        parent: Some(loser.switch.clone()),
+        earlier,
+        phase: Phase::Active,
+        at_ms: now_ms(),
+        base: winner.base.clone(),
+        split_with: None,
+    };
+    if keep_here {
+        tokio::time::timeout(crate::SHUTDOWN_LIMIT + POLL, remote.request(Some(&next)))
+            .await
+            .ok()
+            .flatten()
+            .filter(|a| {
+                a.switch.as_ref() == Some(&next.switch)
+                    && a.active == next.active
+                    && a.phase == Phase::Active
+            })
+            .ok_or_else(conflict)?;
+    }
+    let answer = Answer::new(next.active, Some(&next));
+    host::adopt(&state, next).await?;
+    Ok(Json(answer))
+}
+
+#[cfg(test)]
+mod tests;

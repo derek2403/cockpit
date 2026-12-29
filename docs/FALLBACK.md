@@ -181,6 +181,20 @@ On a paired host, authenticated `GET /api/host` includes `peer_url` and `peer_la
 the local time of the last valid reply in Unix milliseconds, or null until the first reply
 since startup. Public `/api/health` gives the host kind and omits the role.
 
+### When the Mac returns
+
+The Mac checks the server on startup, after sleep and as contact resumes. A gap of more
+than 30 seconds between wall time and elapsed time counts as sleep. Turns can continue
+during the request. Due schedules wait up to one minute. If the server does not answer,
+the Mac shows a short note and continues working while it retries. When the server is
+active on a newer switch, the Mac records that switch, ends work and restarts on standby.
+
+Different switches with a common parent or unrelated histories put both hosts in
+`split`. Each keeps its own switch and records the other as `split_with`. Neither runs
+work. Once both are online, choose which host should continue on either signed-in page.
+The host staying on standby records the choice first. The new switch includes both
+branches in `earlier`. The choice decides where work runs and does not merge any files.
+
 ## The container
 
 After `install.sh` and a first copy, run `deploy/standby/container.sh` on the Mac. The server needs

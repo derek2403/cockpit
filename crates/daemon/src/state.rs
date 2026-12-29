@@ -59,7 +59,7 @@ pub struct WebState {
     pub tasks: TaskTracker,
     pub(crate) connections: TaskTracker,
     pub(crate) drained: tokio::sync::OnceCell<bool>,
-    pub(crate) peer_last_seen_ms: std::sync::atomic::AtomicU64,
+    pub(crate) peer: crate::peer::Monitor,
     pub script_hashes: ScriptHashes,
     pub started: Instant,
 }
@@ -77,7 +77,7 @@ impl WebState {
             tasks: TaskTracker::new(),
             connections: TaskTracker::new(),
             drained: Default::default(),
-            peer_last_seen_ms: Default::default(),
+            peer: crate::peer::Monitor::new(&config),
             script_hashes: ScriptHashes::default(),
             started: Instant::now(),
             config,

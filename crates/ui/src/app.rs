@@ -77,7 +77,7 @@ pub fn App() -> impl IntoView {
 
     view! {
         {move || match if identified.get() { gate.get() } else { Gate::Entering } {
-            Gate::Ready => view! { <Dashboard gate=gate on_change=on_change /> }.into_any(),
+            Gate::Ready => view! { <crate::host::HostPage gate=gate on_change=on_change /> }.into_any(),
             Gate::Entering => view! {
                 <main class="connect"><p class="muted" role="status">"Connecting\u{2026}"</p></main>
             }.into_any(),
@@ -312,7 +312,7 @@ fn types_prompt() -> bool {
 }
 
 #[component]
-fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoView {
+pub(crate) fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> impl IntoView {
     let cockpit = Cockpit::new(gate, Settings::load());
     provide_context(cockpit);
     cockpit.start();

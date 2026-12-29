@@ -191,3 +191,166 @@ async fn peer_gets_no_success_if_the_interrupted_turn_cannot_be_saved() {
         next
     );
 }
+
+fn reserved_address() -> String {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .to_string()
+}
+
+fn restart_paired(c: &mut Cockpit, host: &str, url: &str) -> Cockpit {
+    let home = std::mem::replace(&mut c.home, tempfile::tempdir().unwrap());
+    paired(home, host, &c.address, url)
+}
+
+#[tokio::test]
+async fn returning_mac_adopts_the_newer_server_switch_before_a_due_schedule() {
+    let home = prepare();
+    let old = switch(
+        &home.path().join(ROLE),
+        None,
+        HostKind::Mac,
+        Phase::Active,
+        None,
+    )
+    .unwrap();
+    let server_home = prepare();
+    let path = server_home.path().join(ROLE);
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    fs::copy(home.path().join(ROLE), &path).unwrap();
+    let next = switch(
+        &path,
+        Some(&old.switch),
+        HostKind::Server,
+        Phase::Active,
+        Some("copy".into()),
+    )
+    .unwrap();
+    let address = reserved_address();
+    let server = paired(
+        server_home,
+        "server",
+        "127.0.0.1:0",
+        &format!("http://{address}"),
+    );
+    leave_jobs(
+        home.path(),
+        &[due(once("missed schedule", now_ms() - 1000))],
+    );
+    let jobs = fs::read(home.path().join("state/jobs.json")).unwrap();
+    let mut mac = paired(home, "mac", &address, &server.url(""));
+    stopped(&mut mac).await;
+    assert_eq!(fs::read(mac.path("state/jobs.json")).unwrap(), jobs);
+    assert_eq!(mac.times_sent("missed schedule"), 0);
+    assert_eq!(
+        serde_json::from_slice::<cockpit::host::Role>(&fs::read(mac.path(ROLE)).unwrap()).unwrap(),
+        next
+    );
+    let mac = restart_paired(&mut mac, "mac", &server.url(""));
+    assert_eq!(mac.get("/api/jobs").await.status(), StatusCode::CONFLICT);
+    assert_eq!(mac.json::<Value>("/api/host").await["active"], "server");
+}
+
+#[tokio::test]
+async fn silence_leaves_work_alone_and_the_mac_checks_again_when_the_server_returns() {
+    let address = reserved_address();
+    let home = prepare();
+    leave_jobs(home.path(), &[due(once("still working", now_ms() - 1000))]);
+    let mut mac = paired(home, "mac", "127.0.0.1:0", &format!("http://{address}"));
+    eventually(|| mac.times_sent("still working") == 1).await;
+    let info = mac.json::<Value>("/api/host").await;
+    assert!(info["note"].as_str().unwrap().contains("server"));
+    assert_eq!(info["active"], "mac");
+    assert!(!mac.path(ROLE).exists());
+    let mut chat = mac.chat(ID).await;
+    idle_hello(&mut chat).await;
+    prompt(&mut chat, "app", "hold").await;
+    mac.wait_for_file("started").await;
+    let server_home = prepare();
+    switch(
+        &server_home.path().join(ROLE),
+        None,
+        HostKind::Server,
+        Phase::Active,
+        None,
+    )
+    .unwrap();
+    let server = paired(server_home, "server", &address, &mac.url(""));
+    stopped(&mut mac).await;
+    assert_eq!(done(&whole_run(&mut chat).await), (false, true));
+    assert_eq!(
+        fs::read(mac.path(ROLE)).unwrap(),
+        fs::read(server.path(ROLE)).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn split_blocks_both_hosts_until_a_dashboard_choice_joins_both_histories() {
+    let home = prepare();
+    let server_home = prepare();
+    let left = switch(
+        &home.path().join(ROLE),
+        None,
+        HostKind::Mac,
+        Phase::Active,
+        None,
+    )
+    .unwrap();
+    let right = switch(
+        &server_home.path().join(ROLE),
+        None,
+        HostKind::Server,
+        Phase::Active,
+        None,
+    )
+    .unwrap();
+    let address = reserved_address();
+    let url = format!("http://{address}");
+    let server = paired(server_home, "server", "127.0.0.1:0", &url);
+    let server_url = server.url("");
+    let mac = paired(home, "mac", &address, &server_url);
+    // Simulate launchd and Docker restarting either side as it notices the fork.
+    let restart = |mut c: Cockpit, host: &'static str, peer: String| async move {
+        stopped(&mut c).await;
+        restart_paired(&mut c, host, &peer)
+    };
+    let (mut mac, mut server) = tokio::join!(
+        restart(mac, "mac", server_url),
+        restart(server, "server", url)
+    );
+    for c in [&mac, &server] {
+        assert_eq!(c.json::<Value>("/api/host").await["phase"], "split");
+        assert_eq!(
+            rejected(c.try_ws(&format!("/ws/chat/{ID}"), Some(TOKEN), None).await),
+            409
+        );
+        assert_eq!(c.get("/api/jobs").await.status(), StatusCode::CONFLICT);
+    }
+    let path = "/api/host/resolve";
+    let mut choice = json!({"active":"mac", "switch":left.switch, "split_with":"stale"});
+    assert_eq!(
+        mac.call(TOKEN, Method::POST, path, choice.clone()).await.0,
+        409
+    );
+    choice["split_with"] = json!(right.switch);
+    assert_eq!(
+        mac.call(MAC, Method::POST, path, choice.clone()).await.0,
+        401
+    );
+    let (_, device) = mac.new_device("phone").await;
+    let (code, saved) = mac.call(&device, Method::POST, path, choice).await;
+    assert_eq!(code, 200, "{saved}");
+    stopped(&mut mac).await;
+    stopped(&mut server).await;
+    assert_eq!(
+        fs::read(mac.path(ROLE)).unwrap(),
+        fs::read(server.path(ROLE)).unwrap()
+    );
+    assert_eq!(saved["active"], "mac");
+    assert_eq!(saved["phase"], "active");
+    assert_eq!(saved["earlier"], json!([right.switch, left.switch]));
+    assert_ne!(saved["switch"], left.switch);
+    assert_ne!(saved["switch"], right.switch);
+}
