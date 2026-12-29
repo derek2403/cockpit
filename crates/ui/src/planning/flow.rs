@@ -1,5 +1,6 @@
 //! The second half of a task: its steps as a flow that runs. Positions follow from what
 //! waits for what, so there is nothing to arrange.
+mod branches;
 mod parallel;
 mod zoom;
 use super::{Room, lay_out};
@@ -46,6 +47,10 @@ pub(super) struct BoardRoom {
     zoom: RwSignal<f64>,
     revision: StoredValue<u64>,
     settings: RwSignal<bool>,
+    /// Whether to ask how clusters that share a folder should run.
+    asking: RwSignal<bool>,
+    /// What the last merge came to.
+    merged: RwSignal<Option<String>>,
 }
 impl BoardRoom {
     fn load(self) {
@@ -89,7 +94,10 @@ impl BoardRoom {
                         c.draft.depends_on.contains(&dep.id) && checkout(c) != checkout(dep)
                     })
                 });
-            if crosses && !window().confirm_with_message(
+            // Those who chose branches of their own have been told.
+            let was_asked = self.asking.get_untracked();
+            self.asking.set(false);
+            if crosses && !was_asked && !window().confirm_with_message(
                 "Run these steps and allow Cockpit to merge completed dependencies into the checkouts that need them? Nothing is pushed."
             ).unwrap_or(false) {
                 return;
@@ -97,6 +105,7 @@ impl BoardRoom {
         }
         self.busy.set(true);
         self.error.set(None);
+        self.merged.set(None);
         let req = BoardRequest {
             id: self.room.id.get_value(),
             revision: board.revision,
@@ -315,6 +324,10 @@ impl BoardRoom {
             )));
             return;
         }
+        if !self.asking.get_untracked() && untrack(|| self.sharing()).len() > 1 {
+            self.asking.set(true);
+            return;
+        }
         let cards = ready.into_iter().map(|c| c.id.clone()).collect();
         self.act(BoardAction::Start { cards });
     }
@@ -402,6 +415,8 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         drag: RwSignal::default(),
         revision: StoredValue::default(),
         settings: RwSignal::default(),
+        asking: RwSignal::new(false),
+        merged: RwSignal::new(None),
     };
     let brain = room.cockpit.brain;
     Effect::new(move || {
@@ -571,7 +586,9 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
             </div>
             <Show when=move || has_cards.get()>
                 <footer class="flow-run">
-                    <p>{move || if running.get() {
+                    <p>{move || if let Some(merged) = br.merged.get() {
+                        merged
+                    } else if running.get() {
                         "The agents can change files. Nothing is pushed.".to_owned()
                     } else if ready.get() > 0 {
                         format!("Independent steps can run together in separate copies. Agents can edit and commit on {}.", crate::host::current().this)
@@ -582,6 +599,9 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
                         <button type="button" class="button" disabled=move || br.is_locked() on:click=move |_| br.act(BoardAction::StopAll)>
                             <Icon glyph=Glyph::Stop/>"Stop"
                         </button>
+                    </Show>
+                    <Show when=move || !running.get() && br.has_own_branches()>
+                        <branches::Merge br=br />
                     </Show>
                     <Show when=move || ready.get() != 0>
                         <button type="button" class="button is-primary" disabled=move || br.is_locked() || room.pending() on:click=move |_| br.run()>
@@ -596,6 +616,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
             </Show>
             <Show when=move || parallel_open.get()><parallel::Parallel br=br open=parallel_open /></Show>
             <Show when=move || br.settings.get()><Checks br=br /></Show>
+            <Show when=move || br.asking.get()><branches::Ask br=br /></Show>
         </section>
     }
 }

@@ -14,6 +14,11 @@
 .flow-run { border-top: 1px solid var(--line); padding-bottom: max(10px, var(--bottom)); }
 .flow-run p { flex: 1; min-width: 0; color: var(--muted); font-size: var(--size-meta); }
 .flow-run .button { height: 38px; padding: 0 18px; }
+.flow-branches { display: grid; gap: 1px; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-block); }
+.flow-branches li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; }
+.flow-branches li + li { border-top: 1px solid var(--line); }
+.flow-branches b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-branches span { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); font-size: var(--size-meta); }
 .flow-error { background: var(--error-soft); color: var(--error-text); }
 .flow-error span { flex: 1; overflow-wrap: anywhere; }
 .flow-body { flex: 1; min-height: 0; display: flex; position: relative; }
