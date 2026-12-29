@@ -227,7 +227,8 @@ branches in `earlier`. The choice decides where work runs and does not merge any
 
 Use matching versions of the daemons and standby scripts on both hosts. With the Mac
 online and on standby, choose **Return to Mac** on either host. The Mac pauses the
-server, waits for its work to stop and asks it to keep a final copy. The server
+server, waits for its work to stop and asks it to keep a final copy. In the first seconds after a
+Take over with both hosts on, it asks you to try again, as the Mac still notes the last copy. The server
 protects that copy and the takeover base from pruning in `HISTORY/returns.json`.
 The Mac reuses matching local files and verifies the download in
 `~/.cockpit/standby/incoming` before installing anything.
@@ -310,7 +311,8 @@ On 2026-12-29 all of them passed twice in a row on the Mac and twice in a row on
 
 On the Mac, (l) gives the server's copy both spellings by hand, because a Mac disk cannot hold them;
 on Linux the folders are real. The same file tests what else the review of the code found, such as
-executable bits, lost worktrees, stale git locks and prompts that would have been sent twice.
+executable bits, lost worktrees, stale git locks, prompts that would have been sent twice, and a return
+asked for right after a Take over.
 
 Known limits:
 

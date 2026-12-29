@@ -179,8 +179,54 @@ up as above. In your clone, on the Mac:
 6. On each device open the server's address, which `pair.sh` prints, and sign in with
    [the server's token](docs/FALLBACK.md#token-of-the-server). On an iPad or iPhone add it to the home
    screen, open it from there and turn on notifications. Keep the token in your password manager.
+7. Take over is off at first. Once both hosts run the same version, switch it on, with your server's
+   ssh name and the `base` from `settings.json`:
+
+   ```sh
+   ssh my-server "cd BASE && sed -i '/^COCKPIT_TAKE_OVER=/d' .env && echo COCKPIT_TAKE_OVER=on >>.env && docker compose up -d --no-build work"
+   ```
 
 Both apps show which host is active and how old the last copy is.
+
+#### Take over: go on without the Mac
+
+1. Open the server's cockpit on your phone or tablet. It says **The Mac is active**. Look at the age of
+   the last copies.
+2. Press **Take over**. If the Mac is on, it stops its work and sends a last copy first.
+3. If the Mac does not answer, press **Confirm take over**. The server then starts from the last copy,
+   so the Mac's last minutes may be missing there. They stay on the Mac.
+4. After a few seconds your projects appear. A chat that was running is marked as interrupted: open it
+   and write what it should do next.
+
+A Mac that comes back stays on standby and changes nothing. Closing the lid counts as down.
+
+#### Return to the Mac
+
+1. Close terminals and programs on the Mac that work in your projects, then press **Return to Mac** on
+   either host. If it says that the server has only just taken over, wait a few seconds.
+2. Wait for **Returned to the Mac** and read the list. If the return stops half way, press
+   **Resume return**.
+3. Press **Confirm return**. Until then no new copies are sent to the server.
+
+What changed only on the server is in its place. If a project changed on both, the Mac's version stays
+and the server's is in `~/Cockpit Returned/<project> <date>`. That happens easily when the Mac went to
+sleep in the middle of work. To join the two, tell a chat in the project the full path of that folder
+and ask it to read the files there; without the path it may only write what it remembers. More on
+[what returns and how](docs/FALLBACK.md#return-to-mac).
+
+#### Restore a copy by hand
+
+For a file that was deleted or spoiled, or for a new Mac. This never overwrites anything:
+
+```sh
+~/.cockpit/standby/copy.sh --list                                                     # oldest first
+~/.cockpit/standby/copy.sh --fetch latest --to ~/restored --only Developer/my-project
+~/.cockpit/standby/copy.sh --fetch <id> --to ~/restored-all                           # everything
+```
+
+The folder has to be new or empty. Compare, then move what you need into place yourself. Wallet keys are
+blank in the copies, and `node_modules` and the like are left out. What to watch for with chats,
+databases and worktrees is in [Restore](docs/FALLBACK.md#restore).
 
 ### Dev site previews
 
