@@ -297,8 +297,7 @@ fn part(path: &Path, directory: bool) -> Option<Part> {
             && !first.starts_with("brain-mcp")
             && !matches!(
                 first,
-                "active-runs.json"
-                    | "devices.json"
+                "devices.json"
                     | "push.json"
                     | "push-key.json"
                     | "awake.json"

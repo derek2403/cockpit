@@ -574,8 +574,10 @@ async fn takeover_asks_a_live_mac_for_a_final_copy_after_draining() {
     copy_note(&server, "before", "complete");
     let mut ws = mac.chat(ID).await;
     idle_hello(&mut ws).await;
-    prompt(&mut ws, "app", "hold").await;
+    prompt(&mut ws, "app", "queue").await;
     mac.wait_for_file("started").await;
+    say(&mut ws, "still waiting", None).await;
+    next_list(&mut ws).await;
     fs::create_dir_all(mac.path(".cockpit/standby")).unwrap();
     let script = mac.path(".cockpit/standby/copy.sh");
     fs::write(
@@ -584,7 +586,7 @@ async fn takeover_asks_a_live_mac_for_a_final_copy_after_draining() {
             r#"#!/bin/sh
 set -eu
 test "$1" = --last
-test "$(cat state/active-runs.json)" = '[]'
+grep -q 'still waiting' state/active-runs.json
 test -z "${{COCKPIT_PEER_KEY:-}}"
 cd '{}'
 printf '%s' '{{"state":"complete","copy":"last"}}' > home.json

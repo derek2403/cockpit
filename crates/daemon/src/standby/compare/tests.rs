@@ -268,14 +268,13 @@ async fn chats_json_and_both_sides() {
         write(home, CHAT, "{}\n{\"partial");
         write(home, THREAD, "{}\n{\"partial");
         write(home, JOBS, r#"{"a":1,"b":[2,3]}"#);
-        write(home, ".cockpit/state/active-runs.json", "[]");
         write(home, "Developer/app/local", "base");
         write(home, "Developer/removed/file", "base");
     });
     write(&c.server, CHAT, "{}\n");
     write(&c.server, THREAD, "{}\n");
     write(&c.mac, JOBS, r#"{ "b" : [2, 3], "a": 1 }"#);
-    write(&c.server, ".cockpit/state/active-runs.json", "[1]");
+    write(&c.server, ".cockpit/state/usage.json", "[1]");
     write(&c.mac, ".cockpit/state/devices.json", "{}");
     write(&c.mac, ".codex/auth.json", "{}");
     write(&c.mac, "Developer/app/cache/temp", "ignored");

@@ -1875,7 +1875,10 @@ impl Drop for Run {
         // Before the session is free, as the next run sets it again.
         lock(&self.session.children).clear();
         self.session.open_tasks.send_replace(None);
-        self.save_queue(None);
+        // The host that goes on offers what this one could not send any more.
+        if !(self.outcome.aborted && self.state.retired()) {
+            self.save_queue(None);
+        }
         let mut ended = {
             let mut state = lock(&self.session.state);
             state.publish(ChatEvent::Done {
