@@ -634,6 +634,7 @@ mod tests {
                 "COCKPIT_PEER_KEY" => kind.repeat(12),
                 "COCKPIT_PEER_SEND_KEY" => if kind == "mac" { "server" } else { "mac" }.repeat(12),
                 "COCKPIT_PEER_URL" => format!("http://{peer}"),
+                "COCKPIT_TAKE_OVER" => "on".into(),
                 "BIND_ADDR" => bind.into(),
                 _ => return None,
             })
