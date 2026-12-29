@@ -443,6 +443,15 @@ fn reconcile(host: HostKind, local: Option<&Role>, remote: Role) -> Option<Role>
     {
         return None;
     }
+    // The Mac finished the return, but a power cut here undid our last step.
+    if host == HostKind::Server
+        && local.phase == Phase::Returning
+        && remote.active == HostKind::Mac
+        && remote.phase == Phase::Active
+        && remote.parent.as_ref() == Some(&local.switch)
+    {
+        return Some(remote);
+    }
     if local.switch == remote.switch {
         // On a live takeover the Mac stopped before the final copy had an
         // id. Pick up its definitive base and time from the active server.

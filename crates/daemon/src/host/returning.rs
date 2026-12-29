@@ -167,6 +167,13 @@ pub(crate) async fn start(State(state): State<Web>, Json(req): Json<Request>) ->
     if state.config.host == HostKind::Server {
         match req.action.as_str() {
             "continue" if role.phase == Phase::Returning => {
+                let peer = state.config.peer.as_ref().ok_or_else(internal)?;
+                if peer::server_role(peer)
+                    .await
+                    .is_some_and(|r| r.active == HostKind::Mac && r.phase == Phase::Active)
+                {
+                    return Err(refuse("The Mac is already active again."));
+                }
                 super::adopt(&state, child(role, HostKind::Server, Phase::Active)).await?;
             }
             "return" => {
@@ -291,13 +298,15 @@ async fn run(state: &Web) -> Result<(), ApiFailure> {
     if j.activate.as_ref() == Some(&remote) {
         return super::adopt(state, remote).await;
     }
-    if remote == *local && local.phase == Phase::Active {
+    if remote == j.returning || remote == *local && local.phase == Phase::Active {
+        // Ask again even if it paused. It may have stopped before it could
+        // note that all work had ended.
         if !peer::stop_server(peer, &j.returning).await {
             return Err(refuse(
                 "The server did not confirm shutdown. Resume after it restarts.",
             ));
         }
-    } else if remote != j.returning {
+    } else {
         return Err(refuse("The server changed roles."));
     }
     let home = state.config.home.canonicalize().map_err(failed)?;
