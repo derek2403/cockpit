@@ -50,6 +50,7 @@
 .brain-item + .brain-item { margin-top: 2px; }
 .brain-link[aria-pressed="true"] { background: var(--selected); color: var(--strong); }
 .brain-plan { font-weight: 600; }
+.brain-plan small { margin-left: auto; color: var(--muted); font-size: var(--size-meta); font-weight: 400; }
 .brain-plan[aria-pressed="true"] .icon { color: currentcolor; }
 .brain-empty, .brain-actions { display: grid; gap: 2px; margin-top: 12px; }
 .brain-empty p { color: var(--muted); margin-bottom: 12px; }

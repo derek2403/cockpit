@@ -1,7 +1,7 @@
 //! Roster changes matter to ordinary chats as well. Only a visible tree needs live snapshots.
 use super::*;
 use crate::dom::storage;
-use protocol::{AgentSnapshot, BrainMember, BrainTask, TaskInfo};
+use protocol::{AgentSnapshot, BrainMember, BrainProgress, BrainTask, TaskInfo};
 
 const PLAN_ROUTE: &str = "cockpit.planning";
 
@@ -18,6 +18,8 @@ pub enum Tab {
 #[derive(Clone, Copy)]
 pub struct Brain {
     pub tasks: RwSignal<Remote<Vec<BrainTask>>>,
+    /// Apart from the tasks, as a new count must not build their panels again.
+    progress: RwSignal<Remote<Vec<BrainProgress>>>,
     pub agents: RwSignal<Remote<Vec<AgentSnapshot>>>,
     pub planning: RwSignal<bool>,
     pub active_cards: RwSignal<Vec<(String, String)>>,
@@ -34,6 +36,7 @@ impl Brain {
     pub(super) fn new() -> Self {
         Self {
             tasks: RwSignal::default(),
+            progress: RwSignal::default(),
             agents: RwSignal::default(),
             planning: RwSignal::new(storage::get(PLAN_ROUTE).as_deref() == Some(&fragment())),
             active_cards: RwSignal::default(),
@@ -66,6 +69,14 @@ impl Brain {
                 tasks.retain(|row| row.id != task);
             }
         });
+    }
+
+    /// How far the steps of a task are, if it has any.
+    pub fn progress(self, task: &str) -> Option<BrainProgress> {
+        self.progress.with(|remote| {
+            let mut all = remote.value.iter().flatten();
+            all.find(|progress| progress.id == task).cloned()
+        })
     }
 
     pub fn member(self, session: &str) -> Option<BrainMember> {
@@ -136,6 +147,9 @@ impl Cockpit {
             if self.brain.revision.try_get_value() == Some(rev) {
                 store(self, self.brain.tasks, result);
             }
+            let path = "/api/brain/progress";
+            let result = api::exchange(&settings, "GET", path, None, api::REQUEST_TIMEOUT_MS).await;
+            store(self, self.brain.progress, result);
         });
         self.refresh_agents();
     }

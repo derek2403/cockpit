@@ -24,7 +24,7 @@ pub fn report(cockpit: Cockpit, events: StoredValue<Link, LocalStorage>) {
     Effect::new(move || {
         let chat = chat.get();
         if touched.get_value() && chat.is_some() {
-            cockpit.looked_at.set(chat);
+            cockpit.looked_at.update(|chats| chats.extend(chat));
         }
     });
     let on_press = move |event: &web_sys::Event| {
@@ -40,7 +40,7 @@ pub fn report(cockpit: Cockpit, events: StoredValue<Link, LocalStorage>) {
             list.any(|s| s.session_id == chat && s.flag.is_some())
         });
         if is_flagged {
-            cockpit.looked_at.set(Some(chat));
+            cockpit.looked_at.update(|chats| chats.push(chat));
         }
     };
     listen(&window(), "pointerdown", move |event| on_press(&event));
@@ -66,19 +66,19 @@ pub fn report(cockpit: Cockpit, events: StoredValue<Link, LocalStorage>) {
         }
     });
     Effect::new(move || {
-        let Some(chat) = cockpit.looked_at.get() else {
-            return;
-        };
-        // Without a connection it waits for the next one.
-        if !online.get() {
+        let chats = cockpit.looked_at.get();
+        // Without a connection they wait for the next one.
+        if chats.is_empty() || !online.get() {
             return;
         }
-        let command = DashboardCommand::Viewing {
-            session_id: Some(chat),
-        };
-        if let Ok(json) = serde_json::to_string(&command) {
-            events.with_value(|link| link.send_text(&json));
+        for chat in chats {
+            let command = DashboardCommand::Viewing {
+                session_id: Some(chat),
+            };
+            if let Ok(json) = serde_json::to_string(&command) {
+                events.with_value(|link| link.send_text(&json));
+            }
         }
-        cockpit.looked_at.set(None);
+        cockpit.looked_at.set(vec![]);
     });
 }

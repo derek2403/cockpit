@@ -1,7 +1,10 @@
 //! A room belongs to the folder on screen. Its members are ordinary chats, so
 //! drafts, settings, questions and sending all stay with their existing owners.
 use leptos::{ev, html, prelude::*};
-use protocol::{Agent, BrainAction, BrainMember, BrainRole, BrainTask, RunOptions, SessionSummary};
+use protocol::{
+    Agent, BrainAction, BrainMember, BrainProgress, BrainRole, BrainTask, FolderInfo, RunOptions,
+    SessionSummary,
+};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::{
@@ -55,6 +58,17 @@ pub fn tasks(cockpit: Cockpit, folder: &str) -> Vec<BrainTask> {
             .cloned()
             .collect()
     })
+}
+
+/// The open folders that are a cluster's copy of the project, which is open as well. They
+/// are reached through their task and need no place among the folders.
+pub fn copies(tasks: &[BrainTask], folders: &[FolderInfo]) -> Vec<String> {
+    let is_open = |task: &&BrainTask| folders.iter().any(|f| f.name == task.folder);
+    let own = tasks.iter().filter(is_open).flat_map(|task| {
+        let folders = task.members.iter().filter_map(|m| m.folder.clone());
+        folders.filter(|folder| *folder != task.folder)
+    });
+    own.collect()
 }
 
 fn trusted(cockpit: Cockpit, folder: &str) -> bool {
@@ -128,6 +142,30 @@ fn planning(cockpit: Cockpit) {
     left::show(cockpit, Page::Brain);
     cockpit.brain.open_child.set(None);
     cockpit.sidebar_open.set(false);
+}
+
+/// From the list of folders: the steps of a task if it has any, else its planning chat.
+pub fn follow(cockpit: Cockpit, task: &BrainTask) {
+    let has_steps = untrack(|| cockpit.brain.progress(&task.id)).is_some();
+    if has_steps && !task.done {
+        remember_tab(&task.id, Tab::Board);
+        // The page of another task would take it for its own.
+        if untrack(|| active_task(cockpit)).is_some_and(|active| active.id == task.id) {
+            cockpit.brain.tab.set(Tab::Board);
+        }
+    }
+    let is_here = |route: &crate::route::Route| route.folder.as_ref() == Some(&task.folder);
+    if !cockpit.route.with_untracked(is_here) {
+        cockpit.navigate(task.folder.clone(), None, false);
+    }
+    open(cockpit, task);
+    // This is where their results are, so no flag has to stay up for them.
+    cockpit.looked_at.update(|chats| chats.extend(ids(task)));
+}
+
+/// Such as "2 of 4 done".
+pub fn steps_done(progress: &BrainProgress) -> String {
+    format!("{} of {} done", progress.done, progress.total)
 }
 
 /// The planning chat of a task, from anywhere.
@@ -257,6 +295,7 @@ fn Room(folder: String) -> impl IntoView {
             };
             let has_clusters = !task.members.is_empty();
             let whole = RwSignal::new(false);
+            let id = StoredValue::new(task.id.clone());
             view!{
                 {(!task.goal.is_empty()).then(|| view!{
                     <button type="button" class="brain-about" title="Show all of the goal" aria-expanded=move || whole.get().to_string()
@@ -267,6 +306,7 @@ fn Room(folder: String) -> impl IntoView {
                 </button>
                 <button class="brain-link brain-plan" aria-pressed=move || is_page(Tab::Board) on:click=move |_| page(Tab::Board)>
                     <Icon glyph=Glyph::Play/>"Run"
+                    {move || cockpit.brain.progress(&id.get_value()).map(|p| view!{ <small>{steps_done(&p)}</small> })}
                 </button>
                 <AgentTree task=task configure=configure />
                 <div class="brain-actions">
@@ -1073,6 +1113,40 @@ mod tests {
         assert_eq!(preferred(&list, None, Some("old")), Some(&list[1]));
         assert_eq!(preferred(&list[..1], None, None), Some(&list[0]));
         assert_eq!(preferred(&[], None, None), None);
+    }
+
+    #[test]
+    fn copies_leave_the_list_only_beside_their_project() {
+        let folder = |name: &str| FolderInfo {
+            name: name.into(),
+            path: format!("/home/{name}"),
+            session_count: 1,
+            last_activity_ms: None,
+            running: false,
+            working: vec![],
+            waiting: false,
+            git_branch: None,
+            trusted: true,
+            missing: false,
+            flag: None,
+            pinned: false,
+        };
+        let member = |folder: Option<&str>| BrainMember {
+            session_id: "chat".into(),
+            name: "Web".into(),
+            agent: Agent::Codex,
+            options: RunOptions::default(),
+            folder: folder.map(Into::into),
+            helper: None,
+            max_subagents: None,
+            max_depth: None,
+            roles: vec![],
+        };
+        let mut task = room("shop", false);
+        task.members = vec![member(None), member(Some("app")), member(Some("copy"))];
+        let all = [folder("app"), folder("copy"), folder("other")];
+        assert_eq!(copies(&[task.clone()], &all), ["copy"]);
+        assert!(copies(&[task], &all[1..]).is_empty());
     }
 
     #[test]

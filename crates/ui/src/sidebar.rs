@@ -10,19 +10,29 @@ use crate::mascot::RunMark;
 use crate::opener::{self, Standing, label, standing};
 use crate::panel::use_side;
 use crate::picker::{Ask, DeleteChat, RenameChat};
-use crate::state::{Remote, use_cockpit};
+use crate::state::{Cockpit, Remote, use_cockpit};
 
 #[component]
 pub fn ChatsPage() -> impl IntoView {
     let cockpit = use_cockpit();
     let library = crate::library::library();
     let filter = RwSignal::new(String::new());
+    // The copies that clusters work in are behind their task.
+    let copies = Memo::new(move |_| {
+        cockpit.folders.with(|folders| {
+            let folders = folders.value.as_deref().unwrap_or_default();
+            cockpit.brain.tasks.with(|tasks| {
+                crate::brain::copies(tasks.value.as_deref().unwrap_or_default(), folders)
+            })
+        })
+    });
     let names = Memo::new(move |_| {
         let needle = filter.with(|f| f.trim().to_lowercase());
         cockpit.folders.with(|folders| {
             let folders = folders.value.as_deref().unwrap_or_default();
             let matching = folders
                 .iter()
+                .filter(|f| copies.with(|copies| !copies.contains(&f.name)))
                 .filter(|f| label(folders, f).to_lowercase().contains(&needle));
             matching.map(|f| f.name.clone()).collect::<Vec<_>>()
         })
@@ -55,7 +65,7 @@ pub fn ChatsPage() -> impl IntoView {
         let count = cockpit
             .folders
             .with(|folders| folders.value.as_ref().map_or(0, Vec::len));
-        count > 8 || filter.with(|text| !text.is_empty())
+        count.saturating_sub(copies.with(Vec::len)) > 8 || filter.with(|text| !text.is_empty())
     });
     // The page beside it, or the dialog, says so itself.
     let error = move || {
@@ -127,6 +137,21 @@ fn FolderRow(name: String) -> impl IntoView {
                 .with(|route| route.folder.as_ref() == Some(&name))
         })
     };
+    // A cluster's copy on screen belongs to the project.
+    let expanded = {
+        let name = name.clone();
+        Memo::new(move |_| {
+            let Some(folder) = cockpit.route.with(|route| route.folder.clone()) else {
+                return false;
+            };
+            selected.get()
+                || cockpit.brain.tasks.with(|tasks| {
+                    let mut tasks = tasks.value.iter().flatten().filter(|t| t.folder == name);
+                    tasks.any(|t| t.members.iter().any(|m| m.folder.as_ref() == Some(&folder)))
+                })
+        })
+    };
+    let project = StoredValue::new(name.clone());
     let shown = {
         let name = name.clone();
         Memo::new(move |_| {
@@ -211,8 +236,10 @@ fn FolderRow(name: String) -> impl IntoView {
             >
                 <Icon glyph=Glyph::Close />
             </button>
-            <Show when=move || selected.get() && !missing()>
-                <Chats />
+            <Show when=move || !missing()>
+                <Show when=move || expanded.get() fallback=move || view! { <Runs folder=project.get_value() /> }>
+                    <Chats project=project.get_value() />
+                </Show>
             </Show>
         </li>
     }
@@ -231,9 +258,45 @@ fn listed(chats: &[SessionSummary], current: Option<&str>, all: bool) -> Vec<Str
     ids.map(|(_, id)| id.to_owned()).collect()
 }
 
-/// The chats of the folder on screen, below it.
+/// The tasks of a project that are not done, each with what tells its row from another.
+fn open_tasks(cockpit: Cockpit, project: &str) -> Vec<BrainTask> {
+    let mut tasks = crate::brain::tasks(cockpit, project);
+    tasks.retain(|task| !task.done && task.folder == project);
+    tasks
+}
+
+type TaskKey = (String, String, Vec<(String, Option<String>)>);
+
+fn task_key(task: &BrainTask) -> TaskKey {
+    let members = task.members.iter();
+    let members = members.map(|m| (m.session_id.clone(), m.folder.clone()));
+    (task.id.clone(), task.title.clone(), members.collect())
+}
+
+/// The way to the steps of a project that is not on screen.
 #[component]
-fn Chats() -> impl IntoView {
+fn Runs(folder: String) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let tasks = Memo::new(move |_| {
+        let mut tasks = open_tasks(cockpit, &folder);
+        tasks.retain(|task| cockpit.brain.progress(&task.id).is_some());
+        tasks
+    });
+    let current = Memo::new(|_| None);
+    view! {
+        <Show when=move || tasks.with(|tasks| !tasks.is_empty())>
+            <div class="chats"><ul>
+                <For each=move || tasks.get() key=task_key let:task>
+                    <TaskRow task=task current=current />
+                </For>
+            </ul></div>
+        </Show>
+    }
+}
+
+/// The chats of the folder on screen, below its project.
+#[component]
+fn Chats(project: String) -> impl IntoView {
     let cockpit = use_cockpit();
     let all = RwSignal::new(false);
     let current = Memo::new(move |_| cockpit.route.with(|route| route.session.clone()));
@@ -250,12 +313,7 @@ fn Chats() -> impl IntoView {
         })
     });
     // One row for each task, in place of its members.
-    let tasks = Memo::new(move |_| {
-        let folder = cockpit.route.with(|route| route.folder.clone());
-        let mut tasks = folder.map_or(Vec::new(), |folder| crate::brain::tasks(cockpit, &folder));
-        tasks.retain(|task| !task.done);
-        tasks
-    });
+    let tasks = Memo::new(move |_| open_tasks(cockpit, &project));
     let side = use_side();
     let asking = RwSignal::new(None::<Ask>);
     let new_name = RwSignal::new(String::new());
@@ -273,7 +331,7 @@ fn Chats() -> impl IntoView {
     view! {
         <div class="chats">
             <ul>
-                <For each=move || tasks.get() key=|task| (task.id.clone(), task.title.clone(), task.members.len()) let:task>
+                <For each=move || tasks.get() key=task_key let:task>
                     <TaskRow task=task current=current />
                 </For>
                 <Show when=move || is_new.get()>
@@ -297,7 +355,8 @@ fn Chats() -> impl IntoView {
     }
 }
 
-/// A Brain task, which opens its planning chat. Its members have no rows of their own.
+/// A Brain task, which opens its steps, or its planning chat before there are any. Its
+/// members and their copies of the project have no rows of their own.
 #[component]
 fn TaskRow(task: BrainTask, current: Memo<Option<String>>) -> impl IntoView {
     let cockpit = use_cockpit();
@@ -311,7 +370,25 @@ fn TaskRow(task: BrainTask, current: Memo<Option<String>>) -> impl IntoView {
             own.cloned().collect::<Vec<_>>()
         })
     });
-    let waits = move || chats.with(|chats| chats.iter().any(|chat| chat.waiting));
+    let own = task.members.iter().filter_map(|m| m.folder.clone());
+    let own: Vec<String> = own.filter(|folder| *folder != task.folder).collect();
+    let copies = Memo::new(move |_| {
+        cockpit.folders.with(|folders| {
+            let folders = folders.value.iter().flatten();
+            let own = folders.filter(|folder| own.contains(&folder.name));
+            own.cloned().collect::<Vec<_>>()
+        })
+    });
+    let id = task.id.clone();
+    let progress = Memo::new(move |_| cockpit.brain.progress(&id));
+    let waits = move || {
+        chats.with(|chats| chats.iter().any(|chat| chat.waiting))
+            || copies.with(|copies| copies.iter().any(|copy| copy.waiting))
+    };
+    let for_you = move || {
+        let steps = progress.with(|p| p.as_ref().map_or(0, |p| p.for_you));
+        (steps > 0 && !waits()).then_some(steps)
+    };
     let working = move || {
         let mut agents: Vec<Agent> = Vec::new();
         chats.with(|chats| {
@@ -321,14 +398,45 @@ fn TaskRow(task: BrainTask, current: Memo<Option<String>>) -> impl IntoView {
                 }
             }
         });
+        copies.with(|copies| {
+            for agent in copies
+                .iter()
+                .filter(|c| !c.waiting)
+                .flat_map(|c| &c.working)
+            {
+                if !agents.contains(agent) {
+                    agents.push(*agent);
+                }
+            }
+        });
         agents
     };
-    let flag = move || chats.with(|chats| chats.iter().find_map(|chat| chat.flag));
-    let last = move || chats.with(|chats| chats.iter().map(|chat| chat.updated_at_ms).max());
+    let flag = move || {
+        let own = chats.with(|chats| chats.iter().find_map(|chat| chat.flag));
+        own.or_else(|| copies.with(|copies| copies.iter().find_map(|copy| copy.flag)))
+    };
+    let last = move || {
+        let own = chats.with(|chats| chats.iter().map(|chat| chat.updated_at_ms).max());
+        own.max(copies.with(|copies| copies.iter().filter_map(|c| c.last_activity_ms).max()))
+    };
+    let end = move || match progress.get() {
+        Some(progress) => Some(crate::brain::steps_done(&progress)),
+        None => last().map(|at| age(cockpit.now.get(), at)),
+    };
     let is_current = move || current.with(|current| current.as_ref().is_some_and(is_member));
     let title = task.title.clone();
-    let hint = format!("{title}, a Brain task. Opens its planning chat.");
-    let open = move |_| crate::brain::open(cockpit, &task);
+    let hint = {
+        let title = title.clone();
+        move || {
+            let page = if progress.with(Option::is_some) {
+                "steps"
+            } else {
+                "planning chat"
+            };
+            format!("{title}, a Brain task. Opens its {page}.")
+        }
+    };
+    let open = move |_| crate::brain::follow(cockpit, &task);
     view! {
         <li class="chat-item is-task">
             <button type="button" class="chat-row" title=hint aria-current=move || is_current().then_some("true") on:click=open>
@@ -337,8 +445,11 @@ fn TaskRow(task: BrainTask, current: Memo<Option<String>>) -> impl IntoView {
                 <Show when=waits>
                     <span class="needs-answer" title="One of its agents waits for your answer">"Answer"</span>
                 </Show>
-                <RunMark working=Signal::derive(working) flag=Signal::derive(move || flag().filter(|_| !waits())) />
-                <span class="chat-row-end">{move || last().map(|at| age(cockpit.now.get(), at))}</span>
+                {move || for_you().map(|n| view! {
+                    <span class="needs-answer" title="Steps that go on only when you have looked at them">{format!("{n} for you")}</span>
+                })}
+                <RunMark working=Signal::derive(working) flag=Signal::derive(move || flag().filter(|_| !waits() && for_you().is_none())) />
+                <span class="chat-row-end">{end}</span>
             </button>
         </li>
     }
