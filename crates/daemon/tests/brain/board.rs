@@ -692,6 +692,7 @@ async fn clusters_get_branches_run_together_and_are_merged() {
     };
     // Without steps there is nobody to give a branch to.
     refused(&separate).await;
+    assert_eq!(c.json::<Value>("/api/brain/progress").await, json!([]));
     let rooms: Value = c.json("/api/brain").await;
     let old: Vec<String> = rooms[0]["members"]
         .as_array()
@@ -703,6 +704,9 @@ async fn clusters_get_branches_run_together_and_are_merged() {
     for session in &old {
         cards.push(ready(&c, &id, session, "brain hold").await);
     }
+    let progress: Value = c.json("/api/brain/progress").await;
+    let counts = json!({"id":id,"total":3,"done":0,"working":0,"for_you":0});
+    assert_eq!(progress, json!([counts]));
     // Work that is not committed would be missing from the branches.
     fs::write(c.path("Developer/app/open.txt"), "open").unwrap();
     let why = refused(&separate).await;

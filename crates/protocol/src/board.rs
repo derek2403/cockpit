@@ -12,6 +12,19 @@ pub struct Board {
     pub max_parallel: u8,
 }
 
+/// `GET /api/brain/progress`: how far the steps of each task are. Tasks without steps are
+/// left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrainProgress {
+    pub id: String,
+    pub total: u32,
+    pub done: u32,
+    /// Or about to.
+    pub working: u32,
+    /// Stopped, failed or finished, and nothing goes on without the user.
+    pub for_you: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardCard {
     pub id: String,

@@ -8,7 +8,9 @@ mod verify;
 use super::*;
 use axum::extract::Query;
 pub(crate) use engine::{Answer, wake};
-use protocol::{Board, BoardAction, BoardCard, BoardRequest, CardDraft, CardState::*};
+use protocol::{
+    Board, BoardAction, BoardCard, BoardRequest, BrainProgress, CardDraft, CardState::*,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use tokio_util::sync::CancellationToken;
@@ -259,6 +261,23 @@ pub(crate) async fn get(
 ) -> Reply<Board> {
     let task = planning::task(&state, &query.id).await?;
     Ok(Json(state.brain.board.project(&task).view(&task.id)))
+}
+
+pub(crate) async fn progress(State(state): State<Shared>) -> Json<Vec<BrainProgress>> {
+    let tasks = lock(&state.brain.current);
+    let projects = lock(&state.brain.board.projects);
+    let all = tasks.iter().filter_map(|task| {
+        let cards = projects.get(&task.folder)?.tasks.get(&task.id)?;
+        let count = |is: fn(&BoardCard) -> bool| cards.iter().filter(|c| is(c)).count() as u32;
+        (!cards.is_empty()).then(|| BrainProgress {
+            id: task.id.clone(),
+            total: count(|_| true),
+            done: count(|c| c.state == Done),
+            working: count(reserved),
+            for_you: count(|c| matches!(c.state, Review | Failed | Interrupted)),
+        })
+    });
+    Json(all.collect())
 }
 
 pub(crate) async fn change(

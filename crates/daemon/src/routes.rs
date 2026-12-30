@@ -103,6 +103,7 @@ fn work(state: Shared) -> Router<Web> {
             "/api/brain/board",
             get(crate::brain::board::get).post(crate::brain::board::change),
         )
+        .route("/api/brain/progress", get(crate::brain::board::progress))
         .route(
             "/api/brain/plan",
             get(crate::brain::planning::get).post(crate::brain::planning::change),
