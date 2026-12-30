@@ -101,7 +101,12 @@ sketch below shows this detail view and the planned memory layers.
 
 ## From plan to run
 
-A task has two halves: **1 Plan** and **2 Run**. Agents only read files while they plan.
+A task has two halves: **1 Plan** and **2 Run**. The switch on top says how far each is: a
+tick when it is done, and a ring around **2** that fills with the finished steps. Under Chats
+the task has one row below its project. It opens **Run** once there are steps. The copies that
+clusters work in are not listed there: their chats open from the clusters on the left.
+
+Agents only read files while they plan.
 They can change files once you press **Run**. A planning turn never waits for your
 permission: what it may not do is refused at once, and it goes on without it. Only a real
 question from an agent waits for you.
