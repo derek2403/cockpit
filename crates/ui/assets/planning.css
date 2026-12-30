@@ -560,27 +560,77 @@
 .plan-chat-wrap.plan-tab-hidden { display: none; }
 .plan-tabs {
   display: flex;
+  align-items: center;
   flex: none;
-  gap: 2px;
-  padding: 3px;
-  background: var(--hover);
-  border-radius: 10px;
+  gap: 4px;
 }
 .plan-tabs button {
-  border: 0;
-  border-radius: 8px;
+  --state: var(--edge);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 4px 14px 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   background: transparent;
   color: var(--muted);
-  padding: 7px 12px;
-  font-size: var(--size-meta);
-  white-space: nowrap;
+  text-align: left;
 }
+.plan-tabs button:hover { background: var(--hover); }
 .plan-tabs button.active {
-  background: var(--bg);
-  box-shadow: 0 1px 3px #0001;
+  border-color: var(--line-strong);
+  background: var(--surface);
   color: var(--strong);
+}
+.plan-tabs .is-working { --state: var(--run); }
+.plan-tabs .needs-you { --state: var(--high-fill); }
+.plan-tabs .is-done { --state: var(--ok); }
+/* A ring that fills up with the steps that are done. */
+.plan-tabs .step-mark {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: conic-gradient(var(--state) var(--part, 0%), color-mix(in srgb, var(--state) 35%, transparent) 0);
+  color: inherit;
+  font-size: var(--size-ui);
   font-weight: 600;
 }
+.plan-tabs .step-mark::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: var(--bg);
+}
+.plan-tabs .step-mark > * { position: relative; }
+.plan-tabs .is-done .step-mark { color: #fff; }
+.plan-tabs .is-done .step-mark::before { background: var(--state); }
+.plan-tabs .is-working .step-mark { animation: step-pulse 1.8s ease-out infinite; }
+@keyframes step-pulse {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--state) 45%, transparent); }
+  70%, to { box-shadow: 0 0 0 7px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .plan-tabs .is-working .step-mark { animation: none; }
+}
+.plan-tabs .step-words { display: grid; min-width: 0; color: inherit; line-height: 1.3; }
+.plan-tabs b { font-size: var(--size-text); font-weight: 600; }
+.plan-tabs small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-tabs .needs-you small { color: var(--high); font-weight: 600; }
+.plan-tabs i { flex: none; width: 20px; height: 2px; border-radius: 1px; background: var(--line-strong); }
+.plan-tabs i.is-done { background: var(--ok); }
 .plan-send .draft-cards {
   border-radius: var(--radius);
   padding: 0 9px;
@@ -594,7 +644,8 @@
 @media (max-width: 620px) {
   .plan-main > .plan-bar { height: auto; min-height: 60px; flex-wrap: wrap; padding-block: 6px; }
   .plan-bar .plan-tabs { order: 1; flex: 1 0 100%; }
-  .plan-tabs button { flex: 1; min-height: 32px; }
+  .plan-tabs button { flex: 1; }
+  .plan-tabs i { width: 12px; }
 }
 .plan-list > .plan-none {
   margin-top: 20px;

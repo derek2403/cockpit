@@ -3,6 +3,7 @@
 mod chat;
 mod flow;
 mod memory;
+mod steps;
 mod summary;
 mod usage;
 
@@ -175,32 +176,6 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
         done
     });
     Effect::new(move |_| remember_tab(&key.get_value(), tab.get()));
-    let tabs = [
-        (Tab::Summary, "Summary", NodeRef::<html::Button>::new()),
-        (Tab::Chat, "1 Plan", NodeRef::new()),
-        (Tab::Board, "2 Run", NodeRef::new()),
-    ];
-    let switch = move |event: leptos::ev::KeyboardEvent| {
-        let shown = if done.get_untracked() {
-            &tabs[..]
-        } else {
-            &tabs[1..]
-        };
-        let at = shown.iter().position(|t| t.0 == tab.get_untracked());
-        let (at, last) = (at.unwrap_or_default(), shown.len() - 1);
-        let next = match event.key().as_str() {
-            "Home" => 0,
-            "End" => last,
-            "ArrowLeft" => at.checked_sub(1).unwrap_or(last),
-            "ArrowRight" => (at + 1) % shown.len(),
-            _ => return,
-        };
-        event.prevent_default();
-        tab.set(shown[next].0);
-        if let Some(button) = shown[next].2.get() {
-            let _ = button.focus();
-        }
-    };
     let room = Room {
         cockpit,
         id: StoredValue::new(id),
@@ -239,16 +214,7 @@ fn Workspace(id: String, task: Memo<Option<BrainTask>>) -> impl IntoView {
                         <h2>{move ||task.with(|t|t.as_ref().map(|t|t.title.clone()))}</h2>
                     </div>
                     <usage::Usage room=room />
-                    <div class="plan-tabs" role="tablist" on:keydown=switch aria-label="Task workspace">
-                        {tabs.map(|(which, label, node)| {
-                            let is_on = move || tab.get() == which;
-                            view!{
-                                <button node_ref=node role="tab" hidden=move || which == Tab::Summary && !done.get()
-                                    tabindex=move || if is_on() {0} else {-1} aria-selected=move || is_on().to_string()
-                                    class:active=is_on on:click=move |_| tab.set(which)>{label}</button>
-                            }
-                        }).collect_view()}
-                    </div>
+                    <steps::Steps room=room done=done />
                     <button type="button" class="button plan-open-notes" on:click=move |_|room.show_memory(true)>
                         <Icon glyph=Glyph::Pin />"Memory" <span>{notes}</span>
                     </button>
