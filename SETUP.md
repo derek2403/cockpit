@@ -110,6 +110,7 @@ or a dollar sign in single quotes.
 | `CLAUDE_PERMISSION_MODE` | Permission mode for prompts from the web, such as `acceptEdits`. Unset, your Claude Code settings decide. |
 | `ALLOWED_ORIGIN` | Only for [hosting the page yourself](#appendix-hosting-the-page-on-your-own-server). |
 | `COCKPIT_TERMINAL_KEEP_MINUTES` | How long a terminal outlives its page. 30 by default. |
+| `COCKPIT_TAKE_OVER` | `on` lets a [standby server](#a-standby-server) take over. Off by default. |
 
 Leave `COCKPIT_STATE_DIR` and `UI_DIR` as the installer wrote them.
 
@@ -179,14 +180,19 @@ up as above. In your clone, on the Mac:
 6. On each device open the server's address, which `pair.sh` prints, and sign in with
    [the server's token](docs/FALLBACK.md#token-of-the-server). On an iPad or iPhone add it to the home
    screen, open it from there and turn on notifications. Keep the token in your password manager.
-7. Take over is off at first. Once both hosts run the same version, switch it on, with your server's
-   ssh name and the `base` from `settings.json`:
+7. Take over is off at first, and has to be switched on at both ends. Once both hosts run the same
+   version, begin with the server, using its ssh name and the `base` from `settings.json`:
 
    ```sh
    ssh my-server "cd BASE && sed -i '/^COCKPIT_TAKE_OVER=/d' .env && echo COCKPIT_TAKE_OVER=on >>.env && docker compose up -d --no-build work"
    ```
 
-Both apps show which host is active and how old the last copy is.
+   On the Mac, add the line `COCKPIT_TAKE_OVER=on` to `~/.cockpit/env` and restart cockpit
+   ([section 5](#5-settings)). Without it the Mac stays active, whatever the server says.
+
+The badge on the logo shows whether you are looking at the Mac or the server. Press the logo to
+choose the other one from the list. That only changes which cockpit you look at: work moves to
+the other host only with **Take over** and **Return to Mac**.
 
 #### Take over: go on without the Mac
 
