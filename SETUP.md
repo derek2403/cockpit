@@ -296,6 +296,9 @@ The Update button never contacts GitHub: it compares what is installed with your
 `main`. After **Sync fork** on GitHub, run `git pull` first. It also needs a clone without
 uncommitted changes to tracked files. Your settings are kept.
 
+The new version is built while you go on working. It is installed once no chat or terminal
+is busy, as cockpit restarts for it.
+
 ## 8. Uninstall
 
 If you added them, remove the hook and the wake permission first:
@@ -367,6 +370,10 @@ cargo test --workspace
 ```
 
 The tests use stand-ins for Claude, Codex and Tailscale; the Codex one needs `python3`.
+
+Builds for development pile up and can reach many gigabytes. With no build running, you can
+delete `target/debug`, `target/wasm32-unknown-unknown` and `target/wasm-check`; the next build
+makes them again and takes longer. The Update button builds in `target/release` and `target/ui`.
 
 ## Appendix: hosting the page on your own server
 
