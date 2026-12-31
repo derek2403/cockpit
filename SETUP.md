@@ -231,7 +231,7 @@ For a file that was deleted or spoiled, or for a new Mac. This never overwrites 
 ```
 
 The folder has to be new or empty. Compare, then move what you need into place yourself. Wallet keys are
-blank in the copies, and `node_modules` and the like are left out. What to watch for with chats,
+blank in the copies and have to be filled in again, keys quoted in chats are overwritten, and `node_modules` and the like are left out. What to watch for with chats,
 databases and worktrees is in [Restore](docs/FALLBACK.md#restore).
 
 ### Dev site previews
