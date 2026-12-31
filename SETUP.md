@@ -274,7 +274,10 @@ with a Mac user who is allowed to share the screen.
 - **Pull requests**: run `gh auth login`. Publish your branch before you open one.
 - **Committing and pushing** use your own Git setup and cannot ask for a password, so set
   `user.name` and `user.email`, and use an SSH key or a credential helper.
-- **Brain** needs no setup. See [what it does](README.md#brain).
+- **Brain** needs no setup. See [what it does](README.md#brain). For clusters that work at the
+  same time on branches of their own, the project needs Git, at least one commit and no
+  uncommitted changes. Their copies are in `~/Cockpit Worktrees`, without files that Git ignores,
+  such as `.env` and `node_modules`. More on [working at the same time](docs/BRAIN.md#from-plan-to-run).
 
 ## 7. Update
 
