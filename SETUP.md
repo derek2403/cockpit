@@ -335,6 +335,7 @@ The log is `~/.cockpit/logs/daemon.log`. The Update button writes to
 | Problem | What to do |
 | --- | --- |
 | `claude is not on your PATH` | Open a new terminal and check `command -v claude`. A shell alias does not count. |
+| The disk is almost full | Open the Mac page and look at **Storage**. Build files and downloads there can be cleared; they are made again when needed. |
 | `missing Rust target` | `rustup target add wasm32-unknown-unknown` |
 | `WATCH_ROOT=… is not a directory` | Create the folder or change the setting, then run the installer again. |
 | `port 4123 is in use` | Stop the other program, or change `BIND_ADDR`. |

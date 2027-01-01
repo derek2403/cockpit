@@ -774,6 +774,37 @@ told why it asks, nor the id of the call.
     push shows nothing, so there it shows a silent notification. The page's policy lets it
     load through `script-src`; its own allows only the icon.
   - It opens chats on its own origin, so it works the same for the hosted page.
+- **Storage** (`storage.rs`, `storage/`), a block on the Mac page, also on the server.
+  - *Endpoints*: `GET /api/storage` answers at once with the last measurement,
+    `POST /api/storage/measure` starts one, `POST /api/storage/clear` `{ids}` deletes and
+    answers with what was freed and what was refused and why. `StorageChanged` says when to ask
+    again. The measurement is in memory only, so a restart forgets it.
+  - *Build files* are looked for below the open folders and `WATCH_ROOT`, 8 levels deep, never in
+    `node_modules`, `.git` or one that was found, nor in hidden folders and `Library` right in the
+    home folder. A target folder is known by cargo's tag (which other tools write too, so it
+    has to name cargo) or its `.rustc_info.json`, `.next` and `.turbo` by what is in them and the
+    project beside them. Of a target folder only what has cargo's `.cargo-lock` in it goes, as
+    people keep files of their own there. So `target/doc` and the like stay.
+  - *Download caches* are fixed paths below the home folder: npm, Yarn, pnpm, pip, uv and
+    Homebrew. Caches moved elsewhere by a setting are not found.
+  - *Measuring* runs on a thread of its own at low priority, for 10 minutes or 30 million
+    files at most, and ends with the daemon. Opening the page starts one only if the last is
+    older than 6 hours (`STORAGE_FRESH_MS`). A file with several names counts once, and not at
+    all if one of them is outside, as clearing would not free it.
+  - *Clearing* takes only ids of the last measurement. Each item is opened anew by descriptor,
+    with no link in any part of its path, and has to be inside the home folder, on its disk and
+    still recognised. Deleting goes from folder to folder by descriptor and removes a link as a
+    link. What is on another disk or below 40 levels stays, and is said.
+  - *In use* means: a chat, Brain step or terminal program of cockpit at work in the project, a
+    process of this user that works in it, was started from the item or has a file open in it,
+    or the tool that fills the cache. A shell at its prompt does not count. The system is asked
+    right before, and every 5 s while deleting goes on. If it cannot be asked, nothing goes.
+    What starts in a project while its folder is being deleted is not held back.
+  - *An update* of cockpit keeps the target folders of its checkout from the start of the build
+    until it is installed, and none can be started while something is cleared.
+  - *Low space* is below 10% or 15 GB (`LOW_SPACE_*`), looked at every 5 minutes. One push is sent,
+    and the next only after 2 points and 5 GB more than that were free meanwhile.
+    `storage.json` remembers it across restarts.
 - **The Mac itself** (`mac.rs`), behind one button in the header.
   - *Keep awake* is `caffeinate -i -w <pid of the daemon>`: `-s` would not hold on battery, and
     with `-w` it ends however the daemon ends. The choice is in `awake.json`, so it goes on

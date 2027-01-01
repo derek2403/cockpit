@@ -141,6 +141,8 @@ How to use it: [docs/BRAIN.md](docs/BRAIN.md#from-plan-to-run)
 
 - CPU temperature with its hottest spot, SSD and battery temperature
 - Battery, storage, memory and processor use
+- See which build folders and download caches take the space, and clear them with one tap
+- A warning and one notification before the disk is full
 - Running dev servers with their ports, and the busiest processes
 - Stop a server or process
 - Keep the Mac awake for 1 hour, 4 hours or always
