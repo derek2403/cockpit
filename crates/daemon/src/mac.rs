@@ -313,7 +313,7 @@ fn parse_battery(text: &str) -> Option<Battery> {
     clippy::useless_conversion,
     reason = "blocks are counted in 32 bits on macOS and in 64 on Linux"
 )]
-fn disk(home: &Path) -> Option<(u64, u64)> {
+pub(crate) fn disk(home: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(home.as_os_str().as_bytes()).ok()?;
     let mut info = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
@@ -424,7 +424,7 @@ pub async fn status(State(state): State<Shared>) -> Reply<MacStatus> {
         let (servers, busiest) = table.map_or_else(Default::default, |table| {
             table.lists(home, state.config.host)
         });
-        let disk = disk(home);
+        let disk = (state.config.disk)(home);
         let memory = memory();
         Json(MacStatus {
             awake: state.mac.awake(),
