@@ -135,6 +135,15 @@
   border-top: 1px solid var(--line);
 }
 .brain-buttons .cluster-remove { color: var(--error-text); margin-right: auto; }
+/* What became of the copies of the project when their clusters were deleted. */
+.brain-copies { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.brain-copies li { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.brain-copies li > .icon { flex: none; margin-top: 3px; color: var(--ok); }
+.brain-copies li.is-kept > .icon { color: var(--high-fill); }
+.brain-copies li > div { min-width: 0; }
+.brain-copies b { margin-right: 8px; }
+.brain-copies small { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--size-meta); }
+.brain-copies p { color: var(--muted); font-size: var(--size-meta); line-height: 18px; }
 .brain-options { display: grid; gap: 10px; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
 .brain-options label:only-child { grid-column: 1 / -1; }
 .brain-options:empty { display: none; }

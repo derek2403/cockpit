@@ -507,6 +507,7 @@ pub(crate) fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> 
             <CloneDialog />
             <MacDialog />
             <crate::library::Dialog />
+            <crate::brain::CopiesLeft />
             <crate::rewind::Dialog />
             <crate::palette::Palette />
             <PreviewsDialog />

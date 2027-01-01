@@ -1,7 +1,7 @@
 //! Roster changes matter to ordinary chats as well. Only a visible tree needs live snapshots.
 use super::*;
 use crate::dom::storage;
-use protocol::{AgentSnapshot, BrainMember, BrainProgress, BrainTask, TaskInfo};
+use protocol::{AgentSnapshot, BrainMember, BrainProgress, BrainTask, LeftCopy, TaskInfo};
 
 const PLAN_ROUTE: &str = "cockpit.planning";
 
@@ -27,6 +27,9 @@ pub struct Brain {
     pub plan_changes: RwSignal<()>,
     pub selected: RwSignal<Option<String>>,
     pub open_child: RwSignal<Option<(String, Vec<TaskInfo>)>>,
+    /// What became of the copies of the project whose clusters were deleted just now, until
+    /// the user has read it. Their task may be gone by then.
+    pub copies: RwSignal<Vec<LeftCopy>>,
     revision: StoredValue<u64>,
     roster: StoredValue<Rc<Coalesce>, LocalStorage>,
     live: StoredValue<Rc<Coalesce>, LocalStorage>,
@@ -44,6 +47,7 @@ impl Brain {
             plan_changes: RwSignal::default(),
             selected: RwSignal::default(),
             open_child: RwSignal::default(),
+            copies: RwSignal::default(),
             revision: StoredValue::default(),
             roster: StoredValue::new_local(Rc::default()),
             live: StoredValue::new_local(Rc::default()),

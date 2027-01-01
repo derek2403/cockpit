@@ -2,8 +2,8 @@
 //! drafts, settings, questions and sending all stay with their existing owners.
 use leptos::{ev, html, prelude::*};
 use protocol::{
-    Agent, BrainAction, BrainMember, BrainProgress, BrainRole, BrainTask, FolderInfo, RunOptions,
-    SessionSummary,
+    Agent, BrainAction, BrainMember, BrainProgress, BrainRole, BrainSaved, BrainTask, FolderInfo,
+    LeftCopy, RunOptions, SessionSummary,
 };
 use wasm_bindgen_futures::spawn_local;
 
@@ -438,7 +438,7 @@ enum Edit {
     Delete(BrainTask),
 }
 
-/// What becomes of the chats of a task.
+/// What becomes of the chats of a task, and of the copies of the project that they are in.
 fn deleted_chats(task: &BrainTask) -> String {
     let has = |agent| task.members.iter().any(|m| m.agent == agent);
     let fate = match (has(Agent::Claude), has(Agent::Codex)) {
@@ -453,7 +453,7 @@ fn deleted_chats(task: &BrainTask) -> String {
         ),
     };
     let trees = if task.members.iter().any(|m| m.folder.is_some()) {
-        " Separate copies of the project stay, under Source control."
+        " Copies of the project whose work is committed and merged are deleted with their branches, also the files in them that git ignores, such as .env. The others stay under Source control."
     } else {
         ""
     };
@@ -727,13 +727,20 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
         });
         spawn_local(async move {
             let body = serde_json::to_string(&wanted).ok();
+            // Removing the copies of several clusters takes git a while.
             let result =
-                api::exchange::<BrainTask>(&settings, "POST", "/api/brain", body, 60_000).await;
+                api::exchange::<BrainSaved>(&settings, "POST", "/api/brain", body, 120_000).await;
+            // Said also if this dialog and its task are gone by now.
+            if let Ok(saved) = &result
+                && !saved.copies.is_empty()
+            {
+                cockpit.brain.copies.try_set(saved.copies.clone());
+            }
             if busy.is_disposed() {
                 return;
             }
             busy.set(false);
-            match result {
+            match result.map(|saved| saved.task) {
                 Ok(saved) => {
                     // The chat behind the planning page may be one of them.
                     let is_gone = |id: &String| gone.contains(id);
@@ -881,6 +888,78 @@ fn TaskDialog(edit: Edit, editing: RwSignal<Option<Edit>>) -> impl IntoView {
                     </button>
                 </div>
             </form>
+        </dialog>
+    }
+}
+
+/// One line for a copy: what became of the folder, and of its branch.
+fn copy_fate(copy: &LeftCopy) -> String {
+    match (copy.removed, copy.why.is_empty()) {
+        (true, true) => "Deleted with its branch. The project has all of its work.".into(),
+        (true, false) => format!("Deleted. Its branch stays: {}.", copy.why),
+        (false, _) => format!("Stays: {}.", copy.why),
+    }
+}
+
+/// Tells what became of the copies of the project whose clusters were deleted just now.
+#[component]
+pub fn CopiesLeft() -> impl IntoView {
+    let cockpit = use_cockpit();
+    let copies = cockpit.brain.copies;
+    move || {
+        let list = copies.get();
+        (!list.is_empty()).then(|| view! { <CopiesDialog list=list /> })
+    }
+}
+
+#[component]
+fn CopiesDialog(list: Vec<LeftCopy>) -> impl IntoView {
+    let cockpit = use_cockpit();
+    let dialog = NodeRef::<html::Dialog>::new();
+    Effect::new(move || {
+        if let Some(d) = dialog.get() {
+            crate::dom::show_modal(&d);
+        }
+    });
+    let close = move || cockpit.brain.copies.set(Vec::new());
+    let stay = list.iter().any(|copy| !copy.removed);
+    // Those that need a look come first.
+    let (kept, gone): (Vec<_>, Vec<_>) = list.into_iter().partition(|copy| !copy.removed);
+    view! {
+        <dialog class="dialog brain-dialog" aria-label="Copies of the project" node_ref=dialog on:close=move |_| close()>
+            <div class="dialog-head">
+                <h2>"Copies of the project"</h2>
+                <button type="button" class="icon-button" aria-label="Close" on:click=move |_| close()><Icon glyph=Glyph::Close /></button>
+            </div>
+            <div class="brain-fields">
+                <p>{if stay {
+                    "Not every copy of these clusters could be deleted with them. What stays is as it was."
+                } else {
+                    "The copies of these clusters are deleted with them."
+                }}</p>
+                <ul class="brain-copies">
+                    {kept.into_iter().chain(gone).map(|copy| {
+                        let fate = copy_fate(&copy);
+                        let glyph = if copy.removed { Glyph::Check } else { Glyph::Alert };
+                        view! {
+                            <li class:is-kept=!copy.removed>
+                                <Icon glyph=glyph />
+                                <div>
+                                    <b>{copy.name}</b>
+                                    {(!copy.branch.is_empty()).then(|| view! { <small><Icon glyph=Glyph::Branch />{copy.branch}</small> })}
+                                    <p>{fate}</p>
+                                </div>
+                            </li>
+                        }
+                    }).collect_view()}
+                </ul>
+                {stay.then(|| view! {
+                    <p class="muted">"You find the copies that stay under Source control, Worktrees, in their project. Merge or remove them there."</p>
+                })}
+            </div>
+            <div class="brain-buttons">
+                <button type="button" class="button is-primary" on:click=move |_| close()>"OK"</button>
+            </div>
         </dialog>
     }
 }
@@ -1147,6 +1226,28 @@ mod tests {
         let all = [folder("app"), folder("copy"), folder("other")];
         assert_eq!(copies(&[task.clone()], &all), ["copy"]);
         assert!(copies(&[task], &all[1..]).is_empty());
+    }
+
+    #[test]
+    fn a_copy_says_what_became_of_it_and_of_its_branch() {
+        let copy = |removed, why: &str| LeftCopy {
+            name: "Web".into(),
+            branch: "brain/web".into(),
+            removed,
+            why: why.into(),
+        };
+        assert_eq!(
+            copy_fate(&copy(false, "2 commits are not merged into main")),
+            "Stays: 2 commits are not merged into main."
+        );
+        assert_eq!(
+            copy_fate(&copy(true, "")),
+            "Deleted with its branch. The project has all of its work."
+        );
+        assert_eq!(
+            copy_fate(&copy(true, "it was there before the copy")),
+            "Deleted. Its branch stays: it was there before the copy."
+        );
     }
 
     #[test]
