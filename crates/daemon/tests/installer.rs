@@ -167,3 +167,36 @@ fn a_build_of_the_page_is_no_build_of_the_daemon_or_of_another_commit() {
     let (done, said) = place.install(&["--ui-only"]);
     assert!(!done && said.contains("not installed"), "{said}");
 }
+
+#[test]
+fn a_full_install_replaces_the_page_too_and_notes_the_commit() {
+    let place = Place::new();
+    for file in [
+        ".env.example",
+        "deploy/login-url.sh",
+        "deploy/local.cockpit.plist",
+    ] {
+        let real = format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR"));
+        fs::copy(real, place.path("repo").join(file)).unwrap();
+    }
+    place.script(
+        "tools/cargo",
+        "#!/bin/bash\nmkdir -p target/release && echo new > target/release/cockpit && chmod +x target/release/cockpit\n",
+    );
+    place.script("tools/claude", "#!/bin/bash\n");
+    let commit = place.commit();
+    let (done, said) = place.install(&["--build-only"]);
+    assert!(done && place.is_untouched(), "{said}");
+    let (done, said) = place.install(&["--built", "--no-load"]);
+    assert!(done, "{said}");
+    assert_eq!(place.read("prefix/bin/cockpit"), "new\n");
+    assert_eq!(place.read("prefix/ui/index.html").trim(), commit);
+    assert_eq!(
+        place.read("prefix/state/source").lines().nth(1),
+        Some(&*commit)
+    );
+    for gone in ["ui/gone.js", "ui.old", "ui.new", "state/source.new"] {
+        assert!(!place.path("prefix").join(gone).exists(), "{gone}");
+    }
+    assert!(!place.read("calls").contains("launchctl"));
+}
