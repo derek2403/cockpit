@@ -30,7 +30,7 @@ impl BoardRoom {
         })
     }
 
-    async fn ask(self, action: BrainAction) -> Result<(), api::Failure> {
+    pub(super) async fn ask(self, action: BrainAction) -> Result<(), api::Failure> {
         let cockpit = self.room.cockpit;
         let settings = cockpit.settings.get_value();
         let body = serde_json::to_string(&action).ok();
@@ -111,41 +111,12 @@ pub(super) fn Ask(br: BoardRoom) -> impl IntoView {
     }
 }
 
-/// Brings the branches of all clusters into the one of the project.
+/// Opens the review of what merging the branches of all clusters would do. The merge
+/// itself is started from there.
 #[component]
 pub(super) fn Merge(br: BoardRoom) -> impl IntoView {
-    let merge = move |_| {
-        let folder = br
-            .room
-            .task
-            .with_untracked(|t| t.as_ref().map(|t| t.folder.clone()));
-        let Some(folder) = folder else { return };
-        let question = format!(
-            "Merge the branches of all clusters into {folder}? A branch that does not fit is left as it is. Nothing is pushed."
-        );
-        if br.busy.get_untracked() || !window().confirm_with_message(&question).unwrap_or(false) {
-            return;
-        }
-        br.busy.set(true);
-        br.error.set(None);
-        br.merged.set(None);
-        let id = br.room.id.get_value();
-        spawn_local(async move {
-            let result = br.ask(BrainAction::Combine { id }).await;
-            if br.busy.try_set(false).is_some() {
-                return;
-            }
-            match result {
-                Ok(()) => br.merged.set(Some(
-                    "Everything is merged. Look at it under Source control. Nothing is pushed."
-                        .into(),
-                )),
-                Err(e) => br.error.set(Some(e.message())),
-            }
-        });
-    };
     view! {
-        <button type="button" class="button" disabled=move || br.is_locked() on:click=merge>
+        <button type="button" class="button" disabled=move || br.is_locked() on:click=move |_| br.reviewing.set(true)>
             <Icon glyph=Glyph::Branch />"Merge branches"
         </button>
     }

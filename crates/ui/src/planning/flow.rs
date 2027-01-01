@@ -2,6 +2,7 @@
 //! waits for what, so there is nothing to arrange.
 mod branches;
 mod parallel;
+mod review;
 mod zoom;
 use super::{Room, lay_out};
 use crate::{
@@ -51,6 +52,8 @@ pub(super) struct BoardRoom {
     asking: RwSignal<bool>,
     /// What the last merge came to.
     merged: RwSignal<Option<String>>,
+    /// Whether to show what a merge would do.
+    reviewing: RwSignal<bool>,
 }
 impl BoardRoom {
     fn load(self) {
@@ -417,6 +420,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
         settings: RwSignal::default(),
         asking: RwSignal::new(false),
         merged: RwSignal::new(None),
+        reviewing: RwSignal::new(false),
     };
     let brain = room.cockpit.brain;
     Effect::new(move || {
@@ -617,6 +621,7 @@ pub(super) fn BoardView(room: Room) -> impl IntoView {
             <Show when=move || parallel_open.get()><parallel::Parallel br=br open=parallel_open /></Show>
             <Show when=move || br.settings.get()><Checks br=br /></Show>
             <Show when=move || br.asking.get()><branches::Ask br=br /></Show>
+            <Show when=move || br.reviewing.get()><review::Review br=br /></Show>
         </section>
     }
 }

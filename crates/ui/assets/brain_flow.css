@@ -19,6 +19,39 @@
 .flow-branches li + li { border-top: 1px solid var(--line); }
 .flow-branches b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow-branches span { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); font-size: var(--size-meta); }
+/* What a merge would do: a row for each branch, with what keeps it out in words. */
+.dialog.flow-review { width: min(580px, calc(100vw - 24px)); }
+.flow-review-list { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-block); }
+.flow-review-list > li { display: grid; gap: 6px; justify-items: start; min-width: 0; padding: 10px 12px; }
+.flow-review-list > li + li { border-top: 1px solid var(--line); }
+.flow-review-name { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
+.flow-review-name b { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-review-name span { display: flex; align-items: center; gap: 5px; min-width: 0; margin-left: auto; color: var(--muted); font-size: var(--size-meta); overflow-wrap: anywhere; }
+.flow-review-name span .icon { flex: none; }
+.flow-review-work { color: var(--muted); font-size: var(--size-meta); font-variant-numeric: tabular-nums; }
+.flow-review-line { display: flex; align-items: flex-start; gap: 7px; font-size: var(--size-meta); line-height: 18px; }
+.flow-review-line .icon { flex: none; margin-top: 2px; color: var(--muted); }
+.flow-review-line.is-good .icon { color: var(--ok); }
+.flow-review-line.is-waiting { color: var(--high); }
+.flow-review-line.is-waiting .icon { color: var(--high-fill); }
+.flow-review-line.is-bad, .flow-review-line.is-bad .icon { color: var(--error-text); }
+.flow-review-more { width: 100%; min-width: 0; }
+.flow-review-more > summary { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; color: var(--muted); font-size: var(--size-meta); cursor: pointer; }
+.flow-review-more > summary::-webkit-details-marker { display: none; }
+.flow-review-more[open] > summary .icon { transform: rotate(90deg); }
+.flow-review-more ul, .flow-review-shared ul { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; font-size: var(--size-meta); }
+.flow-review-more ul + ul { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.flow-review-more li, .flow-review-shared li { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.flow-review code { min-width: 0; font: var(--size-meta) var(--mono); overflow-wrap: anywhere; }
+.flow-review-commits code { flex: none; color: var(--muted); }
+.flow-review-files span, .flow-review-shared li span { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.flow-review-files span { flex: none; }
+.flow-review-shared li span { max-width: 55%; text-align: right; }
+.flow-review ins { color: var(--added-mark); text-decoration: none; }
+.flow-review del { color: var(--removed-mark); text-decoration: none; }
+.flow-review-shared h3 { margin-bottom: 6px; font-size: var(--size-text); font-weight: 600; }
+.flow-review-shared .muted { margin-top: 6px; }
+.brain-buttons .flow-review-again { margin-right: auto; }
 .flow-error { background: var(--error-soft); color: var(--error-text); }
 .flow-error span { flex: 1; overflow-wrap: anywhere; }
 .flow-body { flex: 1; min-height: 0; display: flex; position: relative; }
@@ -138,6 +171,7 @@
   .flow-head .button .icon { display: none; }
 }
 @media (pointer: coarse) {
+  .flow-review-more > summary { min-height: 40px; }
   .flow-buttons .button { min-height: 40px; }
   .flow-check { min-height: 40px; }
   .flow-who, .flow-who select { height: 30px; }
