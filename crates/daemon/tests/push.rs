@@ -84,6 +84,15 @@ fn prepare() -> TempDir {
     home
 }
 
+/// Free and total, as `free` in the home folder says in GB. The disk of this machine may
+/// be full, which would be told as well.
+fn disk(home: &Path) -> Option<(u64, u64)> {
+    const GB: u64 = 1_000_000_000;
+    let free = fs::read_to_string(home.join("free"));
+    let free = free.map_or(500, |free| free.trim().parse().unwrap());
+    Some((free * GB, 1_000 * GB))
+}
+
 impl Cockpit {
     async fn start(home: &Path, token: &'static str, any_service: bool) -> Self {
         let at = |path: &str| home.join(path).to_str().unwrap().to_owned();
@@ -103,6 +112,7 @@ impl Cockpit {
             })
         })
         .unwrap();
+        config.disk = disk;
         if any_service {
             config.push_service = |endpoint| endpoint.host() == Some("127.0.0.1");
         }
@@ -461,5 +471,62 @@ async fn a_signed_out_device_gets_no_notifications() {
     let (status, _) = cockpit.call(Method::DELETE, &path, Value::Null).await;
     assert_eq!(status, 200);
     assert_eq!(endpoints(home.path()), [endpoint(2)]);
+    cockpit.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_full_disk_is_told_once_until_it_has_recovered() {
+    let home = prepare();
+    let (service, mut pushes) = service().await;
+    let free = |gb: &str| fs::write(home.path().join("free"), gb).unwrap();
+    let mut cockpit = Cockpit::start(home.path(), TOKEN, true).await;
+    let mut browser = Browser::new();
+    let subscription = browser.subscription(&format!("{service}/a"));
+    cockpit.subscribe(subscription).await;
+    let mut steps = vec![
+        // Not low, low, and still low.
+        ("100", false, false),
+        ("99", true, true),
+        ("14", true, false),
+        // Above the line again, but not by enough to be news the next time.
+        ("110", false, false),
+        ("14", true, false),
+        // Recovered.
+        ("120", false, false),
+        ("14", true, true),
+    ];
+    let count = steps.len();
+    // The same after a restart.
+    steps.extend([
+        ("14", true, false),
+        ("119", false, false),
+        ("9", true, false),
+    ]);
+    for (at, (gb, low, told)) in steps.into_iter().enumerate() {
+        if at == count {
+            cockpit.daemon.shutdown().await;
+            assert_eq!(stored(home.path(), "storage.json")["low"], true);
+            cockpit = Cockpit::start(home.path(), TOKEN, true).await;
+        }
+        free(gb);
+        // A page that asks looks as well, and not only the clock.
+        let (status, body) = cockpit.call(Method::GET, "/api/storage", Value::Null).await;
+        assert_eq!(status, 200);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["low"], low, "{gb}");
+        if told {
+            let (_, _, body) = timeout(PATIENCE, pushes.recv()).await.unwrap().unwrap();
+            let opener = std::mem::replace(&mut browser, Browser::new());
+            let notice = opener.open(&body);
+            let title = format!("Your Mac is almost full: {gb} GB free");
+            assert_eq!(notice["title"], title);
+            assert!(notice.get("folder").is_none());
+            let subscription = browser.subscription(&format!("{service}/a"));
+            cockpit.subscribe(subscription).await;
+        } else {
+            let extra = timeout(Duration::from_millis(200), pushes.recv()).await;
+            assert!(extra.is_err(), "{gb}");
+        }
+    }
     cockpit.daemon.shutdown().await;
 }
