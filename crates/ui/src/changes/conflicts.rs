@@ -167,7 +167,13 @@ impl Review {
         );
     }
 
-    fn end(self, cockpit: Cockpit, merging: &Merging, stop: bool) {
+    pub(super) fn end(
+        self,
+        cockpit: Cockpit,
+        merging: &Merging,
+        stop: bool,
+        anyway: Option<String>,
+    ) {
         if !untrack(|| self.is_ready(cockpit)) {
             return;
         }
@@ -184,7 +190,7 @@ impl Review {
             kind: merging.kind,
             head: untrack(|| self.read(|changes| changes.head.clone())),
             stop,
-            anyway: None,
+            anyway,
         };
         let doing = if stop { Doing::Stop } else { Doing::Finish };
         self.act(cockpit, doing, wanted, move |folder, done: Discarding| {
@@ -305,8 +311,8 @@ pub fn Unfinished(review: Review) -> impl IntoView {
         });
         let paths: Vec<String> = merging.files.iter().map(|file| file.path.clone()).collect();
         let shown = StoredValue::new(merging.clone());
-        let finish = move |_| shown.with_value(|m| review.end(cockpit, m, false));
-        let stop = move |_| shown.with_value(|m| review.end(cockpit, m, true));
+        let finish = move |_| shown.with_value(|m| review.end(cockpit, m, false, None));
+        let stop = move |_| shown.with_value(|m| review.end(cockpit, m, true, None));
         let hand = move |_| hand_over(cockpit, side, shown.with_value(|m| prompt(m, None)));
         let label = move || match review.doing.get() {
             Some(doing @ (Doing::Finish | Doing::Stop)) => doing.words(),

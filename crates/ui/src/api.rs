@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use leptos::prelude::window;
 use protocol::{
-    ApiError, CloneRepo, DeviceInfo, DeviceToken, FileMatch, FileName, FilePreview, FileTicket,
-    FolderInfo, FolderListing, HistoryPage, Job, Listing, NewDevice, NewSession, OpenFolder,
-    PinFolder, PlaceFile, Previews, PromptOptions, Prompts, RenameSession, SavePrompts,
-    SessionSummary, SharePreview, SideAnswer, SideQuestion, StoredFile, TerminalInfo,
+    ApiError, CloneRepo, CommitStopped, DeviceInfo, DeviceToken, FileMatch, FileName, FilePreview,
+    FileTicket, FolderInfo, FolderListing, HistoryPage, Job, Listing, NewDevice, NewSession,
+    OpenFolder, PinFolder, PlaceFile, Previews, PromptOptions, Prompts, RenameSession, SavePrompts,
+    SecretsFound, SessionSummary, SharePreview, SideAnswer, SideQuestion, StoredFile, TerminalInfo,
     TicketRequest, TrashFile, UsageSnapshot,
 };
 use serde::de::DeserializeOwned;
@@ -40,6 +40,8 @@ pub enum Failure {
     Conflict,
     /// The daemon answered with an error.
     Refused(String),
+    /// A commit that seems to hold these secrets.
+    Stopped(Box<SecretsFound>),
     /// No answer, or the browser blocked it (CORS, mixed content).
     Unreachable,
 }
@@ -54,6 +56,7 @@ impl Failure {
             Failure::NotFound => format!("{} could not find it.", crate::host::current().subject),
             Failure::Conflict => "It was changed on another device meanwhile.".into(),
             Failure::Refused(message) => message.clone(),
+            Failure::Stopped(_) => "This seems to hold secrets.".into(),
             Failure::Unreachable => format!("{} did not answer.", crate::host::current().subject),
         }
     }
@@ -179,6 +182,10 @@ pub(crate) async fn return_export(settings: &Settings, id: &str) -> Result<web_s
         .map_err(failed)
 }
 
+fn stopped(body: &str) -> Option<SecretsFound> {
+    serde_json::from_str::<CommitStopped>(body).ok()?.secrets
+}
+
 async fn fetch_text(
     settings: &Settings,
     method: &str,
@@ -199,6 +206,7 @@ async fn fetch_text(
         401 => Err(Failure::Unauthorized),
         404 => Err(Failure::NotFound),
         409 => Err(Failure::Conflict),
+        422 if let Some(found) = stopped(&body) => Err(Failure::Stopped(Box::new(found))),
         _ => Err(Failure::Refused(
             match serde_json::from_str::<ApiError>(&body) {
                 Ok(ApiError { error }) => error,

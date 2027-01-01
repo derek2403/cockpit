@@ -300,7 +300,7 @@ impl SecretFinding {
 
 /// The body of the 422 that stops a commit for what it found. Older pages read it as an
 /// [`crate::ApiError`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommitStopped {
     pub error: String,
     #[serde(default)]

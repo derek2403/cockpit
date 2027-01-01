@@ -698,6 +698,82 @@
   font: var(--size-meta) / 18px var(--mono);
 }
 
+/* A commit that was stopped. It may list many places. */
+.changes-outcome > .secrets-found {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(46dvh, 340px);
+  padding: 8px 12px;
+  border-radius: var(--radius-block);
+  background: var(--error-soft);
+  font-size: var(--size-meta);
+  white-space: normal;
+}
+
+.secrets-title {
+  display: flex;
+  gap: 8px;
+  color: var(--error-text);
+}
+
+.secrets-title .icon {
+  margin-top: 2px;
+}
+
+.secrets-found ul {
+  display: grid;
+  gap: 6px;
+  min-height: 48px;
+  overflow: hidden auto;
+}
+
+.secrets-found li button {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.secrets-found li span {
+  overflow-wrap: anywhere;
+}
+
+.secrets-found li > button > span,
+.secrets-found li > span {
+  display: block;
+}
+
+.secrets-place {
+  color: var(--strong);
+  font-family: var(--mono);
+}
+
+.secrets-found button > .secrets-place {
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 3px;
+}
+
+.secrets-found button:hover > .secrets-place {
+  text-decoration-color: currentcolor;
+}
+
+.secrets-path {
+  color: var(--muted);
+}
+
+.secrets-ways {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .changes-done {
   display: flex;
   gap: 8px;
@@ -776,6 +852,7 @@
 
 @media (max-width: 800px), (pointer: coarse) {
   .changes-warning:has(input),
+  .secrets-found li button,
   .past-more,
   .branch-button,
   .branch-list li > button,

@@ -11,6 +11,7 @@ mod graph;
 mod history;
 mod menu;
 mod pulls;
+mod secrets;
 mod section;
 mod sync;
 mod worktrees;
@@ -114,6 +115,10 @@ pub struct Review {
     doing: RwSignal<Option<Doing>>,
     is_resting: RwSignal<bool>,
     outcome: RwSignal<Option<Result<String, String>>>,
+    /// What keeps the last commit from being made, until the user has decided.
+    stopped: RwSignal<Option<secrets::Stopped>>,
+    /// Whether that commit was to be pushed.
+    then_push: StoredValue<bool>,
     /// How the outcome can be undone.
     undo: RwSignal<Option<String>>,
 }
@@ -135,6 +140,8 @@ impl Review {
             doing: RwSignal::new(None),
             is_resting: RwSignal::new(false),
             outcome: RwSignal::new(None),
+            stopped: RwSignal::new(None),
+            then_push: StoredValue::new(false),
             undo: RwSignal::new(None),
         }
     }
@@ -161,6 +168,7 @@ impl Review {
                 self.past.reset();
                 self.allow_secrets.set(false);
                 self.outcome.set(None);
+                self.stopped.set(None);
                 self.undo.set(None);
             }
             if now.is_some_and(|(_, is_usable)| is_usable) {
@@ -399,11 +407,13 @@ impl Review {
         self.doing.get().is_none() && cockpit.connection.get() == Connection::Online
     }
 
-    /// `then_push` is for a commit that went without a word from git.
-    fn commit(self, cockpit: Cockpit, then_push: bool) {
+    /// `then_push` is for a commit that went without a word from git, and `anyway` for one whose
+    /// secrets the user has read about.
+    fn commit(self, cockpit: Cockpit, then_push: bool, anyway: Option<String>) {
         if !untrack(|| self.can_commit(cockpit) && self.has_message(cockpit)) {
             return;
         }
+        self.then_push.set_value(then_push);
         let picked = untrack(|| self.picked(cockpit));
         let shown = self.shown.with_untracked(|shown| shown.value.clone());
         let shown = shown.unwrap_or_default();
@@ -421,7 +431,7 @@ impl Review {
                 })
                 .collect(),
             allow_secrets: self.allow_secrets.get_untracked(),
-            anyway: None,
+            anyway,
         };
         self.act(
             cockpit,
@@ -447,8 +457,8 @@ impl Review {
                         }
                     });
                 }
-                if let Some(warning) = done.warning {
-                    words += &format!("\n{warning}");
+                for note in [done.warning, secrets::unchecked(&done.unchecked)] {
+                    words += &note.map(|note| format!("\n{note}")).unwrap_or_default();
                 }
                 (words, done.changes)
             },
@@ -520,6 +530,7 @@ impl Review {
         let json = serde_json::to_string(&wanted).ok();
         self.doing.set(Some(doing));
         self.outcome.set(None);
+        self.stopped.set(None);
         self.undo.set(None);
         spawn_local(async move {
             let settings = cockpit.settings.try_get_value().unwrap_or_default();
@@ -543,7 +554,12 @@ impl Review {
                 }
                 Err(failure) => {
                     cockpit.check(&failure);
-                    if is_here {
+                    if let Failure::Stopped(found) = failure {
+                        if is_here {
+                            let found = *found;
+                            self.stopped.set(Some(secrets::Stopped { found, doing }));
+                        }
+                    } else if is_here {
                         let mut words = reason(&failure, doing);
                         let has_parts = self.parts.with_untracked(|parts| {
                             parts.get(&folder).is_some_and(|files| !files.is_empty())
@@ -894,7 +910,7 @@ pub fn GitPage() -> impl IntoView {
                     aria-label="Refresh"
                     title="Refresh"
                     aria-busy=move || review.is_loading.get().to_string()
-                    on:click=move |_| { review.outcome.set(None); review.refresh(cockpit) }
+                    on:click=move |_| { review.outcome.set(None); review.stopped.set(None); review.refresh(cockpit) }
                 >
                     <Icon glyph=Glyph::Restart />
                 </button>
@@ -1287,7 +1303,7 @@ fn CommitForm(review: Review) -> impl IntoView {
     let field = NodeRef::<html::Textarea>::new();
     let commit = move |then_push: bool| {
         if untrack(|| review.has_message(cockpit)) {
-            review.commit(cockpit, then_push);
+            review.commit(cockpit, then_push, None);
         } else if let Some(field) = field.get_untracked() {
             let _ = field.focus();
         }

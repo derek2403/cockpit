@@ -217,6 +217,11 @@ pub fn Outcome(review: Review) -> impl IntoView {
         }
     };
     move || {
+        if let Some(stopped) = review.stopped.get() {
+            return Some(
+                view! { <super::secrets::Found review=review stopped=stopped /> }.into_any(),
+            );
+        }
         review.outcome.get().map(|outcome| match outcome {
             Ok(words) => view! {
                 <p class="changes-done">
