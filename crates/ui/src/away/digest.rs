@@ -58,6 +58,10 @@ pub struct Row {
     pub go: Go,
 }
 
+/// A scheduled prompt that was sent this long after its time was missed, as when the Mac
+/// slept.
+const LATE_MS: u64 = 5 * 60_000;
+
 /// The rows for these entries, which come with the newest first. Of several runs of one chat,
 /// and the like, the last one tells how things are.
 pub fn rows(entries: Vec<JournalEntry>) -> Vec<Row> {
@@ -185,13 +189,21 @@ fn row(entry: JournalEntry) -> Option<Row> {
             session_id,
             title,
             outcome,
+            due_ms,
             ..
         } => {
+            let late = at_ms.saturating_sub(due_ms);
             let (group, words) = match (outcome, needs_you) {
-                (Scheduled::Sent, _) => (Group::Other, "Sent on time"),
-                (Scheduled::NotSent, _) => (Group::Failed, "Could not be sent"),
-                (Scheduled::Overdue, true) => (Group::Waits, "Overdue, send it or skip it"),
-                (Scheduled::Overdue, false) => (Group::Other, "Was overdue, and was seen to"),
+                (Scheduled::Sent, _) if due_ms > 0 && late >= LATE_MS => {
+                    let late = span_words(late / 60_000 * 60_000);
+                    (Group::Other, format!("Sent {late} late"))
+                }
+                (Scheduled::Sent, _) => (Group::Other, "Sent on time".into()),
+                (Scheduled::NotSent, _) => (Group::Failed, "Could not be sent".into()),
+                (Scheduled::Overdue, true) => (Group::Waits, "Overdue, send it or skip it".into()),
+                (Scheduled::Overdue, false) => {
+                    (Group::Other, "Was overdue, and was seen to".into())
+                }
             };
             let go = match (outcome, session_id) {
                 (Scheduled::Sent, Some(session)) => Go::Chat {
@@ -205,7 +217,7 @@ fn row(entry: JournalEntry) -> Option<Row> {
                 None => "Scheduled prompt".into(),
             };
             let mark = Mark::Glyph(Glyph::Clock);
-            done(group, mark, title, Some(folder), words.into(), go)
+            done(group, mark, title, Some(folder), words, go)
         }
         Happened::Terminal {
             folder,
@@ -386,6 +398,26 @@ mod tests {
             scheduled(Scheduled::NotSent, false, None).group,
             Group::Failed
         );
+    }
+
+    #[test]
+    fn a_prompt_that_was_missed_is_not_said_to_be_on_time() {
+        let sent = |due_ms| {
+            let what = Happened::Scheduled {
+                job_id: 1,
+                folder: "app".into(),
+                agent: Agent::Claude,
+                session_id: Some("s".into()),
+                title: None,
+                outcome: Scheduled::Sent,
+                due_ms,
+            };
+            rows(vec![entry(10_000_000, false, what)]).remove(0).words
+        };
+        assert_eq!(sent(10_000_000 - 7_830_000), "Sent 2 h 10 min late");
+        assert_eq!(sent(10_000_000 - 20_000), "Sent on time");
+        // Not known.
+        assert_eq!(sent(0), "Sent on time");
     }
 
     #[test]
