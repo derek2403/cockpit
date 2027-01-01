@@ -425,7 +425,7 @@ impl Cockpit {
                 Ok(DashboardEvent::JobsChanged) => self.schedule.refresh(self),
                 Ok(DashboardEvent::AwakeChanged) => self.mac.refresh(self),
                 Ok(DashboardEvent::WakeChanged) => self.wake.refresh(self),
-                Ok(DashboardEvent::UpdateChanged) => self.update.refresh(self),
+                Ok(DashboardEvent::UpdateChanged) => self.update.changed(self),
                 Ok(DashboardEvent::TerminalsChanged) => self.terminals.refresh(self),
                 Ok(DashboardEvent::CommandsChanged { folder }) => self.runs.changed(self, &folder),
                 Ok(DashboardEvent::CodexUsageUpdate { usage }) => self.codex_usage.set(usage),

@@ -3,7 +3,7 @@
 
 use leptos::html;
 use leptos::prelude::*;
-use protocol::{InstalledVersion, SetUpdate, UpdateStatus, UpdateStep};
+use protocol::{InstalledVersion, SetUpdate, UpdateKind, UpdateStatus, UpdateStep};
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
@@ -87,15 +87,39 @@ impl Updates {
             return;
         }
         self.refresh(cockpit);
-        spawn_local(async move {
+        spawn_local(self.follow());
+    }
+
+    async fn follow(self) {
+        self.look().await;
+        // A page that is published elsewhere follows a little later.
+        for _ in 0..24 {
+            if self.mine.try_get_value() != Some(true) {
+                return;
+            }
+            sleep(5_000).await;
             self.look().await;
-            // A page that is published elsewhere follows a little later.
-            for _ in 0..24 {
-                if self.mine.try_get_value() != Some(true) {
-                    return;
-                }
-                sleep(5_000).await;
-                self.look().await;
+        }
+        // There was no new page in it. The next one may be somebody else's update.
+        if self.status.try_with_untracked(at_rest) == Some(true) {
+            self.mine.try_set_value(false);
+        }
+    }
+
+    /// The daemon says that an update went on. It may have brought a new page without
+    /// ending the daemon, and then no new connection tells of it.
+    pub fn changed(self, cockpit: Cockpit) {
+        if !crate::host::is_mac() || is_hidden() {
+            return;
+        }
+        spawn_local(async move {
+            let Ok(status) = call(cockpit, None).await else {
+                return;
+            };
+            let ended = status.step == UpdateStep::Idle && status.problem.is_none();
+            self.status.try_set(Some(status));
+            if ended {
+                self.follow().await;
             }
         });
     }
@@ -109,6 +133,11 @@ impl Updates {
                 Err(failure) => drop(error.try_set(Some(failure.message()))),
             }
         });
+    }
+
+    fn kind(self) -> UpdateKind {
+        self.status
+            .with(|s| s.as_ref().map_or(UpdateKind::Full, |s| s.kind))
     }
 
     fn step(self) -> UpdateStep {
@@ -126,6 +155,23 @@ impl Updates {
                 .status
                 .with(|s| s.as_ref().is_some_and(|s| s.count > 0))
                 .then_some("Update"),
+        }
+    }
+}
+
+fn at_rest(status: &Option<UpdateStatus>) -> bool {
+    status.as_ref().is_none_or(|s| s.step == UpdateStep::Idle)
+}
+
+/// What sets an update apart that leaves the daemon alone.
+fn spares(kind: UpdateKind) -> Option<&'static str> {
+    match kind {
+        UpdateKind::Full => None,
+        UpdateKind::Screen => {
+            Some("Only the screen changes. It installs right away and nothing is interrupted.")
+        }
+        UpdateKind::Docs => {
+            Some("Only the documentation changes. Nothing is built and nothing is interrupted.")
         }
     }
 }
@@ -217,7 +263,10 @@ pub fn UpdateDialog() -> impl IntoView {
                 Some("The new version is installed. This page is still the old one.")
             }
             UpdateStep::Idle if !has_new => Some("This is the newest version."),
-            UpdateStep::Idle => None,
+            UpdateStep::Idle => spares(status.kind),
+            UpdateStep::Building if status.kind == UpdateKind::Screen => {
+                Some("Building the new screen. Nothing is interrupted.")
+            }
             UpdateStep::Building => {
                 Some("Building the new version. You can keep working meanwhile.")
             }
@@ -225,6 +274,9 @@ pub fn UpdateDialog() -> impl IntoView {
                 Some("Built. It is installed in a few seconds.")
             }
             UpdateStep::Waiting => Some("Built. It is installed when nothing runs any more."),
+            UpdateStep::Installing if status.kind != UpdateKind::Full => {
+                Some("Installing the new screen. Nothing is interrupted.")
+            }
             UpdateStep::Installing => Some("Installing. cockpit is back in a few seconds."),
         };
         let waits = matches!(
@@ -269,7 +321,7 @@ pub fn UpdateDialog() -> impl IntoView {
             <Show when=move || open.get()>
                 {body}
                 {move || error.get().map(|error| view! { <p class="is-error" role="alert">{error}</p> })}
-                <Show when=move || action.get() == Some("Update now")>
+                <Show when=move || action.get() == Some("Update now") && update.kind() == UpdateKind::Full>
                     <p class="update-note">"Terminals that only wait for a command are closed."</p>
                 </Show>
             </Show>
