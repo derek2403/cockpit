@@ -369,15 +369,17 @@ fn measure(state: &AppState, cancel: &CancellationToken) -> Option<Scan> {
 /// Starts a measurement on a thread of its own, unless one runs.
 fn start(state: &Shared) -> Result<(), ApiFailure> {
     let storage = &state.storage;
-    if storage.is_clearing() || state.shutdown.is_cancelled() {
-        return Ok(());
-    }
     let cancel = state.shutdown.child_token();
+    let stop = cancel.clone();
     let number = {
         let mut measuring = lock(&storage.measuring);
-        if measuring
-            .as_ref()
-            .is_some_and(|(_, running)| !running.is_cancelled())
+        // Looked at under the lock: whoever clears sets its flag first and then stops what
+        // is here, so that none goes on beside it.
+        if storage.is_clearing()
+            || state.shutdown.is_cancelled()
+            || measuring
+                .as_ref()
+                .is_some_and(|(_, running)| !running.is_cancelled())
         {
             return Ok(());
         }
@@ -385,15 +387,19 @@ fn start(state: &Shared) -> Result<(), ApiFailure> {
         *measuring = Some((number, cancel.clone()));
         number
     };
-    let end = move |state: &Shared| {
+    let end = move |state: &Shared, scan: Option<Scan>| {
         let mut measuring = lock(&state.storage.measuring);
+        // In one step with its end, as it can be stopped until then.
+        if let Some(scan) = scan.filter(|_| !cancel.is_cancelled()) {
+            *lock(&state.storage.last) = Some(Arc::new(scan));
+        }
         // One that was stopped may have made room for the next already.
         if measuring.as_ref().is_some_and(|(n, _)| *n == number) {
             *measuring = None;
         }
     };
     let (done, result) = tokio::sync::oneshot::channel();
-    let (shared, stop) = (state.clone(), cancel.clone());
+    let shared = state.clone();
     let thread = std::thread::Builder::new().name("storage".into());
     let spawned = thread.spawn(move || {
         give_way();
@@ -401,17 +407,14 @@ fn start(state: &Shared) -> Result<(), ApiFailure> {
     });
     if let Err(e) = spawned {
         tracing::error!("cannot start measuring: {e}");
-        end(state);
+        end(state, None);
         return Err(internal());
     }
     let shared = state.clone();
     // The thread ends soon after the daemon is told to stop, which waits for this.
     state.tasks.spawn(async move {
         let scan = result.await.ok().flatten();
-        end(&shared);
-        if let Some(scan) = scan.filter(|_| !cancel.is_cancelled()) {
-            *lock(&shared.storage.last) = Some(Arc::new(scan));
-        }
+        end(&shared, scan);
         shared.notify(DashboardEvent::StorageChanged);
     });
     state.notify(DashboardEvent::StorageChanged);
