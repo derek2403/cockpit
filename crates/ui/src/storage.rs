@@ -112,14 +112,15 @@ fn folders(count: usize) -> String {
 
 /// What clearing these means, before it is done.
 fn consequences(items: &[StorageItem]) -> Vec<&'static str> {
-    let mut words = Vec::new();
-    if items.iter().any(|item| item.kind.is_build()) {
-        words.push("Build files are built again when needed. The next build takes longer.");
+    let has = |build: bool| items.iter().any(|item| item.kind.is_build() == build);
+    match (has(true), has(false)) {
+        (true, true) => vec![
+            "Build files are built again when needed. The next build takes longer.",
+            "Downloads are fetched again when needed. The next install takes longer.",
+        ],
+        (_, true) => vec!["They are downloaded again when needed. The next install takes longer."],
+        _ => vec!["They are built again when needed. The next build takes longer."],
     }
-    if items.iter().any(|item| !item.kind.is_build()) {
-        words.push("Downloads are fetched again when needed. The next install takes longer.");
-    }
-    words
 }
 
 /// The list changes under an open question, so it is asked about these, as they were.
@@ -136,6 +137,8 @@ pub fn StorageBlock() -> impl IntoView {
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let result = RwSignal::new(None::<(u64, Vec<NotCleared>)>);
+    // Below a list that may be long.
+    let outcome = NodeRef::<html::Div>::new();
 
     let measure = move || {
         error.set(None);
@@ -184,6 +187,13 @@ pub fn StorageBlock() -> impl IntoView {
                 }
             }
             busy.try_set(false);
+            request_animation_frame(move || {
+                if let Some(outcome) = outcome.try_get_untracked().flatten() {
+                    let options = web_sys::ScrollIntoViewOptions::new();
+                    options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                    outcome.scroll_into_view_with_scroll_into_view_options(&options);
+                }
+            });
         });
     };
 
@@ -272,12 +282,14 @@ pub fn StorageBlock() -> impl IntoView {
                         </div>
                     </Show>
                 </div>
+                <div node_ref=outcome>
                 <div role="status" class="storage-result">
                     {move || result.get().map(|(freed, refused)| told(freed, refused))}
                 </div>
                 {move || error.get().map(|error| view! {
                     <div class="error-box" role="alert"><Icon glyph=Glyph::Alert /><span>{error}<crate::host::OfflineLink /></span></div>
                 })}
+                </div>
                 <Confirm question=question clear=Callback::new(clear) />
             </section>
         </Show>
@@ -318,7 +330,7 @@ fn told(freed: u64, refused: Vec<NotCleared>) -> impl IntoView {
         bytes => format!("Freed {}.", size(bytes, 1000)),
     };
     view! {
-        <p><b>{freed}</b>{(!refused.is_empty()).then(|| format!(" {} left as they were:", folders(refused.len())))}</p>
+        <p><b>{freed}</b>{(!refused.is_empty()).then_some(" Not cleared:")}</p>
         {(!refused.is_empty()).then(|| view! {
             <ul>
                 {refused.into_iter().map(|one| view! {
@@ -496,6 +508,6 @@ mod tests {
         assert_eq!(total([&build, &cache, &build]), 10);
         assert_eq!(consequences(&[build.clone(), cache.clone()]).len(), 2);
         assert!(consequences(&[build])[0].contains("built again when needed"));
-        assert!(consequences(&[cache])[0].contains("fetched again"));
+        assert!(consequences(&[cache])[0].contains("downloaded again"));
     }
 }

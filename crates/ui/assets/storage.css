@@ -73,16 +73,14 @@
   cursor: pointer;
 }
 
-.storage-row:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .storage-row:not(.is-used):hover {
+    background: var(--hover);
+  }
 }
 
 .storage-row.is-used {
   cursor: default;
-}
-
-.storage-row.is-used:hover {
-  background: none;
 }
 
 .storage-row input {
@@ -179,21 +177,65 @@
   margin-top: 14px;
 }
 
-/* On the button in the top bar. Its name says it in full. */
-.host-button .host-low {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 14px;
-  height: 14px;
-  margin: 1px 0 0 1px;
-  border-radius: 50%;
-  background: var(--high-fill);
-  color: #000;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 14px;
-  text-align: center;
+/* On the button in the top bar: how much is left, and on a phone only a mark. */
+.host-button.is-low {
+  grid-auto-flow: column;
+  width: auto;
+  padding: 0 8px;
+  gap: 6px;
+  color: var(--high);
+}
+
+/* The mark for staying awake, which is at the middle of a button with nothing but an icon. */
+.host-button.is-low::after {
+  left: 16px;
+}
+
+.host-low {
+  font-size: var(--size-meta);
+  white-space: nowrap;
+}
+
+.host-low i {
+  font-style: normal;
+}
+
+.host-low b {
+  display: none;
+}
+
+@media (max-width: 800px) {
+  .host-button.is-low {
+    width: var(--control);
+    padding: 0;
+  }
+
+  .host-button.is-low::after {
+    left: 50%;
+  }
+
+  .host-low {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 14px;
+    height: 14px;
+    margin: 1px 0 0 1px;
+    border-radius: 50%;
+    background: var(--high-fill);
+    color: #000;
+    font-size: 10px;
+    line-height: 14px;
+    text-align: center;
+  }
+
+  .host-low b {
+    display: inline;
+  }
+
+  .host-low i {
+    display: none;
+  }
 }
 
 @media (max-width: 800px), (pointer: coarse) {

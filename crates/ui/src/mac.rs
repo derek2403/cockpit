@@ -151,13 +151,14 @@ pub fn MacButton() -> impl IntoView {
             type="button"
             class="icon-button host-button"
             class:has-shell=is_awake
+            class:is-low=move || low.with(Option::is_some)
             aria-label=label
             title=label
             aria-haspopup="dialog"
             on:click=move |_| cockpit.mac.open.set(true)
         >
             <Icon glyph=Glyph::Laptop />
-            {move || low.with(Option::is_some).then(|| view! { <span class="host-low" aria-hidden="true">"!"</span> })}
+            {move || low.get().map(|free| view! { <span class="host-low" aria-hidden="true"><b>"!"</b><i>{format!("{free} free")}</i></span> })}
         </button>
     }
 }
