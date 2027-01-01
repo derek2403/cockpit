@@ -2,8 +2,8 @@
 //!
 //! Only where the page offers Take over: a server on standby with Take over switched on.
 //! One notification for each outage, and one when the Mac is back. A Mac that goes to
-//! sleep idle is normal, so silence after an idle answer counts much later than silence
-//! after an answer that named work.
+//! sleep idle is normal, as every evening, so silence after an idle answer is news only if
+//! the user had it kept awake, and then much later than after an answer that named work.
 
 use std::{
     fs, io,
@@ -28,7 +28,7 @@ use crate::{
 
 /// Silence after an answer that named work, before the devices are told.
 pub const BUSY: Duration = Duration::from_secs(3 * 60);
-/// The same after an answer without work.
+/// The same after an answer without work, of a Mac that is kept awake.
 pub const IDLE: Duration = Duration::from_secs(30 * 60);
 /// A jump of the clock beyond the time that passed here means that this host slept, as
 /// in `peer::Clock`. It knows nothing about that time, so the count begins anew.
@@ -98,6 +98,9 @@ pub(crate) struct AtWork {
     /// Terminals in which a program runs.
     #[serde(default)]
     terminals: u32,
+    /// Keep awake is on, so the Mac should not sleep.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    awake: bool,
 }
 
 impl AtWork {
@@ -114,11 +117,21 @@ impl AtWork {
                 .count() as u32,
             steps,
             terminals: state.terminals.list().iter().filter(|t| busy(t)).count() as u32,
+            awake: state.mac.is_kept_awake(),
         }
     }
 
     fn is_busy(self) -> bool {
-        self != Self::default()
+        self.chats + self.steps + self.terminals > 0
+    }
+
+    /// The silence after this answer that is news, if any is.
+    fn limit(self, after: After) -> Option<Duration> {
+        match self {
+            work if work.is_busy() => Some(after.busy),
+            Self { awake: true, .. } => Some(after.idle),
+            _ => None,
+        }
     }
 
     /// "2 chats and 1 terminal were running", or nothing for an idle host.
@@ -259,18 +272,14 @@ impl Watch {
             outage.since_ms = wall;
             changed = true;
         }
-        let limit = if outage.work.is_busy() {
-            after.busy
-        } else {
-            after.idle
-        };
+        let limit = outage.work.limit(after);
         let silent_ms = wall.saturating_sub(outage.since_ms);
         // After a start the network may not be up yet, and nobody listened before it.
         let listened = self.heard.is_some() || u128::from(passed) >= after.busy.as_millis();
         if !listened
             || !self.saved.on
             || outage.told_ms.is_some()
-            || u128::from(silent_ms) < limit.as_millis()
+            || limit.is_none_or(|limit| u128::from(silent_ms) < limit.as_millis())
         {
             return (None, changed);
         }
@@ -500,6 +509,13 @@ mod tests {
         chats: 2,
         steps: 0,
         terminals: 0,
+        awake: false,
+    };
+    const AWAKE: AtWork = AtWork {
+        chats: 0,
+        steps: 0,
+        terminals: 0,
+        awake: true,
     };
 
     /// Polls every 5 seconds from `from` to `to`, with the clock and the time here in step.
@@ -531,16 +547,27 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_mac_is_missed_only_after_half_an_hour() {
+    fn an_idle_mac_is_missed_after_half_an_hour_if_it_was_kept_awake() {
         let mut watch = Watch::default();
-        watch.step(0, 0, Some(AtWork::default()), AFTER);
+        watch.step(0, 0, Some(AWAKE), AFTER);
         assert!(silence(&mut watch, 5000, 30 * MINUTE - 5000).is_empty());
         let told = silence(&mut watch, 30 * MINUTE, 40 * MINUTE);
         let down = Notice::Down {
             silent_ms: 30 * MINUTE,
-            work: AtWork::default(),
+            work: AWAKE,
         };
         assert_eq!(told, [(30 * MINUTE, down)]);
+    }
+
+    #[test]
+    fn an_idle_mac_that_may_sleep_is_never_missed() {
+        let mut watch = Watch::default();
+        watch.step(0, 0, Some(AtWork::default()), AFTER);
+        assert!(silence(&mut watch, 5000, 12 * 60 * MINUTE).is_empty());
+        // In the morning it is back without a word, also if it woke for a moment at night.
+        let at = 12 * 60 * MINUTE + 5000;
+        let back = watch.step(at, at, Some(AtWork::default()), AFTER);
+        assert_eq!(back, (None, true));
     }
 
     #[test]
@@ -626,15 +653,11 @@ mod tests {
     }
 
     #[test]
-    fn silence_from_the_start_counts_from_the_start_as_idle() {
+    fn silence_from_the_start_is_the_silence_of_an_idle_mac() {
         let mut watch = Watch::default();
         assert_eq!(watch.step(MINUTE, 0, None, AFTER), (None, true));
         assert_eq!(watch.saved.outage.as_ref().unwrap().since_ms, MINUTE);
-        assert!(silence(&mut watch, MINUTE + 5000, 30 * MINUTE).is_empty());
-        assert_eq!(
-            silence(&mut watch, 30 * MINUTE + 5000, 32 * MINUTE).len(),
-            1
-        );
+        assert!(silence(&mut watch, MINUTE + 5000, 60 * MINUTE).is_empty());
     }
 
     #[test]
@@ -671,6 +694,7 @@ mod tests {
             chats,
             steps,
             terminals,
+            awake: false,
         };
         assert_eq!(work(0, 0, 0).words(), None);
         assert_eq!(work(1, 0, 0).words().unwrap(), "1 chat was running");

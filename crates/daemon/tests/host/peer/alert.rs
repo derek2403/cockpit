@@ -291,17 +291,20 @@ async fn silence_is_no_news_when_switched_off_or_without_take_over() {
     quiet(&mut pushes, TWO_LOOKS).await;
 }
 
-/// A Mac whose cockpit is older than the count of what runs there. Once `down` is set,
+/// A Mac that answers with this as its `work`, or as an older cockpit does without. Once `down` is set,
 /// Tailscale's proxy answers in its place, as it does for a Mac that is asleep.
-async fn old_mac() -> (String, Arc<std::sync::atomic::AtomicBool>) {
+async fn made_up_mac(work: Option<Value>) -> (String, Arc<std::sync::atomic::AtomicBool>) {
     use axum::{extract::State, response::IntoResponse};
     let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let answer = |State(down): State<Arc<std::sync::atomic::AtomicBool>>| async move {
+    let answer = move |State(down): State<Arc<std::sync::atomic::AtomicBool>>| async move {
         if down.load(std::sync::atomic::Ordering::Relaxed) {
             return (axum::http::StatusCode::BAD_GATEWAY, "no backend").into_response();
         }
-        let role =
+        let mut role =
             json!({"active":"mac","switch":null,"parent":null,"earlier":[],"phase":"active"});
+        if let Some(work) = work {
+            role["work"] = work;
+        }
         axum::Json(role).into_response()
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -314,9 +317,25 @@ async fn old_mac() -> (String, Arc<std::sync::atomic::AtomicBool>) {
 }
 
 #[tokio::test]
-async fn an_answer_without_the_count_is_an_answer_of_an_idle_mac() {
+async fn an_idle_mac_may_fall_silent_as_may_one_of_an_older_version() {
     let (service, mut pushes) = service().await;
-    let (mac, down) = old_mac().await;
+    for work in [None, Some(json!({"chats":0,"steps":0,"terminals":0}))] {
+        let (mac, down) = made_up_mac(work).await;
+        // Without any wait, whatever could be told would be told at once.
+        let server = Server::start(prepare(), "127.0.0.1:0", &mac, "0,0", true).await;
+        server.device(&format!("{service}/phone")).await;
+        let heard = |info: &Value| info["peer_last_seen_ms"].is_u64();
+        assert_eq!(server.shows(heard).await["active"], "mac");
+        down.store(true, std::sync::atomic::Ordering::Relaxed);
+        quiet(&mut pushes, TWO_LOOKS).await;
+        assert!(server.saved()["outage"].get("told_ms").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_mac_that_was_kept_awake_is_missed_without_work_too() {
+    let (service, mut pushes) = service().await;
+    let (mac, down) = made_up_mac(Some(json!({"awake":true}))).await;
     // Eighteen seconds without work: more than three looks, less than the test may take.
     let server = Server::start(prepare(), "127.0.0.1:0", &mac, "0.01,0.3", true).await;
     let device = server.device(&format!("{service}/phone")).await;

@@ -192,7 +192,8 @@ up as above. In your clone, on the Mac:
    ([section 5](#5-settings)). Without it the Mac stays active, whatever the server says.
 
    From then on the server tells your devices when the Mac stops answering. On the server's page,
-   switch on **Notify this device** on each device that should hear it.
+   switch on **Notify this device** on each device that should hear it. A Mac that goes to sleep with
+   nothing running and **Keep awake** off is normal and not told.
 
 The badge on the logo shows whether you are looking at the Mac or the server. Press the logo to
 choose the other one from the list. That only changes which cockpit you look at: work moves to

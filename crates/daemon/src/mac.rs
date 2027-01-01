@@ -141,6 +141,11 @@ impl Mac {
     }
 
     /// Blocking, as a write may be under way.
+    /// Whether the user wants it to stay awake now.
+    pub(crate) fn is_kept_awake(&self) -> bool {
+        self.awake().choice != AwakeFor::Off
+    }
+
     fn awake(&self) -> KeepAwake {
         *lock(&self.awake)
     }

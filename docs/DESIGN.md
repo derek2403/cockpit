@@ -221,8 +221,9 @@ told why it asks, nor the id of the call.
   `UpdateChanged` makes open pages look for a new script, program or style, as a change may touch only
   one of them: the page that started the update reloads, the others offer it, and drafts are kept. For documentation only the commit is noted. Each kind of
   build has its own marker in `target`, so a build of the page is never installed as a full one.
-- **The server tells when the Mac is silent.** After 3 minutes if the Mac was at work, else after 30,
-  once for each outage. Only where Take over is offered. See
+- **The server tells when the Mac is silent.** After 3 minutes if the Mac was at work, after 30
+  if it was only kept awake, and never if it was idle and free to sleep. Told once for each outage.
+  Only where Take over is offered. See
   [FALLBACK.md](FALLBACK.md#when-the-mac-does-not-answer).
 
 ### Brain rooms

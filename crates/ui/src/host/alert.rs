@@ -29,7 +29,7 @@ fn wait(ms: u64) -> String {
 
 fn when(busy_ms: u64, idle_ms: u64) -> String {
     format!(
-        "After {} without an answer if it was at work, else after {}. Once, and again when it is back.",
+        "After {} without an answer if it was at work, or {} if it was only kept awake. Not when it goes to sleep idle. Once, and again when it is back.",
         wait(busy_ms),
         wait(idle_ms)
     )
@@ -180,8 +180,8 @@ mod tests {
     fn the_waits_are_said_in_whole_units() {
         assert_eq!(
             when(180_000, 1_800_000),
-            "After 3 minutes without an answer if it was at work, else after 30 minutes. \
-             Once, and again when it is back."
+            "After 3 minutes without an answer if it was at work, or 30 minutes if it was \
+             only kept awake. Not when it goes to sleep idle. Once, and again when it is back."
         );
         assert_eq!(wait(60_000), "1 minute");
         assert_eq!(wait(600), "0 seconds");

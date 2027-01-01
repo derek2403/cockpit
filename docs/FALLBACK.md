@@ -201,8 +201,8 @@ since startup. Public `/api/health` gives the host kind and omits the role.
 ### When the Mac does not answer
 
 The role poll of the peer asks with `?full=true`, and an active host adds `work` to that answer: how
-many `chats`, `steps` of Brain and `terminals` with a program are at work. An older daemon sends none,
-which counts as idle.
+many `chats`, `steps` of Brain and `terminals` with a program are at work, and `awake` while **Keep
+awake** is on. An older daemon sends none, which counts as idle and not kept awake.
 
 A server on standby with Take over switched on sends one notification, "The Mac does not answer",
 to the devices signed in to it. It says for how long, what was running and how old the last good
@@ -211,7 +211,8 @@ copy is, and opens the page with Take over.
 | The last answer said | Told after | Constant in `host/alert.rs` |
 |---|---|---|
 | something was running | 3 minutes | `BUSY` |
-| nothing was running | 30 minutes, as a Mac that goes to sleep idle is normal | `IDLE` |
+| nothing was running, Keep awake is on | 30 minutes | `IDLE` |
+| nothing was running, Keep awake is off | never, as a Mac that goes to sleep idle is normal | |
 
 - Each outage is told once, also across a restart of the server. When the Mac answers again after
   that, one more notification says "The Mac is back". After a Take over there is none.
