@@ -131,3 +131,45 @@ pub fn codex_options(config: &Config) -> Vec<String> {
     let options: Option<Vec<[String; 2]>> = options.collect();
     options.unwrap_or_default().into_iter().flatten().collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_of_git_that_are_there_already_keep_their_numbers() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let mut config = Config::from_lookup(dir.path(), |key| {
+            Some(match key {
+                "HOME" | "WATCH_ROOT" | "COCKPIT_STATE_DIR" => home.into(),
+                "CLAUDE_BIN" => "/bin/sh".into(),
+                "AGENT_AUTH_TOKEN" => "0123456789abcdef-test-token-0123456789".into(),
+                _ => return None,
+            })
+        })
+        .unwrap();
+        // Without the folder git would run no hook at all.
+        assert!(settings(&config, None).is_empty());
+        fs::create_dir(folder(&config)).unwrap();
+        fs::write(folder(&config).join("pre-commit"), "").unwrap();
+        let first = |before| {
+            let set = settings(&config, before).into_iter().take(2);
+            set.map(|(key, value)| format!("{key}={}", value.to_str().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        for before in [None, Some(""), Some("0")] {
+            assert_eq!(
+                first(before),
+                ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath"]
+            );
+        }
+        assert_eq!(
+            first(Some("2")),
+            ["GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_2=core.hooksPath"]
+        );
+        assert!(first(Some("x")).is_empty());
+        config.commit_checker = None;
+        assert!(settings(&config, None).is_empty());
+    }
+}
