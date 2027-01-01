@@ -1,6 +1,6 @@
 use std::{path::PathBuf, process::ExitCode};
 
-use cockpit::{Daemon, config::Config, hook, hooks, server, wake};
+use cockpit::{Daemon, config::Config, hook, hooks, secrets, server, wake};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
@@ -10,6 +10,7 @@ Web control plane for Claude Code
 Usage: cockpit [--env-file <path>]
        cockpit hooks install|uninstall [--dry-run] [--env-file <path>]
                                            [--settings <path>]
+       cockpit check-commit
        sudo cockpit wake install|uninstall
 
 Options:
@@ -23,6 +24,9 @@ of the file; hooks uninstall removes the hook.
       --dry-run          Only print what would change
       --settings <path>  The file to change [settings.json in Claude Code's directory]
       --env-file <path>  Where the hook finds the token [the installed daemon's file]
+
+check-commit looks for secrets in what is staged in the repository of this folder and names
+the places.
 
 wake install lets the daemon wake the Mac for scheduled prompts, and nothing more: it
 allows you to run pmset for this one purpose without a password. wake uninstall takes
@@ -61,6 +65,7 @@ enum Action {
     },
     Hooks(hooks::Request),
     Wake(hooks::Change),
+    CheckCommit,
     /// What Claude Code runs. Not in the help, as it is of no use by hand.
     Ask {
         env_file: PathBuf,
@@ -124,6 +129,12 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Action, String> 
         match arg.as_str() {
             "hooks" if env_file.is_none() => return parse_hooks_args(args),
             "wake" if env_file.is_none() => return parse_wake_args(args),
+            "check-commit" if env_file.is_none() => {
+                return match args.next() {
+                    None => Ok(Action::CheckCommit),
+                    Some(_) => Err("check-commit takes nothing else; see --help".into()),
+                };
+            }
             "-h" | "--help" => return Ok(Action::Print(HELP.into())),
             "-V" | "--version" => {
                 return Ok(Action::Print(
@@ -151,6 +162,7 @@ fn main() -> ExitCode {
         }
         Ok(Action::Hooks(request)) => return tell(hooks::run(request)),
         Ok(Action::Wake(change)) => return tell(wake::permission::run(change)),
+        Ok(Action::CheckCommit) => return secrets::check_commit(),
         // Always a success: the failure of a hook could show up in the user's chat.
         Ok(Action::Ask { env_file }) => {
             match hook::ask(&env_file) {

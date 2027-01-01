@@ -220,6 +220,77 @@ pub struct Committed {
     pub changes: Changes,
 }
 
+/// What a commit would take that looks like a secret. Places and names only, never a value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretsFound {
+    /// The first 50, by file and line.
+    pub findings: Vec<SecretFinding>,
+    /// How many more there are.
+    #[serde(default)]
+    pub more: u32,
+    /// Files that were not looked into, as they are binary or very large. The first 1000.
+    #[serde(default)]
+    pub skipped: Vec<String>,
+    /// The change as a whole was too large, so its end was not looked at.
+    #[serde(default)]
+    pub cut: bool,
+    /// Stands for all of these findings.
+    #[serde(default)]
+    pub seen: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SecretFinding {
+    /// From the top of the repository.
+    pub path: String,
+    /// In the new version of the file; `None` for the file as a whole.
+    pub line: Option<u32>,
+    pub kind: SecretKind,
+    /// The variable, or the kind of key.
+    pub name: String,
+    /// The env file that has the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretKind {
+    /// A file that should not be committed at all; `name` says which kind it is.
+    File,
+    /// A key or token in a known form; `name` is that form.
+    Key,
+    /// A value of one of the project's own env files; `name` is its variable.
+    EnvValue,
+    /// A value that looks random, given to something that `name` calls a secret.
+    Assigned,
+    /// From a newer daemon.
+    #[serde(other)]
+    Other,
+}
+
+impl SecretFinding {
+    /// Such as `src/config.ts:12`.
+    pub fn place(&self) -> String {
+        match self.line {
+            Some(line) => format!("{}:{line}", self.path),
+            None => self.path.clone(),
+        }
+    }
+
+    /// Such as `value of API_KEY from .env`.
+    pub fn what(&self) -> String {
+        let name = &self.name;
+        match (self.kind, &self.from) {
+            (SecretKind::File, _) => format!("{name}, which should not be committed"),
+            (SecretKind::EnvValue, Some(from)) => format!("value of {name} from {from}"),
+            (SecretKind::EnvValue, None) => format!("value of {name} from an env file"),
+            (SecretKind::Assigned, _) => format!("value of {name}, which looks like a secret"),
+            (SecretKind::Key | SecretKind::Other, _) => name.clone(),
+        }
+    }
+}
+
 /// `POST /api/folders/{name}/changes/push`. Pushes the branch to its upstream, never by force.
 /// Answers with the new [`Changes`], or 409 if the branch or its last commit is not the one
 /// that was shown.

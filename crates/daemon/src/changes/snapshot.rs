@@ -469,30 +469,7 @@ fn note(old: &str, new: &str) -> Option<&'static str> {
 
 /// Judged by the name alone, so it errs in both directions.
 pub(crate) fn is_secret(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    let (stem, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
-    let is_template = ["example", "sample", "template", "dist"].contains(&extension);
-    let is_env = name == ".env" || name.starts_with(".env.") || extension == "env";
-    let is_key = ["pem", "key", "p12", "pfx", "p8", "jks", "keystore"].contains(&extension);
-    let is_ssh_key = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
-        .iter()
-        .any(|key| name.starts_with(key))
-        && extension != "pub";
-    let is_credentials = extension == "json"
-        && [
-            "credentials",
-            "client_secret",
-            "service-account",
-            "service_account",
-        ]
-        .iter()
-        .any(|start| stem.starts_with(start));
-    let is_known = [".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials"];
-    (is_env && !is_template)
-        || is_key
-        || is_ssh_key
-        || is_credentials
-        || is_known.contains(&name.as_str())
+    crate::secrets::file_kind(path).is_some()
 }
 
 #[cfg(test)]
