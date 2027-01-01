@@ -1250,8 +1250,8 @@ fn token() -> String {
 async fn a_commit_with_a_secret_waits_for_a_word_of_the_user() {
     let (cockpit, app) = Cockpit::with_commit();
     app.write(".gitignore", ".env\n");
-    app.write(".env", &format!("PORT=3000\nSOME_KEY={}\n", token()));
-    app.write("a.txt", &format!("one\n{}\n", token()));
+    app.write(".env", format!("PORT=3000\nSOME_KEY={}\n", token()));
+    app.write("a.txt", format!("one\n{}\n", token()));
     app.write("b.txt", "fine on port 3000\n");
     let shown = cockpit.changes().await;
     // Only what is picked counts.
@@ -1286,7 +1286,7 @@ async fn a_commit_with_a_secret_waits_for_a_word_of_the_user() {
     assert_eq!(app.git(&["rev-list", "--count", "HEAD"]).trim(), "2");
 
     // The word counts for what was read, and for nothing else.
-    app.write("a.txt", &format!("one\ntwo\n{}\n", token()));
+    app.write("a.txt", format!("one\ntwo\n{}\n", token()));
     let shown = cockpit.changes().await;
     wanted = request(&shown, &["a.txt"]);
     wanted.anyway = Some(found.seen);
@@ -1303,7 +1303,7 @@ async fn a_commit_with_a_secret_waits_for_a_word_of_the_user() {
 #[tokio::test]
 async fn files_confirmed_by_name_are_not_asked_about_twice() {
     let (cockpit, app) = Cockpit::with_commit();
-    app.write(".env", &format!("SOME_KEY={}\n", token()));
+    app.write(".env", format!("SOME_KEY={}\n", token()));
     fs::write(app.dir.join("a.bin"), [0, 1, 2]).unwrap();
     let shown = cockpit.changes().await;
     let mut wanted = request(&shown, &[".env", "a.bin"]);

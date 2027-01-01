@@ -1231,7 +1231,8 @@ async fn handover_between_git_add_and_commit_leaves_the_step_uncommitted() {
     fs::write(
         &git,
         r#"#!/bin/sh
-if [ "$1" = add ]; then
+# The one before it is for the check for secrets, on an index of its own.
+if [ "$1" = add ] && [ -z "$GIT_INDEX_FILE" ]; then
     /usr/bin/git "$@" || exit 1
     touch "$HOME/staged"
     while [ -d "$HOME" ] && [ ! -f "$HOME/release" ]; do sleep 0.02; done

@@ -452,12 +452,12 @@ async fn a_merge_with_a_new_secret_waits_for_a_word_of_the_user() {
     let (cockpit, app) = apart();
     // What the other branch has is committed already.
     app.git(&["checkout", "-q", "side"]);
-    app.write("there.txt", &token());
+    app.write("there.txt", token());
     app.git(&["add", "."]);
     app.git(&["commit", "-qm", "There"]);
     app.git(&["checkout", "-q", "main"]);
     assert!(!app.try_git(&["merge", "side"]).0);
-    app.write("a.txt", &format!("solved\n{}\n", token()));
+    app.write("a.txt", format!("solved\n{}\n", token()));
     app.git(&["add", "a.txt"]);
     let shown = cockpit.changes().await;
     let refused = cockpit.finish(&shown, false).await.unwrap_err();
