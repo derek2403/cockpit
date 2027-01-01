@@ -21,6 +21,7 @@
 }
 
 .update-dialog p {
+  overflow-wrap: anywhere;
   margin: 4px 0;
 }
 
