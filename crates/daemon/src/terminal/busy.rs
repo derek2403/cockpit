@@ -74,10 +74,31 @@ pub(super) struct Ended {
     pub(super) lasted: Duration,
 }
 
-/// The programs that the shell has waited for since it last had the terminal to itself: the
-/// process group of each, its name, and since when it was seen.
+/// The programs that the shell has waited for since it last had the terminal to itself. Only
+/// what is needed at the end, as a loop can go on for days.
 #[derive(Default)]
-pub(super) struct Busy(Vec<(i32, String, Instant)>);
+pub(super) struct Busy(Option<Span>);
+
+struct Span {
+    /// When the first was seen.
+    since: Instant,
+    /// The process group of the last one, its name, and when it was first seen.
+    last: (i32, String, Instant),
+    /// The one that took the longest of those before.
+    longest: Option<(String, Duration)>,
+}
+
+impl Span {
+    /// The name of the longest and how long it took, if the last one ended `at` this time.
+    fn longest(self, at: Instant) -> (String, Duration) {
+        let (_, name, began) = self.last;
+        let lasted = at.saturating_duration_since(began);
+        match self.longest {
+            Some(before) if before.1 > lasted => before,
+            _ => (name, lasted),
+        }
+    }
+}
 
 impl Busy {
     /// Takes note of what the shell waits for `at` this time: the group in the foreground
@@ -88,30 +109,28 @@ impl Busy {
         at: Instant,
         is_there: impl Fn(i32) -> bool,
     ) -> Option<Ended> {
+        let span = self.0.take();
         if let Some((group, name)) = foreground {
             let name = name.unwrap_or_default();
-            match self.0.last_mut() {
+            self.0 = Some(match span {
                 // It may have become another program, as a script does that ends with `exec`.
-                Some(last) if last.0 == group => last.1 = name,
-                _ => self.0.push((group, name, at)),
-            }
+                Some(mut span) if span.last.0 == group => {
+                    span.last.1 = name;
+                    span
+                }
+                span => Span {
+                    since: span.as_ref().map_or(at, |span| span.since),
+                    longest: span.map(|span| span.longest(at)),
+                    last: (group, name, at),
+                },
+            });
             return None;
         }
-        let seen = std::mem::take(&mut self.0);
-        let (first, last) = (seen.first()?, seen.last()?);
         // Put aside with Ctrl-Z, it has not ended.
-        if is_there(last.0) {
-            return None;
-        }
-        let until = seen.iter().skip(1).map(|next| next.2).chain([at]);
-        let spans = seen.iter().zip(until);
-        let longest = spans.max_by_key(|(part, until)| until.saturating_duration_since(part.2));
-        let (_, program, _) = longest?.0;
-        Some(Ended {
-            program: program.clone(),
-            lasted: at.saturating_duration_since(first.2),
-        })
-        .filter(|ended| !ended.program.is_empty())
+        let span = span.filter(|span| !is_there(span.last.0))?;
+        let lasted = at.saturating_duration_since(span.since);
+        let (program, _) = span.longest(at);
+        (!program.is_empty()).then_some(Ended { program, lasted })
     }
 }
 

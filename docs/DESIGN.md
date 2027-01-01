@@ -453,7 +453,9 @@ told why it asks, nor the id of the call.
   - *Long commands* (`terminal/busy.rs`): when the shell has the terminal to itself again after
     30 s or more, all devices get a notification and the journal an entry, unless a page shows
     that terminal (`TerminalControl::Watching`). It says "finished", as the shell does not tell
-    how it ended. Several in a row count as one, named by the longest. What is put aside with
+    how it ended. Several in a row count as one, named by the longest. After
+    one was told, something has to be typed there before the next is, so that a loop that runs
+    by itself tells it once. What is put aside with
     Ctrl-Z has not ended. Shells, editors, agents, `ssh`, pagers and the like are on a short
     list and never count. `python` and `node` do, as they run scripts too and arguments are not read.
     Saved commands of the Run page have no shell that waits, so they are not told either.

@@ -11,7 +11,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard,
-        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -90,6 +90,8 @@ struct Terminal {
     busy: Mutex<busy::Busy>,
     /// The number of the client whose page shows the terminal to the user, or 0.
     watched: AtomicU64,
+    /// Whether anything was typed since the end of a command was last told.
+    typed: AtomicBool,
     master: Mutex<Box<dyn MasterPty + Send>>,
     /// The shell leads its own session, so this is also its pid.
     group: Option<i32>,
@@ -224,6 +226,7 @@ impl Terminal {
             program: Mutex::default(),
             busy: Mutex::default(),
             watched: AtomicU64::new(0),
+            typed: AtomicBool::new(false),
             master: Mutex::new(pair.master),
             group,
             input,
@@ -833,11 +836,13 @@ async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) 
     }
 }
 
-/// A command has ended. That is news if it took long and nobody saw it end.
+/// A command has ended. That is news if it took long and nobody saw it end, but only once
+/// for what was typed: a loop that goes on by itself would tell it again and again.
 fn finished(state: &Shared, terminal: &Terminal, ended: busy::Ended) {
     let is_news = ended.lasted >= state.config.terminal_notice_after
         && !busy::is_no_command(&ended.program)
-        && !terminal.is_watched();
+        && !terminal.is_watched()
+        && terminal.typed.swap(false, Ordering::Relaxed);
     if is_news {
         let number = terminal.number.load(Ordering::Relaxed);
         let lasted = ended.lasted.as_millis() as u64;
@@ -979,6 +984,7 @@ impl Client {
                 message = socket.recv() => match message.ok_or(End::Gone)? {
                     Message::Binary(bytes) => {
                         let _role = state.work().await.map_err(|_| End::Stopping)?;
+                        self.terminal.typed.store(true, Ordering::Relaxed);
                         if !self.terminal.write(bytes) {
                             return Err(End::TooMuchInput);
                         }

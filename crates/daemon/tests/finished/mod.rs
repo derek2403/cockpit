@@ -149,3 +149,29 @@ async fn a_long_command_that_nobody_sees_end_is_told_once() {
     assert_eq!(other.open(&bodies[0].1)["title"], "sleep finished");
     cockpit.daemon.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_loop_that_goes_on_by_itself_is_told_once() {
+    let home = prepare();
+    fs::write(home.path().join(".zshrc"), "PS1='ready> '\n").unwrap();
+    let (service, mut pushes) = service().await;
+    let long = |config: &mut Config| config.terminal_notice_after = LONG;
+    let cockpit = Cockpit::start_with(home.path(), TOKEN, true, long).await;
+    let browser = Browser::new();
+    let device = browser.subscription(&format!("{service}/done"));
+    cockpit.subscribe(device).await;
+    let mut ws = cockpit.terminal().await;
+
+    // In between the shell has the terminal to itself for a while.
+    let again = "repeat 3; do echo on; sleep 1.3; echo off; read -t 1; done";
+    run(&mut ws, again).await;
+    timeout(PATIENCE, pushes.recv()).await.unwrap().unwrap();
+    assert!(timeout(SETTLED, pushes.recv()).await.is_err());
+    assert_eq!(cockpit.noted().await.len(), 1);
+
+    // What is typed next counts again.
+    run(&mut ws, "sleep 1.3").await;
+    timeout(PATIENCE, pushes.recv()).await.unwrap().unwrap();
+    assert!(timeout(SETTLED, pushes.recv()).await.is_err());
+    cockpit.daemon.shutdown().await;
+}
