@@ -163,7 +163,8 @@ How to use it: [docs/BRAIN.md](docs/BRAIN.md#from-plan-to-run)
 ## Phone and tablet
 
 - Add it to the home screen of an iPhone or iPad like an app
-- Notifications when an agent finishes or needs an answer
+- Notifications when an agent finishes or needs an answer, and when a long terminal command ends
+- "While you were away": what finished, failed or waits for you, when you come back
 - With a standby server, a notification when the Mac stops answering and when it is back
 - Come back to a running chat without losing anything
 - Light and dark mode

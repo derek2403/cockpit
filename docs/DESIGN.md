@@ -450,6 +450,15 @@ told why it asks, nor the id of the call.
     it again, which the UI does only while its drawer is there. It names the program that a
     shell waits for, but not its arguments, which may hold secrets. The daemon looks once,
     0.4 s after output, as programs start and end with some; there is no timer without it.
+  - *Long commands* (`terminal/busy.rs`): when the shell has the terminal to itself again after
+    30 s or more, all devices get a notification and the journal an entry, unless a page shows
+    that terminal (`TerminalControl::Watching`). It says "finished", as the shell does not tell
+    how it ended. Several in a row count as one, named by the longest. What is put aside with
+    Ctrl-Z has not ended. Shells, editors, agents, `ssh`, pagers and the like are on a short
+    list and never count. `python` and `node` do, as they run scripts too and arguments are not read.
+    Saved commands of the Run page have no shell that waits, so they are not told either.
+  - The switch (`/api/journal/notices`) is in the settings below the one for notifications. It
+    counts for all devices, as the daemon decides what it sends. Off, the journal still has them.
 - **Terminal tabs** (`tabs.rs`): the drawer shows the terminals of the folder on screen, and
   those of others that were opened here from the list. After a reload the drawer is hidden.
   - *Free terminals* are taken only while somebody is using the page: when the
@@ -504,6 +513,22 @@ told why it asks, nor the id of the call.
   socket). A page that returns to the chat by itself does not count. A run cut off by a
   stopping daemon counts as failed. Runs that the user stopped or that wrote no transcript
   show no flag, nor do Claude processes elsewhere.
+- **The journal** (`journal.rs`, `journal.json`) keeps what is worth knowing later: runs that
+  ended by themselves, chats that began to wait and when they were answered, steps of Brain
+  tasks, scheduled prompts, long commands in terminals, and updates. 400 entries, 14 days, and
+  8 of each chat, step, scheduled prompt or terminal, so that a busy one does not push out the rest.
+  - *Privacy*: names and titles only. A title that is the beginning of a prompt is not saved,
+    but looked up when somebody asks.
+  - `GET /api/journal?since=<ms>` has the newest first, for folders that are open. `needs_you`
+    is worked out then: the question is still open, the flag still up, the step still waits.
+  - It hears of questions by a channel of its own. A receiver of `AppState::events` counts as a
+    page that could answer, and then the hook of a terminal would wait for nobody.
+- **While you were away** (`away.rs`): a visible page writes down the time every 15 s
+  (`cockpit.last-seen`, per device). If that is 10 minutes old when the page is in sight again,
+  it was away, however that came about. The summary waits until no dialog is open and nobody
+  has typed for 3 s, and never takes the focus. Not dismissed, it comes back after a reload
+  for 10 minutes. Several runs of a chat are one row, about the last. The palette has the last
+  24 hours as "Recent activity".
 - **The running creature** is one strip of poses, moved by a `steps()` animation of
   `transform`, so the browser neither lays out nor paints for it.
 - **Folder trust**: `claude -p` skips the CLI's workspace trust dialog, so a cloned repo's
@@ -773,7 +798,8 @@ told why it asks, nor the id of the call.
     window has the focus it shows nothing, as the page rings; Apple's subscriptions end if a
     push shows nothing, so there it shows a silent notification. The page's policy lets it
     load through `script-src`; its own allows only the icon.
-  - It opens chats on its own origin, so it works the same for the hosted page.
+  - It opens chats on its own origin, so it works the same for the hosted page. A terminal is
+    opened by its number: `/?terminal=2#/app`, which the page takes out of the address.
 - **Storage** (`storage.rs`, `storage/`), a block on the Mac page, also on the server.
   - *Endpoints*: `GET /api/storage` answers at once with the last measurement,
     `POST /api/storage/measure` starts one, `POST /api/storage/clear` `{ids}` deletes and

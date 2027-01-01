@@ -266,6 +266,9 @@ This lets cockpit schedule wake times with `pmset` without a password, and nothi
 Turn them on in cockpit, on an `https` address or on the Mac itself. There are no keys to
 create. On an iPad or iPhone (iOS 16.4 or later), add cockpit to the home screen first.
 
+They also tell you when a command in a terminal ends that ran for 30 seconds or more, unless a
+device shows that terminal. A switch below turns this off, for all your devices.
+
 ### See the Mac's screen
 
 Turn on **System Settings → General → Sharing → Screen Sharing**, then sign in from the page
