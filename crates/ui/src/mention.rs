@@ -70,7 +70,7 @@ fn word_at(text: &str, cursor: u32) -> Option<Word> {
     })
 }
 
-fn byte_at(text: &str, utf16: u32) -> usize {
+pub fn byte_at(text: &str, utf16: u32) -> usize {
     let mut units = 0;
     let place = text.char_indices().find(|(_, c)| {
         units += c.len_utf16() as u32;
@@ -79,7 +79,7 @@ fn byte_at(text: &str, utf16: u32) -> usize {
     place.map_or(text.len(), |(at, _)| at)
 }
 
-fn utf16_len(text: &str) -> u32 {
+pub fn utf16_len(text: &str) -> u32 {
     text.encode_utf16().count() as u32
 }
 
@@ -444,6 +444,11 @@ impl Mentions {
             all.end += 1;
         }
         self.put(&all, &format!("{text} "), 0);
+    }
+
+    /// Puts text at a byte of the draft and the cursor behind it. False if the field takes none.
+    pub fn insert(self, at: usize, text: &str) -> bool {
+        self.put(&(at..at), text, 0)
     }
 
     /// Replaces a part of the text, and puts the cursor `back` units before the end of it.

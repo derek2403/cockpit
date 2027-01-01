@@ -1,0 +1,183 @@
+/* Dictation: the microphone beside the prompt and the row above it. Loaded after app.css and
+   attachments.css; the markup is in src/voice/view.rs. */
+
+.shots-add.voice-button.is-live {
+  color: var(--error);
+}
+
+/* A touch leaves the hover behind, which would look as if it were still on. */
+@media (hover: none) {
+  .shots-add.voice-button:hover {
+    background: none;
+  }
+}
+
+.voice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 6px 6px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: var(--size-ui);
+}
+
+[data-theme="dark"] .voice {
+  background: var(--hover);
+}
+
+.voice-time {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-time::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--error);
+}
+
+.voice-time.is-starting {
+  color: var(--muted);
+}
+
+.voice-time.is-starting::before {
+  background: var(--quiet);
+}
+
+/* The newest at the right. What does not fit is cut off at the other end. */
+.voice-meter {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  min-width: 0;
+  max-width: 238px;
+  height: 22px;
+  margin-right: auto;
+  overflow: hidden;
+}
+
+.voice-meter.is-steady {
+  justify-content: flex-start;
+}
+
+.voice-meter i {
+  flex: none;
+  width: 3px;
+  height: 100%;
+  border-radius: 1.5px;
+  background: var(--text);
+  opacity: 0.7;
+}
+
+.voice-writing {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+/* The menu of the system opens wherever this is pressed. */
+.voice-language {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  height: var(--control);
+  padding: 0 4px 0 8px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.voice-language:hover {
+  color: var(--strong);
+}
+
+.voice-language:focus-within:has(:focus-visible) {
+  outline: 2px solid var(--edge);
+}
+
+.voice-language > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voice-language .icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  transform: rotate(90deg);
+}
+
+.voice-language select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  /* iOS zooms into any field with smaller text. */
+  font-size: 1rem;
+}
+
+.voice-reason {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 4px 4px 8px;
+  overflow-wrap: anywhere;
+}
+
+.voice.is-failed {
+  flex-wrap: nowrap;
+}
+
+.voice.is-failed .voice-reason {
+  flex-basis: 0;
+}
+
+.voice-actions {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.voice-missing {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding-left: 8px;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .voice {
+    gap: 4px 8px;
+    padding: 2px 4px;
+  }
+
+  .voice .button {
+    min-height: 40px;
+  }
+}

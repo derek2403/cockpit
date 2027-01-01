@@ -71,6 +71,7 @@ mod theme;
 mod timeline;
 mod tools;
 mod update;
+mod voice;
 mod wake;
 mod working;
 

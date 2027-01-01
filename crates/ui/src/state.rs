@@ -35,6 +35,7 @@ use crate::tabs::{Tabs, drawer_at_start};
 use crate::terminal;
 use crate::terminals::Terminals;
 use crate::update::Updates;
+use crate::voice::Voice;
 use crate::wake::Wake;
 
 /// Decides between the connection screen and the dashboard.
@@ -102,6 +103,7 @@ pub struct Cockpit {
     pub mac: MacSection,
     pub wake: Wake,
     pub update: Updates,
+    pub voice: Voice,
     pub away: Away,
     pub tabs: Tabs,
     pub changes: Review,
@@ -262,6 +264,7 @@ impl Cockpit {
             mac: MacSection::new(),
             wake: Wake::new(),
             update: Updates::new(),
+            voice: Voice::new(),
             away: Away::new(),
             tabs: Tabs::new(),
             changes: Review::new(),
@@ -294,6 +297,7 @@ impl Cockpit {
         Effect::new(move || self.remember_view());
         chime::watch(self);
         push::watch(self);
+        self.voice.watch(self);
         self.changes.watch(self);
         self.runs.watch(self);
         Effect::new(move || {
@@ -420,6 +424,7 @@ impl Cockpit {
                     self.load_options();
                     self.mac.refresh(self);
                     self.update.connected(self);
+                    self.voice.refresh(self);
                 }
                 Ok(DashboardEvent::InterruptedChanged) => self.interrupted.refresh(self),
                 Ok(DashboardEvent::BrainChanged) => self.refresh_brain(),
@@ -667,6 +672,8 @@ impl Cockpit {
                 return Err(failure.message());
             }
         }
+        // First, as what was said there would become a draft again.
+        self.voice.forget(&session);
         drafts::forget(&folder, &session);
         self.sessions.try_update(|sessions| {
             if let Some(list) = &mut sessions.value {

@@ -9,13 +9,14 @@ use crate::ask::Questions;
 use crate::attachments::{self, AttachButton, AttachmentTray, Attachments};
 use crate::btw;
 use crate::chat::{Aim, Chat, Phase, Wanted};
-use crate::dom::now_ms;
+use crate::dom::{media, now_ms};
 use crate::format::{duration, plural};
 use crate::icons::{Glyph, Icon};
-use crate::mention::{MentionList, Mentions};
+use crate::mention::{MentionList, Mentions, utf16_len};
 use crate::panel::{LimitIndicators, Setup, use_side};
 use crate::quick::{QuickPrompts, ShowQuickPrompts, first_words};
 use crate::state::use_cockpit;
+use crate::voice::{self, DictateButton, VoiceRow};
 use crate::working::headline;
 
 /// Drafts live in `localStorage`, one per session. A chat that has not been sent is not
@@ -166,6 +167,7 @@ pub fn Composer(
     let name = StoredValue::new(folder.clone());
     let images = Attachments::new(&folder, &session);
     let asks = Memo::new(move |_| draft.with(|draft| btw::question(draft).is_some()));
+    let dictated = RwSignal::new(Vec::<String>::new());
     let place = StoredValue::new((folder, session));
     let field = chat.field;
 
@@ -178,6 +180,43 @@ pub fn Composer(
         crate::commands::Menu::new(chat, setup, name.get_value(), draft, Callback::new(write));
     let mentions =
         place.with_value(|(folder, _)| Mentions::new(field, Callback::new(write), folder));
+    let spoken = cockpit.voice;
+    place.with_value(|(_, session)| {
+        let insert = Callback::new(move |text| dictated.update(|texts| texts.push(text)));
+        spoken.attach(session, insert);
+    });
+    on_cleanup(move || {
+        let waiting = dictated.try_update(std::mem::take).unwrap_or_default();
+        place.with_value(|(folder, session)| spoken.detach(cockpit, folder, session, waiting));
+    });
+    let is_dictating = Memo::new(move |_| place.with_value(|(_, s)| spoken.is_busy(s)));
+    let take_dictated = move |text: String| {
+        let value = draft.get_untracked();
+        let Some(field) = field.get_untracked() else {
+            let (at, text) = voice::fitted(&value, u32::MAX, &text);
+            return write([&value[..at], &text].concat());
+        };
+        // It may not show yet that the box was cleared.
+        if field.value() != value {
+            field.set_value(&value);
+        }
+        let is_focused = document().active_element().as_ref() == Some(&field);
+        let end = place.with_value(|(_, session)| spoken.end_in(session, &value));
+        let cursor = end.filter(|_| !is_focused).unwrap_or_else(|| {
+            let cursor = field.selection_end().ok().flatten();
+            cursor.unwrap_or(u32::MAX)
+        });
+        let (at, text) = voice::fitted(&value, cursor, &text);
+        // On a touch screen the focus would bring up the keyboard.
+        let may_focus = !media("(pointer: coarse)") && voice::has_no_other_focus();
+        if (is_focused || may_focus) && mentions.insert(at, &text) {
+            // The cursor is behind it now, and goes where the user moves it.
+            return place.with_value(|(_, session)| spoken.forget_end(session));
+        }
+        write([&value[..at], &text, &value[at..]].concat());
+        let end = utf16_len(&value[..at]) + utf16_len(&text);
+        place.with_value(|(_, session)| spoken.ended(session, draft.get_untracked(), end));
+    };
     // What is on its way is a quick prompt, so what is in the box stays there.
     let is_quick = chat.keep_draft;
     let last_quick = StoredValue::new((String::new(), 0_u64));
@@ -199,6 +238,11 @@ pub fn Composer(
             images.put_back(unread.into_iter().flat_map(|m| m.images).collect());
             chat.note
                 .set(Some("The run ended before this was read".into()));
+        }
+        // Not before the box has been cleared for what was sent.
+        if !chat.sending.get() && dictated.with(|texts| !texts.is_empty()) {
+            let texts = dictated.try_update(std::mem::take).unwrap_or_default();
+            texts.into_iter().for_each(take_dictated);
         }
         sent
     });
@@ -307,8 +351,13 @@ pub fn Composer(
             chat.send(text, images);
         }
     };
-    let can_submit = move || asks.get() || can_send();
+    // The rest of the text is still to come.
+    let can_submit = move || !is_dictating.get() && (asks.get() || can_send());
     let submit = move || {
+        if is_dictating.get_untracked() {
+            place.with_value(|(_, session)| spoken.done(cockpit, session));
+            return;
+        }
         // First of all, so that a side question never goes into the chat.
         if untrack(|| asks.get()) {
             let question = draft.get_untracked();
@@ -362,7 +411,12 @@ pub fn Composer(
         }
         is_free
     };
-    images.on_ready(submit);
+    images.on_ready(move || {
+        // Somebody who goes on dictating has not finished the message after all.
+        if !is_dictating.get_untracked() {
+            submit();
+        }
+    });
     let on_keydown = move |event: ev::KeyboardEvent| {
         // 229 is how Safari reports the Enter that ends an IME composition.
         let composing = event.is_composing() || event.key_code() == 229;
@@ -428,6 +482,12 @@ pub fn Composer(
             let _ = field.focus();
         }
     };
+    let refocus = Callback::new(move |()| {
+        let may_focus = !media("(pointer: coarse)") && voice::has_no_other_focus();
+        if let Some(field) = field.get_untracked().filter(|_| may_focus) {
+            let _ = field.focus();
+        }
+    });
     let has_draft = move || draft.with(|text| !text.trim().is_empty()) || !images.is_empty();
     let no_images = Signal::derive(move || blocked() || untrusted.get());
 
@@ -547,12 +607,21 @@ pub fn Composer(
                         }
                         on:keydown=on_keydown
                         on:keyup=move |_| mentions.moved()
-                        on:focus=move |_| menu.reset()
+                        on:focus=move |_| {
+                            menu.reset();
+                            place.with_value(|(_, session)| spoken.forget_end(session));
+                        }
                         on:click=move |_| mentions.moved()
                         on:blur=move |_| { mentions.close(); menu.close(); }
                     ></textarea>
+                    {place.with_value(|(folder, session)| view! {
+                        <VoiceRow folder=folder.clone() session=session.clone() disabled=no_images on_close=refocus />
+                    })}
                     <div class="composer-foot">
                         <AttachButton images=images disabled=no_images />
+                        {place.with_value(|(folder, session)| view! {
+                            <DictateButton folder=folder.clone() session=session.clone() disabled=no_images />
+                        })}
                         <button
                             type="button"
                             class="run-options"

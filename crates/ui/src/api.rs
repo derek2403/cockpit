@@ -6,10 +6,10 @@ use std::rc::Rc;
 use leptos::prelude::window;
 use protocol::{
     ApiError, CloneRepo, CommitStopped, DeviceInfo, DeviceToken, FileMatch, FileName, FilePreview,
-    FileTicket, FolderInfo, FolderListing, HistoryPage, Job, Listing, NewDevice, NewSession,
-    OpenFolder, PinFolder, PlaceFile, Previews, PromptOptions, Prompts, RenameSession, SavePrompts,
-    SecretsFound, SessionSummary, SharePreview, SideAnswer, SideQuestion, StoredFile, TerminalInfo,
-    TicketRequest, TrashFile, UsageSnapshot,
+    FileTicket, FolderInfo, FolderListing, HistoryPage, Job, Listing, LoadVoiceLanguage, NewDevice,
+    NewSession, OpenFolder, PinFolder, PlaceFile, Previews, PromptOptions, Prompts, RenameSession,
+    SavePrompts, SecretsFound, SessionSummary, SharePreview, SideAnswer, SideQuestion, StoredFile,
+    TerminalInfo, TicketRequest, TrashFile, UsageSnapshot, VoiceInfo, VoiceText,
 };
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -89,8 +89,12 @@ pub async fn exchange_until<T: DeserializeOwned>(
     json: Option<String>,
     signal: &AbortSignal,
 ) -> Result<T, Failure> {
-    let body = fetch_text(settings, method, path, json, signal).await?;
-    serde_json::from_str(&body).map_err(|_| {
+    let body = fetch_text(settings, method, path, json.map(Body::json), signal).await?;
+    parsed(&body)
+}
+
+fn parsed<T: DeserializeOwned>(body: &str) -> Result<T, Failure> {
+    serde_json::from_str(body).map_err(|_| {
         Failure::Refused(format!(
             "{} sent an answer this page does not understand.",
             crate::host::current().subject
@@ -126,11 +130,20 @@ pub async fn chat_markdown(
     .await
 }
 
+/// What goes along with a request, and its media type.
+struct Body(&'static str, JsValue);
+
+impl Body {
+    fn json(json: String) -> Self {
+        Self("application/json", json.into())
+    }
+}
+
 async fn fetch_response(
     settings: &Settings,
     method: &str,
     path: &str,
-    json: Option<String>,
+    body: Option<Body>,
     signal: &AbortSignal,
 ) -> Result<Response, Failure> {
     let unreachable = |_: JsValue| Failure::Unreachable;
@@ -142,11 +155,9 @@ async fn fetch_response(
     }
     let init = RequestInit::new();
     init.set_method(method);
-    if let Some(json) = json {
-        headers
-            .set("Content-Type", "application/json")
-            .map_err(unreachable)?;
-        init.set_body(&json.into());
+    if let Some(Body(kind, body)) = body {
+        headers.set("Content-Type", kind).map_err(unreachable)?;
+        init.set_body(&body);
     }
     init.set_headers(&headers);
     init.set_cache(RequestCache::NoStore);
@@ -190,10 +201,10 @@ async fn fetch_text(
     settings: &Settings,
     method: &str,
     path: &str,
-    json: Option<String>,
+    body: Option<Body>,
     signal: &AbortSignal,
 ) -> Result<String, Failure> {
-    let response = fetch_response(settings, method, path, json, signal).await?;
+    let response = fetch_response(settings, method, path, body, signal).await?;
     let unreachable = |_: JsValue| Failure::Unreachable;
     let status = response.status();
     let body = JsFuture::from(response.text().map_err(unreachable)?)
@@ -404,6 +415,34 @@ pub async fn health(settings: &Settings) -> Result<protocol::Health, Failure> {
 pub async fn is_reachable(settings: &Settings) -> bool {
     let answer = health(settings).await;
     !matches!(answer, Err(Failure::Unreachable))
+}
+
+/// Daemons that take no speech answer with [`Failure::NotFound`].
+pub async fn voice(settings: &Settings) -> Result<VoiceInfo, Failure> {
+    request(settings, "GET", "/api/voice").await
+}
+
+/// Answers once macOS has loaded the model.
+pub async fn load_voice_language(
+    settings: &Settings,
+    id: String,
+    timeout_ms: u32,
+) -> Result<VoiceInfo, Failure> {
+    let json = serde_json::to_string(&LoadVoiceLanguage { id }).ok();
+    exchange(settings, "POST", "/api/voice/language", json, timeout_ms).await
+}
+
+/// What is said in a WAV file. Empty if nobody spoke.
+pub async fn write_down(
+    settings: &Settings,
+    language: &str,
+    wav: &js_sys::Uint8Array,
+    signal: &AbortSignal,
+) -> Result<String, Failure> {
+    let path = format!("/api/voice?language={}", encode(language));
+    let body = Body("audio/wav", wav.into());
+    let answer = fetch_text(settings, "POST", &path, Some(body), signal).await?;
+    parsed(&answer).map(|VoiceText { text }| text)
 }
 
 pub async fn codex_models(settings: &Settings) -> Result<Vec<protocol::CodexModel>, Failure> {

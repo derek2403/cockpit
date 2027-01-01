@@ -33,6 +33,7 @@ pub enum Glyph {
     Server,
     Globe,
     Menu,
+    Microphone,
     Minus,
     Moon,
     More,
@@ -107,6 +108,9 @@ impl Glyph {
             }
             Glyph::Minus => "M4 8h8",
             Glyph::Menu => "M2.5 4.5h11M2.5 8h11M2.5 11.5h11",
+            Glyph::Microphone => {
+                "M8 2a2 2 0 0 0-2 2v3.5a2 2 0 0 0 4 0V4a2 2 0 0 0-2-2ZM3.500 7.500a4.500 4.500 0 0 0 9 0M8 12v2M5.800 14h4.400"
+            }
             Glyph::Moon => "M13.2 9.6A5.6 5.6 0 0 1 6.4 2.8a5.6 5.6 0 1 0 6.8 6.8Z",
             Glyph::More => "M3.5 8v.1M8 8v.1M12.5 8v.1",
             Glyph::MouseRight => "M4 6a4 4 0 0 1 8 0v4a4 4 0 0 1-8 0zM8 2v5h4M9.7 4.500v.1",
