@@ -346,6 +346,7 @@ fn validate_state(dir: &Path) -> Result<(), ApiFailure> {
             "flags.json" => reads::<HashMap<String, flags::Raised>>(&path),
             "folders.json" => reads::<opened::Known>(&path),
             "jobs.json" => reads::<schedule::Saved>(&path),
+            "journal.json" => reads::<crate::journal::Saved>(&path),
             "prompts.json" => reads::<protocol::Prompts>(&path),
             "run.json" => reads::<HashMap<String, run::Project>>(&path),
             "trusted.json" => reads::<trust::Confirmed>(&path),

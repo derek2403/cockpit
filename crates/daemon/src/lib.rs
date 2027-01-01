@@ -23,6 +23,7 @@ pub mod hook;
 pub mod hooks;
 pub mod host;
 mod inventory;
+mod journal;
 pub mod library;
 pub mod live;
 pub mod mac;
@@ -140,6 +141,7 @@ impl Daemon {
                 state.tasks.spawn(mac::keep_awake(state.clone()));
                 state.tasks.spawn(wake::keep(state.clone()));
             }
+            journal::begin(&state);
             state.tasks.spawn(schedule::keep(state.clone()));
             state.tasks.spawn(storage::watch(state.clone()));
             let changed = state.runner.agent_changes();

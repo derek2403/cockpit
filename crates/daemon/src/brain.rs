@@ -79,6 +79,19 @@ impl Rooms {
             .collect()
     }
 
+    /// The task that a chat is a member of, and what it is called there.
+    pub(crate) fn place(&self, session: &str) -> Option<protocol::TaskRef> {
+        let tasks = lock(&self.current);
+        tasks.iter().find_map(|task| {
+            let member = task.members.iter().find(|m| m.session_id == session)?;
+            Some(protocol::TaskRef {
+                id: task.id.clone(),
+                title: task.title.clone(),
+                cluster: member.name.clone(),
+            })
+        })
+    }
+
     /// The name of a member's chat is its name in the task.
     pub(crate) async fn rename(
         &self,

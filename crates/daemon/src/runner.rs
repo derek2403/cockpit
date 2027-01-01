@@ -17,7 +17,7 @@ use crate::brain::{board, clusters::Duty, mcp};
 use axum::extract::ws::Utf8Bytes;
 use protocol::{
     Answer, ChatEvent, ChatFrame, ContextUsage, DashboardEvent, LiveMessage, MAX_PROMPT_BYTES,
-    QuestionOutcome, RunOptions, RunState,
+    QuestionOutcome, RunEnd, RunOptions, RunState,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
@@ -117,6 +117,8 @@ struct ActiveRun {
     inbox: mpsc::Sender<Word>,
     /// Questions still waiting for an answer.
     questions: Vec<protocol::Question>,
+    /// An error has said that the usage limit is used up.
+    limited: bool,
     last_seq: u64,
     replay: Replay,
 }
@@ -490,6 +492,9 @@ impl SessionState {
         if let Some(reply) = &mut run.delegated {
             reply.observe(&event);
         }
+        if let ChatEvent::Error { message } = &event {
+            run.limited |= crate::journal::is_usage_limit(message);
+        }
         run.last_seq += 1;
         let name = supersedes(&event);
         let frame = encode(run.run_id, run.last_seq, event);
@@ -709,6 +714,7 @@ pub async fn start(
             abort: abort.clone(),
             inbox: sender,
             questions: Vec::new(),
+            limited: false,
             last_seq: 0,
             replay: Replay::default(),
         });
@@ -1903,7 +1909,10 @@ impl Drop for Run {
         if let Some(slot) = slot {
             slot.finish(&self.state, self.outcome.aborted, self.outcome.is_error);
         }
-        if let Some(answer) = ended.as_mut().and_then(|r| r.card.take()) {
+        let step = ended.as_mut().and_then(|r| r.card.take());
+        // A step says by itself what became of it, and a helper is no news.
+        let is_told = step.is_some() || self.quiet;
+        if let Some(answer) = step {
             answer.finish(self.outcome.aborted, self.outcome.is_error);
         }
         board::wake(&self.state);
@@ -1915,6 +1924,15 @@ impl Drop for Run {
         if (!self.outcome.aborted || is_cut_off) && !self.continues && !is_leaving {
             let is_error = self.outcome.is_error || is_cut_off;
             flags::raise(&self.state, self.session.id, is_error);
+            if let Some(run) = ended.as_ref().filter(|_| !is_told) {
+                let end = match (is_error, run.limited) {
+                    (true, true) => RunEnd::Limit,
+                    (true, false) => RunEnd::Failed,
+                    (false, _) => RunEnd::Finished,
+                };
+                let id = self.session.id;
+                crate::journal::run_ended(&self.state, &run.folder, id, run.started_ms, end);
+            }
         }
         self.state.notify_session(&self.folder, self.session.id);
         if let Some(run) = ended.filter(|_| !self.continues) {
@@ -2077,6 +2095,7 @@ mod tests {
                 abort: CancellationToken::new(),
                 inbox: mpsc::channel(1).0,
                 questions: Vec::new(),
+                limited: false,
                 last_seq: 0,
                 replay: Replay::default(),
             }),

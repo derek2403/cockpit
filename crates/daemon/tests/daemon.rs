@@ -1710,6 +1710,7 @@ mod brain;
 mod command_menu;
 mod commit_check;
 mod host;
+mod journal;
 mod single_task;
 mod updates;
 

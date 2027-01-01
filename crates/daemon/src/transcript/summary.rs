@@ -89,6 +89,22 @@ pub struct TranscriptCache {
 impl TranscriptCache {
     /// Blocking; reads only what is new since the last call.
     pub fn summary(&self, path: &Path) -> io::Result<Summary> {
+        self.scanned(path, Scan::summary)
+    }
+
+    /// The name that the user or Claude gave the chat, and never the words of a prompt.
+    /// Blocking, like [`Self::summary`].
+    pub fn name(&self, path: &Path) -> io::Result<Option<String>> {
+        self.scanned(path, |scan| {
+            let given = [&scan.custom_title, &scan.ai_title];
+            given
+                .into_iter()
+                .flatten()
+                .find_map(|t| title_from_prompt(t))
+        })
+    }
+
+    fn scanned<T>(&self, path: &Path, read: impl FnOnce(&Scan) -> T) -> io::Result<T> {
         let scan = self.scans.get(path);
         let mut scan = lock(&scan);
         scan.update(
@@ -100,7 +116,7 @@ impl TranscriptCache {
                 }
             },
         )?;
-        Ok(scan.state.summary())
+        Ok(read(&scan.state))
     }
 
     /// The tasks that the transcript in `path` leaves without an end. Blocking.
@@ -212,6 +228,7 @@ mod tests {
             );
         };
         append(&path, &user("\nfirst prompt\nmore"));
+        assert_eq!(cache.name(&path).unwrap(), None);
         append(
             &path,
             &line(json!({"type":"assistant","message":{"content":[{"type":"text","text":"a"}]}})),
@@ -235,6 +252,7 @@ mod tests {
             &line(json!({"type":"custom-title","customTitle":"Mine"})),
         );
         expect("Mine", 3);
+        assert_eq!(cache.name(&path).unwrap().as_deref(), Some("Mine"));
 
         fs::write(&path, user("short")).unwrap();
         expect("short", 1);
