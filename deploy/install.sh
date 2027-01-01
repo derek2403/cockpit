@@ -8,16 +8,20 @@ PREFIX=$HOME/.cockpit
 LOAD=1
 BUILD=1
 INSTALL=1
+UI_ONLY=0
 
 usage() {
     cat <<EOF
-Usage: deploy/install.sh [--no-load] [--prefix DIR] [--build-only | --built]
+Usage: deploy/install.sh [--no-load] [--prefix DIR] [--ui-only] [--build-only | --built]
 
   --no-load      Install every file, including the LaunchAgent plist, but leave
                  launchd alone. The agent then starts at your next login.
   --prefix DIR   Install under DIR instead of ~/.cockpit.
   --build-only   Build, and install nothing. The daemon does this while chats still run.
   --built        Install what --build-only has built from the same commit.
+  --ui-only      Only the page, into a cockpit that is installed already. The daemon
+                 goes on, so this is for commits that change nothing it is built from.
+                 With --build-only or --built, only that half.
 
 An executable file named after-update in the --prefix directory is run at the end, in
 the directory of the sources.
@@ -40,6 +44,7 @@ while [ $# -gt 0 ]; do
         --no-load) LOAD=0 ;;
         --build-only) INSTALL=0 ;;
         --built) BUILD=0 ;;
+        --ui-only) UI_ONLY=1 ;;
         --prefix)
             [ $# -ge 2 ] || die "--prefix needs a directory"
             PREFIX=$2
@@ -80,8 +85,11 @@ cleanup() {
     rm -rf "$WORK"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
+trap_signals() {
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+}
+trap_signals
 
 # Value of KEY in the installed env file; like the daemon, the last one wins.
 env_get() {
@@ -158,6 +166,43 @@ resolve_claude() {
     esac
 }
 
+# Puts ui.new in the place of ui. Nothing may end this half way, as a running daemon
+# serves that folder, and there would be no page left.
+swap_ui() {
+    trap '' INT TERM HUP
+    if [ -d "$PREFIX/ui" ]; then mv "$PREFIX/ui" "$PREFIX/ui.old"; fi
+    mv "$PREFIX/ui.new" "$PREFIX/ui" || {
+        if [ -d "$PREFIX/ui.old" ]; then mv "$PREFIX/ui.old" "$PREFIX/ui"; fi
+        die "cannot put the page in place"
+    }
+    rm -rf "$PREFIX/ui.old"
+    trap_signals
+}
+
+stage_ui() {
+    rm -rf "$PREFIX/ui.new" "$PREFIX/ui.old"
+    cp -R "$REPO/dist" "$PREFIX/ui.new"
+    rm -f "$PREFIX/ui.new/.trunk-lock"
+}
+
+# For the Update button: where this came from, and which commit it is.
+note_source() {
+    if [ -n "$COMMIT" ]; then
+        # In one step, as the daemon and the copies to a standby server read it any time.
+        printf '%s\n' "$REPO" "$COMMIT" "$PREFIX" >"$PREFIX/state/source.new"
+        mv -f "$PREFIX/state/source.new" "$PREFIX/state/source"
+    else
+        rm -f "$PREFIX/state/source"
+    fi
+}
+
+after_update() {
+    if [ -x "$PREFIX/after-update" ]; then
+        say "Running $PREFIX/after-update"
+        "$PREFIX/after-update" || warn "$PREFIX/after-update failed"
+    fi
+}
+
 # Text -> XML-escaped, then escaped for the replacement side of sed's s|||.
 plist_value() {
     printf '%s' "$1" |
@@ -172,7 +217,7 @@ if [ "$HOME" != "$real_home" ]; then
     # A scratch HOME has no Rust toolchain of its own.
     export RUSTUP_HOME=${RUSTUP_HOME:-$real_home/.rustup} CARGO_HOME=${CARGO_HOME:-$real_home/.cargo}
 fi
-if [ "$LOAD$INSTALL" = 11 ]; then
+if [ "$LOAD$INSTALL$UI_ONLY" = 110 ]; then
     [ "$HOME" = "$real_home" ] || die "HOME is not your home directory; use --no-load"
     if inside_daemon; then
         die "this terminal belongs to cockpit and would close half way; use Terminal.app or ssh"
@@ -181,6 +226,12 @@ fi
 COMMIT=$(git -C "$REPO" rev-parse --verify -q HEAD 2>/dev/null || true)
 # Which commit the build in the target directory is of.
 BUILT=$REPO/target/built-commit
+BUILT_UI=$REPO/target/built-ui-commit
+if [ "$UI_ONLY" -eq 1 ]; then
+    [ -n "$COMMIT" ] || die "--ui-only needs a Git checkout"
+    [ -x "$BIN" ] && [ -d "$PREFIX/state" ] || die "cockpit is not installed in $PREFIX; leave out --ui-only"
+    BUILT=$BUILT_UI
+fi
 if [ "$BUILD" -eq 0 ]; then
     [ -n "$COMMIT" ] && [ "$(cat "$BUILT" 2>/dev/null)" = "$COMMIT" ] ||
         die "there is no finished build of this commit; run --build-only first"
@@ -195,15 +246,20 @@ fi
 
 cd "$REPO"
 if [ "$BUILD" -eq 1 ]; then
-    say "Building the daemon and the UI (the first build takes a few minutes)"
     mkdir -p "$REPO/target"
-    rm -f "$BUILT"
-    cargo build --release --locked -p cockpit >"$WORK/daemon.log" 2>&1 &
-    DAEMON_BUILD=$!
+    # Both kinds of build write to dist, so only the last one is there to be installed.
+    rm -f "$REPO/target/built-commit" "$BUILT_UI"
+    if [ "$UI_ONLY" -eq 1 ]; then
+        say "Building the UI"
+    else
+        say "Building the daemon and the UI (the first build takes a few minutes)"
+        cargo build --release --locked -p cockpit >"$WORK/daemon.log" 2>&1 &
+        DAEMON_BUILD=$!
+    fi
     CARGO_TARGET_DIR=$REPO/target/ui trunk build --release >"$WORK/ui.log" 2>&1 &
     UI_BUILD=$!
     failed=
-    wait "$DAEMON_BUILD" || failed="$failed daemon"
+    if [ -n "$DAEMON_BUILD" ]; then wait "$DAEMON_BUILD" || failed="$failed daemon"; fi
     DAEMON_BUILD=
     wait "$UI_BUILD" || failed="$failed ui"
     UI_BUILD=
@@ -214,11 +270,21 @@ if [ "$BUILD" -eq 1 ]; then
     [ -z "$failed" ] || die "build failed:$failed (nothing was installed)"
 fi
 BUILT_BIN=${CARGO_TARGET_DIR:-$REPO/target}/release/cockpit
-[ -x "$BUILT_BIN" ] || die "the build did not produce $BUILT_BIN"
+[ "$UI_ONLY" -eq 1 ] || [ -x "$BUILT_BIN" ] || die "the build did not produce $BUILT_BIN"
 [ -f "$REPO/dist/index.html" ] || die "the build did not produce $REPO/dist/index.html"
 if [ "$BUILD" -eq 1 ] && [ -n "$COMMIT" ]; then printf '%s\n' "$COMMIT" >"$BUILT"; fi
 if [ "$INSTALL" -eq 0 ]; then
     say "Built. Nothing was installed."
+    exit 0
+fi
+
+if [ "$UI_ONLY" -eq 1 ]; then
+    say "Installing the page into $PREFIX"
+    stage_ui
+    swap_ui
+    note_source
+    say "Installed. The daemon was left alone."
+    after_update
     exit 0
 fi
 
@@ -279,9 +345,7 @@ if ! "$REPO/deploy/sign.sh" "$PREFIX" "$BIN.new"; then
 fi
 cp "$REPO/deploy/login-url.sh" "$PREFIX/bin/cockpit-login.new"
 chmod 755 "$PREFIX/bin/cockpit-login.new"
-rm -rf "$PREFIX/ui.new" "$PREFIX/ui.old"
-cp -R "$REPO/dist" "$PREFIX/ui.new"
-rm -f "$PREFIX/ui.new/.trunk-lock"
+stage_ui
 
 agent_path=$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.cargo/bin
 agent_path=$agent_path:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin
@@ -314,15 +378,8 @@ fi
 
 mv -f "$BIN.new" "$BIN"
 mv -f "$PREFIX/bin/cockpit-login.new" "$PREFIX/bin/cockpit-login"
-if [ -d "$PREFIX/ui" ]; then mv "$PREFIX/ui" "$PREFIX/ui.old"; fi
-mv "$PREFIX/ui.new" "$PREFIX/ui"
-rm -rf "$PREFIX/ui.old"
-# For the Update button: where this came from, and which commit it is.
-if [ -n "$COMMIT" ]; then
-    printf '%s\n' "$REPO" "$COMMIT" "$PREFIX" >"$PREFIX/state/source"
-else
-    rm -f "$PREFIX/state/source"
-fi
+swap_ui
+note_source
 cp "$WORK/agent.plist" "$PLIST"
 chmod 644 "$PLIST"
 
@@ -363,10 +420,7 @@ printf 'header = "Authorization: Bearer %s"\n' "$(env_get AGENT_AUTH_TOKEN)" |
     die "the daemon is up but rejects the token in $ENV_FILE"
 
 say "cockpit is running at http://$bind_addr"
-if [ -x "$PREFIX/after-update" ]; then
-    say "Running $PREFIX/after-update"
-    "$PREFIX/after-update" || warn "$PREFIX/after-update failed"
-fi
+after_update
 cat <<EOF
 
 To sign in, copy your personal login URL to the clipboard and paste it into the
