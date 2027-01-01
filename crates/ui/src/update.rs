@@ -4,6 +4,7 @@
 use leptos::html;
 use leptos::prelude::*;
 use protocol::{InstalledVersion, SetUpdate, UpdateKind, UpdateStatus, UpdateStep};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure, REQUEST_TIMEOUT_MS};
@@ -33,17 +34,22 @@ async fn call(cockpit: Cockpit, wanted: Option<SetUpdate>) -> Result<UpdateStatu
     result.inspect_err(|failure| cockpit.check(failure))
 }
 
-/// The script of this page. Its name changes with every build.
-fn own_script() -> Option<String> {
-    let link = document()
-        .query_selector("link[rel=modulepreload]")
-        .ok()??;
-    link.get_attribute("href")
+/// The script, the program and the styles of this page. Each has a name that changes with its
+/// content, and a new version may change only one of them.
+fn own_files() -> Vec<String> {
+    const FILES: &str = "link[rel=modulepreload], link[rel=preload], link[rel=stylesheet]";
+    let Ok(links) = document().query_selector_all(FILES) else {
+        return Vec::new();
+    };
+    (0..links.length())
+        .filter_map(|at| links.get(at)?.dyn_into::<web_sys::Element>().ok())
+        .filter_map(|link| link.get_attribute("href"))
+        .collect()
 }
 
 /// False also for anything that is not the page, such as an error of a proxy.
-fn is_newer(page: &str, own: &str) -> bool {
-    page.contains("modulepreload") && !page.contains(own)
+fn is_newer(page: &str, own: &[String]) -> bool {
+    page.contains("modulepreload") && own.iter().any(|file| !page.contains(file.as_str()))
 }
 
 impl Updates {
@@ -68,7 +74,7 @@ impl Updates {
     }
 
     async fn look(self) {
-        let Some(own) = own_script() else { return };
+        let own = own_files();
         let Ok(page) = api::own_page().await else {
             return;
         };
@@ -117,6 +123,10 @@ impl Updates {
                 return;
             };
             let ended = status.step == UpdateStep::Idle && status.problem.is_none();
+            if status.step == UpdateStep::Idle && !ended {
+                // The next new page may be somebody else's update.
+                self.mine.try_set_value(false);
+            }
             self.status.try_set(Some(status));
             if ended {
                 self.follow().await;
@@ -345,10 +355,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn another_script_means_another_version() {
-        let page = r#"<link rel="modulepreload" href="/ui-2b.js">"#;
-        assert!(is_newer(page, "/ui-1a.js"));
-        assert!(!is_newer(page, "/ui-2b.js"));
-        assert!(!is_newer("<h1>502 Bad Gateway</h1>", "/ui-1a.js"));
+    fn another_script_program_or_style_means_another_version() {
+        let page = r#"<link rel="stylesheet" href="/app-5c.css"><link rel="modulepreload" href="/ui-2b.js"><link rel="preload" href="/ui-9f_bg.wasm">"#;
+        let own = |files: [&str; 3]| files.map(str::to_owned);
+        let same = own(["/app-5c.css", "/ui-2b.js", "/ui-9f_bg.wasm"]);
+        assert!(!is_newer(page, &same));
+        for old in [
+            own(["/app-5c.css", "/ui-1a.js", "/ui-9f_bg.wasm"]),
+            own(["/app-5c.css", "/ui-2b.js", "/ui-8e_bg.wasm"]),
+            own(["/app-4d.css", "/ui-2b.js", "/ui-9f_bg.wasm"]),
+        ] {
+            assert!(is_newer(page, &old), "{old:?}");
+            assert!(!is_newer("<h1>502 Bad Gateway</h1>", &old));
+        }
     }
 }

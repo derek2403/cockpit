@@ -218,8 +218,8 @@ told why it asks, nor the id of the call.
   also an unknown one, and any doubt of Git means a full update. `GET /api/update` says which `kind`
   it is: `full`, `screen` or `docs`. For the screen, `deploy/install.sh --ui-only` builds only the
   page, swaps the folder and writes the commit to `state/source`. The daemon goes on, and
-  `UpdateChanged` makes open pages look for a new script: the one that started the update reloads,
-  the others offer it, and drafts are kept. For documentation only the commit is noted. Each kind of
+  `UpdateChanged` makes open pages look for a new script, program or style, as a change may touch only
+  one of them: the page that started the update reloads, the others offer it, and drafts are kept. For documentation only the commit is noted. Each kind of
   build has its own marker in `target`, so a build of the page is never installed as a full one.
 - **The server tells when the Mac is silent.** After 3 minutes if the Mac was at work, else after 30,
   once for each outage. Only where Take over is offered. See
