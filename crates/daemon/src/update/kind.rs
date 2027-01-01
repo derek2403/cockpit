@@ -116,6 +116,7 @@ mod tests {
             "crates/protocol/Cargo.toml",
             "Cargo.toml",
             "Cargo.lock",
+            "deploy/speech.swift",
             "deploy/install.sh",
             "deploy/local.cockpit.plist",
             "deploy/standby/app.py",

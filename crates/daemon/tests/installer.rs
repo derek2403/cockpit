@@ -12,6 +12,13 @@ echo "trunk $*" >> "$HOME/calls"
 [ ! -e "$HOME/broken" ] || { echo "no such icon" >&2; exit 1; }
 mkdir -p dist && git rev-parse HEAD > dist/index.html && touch dist/.trunk-lock
 "#;
+/// Stands for `xcrun swiftc`, and fails if there is a file `no-speech`.
+const XCRUN: &str = r#"#!/bin/bash
+[ "$1" = swiftc ] || exit 0
+[ ! -e "$HOME/no-speech" ] || { echo "no such module" >&2; exit 1; }
+while [ "$1" != -o ]; do shift; done
+echo "the helper" > "$2" && chmod +x "$2"
+"#;
 const OTHERS: &str = "#!/bin/bash\necho \"${0##*/} $*\" >> \"$HOME/calls\"\nexit 1\n";
 
 struct Place(TempDir);
@@ -33,6 +40,8 @@ impl Place {
         fs::write(place.path("repo/.gitignore"), "target\ndist\n").unwrap();
         place.script("tools/trunk", TRUNK);
         // None of these may be needed for a page.
+        place.script("tools/sw_vers", "#!/bin/bash\necho 26.1\n");
+        place.script("tools/xcrun", XCRUN);
         for tool in ["cargo", "launchctl"] {
             place.script(&format!("tools/{tool}"), OTHERS);
         }
@@ -168,8 +177,8 @@ fn a_build_of_the_page_is_no_build_of_the_daemon_or_of_another_commit() {
     assert!(!done && said.contains("not installed"), "{said}");
 }
 
-#[test]
-fn a_full_install_replaces_the_page_too_and_notes_the_commit() {
+/// A place where the daemon can be built too.
+fn full() -> Place {
     let place = Place::new();
     for file in [
         ".env.example",
@@ -184,6 +193,42 @@ fn a_full_install_replaces_the_page_too_and_notes_the_commit() {
         "#!/bin/bash\nmkdir -p target/release && echo new > target/release/cockpit && chmod +x target/release/cockpit\n",
     );
     place.script("tools/claude", "#!/bin/bash\n");
+    place
+}
+
+#[test]
+fn the_helper_for_speech_comes_with_the_daemon_and_an_old_one_goes() {
+    let place = full();
+    let helper = "prefix/bin/cockpit-speech";
+    place.commit();
+    let (done, said) = place.install(&["--build-only"]);
+    assert!(done && !place.path(helper).exists(), "{said}");
+    let (done, said) = place.install(&["--built", "--no-load"]);
+    assert!(done, "{said}");
+    assert_eq!(place.read(helper), "the helper\n");
+    // A new page alone leaves it where it is.
+    let (done, said) = place.install(&["--ui-only"]);
+    assert!(done && place.path(helper).exists(), "{said}");
+
+    // One that cannot be built is no reason to stay with the old version.
+    fs::write(place.path("no-speech"), "").unwrap();
+    let (done, said) = place.install(&["--no-load"]);
+    assert!(done && said.contains("no such module"), "{said}");
+    assert!(said.contains("Dictate is left out"), "{said}");
+    assert!(!place.path(helper).exists());
+    assert!(!place.path("prefix/bin/cockpit-speech.new").exists());
+
+    fs::remove_file(place.path("no-speech")).unwrap();
+    assert!(place.install(&["--no-load"]).0 && place.path(helper).exists());
+    place.script("tools/sw_vers", "#!/bin/bash\necho 15.7.1\n");
+    let (done, said) = place.install(&["--no-load"]);
+    assert!(done && said.contains("needs macOS 26"), "{said}");
+    assert!(!place.path(helper).exists());
+}
+
+#[test]
+fn a_full_install_replaces_the_page_too_and_notes_the_commit() {
+    let place = full();
     let commit = place.commit();
     let (done, said) = place.install(&["--build-only"]);
     assert!(done && place.is_untouched(), "{said}");

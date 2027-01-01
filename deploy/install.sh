@@ -72,6 +72,7 @@ PREFIX=${PREFIX%/}
 
 ENV_FILE=$PREFIX/env
 BIN=$PREFIX/bin/cockpit
+SPEECH=$PREFIX/bin/cockpit-speech
 LOG_FILE=$PREFIX/logs/daemon.log
 PLIST=$HOME/Library/LaunchAgents/$LABEL.plist
 SERVICE=gui/$(id -u)/$LABEL
@@ -79,9 +80,11 @@ SERVICE=gui/$(id -u)/$LABEL
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cockpit-install.XXXXXX")
 DAEMON_BUILD=
 UI_BUILD=
+SPEECH_BUILD=
 cleanup() {
     if [ -n "$DAEMON_BUILD" ]; then kill "$DAEMON_BUILD" 2>/dev/null || true; fi
     if [ -n "$UI_BUILD" ]; then kill "$UI_BUILD" 2>/dev/null || true; fi
+    if [ -n "$SPEECH_BUILD" ]; then kill "$SPEECH_BUILD" 2>/dev/null || true; fi
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -166,6 +169,21 @@ resolve_claude() {
     esac
 }
 
+# Why this Mac cannot build the helper for Dictate, if so. Without the Command Line Tools
+# xcrun would open a window.
+no_speech() {
+    local version
+    version=$(sw_vers -productVersion 2>/dev/null || true)
+    version=${version%%.*}
+    if [ "${version:-0}" -lt 26 ]; then
+        echo "it needs macOS 26 or later"
+    elif ! xcode-select -p >/dev/null 2>&1 || ! xcrun --find swiftc >/dev/null 2>&1; then
+        echo "there is no swiftc; run: xcode-select --install"
+    else
+        return 1
+    fi
+}
+
 # Puts ui.new in the place of ui. Nothing may end this half way, as a running daemon
 # serves that folder, and there would be no page left.
 swap_ui() {
@@ -245,6 +263,8 @@ if command -v rustup >/dev/null &&
 fi
 
 cd "$REPO"
+BUILT_BIN=${CARGO_TARGET_DIR:-$REPO/target}/release/cockpit
+BUILT_SPEECH=$BUILT_BIN-speech
 if [ "$BUILD" -eq 1 ]; then
     mkdir -p "$REPO/target"
     # Both kinds of build write to dist, so only the last one is there to be installed.
@@ -255,6 +275,17 @@ if [ "$BUILD" -eq 1 ]; then
         say "Building the daemon and the UI (the first build takes a few minutes)"
         cargo build --release --locked -p cockpit >"$WORK/daemon.log" 2>&1 &
         DAEMON_BUILD=$!
+        # Never one of another commit. cockpit works without it, so nothing here ends the build.
+        rm -f "$BUILT_SPEECH"
+        if why=$(no_speech); then
+            warn "Dictate is left out: $why"
+        else
+            # Or it would be built for the macOS of the SDK, which can be newer than this one.
+            mkdir -p "${BUILT_SPEECH%/*}"
+            xcrun swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx26.0" \
+                -o "$BUILT_SPEECH" deploy/speech.swift >"$WORK/speech.log" 2>&1 &
+            SPEECH_BUILD=$!
+        fi
     fi
     CARGO_TARGET_DIR=$REPO/target/ui trunk build --release >"$WORK/ui.log" 2>&1 &
     UI_BUILD=$!
@@ -263,13 +294,18 @@ if [ "$BUILD" -eq 1 ]; then
     DAEMON_BUILD=
     wait "$UI_BUILD" || failed="$failed ui"
     UI_BUILD=
+    if [ -n "$SPEECH_BUILD" ] && ! wait "$SPEECH_BUILD"; then
+        rm -f "$BUILT_SPEECH"
+        tail -n 20 "$WORK/speech.log" >&2
+        warn "Dictate is left out: its helper could not be built"
+    fi
+    SPEECH_BUILD=
     for part in $failed; do
         printf -- '--- %s build ---\n' "$part" >&2
         tail -n 40 "$WORK/$part.log" >&2
     done
     [ -z "$failed" ] || die "build failed:$failed (nothing was installed)"
 fi
-BUILT_BIN=${CARGO_TARGET_DIR:-$REPO/target}/release/cockpit
 [ "$UI_ONLY" -eq 1 ] || [ -x "$BUILT_BIN" ] || die "the build did not produce $BUILT_BIN"
 [ -f "$REPO/dist/index.html" ] || die "the build did not produce $REPO/dist/index.html"
 if [ "$BUILD" -eq 1 ] && [ -n "$COMMIT" ]; then printf '%s\n' "$COMMIT" >"$BUILT"; fi
@@ -343,6 +379,14 @@ chmod 755 "$BIN.new"
 if ! "$REPO/deploy/sign.sh" "$PREFIX" "$BIN.new"; then
     warn "could not sign cockpit; macOS will ask again for access to Documents and the like"
 fi
+rm -f "$SPEECH.new"
+if [ -x "$BUILT_SPEECH" ]; then
+    cp "$BUILT_SPEECH" "$SPEECH.new"
+    chmod 755 "$SPEECH.new"
+    # So that it stays the same program to macOS after an update.
+    "$REPO/deploy/sign.sh" "$PREFIX" "$SPEECH.new" local.cockpit.speech ||
+        warn "could not sign the helper for Dictate"
+fi
 cp "$REPO/deploy/login-url.sh" "$PREFIX/bin/cockpit-login.new"
 chmod 755 "$PREFIX/bin/cockpit-login.new"
 stage_ui
@@ -377,6 +421,8 @@ if [ "$LOAD" -eq 1 ]; then
 fi
 
 mv -f "$BIN.new" "$BIN"
+# One from before may not fit this version.
+if [ -x "$SPEECH.new" ]; then mv -f "$SPEECH.new" "$SPEECH"; else rm -f "$SPEECH"; fi
 mv -f "$PREFIX/bin/cockpit-login.new" "$PREFIX/bin/cockpit-login"
 swap_ui
 note_source

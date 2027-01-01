@@ -69,6 +69,7 @@ fi
 rm -f "$HOME/Library/LaunchAgents/$LABEL.plist"
 
 rm -f "$PREFIX/bin/cockpit" "$PREFIX/bin/cockpit.new"
+rm -f "$PREFIX/bin/cockpit-speech" "$PREFIX/bin/cockpit-speech.new"
 rm -f "$PREFIX/bin/cockpit-login" "$PREFIX/bin/cockpit-login.new"
 if [ -f "$PREFIX/ui/index.html" ]; then rm -rf "$PREFIX/ui"; fi
 rm -rf "$PREFIX/ui.new" "$PREFIX/ui.old"

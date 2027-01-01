@@ -1,5 +1,5 @@
 #!/bin/bash
-# Signs cockpit with a certificate made on this Mac: deploy/sign.sh PREFIX FILE
+# Signs cockpit with a certificate made on this Mac: deploy/sign.sh PREFIX FILE [IDENTIFIER]
 #
 # macOS remembers what a program may open, such as Documents, by its signature. Without one of
 # its own, each build is another program to macOS, which then asks again after each update.
@@ -9,6 +9,7 @@ umask 077
 
 DIR=$1/signing
 FILE=$2
+IDENTIFIER=${3:-local.cockpit}
 NAME="cockpit local signing"
 KEYCHAIN=$DIR/cockpit.keychain-db
 
@@ -49,6 +50,6 @@ EOF
 security unlock-keychain -p "$(cat "$DIR/password")" "$KEYCHAIN"
 ID=$(security find-identity -p codesigning "$KEYCHAIN" | awk -v name="$NAME" 'index($0, name) { print $2; exit }')
 [ -n "$ID" ] || { echo "no key in $KEYCHAIN" >&2; exit 1; }
-codesign --force --sign "$ID" --identifier local.cockpit --timestamp=none \
+codesign --force --sign "$ID" --identifier "$IDENTIFIER" --timestamp=none \
     --keychain "$KEYCHAIN" "$FILE" 2>/dev/null
 codesign --verify "$FILE"
