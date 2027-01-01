@@ -42,6 +42,8 @@ place, so you can work with your agents from a browser on any of your devices.
 
 - `/` for commands and skills, `@` for files and folders
 - Attach images, PDFs and other files
+- **Dictate** a prompt: the Mac turns your speech into text, which you check before you send it.
+  No audio goes to an outside service, and none is kept. Needs macOS 26
 - Choose the model, effort, plan mode and Codex Fast mode
 - Send, queue, edit or withdraw messages while the agent works
 - Ask side questions with `/btw`

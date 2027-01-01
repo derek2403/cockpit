@@ -153,6 +153,36 @@ told why it asks, nor the id of the call.
   Prefer the current list and leave the thread's default unchanged.
   A limit error and an upcoming reset offer an ordinary one-time job in this same chat,
   one minute after reset. Only a tap schedules it and it can be cancelled.
+- **Dictate.** The page records, the Mac writes, and the text goes to the cursor in the draft. It
+  is never sent by itself.
+  - *The helper* (`deploy/speech.swift`) is a program of its own, as SpeechAnalyzer can only be
+    called from Swift. It reads samples, not a microphone, so macOS asks for no permission. The
+    installer builds it beside cockpit, for macOS 26 whatever the SDK is. If it cannot be built,
+    the install goes on and removes an old one. `voice.rs` looks for `cockpit-speech` next to its
+    own program, or where `COCKPIT_SPEECH_BIN` says. Without it, on a server, or if it gives no
+    languages, `GET /api/voice` says `available: false` and the page shows no microphone.
+  - *Nothing is kept.* The recording goes from the request to the helper through memory and a
+    pipe, never to a file. Neither it, the text nor what the helper complains about is logged.
+  - *Checks*: one kind of WAV, 10 minutes at most, and a language only if it is in the helper's
+    own list. Two recordings at a time, 2 minutes for each. The helper ends with the request.
+  - *Languages*: the list is believed for 10 minutes, and longer while the helper fails to give a
+    new one. Loading a model goes on without the page. A second request for it waits for the
+    first, so a phone that was locked asks again; one for another language is refused meanwhile.
+    An app may hold a few languages only, so the helper lets go of one of them first when that
+    number is reached.
+  - *What was said is only in the memory of the page* until the text has come. So a page does not
+    reload itself after an update as long as there is a dictation, a reload by hand asks first
+    where the browser can, and a full update waits for the text and for a model that is being
+    loaded. Escape only drops what took less than 5 seconds to say, and a recording that could
+    not be written down in a chat that is not on screen is named at the top.
+  - *The microphone is on* only between the tap and Done. Leaving the chat, hiding the page and
+    Cancel turn it off, also while it is still starting. The end of the last word is still on
+    its way then, so the page asks the audio thread for it.
+  - *Measured* with macOS 27.2 on Apple silicon: 17 seconds of speech took 0.25 s, 10 minutes
+    4.6 s with 63 MB. Results come in several parts with their spaces, so they are only put
+    together. Silence gives no text. Without any samples the results never end, so the helper does
+    not ask then. Hints with words such as *worktree*, *daemon* and *Tailscale* in an
+    `AnalysisContext` changed nothing in 9 samples of three voices, so there are none.
 - **Files and comments.** Non-image attachments use private uploads and paths in the
   prompt. Tool images have type and size checks. A file reference opens through the
   existing file browser. Diff notes collect file and line, old-side markers for
@@ -219,7 +249,7 @@ told why it asks, nor the id of the call.
   it is: `full`, `screen` or `docs`. For the screen, `deploy/install.sh --ui-only` builds only the
   page, swaps the folder and writes the commit to `state/source`. The daemon goes on, and
   `UpdateChanged` makes open pages look for a new script, program or style, as a change may touch only
-  one of them: the page that started the update reloads, the others offer it, and drafts are kept. For documentation only the commit is noted. Each kind of
+  one of them: the page that started the update reloads unless something is being dictated, the others offer it, and drafts are kept. For documentation only the commit is noted. Each kind of
   build has its own marker in `target`, so a build of the page is never installed as a full one.
 - **The server tells when the Mac is silent.** After 3 minutes if the Mac was at work, after 30
   if it was only kept awake, and never if it was idle and free to sleep. Told once for each outage.

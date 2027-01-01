@@ -270,6 +270,22 @@ create. On an iPad or iPhone (iOS 16.4 or later), add cockpit to the home screen
 They also tell you when a command in a terminal ends that ran for 30 seconds or more, unless a
 device shows that terminal. A switch below turns this off, for all your devices.
 
+### Dictate prompts
+
+The microphone in the prompt box needs macOS 26 or later on the Mac, and the Command Line Tools for
+macOS 26 when cockpit is installed. Otherwise the installer says that Dictate is left out, and the
+page shows no microphone. After an upgrade, run `deploy/install.sh` again from Terminal.app.
+
+- The browser asks whether cockpit may use the microphone of the device you speak into. That needs
+  the `https` address, or the Mac itself. Safari may ask again on later visits, unless you allow
+  the microphone for cockpit in its settings for the website.
+- cockpit on the Mac needs no permission of its own, as only the browser listens. If you dictate on
+  the Mac itself, macOS may ask once for that browser. To change the answer, open **System Settings
+  → Privacy & Security → Microphone**.
+- The languages are those that macOS has for turning speech into text. Some are on the Mac already.
+  The first time you choose another one, macOS downloads its model from Apple.
+- The recording goes only to your Mac. It is kept in memory while it is turned into text.
+
 ### See the Mac's screen
 
 Turn on **System Settings → General → Sharing → Screen Sharing**, then sign in from the page
@@ -401,7 +417,16 @@ CARGO_TARGET_DIR=target/wasm-check cargo clippy -p ui --target wasm32-unknown-un
 cargo test --workspace
 ```
 
-The tests use stand-ins for Claude, Codex and Tailscale; the Codex one needs `python3`.
+The tests use stand-ins for Claude, Codex and Tailscale; the Codex one needs `python3`. On macOS 26
+one test also builds the real helper for Dictate and gives it a file made by `say`, without a sound.
+
+`cargo run` does not build that helper. To have Dictate in a development daemon, build it and set
+`COCKPIT_SPEECH_BIN` in `.env` to its full path:
+
+```sh
+xcrun swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx26.0" \
+    -o target/debug/cockpit-speech deploy/speech.swift
+```
 
 Builds for development pile up and can reach many gigabytes. With no build running, you can
 delete `target/debug`, `target/wasm32-unknown-unknown` and `target/wasm-check`; the next build

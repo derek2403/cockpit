@@ -61,7 +61,8 @@ launchctl bootout gui/$(id -u)/local.cockpit.standby
 Never copied: `~/.cockpit/env` and `signing`; in the state folder `devices.json`, `push.json`,
 `push-key.json`, `brain-mcp*`, `awake.json`, `wake.json`, `previews.json`, `usage.json`,
 `source`, and what begins with `push.` or `source.`; `~/.claude.json`, sign-ins and
-everything else that is not listed above. Lock files (`*.lock`) are left out in `.git`, `.claude`, `.codex` and `.cockpit`; elsewhere, as with
+everything else that is not listed above. Recordings of **Dictate** are never on the disk, so there is
+nothing to copy. Lock files (`*.lock`) are left out in `.git`, `.claude`, `.codex` and `.cockpit`; elsewhere, as with
 `Cargo.lock`, they are project files. The server checks every name again.
 
 ### Wallet keys
@@ -448,6 +449,9 @@ If something fails, the running build stays. The same version is tried again aft
 less often, at most once a day. While the server is active or the two sides are split, nothing is built.
 When cockpit ends by itself, as after a switch, the container starts again, so that nothing its chats
 started runs on.
+
+**Dictate** is not there: it needs the speech models of macOS, so the page on the server shows no
+microphone.
 
 `tailscale serve` offers it at `https://cockpit-standby.<tailnet>.ts.net`, inside the tailnet only.
 The tailnet needs MagicDNS and HTTPS certificates. **The name in a certificate is public** in the

@@ -190,7 +190,8 @@ The user does not want it. The number stays, so that the others keep theirs.
 ## Later, only if asked
 
 Prompt history with the arrow keys, a suggested next prompt, Claude's thinking, Mermaid diagrams,
-cost of a chat, two chats side by side, voice input.
+cost of a chat, two chats side by side. Voice input has come since: see
+[DESIGN.md](DESIGN.md#everyday-chat-and-project-controls).
 
 ## Done means, for each step
 
