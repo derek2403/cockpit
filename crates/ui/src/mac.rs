@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use protocol::{
     AwakeEnd, AwakeFor, Battery, ClipboardText, KeepAwake, LOW_BATTERY_PERCENT,
     MAX_CLIPBOARD_BYTES, MacProcess, MacStatus, MemoryPressure, SetAwake, StopProcess, Stopped,
-    Temperature,
+    Temperature, is_low_space,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use wasm_bindgen::prelude::*;
@@ -19,6 +19,7 @@ use crate::format::countdown;
 use crate::icons::{Glyph, Icon};
 use crate::panel::Choices;
 use crate::state::{Cockpit, use_cockpit};
+use crate::storage::{Storage, StorageBlock};
 
 const REFRESH_MS: u32 = 5_000;
 const CHOICES: [(AwakeFor, &str, &str); 4] = [
@@ -35,6 +36,7 @@ pub struct MacSection {
     pub screen_open: RwSignal<bool>,
     /// `None` until known, and with a daemon that cannot do it.
     awake: RwSignal<Option<KeepAwake>>,
+    pub storage: Storage,
 }
 
 impl MacSection {
@@ -43,11 +45,14 @@ impl MacSection {
             open: RwSignal::new(false),
             screen_open: RwSignal::new(false),
             awake: RwSignal::new(None),
+            storage: Storage::new(),
         }
     }
 
-    /// Whether the Mac is kept awake, which the button shows even while the section is closed.
+    /// Whether the Mac is kept awake and how full it is, which the button shows even while the
+    /// section is closed.
     pub fn refresh(self, cockpit: Cockpit) {
+        self.storage.refresh(cockpit);
         if !crate::host::is_mac() {
             return;
         }
@@ -128,9 +133,11 @@ fn awake_words(awake: Option<KeepAwake>, now_ms: u64) -> Option<String> {
 pub fn MacButton() -> impl IntoView {
     let cockpit = use_cockpit();
     let words = move || awake_words(cockpit.mac.awake.get(), cockpit.now.get());
-    let label = Memo::new(move |_| match words() {
-        Some(words) => format!("{}. {words}", crate::host::current().title),
-        None => crate::host::current().title.into(),
+    let low = Memo::new(move |_| cockpit.mac.storage.low());
+    let label = Memo::new(move |_| {
+        let full = low.get().map(|free| format!("Almost full: {free} free"));
+        let parts = [Some(crate::host::current().title.into()), full, words()];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(". ")
     });
     let is_awake = move || {
         cockpit
@@ -150,6 +157,7 @@ pub fn MacButton() -> impl IntoView {
             on:click=move |_| cockpit.mac.open.set(true)
         >
             <Icon glyph=Glyph::Laptop />
+            {move || low.with(Option::is_some).then(|| view! { <span class="host-low" aria-hidden="true">"!"</span> })}
         </button>
     }
 }
@@ -277,6 +285,7 @@ fn Section(uptime: RwSignal<Option<String>>) -> impl IntoView {
             </div>
         </section>
         })}
+        <StorageBlock />
         <Processes title="Servers" none="None of your programs listens on a port." list=servers step=step refresh=refresh />
         <Processes title="Busiest" none="Nothing is busy." list=busiest step=step refresh=refresh />
     }
@@ -444,7 +453,7 @@ fn heat(now: Option<Temperature>) -> impl IntoView {
 }
 
 /// Storage is sold in thousands, memory in units of 1024.
-fn size(bytes: u64, unit: u64) -> String {
+pub fn size(bytes: u64, unit: u64) -> String {
     let mega = unit * unit;
     let giga = mega * unit;
     match bytes {
@@ -486,7 +495,7 @@ fn facts(status: Option<&MacStatus>) -> Vec<Fact> {
     if let (Some(free), Some(total)) = (status.disk_free, status.disk_total) {
         let used = 100 - (free.min(total) * 100).checked_div(total).unwrap_or(0);
         let note = format!("{} free", size(free, 1000));
-        add("Storage used", used as u32, note, free < total / 20);
+        add("Storage used", used as u32, note, is_low_space(free, total));
     }
     if let Some(free) = status.memory_free_percent {
         let note = match (status.memory_pressure, status.memory_total) {

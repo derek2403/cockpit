@@ -1,0 +1,219 @@
+/* What takes the space, on the page of the Mac. Loaded after mac.css. */
+
+.storage .mac-part,
+.storage-group {
+  font-size: var(--size-meta);
+}
+
+.storage-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-space b {
+  color: var(--strong);
+  font-size: var(--size-ui);
+  font-weight: 600;
+}
+
+.storage-space .mac-bar {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+}
+
+.storage-space.is-high b {
+  color: var(--high);
+}
+
+.storage-space.is-high .mac-bar i {
+  background: var(--high-fill);
+}
+
+.storage-group {
+  padding: 10px 0;
+}
+
+.storage-head {
+  min-height: 24px;
+  padding: 0 12px;
+}
+
+.storage-head h4 {
+  margin: 0;
+  color: var(--strong);
+  font-size: var(--size-meta);
+  font-weight: 600;
+}
+
+.storage-head .count {
+  margin-left: 8px;
+}
+
+.storage-group > :is(.group-note, .more) {
+  margin: 4px 12px 0;
+}
+
+.storage ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.storage-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+
+.storage-row:hover {
+  background: var(--hover);
+}
+
+.storage-row.is-used {
+  cursor: default;
+}
+
+.storage-row.is-used:hover {
+  background: none;
+}
+
+.storage-row input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--strong);
+}
+
+.storage-what {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+}
+
+/* The name of the project can be anywhere in the path, so all of it is shown. */
+.storage-what b {
+  color: var(--strong);
+  font-size: var(--size-ui);
+  font-weight: 500;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.is-used .storage-what b,
+.is-used .storage-size {
+  color: var(--muted);
+}
+
+.storage-why {
+  color: var(--text);
+}
+
+.storage-size {
+  flex: none;
+  color: var(--strong);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* In sight also below a long list. */
+.storage-chosen {
+  position: sticky;
+  bottom: -14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg);
+  color: var(--strong);
+}
+
+.storage .mac-card {
+  overflow: clip;
+}
+
+.storage-result {
+  font-size: var(--size-meta);
+  overflow-wrap: anywhere;
+}
+
+.storage-result:empty {
+  display: none;
+}
+
+.storage-result p {
+  margin: 0;
+}
+
+.storage-result b {
+  color: var(--strong);
+}
+
+.storage-result ul {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.storage-ask h2 {
+  margin: 4px 0 8px;
+  font-size: var(--size-ui);
+  font-weight: 600;
+}
+
+.storage-ask p {
+  margin: 0 0 6px;
+}
+
+.storage-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* On the button in the top bar. Its name says it in full. */
+.host-button .host-low {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  margin: 1px 0 0 1px;
+  border-radius: 50%;
+  background: var(--high-fill);
+  color: #000;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+}
+
+@media (max-width: 800px), (pointer: coarse) {
+  .storage-row {
+    min-height: 44px;
+    padding-block: 10px;
+  }
+
+  .storage-row input {
+    width: 20px;
+    height: 20px;
+    margin-top: 0;
+  }
+
+  .storage .button.is-small {
+    min-height: 36px;
+    padding: 0 12px;
+  }
+
+  .storage-group > .more {
+    min-height: 36px;
+  }
+}

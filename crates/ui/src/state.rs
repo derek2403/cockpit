@@ -424,6 +424,7 @@ impl Cockpit {
                 Ok(DashboardEvent::PromptsChanged) => self.quick.refresh(self),
                 Ok(DashboardEvent::JobsChanged) => self.schedule.refresh(self),
                 Ok(DashboardEvent::AwakeChanged) => self.mac.refresh(self),
+                Ok(DashboardEvent::StorageChanged) => self.mac.storage.refresh(self),
                 Ok(DashboardEvent::WakeChanged) => self.wake.refresh(self),
                 Ok(DashboardEvent::UpdateChanged) => self.update.changed(self),
                 Ok(DashboardEvent::TerminalsChanged) => self.terminals.refresh(self),
