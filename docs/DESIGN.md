@@ -961,6 +961,35 @@ told why it asks, nor the id of the call.
   - On the Mac itself, over loopback, the dialog links to localhost.
 - **Idle cost**: no polling timers in the daemon, unless it keeps the Mac awake or something is
   scheduled; FSEvents drive updates.
+- **The check for secrets** (`secrets.rs`, `cockpit check-commit`) looks at what is staged
+  before a commit, and reports file, line and name, never a value.
+  - What counts: new files that are env files (not templates), keys, keystores or sign-ins by
+    name; keys and tokens in known forms in new lines; a random value given to something whose
+    name calls it a secret; and values of the project's own env files that the last commit does
+    not have, also those of the main working tree. Ports, modes, plain words, addresses on a
+    chain and what is `PUBLIC` do not count. It errs in both directions.
+  - Limits: 16 MB of diff, 1 MB of new lines per file, 20 s in all, 50 findings. Env files: 40 of
+    at most 256 KB, 6 folders deep, not in `node_modules` and the like. Binary and larger files
+    are left out, which is said.
+  - In a merge, a cherry-pick or a rebase only what neither side has counts.
+  - `POST …/changes/commit` and `…/changes/finish` answer 422 with `CommitStopped`. Its `seen`
+    stands for these findings; sent back as `anyway`, it lets this commit through, and no other.
+    Files that the user has confirmed by name (`allow_secrets`) are not asked about again.
+  - Brain checks an index of its own before it stages anything, and never commits anyway, also
+    not if the check fails. Everywhere else a check that fails gives a warning and lets go on.
+  - Agents and terminals get `core.hooksPath` through `GIT_CONFIG_COUNT`, `_KEY_n` and `_VALUE_n`,
+    so neither a repository nor the user's settings change. The folder, `git-hooks` in the state
+    folder, is written at every start. It has all 17 hooks of a client, each of which hands on to
+    the one that the repository would have run (`secrets/forward.sh`).
+  - It is read only: lefthook, git-lfs and others install where git says that the hooks are, and
+    would end up in every repository. They fail in there instead. `GIT_CONFIG_COUNT=0` before the
+    command installs them.
+  - Codex can be set to keep variables with `KEY` in their name from its commands
+    (`shell_environment_policy`), and git then fails at every command, as half of the setting is
+    missing. So its server gets the three also as `-c shell_environment_policy.set.…`. Seen with
+    the real 0.180 through `command/exec`, without a prompt.
+  - Not seen by the hook: `git commit --no-verify`, a `core.hooksPath` given with `git -c`, a
+    merge without conflicts, and commits that a hook of the repository makes itself.
 
 ## Working rules for this repo
 

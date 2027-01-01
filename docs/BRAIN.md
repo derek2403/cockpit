@@ -126,7 +126,8 @@ question from an agent waits for you.
 
 **Commits.** Claude commits its own work. Cockpit commits what a step leaves behind,
 with the title of the step, if the folder had no other changes before it. Files that may
-hold secrets are never committed this way: the step waits for you instead.
+hold secrets are never committed this way, nor are changes with a key or a value of an `.env`
+file in them: the step waits for you instead and names the places.
 
 **At the same time.** Steps in the same folder run one after the other, and wait for any
 other chat that works there. When several clusters have steps, **Run** asks whether each

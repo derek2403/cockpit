@@ -110,6 +110,7 @@ or a dollar sign in single quotes.
 | `CLAUDE_PERMISSION_MODE` | Permission mode for prompts from the web, such as `acceptEdits`. Unset, your Claude Code settings decide. |
 | `ALLOWED_ORIGIN` | Only for [hosting the page yourself](#appendix-hosting-the-page-on-your-own-server). |
 | `COCKPIT_TERMINAL_KEEP_MINUTES` | How long a terminal outlives its page. 30 by default. |
+| `COCKPIT_COMMIT_CHECK` | `off` lets agents and terminals commit without the [check for secrets](#the-check-for-secrets). On by default. |
 | `COCKPIT_TAKE_OVER` | `on` lets a [standby server](#a-standby-server) take over. Off by default. |
 
 Leave `COCKPIT_STATE_DIR` and `UI_DIR` as the installer wrote them.
@@ -281,6 +282,23 @@ with a Mac user who is allowed to share the screen.
   same time on branches of their own, the project needs Git, at least one commit and no
   uncommitted changes. Their copies are in `~/Cockpit Worktrees`, without files that Git ignores,
   such as `.env` and `node_modules`. More on [working at the same time](docs/BRAIN.md#from-plan-to-run).
+
+### The check for secrets
+
+Before a commit, cockpit looks for keys, tokens and values of your `.env` files in what is staged.
+If it finds any, nothing is committed and you see the places, by name only. In the page you can
+then choose **Commit anyway** for this one commit.
+
+Agents and terminals that cockpit starts are checked by a Git hook. Your repositories and your Git
+settings are not changed, and hooks of your own still run. Three things to know:
+
+- To skip the check once in a terminal, put `COCKPIT_COMMIT_CHECK=off` before `git commit`.
+  Agents are told to ask you first.
+- Tools that install Git hooks, such as lefthook or pre-commit, cannot do so there. Put
+  `GIT_CONFIG_COUNT=0` before their install command, or use a terminal outside cockpit.
+- `git commit --no-verify` skips it, as it skips every hook.
+
+`cockpit check-commit` runs the same check by hand in any repository.
 
 ## 7. Update
 

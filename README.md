@@ -69,6 +69,8 @@ place, so you can work with your agents from a browser on any of your devices.
 - Solve merge, rebase and cherry-pick conflicts side by side, or ask the agent
 - Merge when a branch and its remote both have new commits
 - Extra confirmation for files that may hold secrets
+- A check for keys and values of your `.env` files before every commit: in the page, by agents
+  and in terminals
 - Reviews by either agent
 - Git worktrees, with a preview before you merge
 - Pull requests and their checks, with the [GitHub CLI](https://cli.github.com)
