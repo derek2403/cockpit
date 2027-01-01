@@ -1,5 +1,7 @@
 //! Reads what git says a commit would add: the changed files, and the new lines of each.
 
+use std::collections::HashMap;
+
 /// For `git diff --cached` and the like, after the options that say what to compare. The
 /// prefixes are given, as the user's settings may leave them out.
 pub const ARGS: [&str; 15] = [
@@ -7,10 +9,10 @@ pub const ARGS: [&str; 15] = [
     "-z",
     "--patch",
     "--unified=0",
-    "--no-color",
-    "--no-ext-diff",
     // The user's settings may ask for lines between two changes.
     "--inter-hunk-context=0",
+    "--no-color",
+    "--no-ext-diff",
     "--no-textconv",
     "--find-renames",
     "--src-prefix=a/",
@@ -27,6 +29,21 @@ pub const BIG_FILE: &str = "core.bigFileThreshold=4m";
 pub const MAX_OUTPUT: usize = 16 << 20;
 /// New lines of one file. One with more is left out.
 const MAX_FILE: usize = 1 << 20;
+
+/// By path, as there may be very many.
+fn by_path(sections: Vec<File>) -> HashMap<String, File> {
+    let mut all: HashMap<String, File> = HashMap::with_capacity(sections.len());
+    for mut part in sections {
+        // A file that became a link, or the other way round, has two parts.
+        if let Some(file) = all.get_mut(&part.path) {
+            file.skipped |= part.skipped;
+            file.lines.append(&mut part.lines);
+        } else {
+            all.insert(part.path.clone(), part);
+        }
+    }
+    all
+}
 
 /// What a commit would change, without what it removes.
 #[derive(Debug, Default, PartialEq)]
@@ -228,22 +245,17 @@ pub fn parse(output: &[u8], cut: bool) -> Staged {
     if cut {
         sections.pop();
     }
+    let mut sections = by_path(sections);
     let files = listed.into_iter().map(|(path, is_new)| {
-        // A file that became a link, or the other way round, has two parts.
-        let mut file = File {
-            skipped: cut && !sections.iter().any(|part| part.path == path),
+        let part = sections.remove(&path);
+        let skipped = part.as_ref().map_or(cut, |part| part.skipped);
+        let lines = part.map(|part| part.lines).unwrap_or_default();
+        File {
             path,
             is_new,
-            lines: Vec::new(),
-        };
-        for part in sections.iter_mut().filter(|part| part.path == file.path) {
-            file.skipped |= part.skipped;
-            file.lines.append(&mut part.lines);
+            skipped,
+            lines: if skipped { Vec::new() } else { lines },
         }
-        if file.skipped {
-            file.lines = Vec::new();
-        }
-        file
     });
     Staged {
         files: files.collect(),
@@ -348,5 +360,22 @@ mod tests {
         assert!(staged.files[2].skipped);
         // A list that is cut off itself names no file that is not whole.
         assert!(parse(b":000000 100644 000 aaa A\0a\0:0000", true).cut);
+    }
+
+    #[test]
+    fn very_many_files() {
+        let (mut list, mut patch) = (String::new(), String::new());
+        for n in 0..40_000 {
+            list += &format!(":000000 100644 000 aaa A\0src/{n:06}.ts\0");
+            patch += &format!(
+                "diff --git a/src/{n:06}.ts b/src/{n:06}.ts\n--- /dev/null\n\
+                 +++ b/src/{n:06}.ts\n@@ -0,0 +1 @@\n+x\n"
+            );
+        }
+        let begin = std::time::Instant::now();
+        let staged = parse(format!("{list}\0{patch}").as_bytes(), false);
+        assert!(staged.files.iter().all(|file| file.lines.len() == 1));
+        // Compared with each other they would take far longer.
+        assert!(begin.elapsed().as_secs() < 10);
     }
 }
