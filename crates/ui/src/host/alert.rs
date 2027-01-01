@@ -48,7 +48,7 @@ pub(super) fn AlertChoice(status: Memo<Option<Status>>, offline: RwSignal<bool>)
     let saved = move || status.with(|s| s.as_ref().map(|s| s.on));
     let on = Memo::new(move |_| chosen.get().or_else(saved).unwrap_or(false));
     Effect::new(move || {
-        if saved() == chosen.get_untracked() {
+        if chosen.get().is_some_and(|chosen| saved() == Some(chosen)) {
             chosen.set(None);
         }
     });
