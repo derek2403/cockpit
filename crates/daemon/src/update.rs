@@ -101,6 +101,7 @@ fn running(state: &Shared) -> Vec<String> {
     if !state.side_questions.process_groups().is_empty() {
         found.push("A side question".into());
     }
+    found.extend(state.voice.at_work());
     for terminal in state.terminals.list() {
         // A shell that waits for a command has nothing to lose.
         if let Some(program) = terminal.program {
