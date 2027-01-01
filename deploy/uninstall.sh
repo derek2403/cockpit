@@ -81,6 +81,8 @@ if [ "$PURGE" -eq 1 ]; then
     fi
     if [ -f "$PREFIX/env" ]; then
         rm -f "$PREFIX/env" "$PREFIX/env.new" "$PREFIX/logs/daemon.log" "$PREFIX/logs/daemon.log.1"
+        # Read only, so that no tool installs its hooks in there.
+        chmod -R u+w "$PREFIX/state/git-hooks" 2>/dev/null || true
         rm -rf "$PREFIX/state"
     fi
     rmdir "$PREFIX/logs" "$PREFIX" 2>/dev/null || true

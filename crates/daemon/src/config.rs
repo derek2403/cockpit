@@ -16,7 +16,7 @@ use protocol::HostKind;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use crate::{push, screen};
+use crate::{push, screen, secrets};
 
 const MIN_TOKEN_LEN: usize = 32;
 const DEFAULT_BIND: &str = "127.0.0.1:4123";
@@ -36,6 +36,7 @@ const OWN_KEYS: &[&str] = &[
     "COCKPIT_PEER_SEND_KEY",
     "COCKPIT_PEER_ALERT_MINUTES",
     "COCKPIT_STATE_DIR",
+    "COCKPIT_COMMIT_CHECK",
     "UI_DIR",
     "COCKPIT_TERMINAL_KEEP_MINUTES",
     "SCREEN_ADDR",
@@ -197,6 +198,9 @@ pub struct Config {
     /// The only `tailscale` to use. Without it the usual places are searched.
     pub tailscale_bin: Option<PathBuf>,
     pub state_dir: PathBuf,
+    /// The program that looks for secrets before commits of agents and in terminals, which is
+    /// this one. `None` if that is switched off.
+    pub commit_checker: Option<PathBuf>,
     /// Where the token was read from.
     pub env_file: Option<PathBuf>,
     pub ui_dir: PathBuf,
@@ -307,6 +311,11 @@ impl Config {
             permission_mode,
             tailscale_bin: get("TAILSCALE_BIN").map(|bin| cwd.join(bin)),
             state_dir: path("COCKPIT_STATE_DIR", home.join(".cockpit")),
+            commit_checker: match get(secrets::SWITCH).as_deref() {
+                None | Some("on") => std::env::current_exe().ok(),
+                Some("off") => None,
+                Some(_) => return Err("COCKPIT_COMMIT_CHECK must be on or off".into()),
+            },
             env_file: None,
             ui_dir: path("UI_DIR", cwd.join("dist")),
             terminal_keep: parse_keep(get("COCKPIT_TERMINAL_KEEP_MINUTES").as_deref())?,

@@ -35,6 +35,7 @@ use crate::{
     messages::{self, Address, TakenBack},
     options, prompts, push,
     questions::{self, NOT_OPEN, Questions, Refuse, Request},
+    secrets,
     state::{AppState, Shared, lock, now_ms},
     stream::{Output, Translator},
     transcript::{self, IMAGE_TITLE, OpenTask, title_from_prompt},
@@ -1016,18 +1017,19 @@ pub fn claude(config: &Config, cwd: &Path) -> Command {
 
 /// For a subcommand such as `claude plugin`, which asks no model.
 pub(crate) fn claude_cli(config: &Config, cwd: &Path) -> Command {
-    let mut command = agent_command(&config.claude_bin, cwd);
+    let mut command = agent_command(config, &config.claude_bin, cwd);
     if config.claude_dir_is_custom {
         command.env("CLAUDE_CONFIG_DIR", &config.claude_dir);
     }
     command
 }
 
-pub(crate) fn agent_command(bin: &Path, cwd: &Path) -> Command {
+pub(crate) fn agent_command(config: &Config, bin: &Path, cwd: &Path) -> Command {
     let mut command = Command::new(bin);
     for key in scrubbed_env() {
         command.env_remove(key);
     }
+    command.envs(secrets::hooks::environment(config));
     // Either CLI may be a script run by the `node` beside it, which launchd's PATH lacks.
     if let Some(bin_dir) = bin.parent() {
         let path = std::env::var_os("PATH").unwrap_or_default();

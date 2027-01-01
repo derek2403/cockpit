@@ -104,6 +104,7 @@ impl Cockpit {
                 "CLAUDE_BIN" => at("claude.sh"),
                 "CODEX_BIN" if home.join("codex.sh").exists() => at("codex.sh"),
                 "COCKPIT_STATE_DIR" => at("state"),
+                "COCKPIT_COMMIT_CHECK" => "off".into(),
                 "UI_DIR" => at("ui"),
                 "BIND_ADDR" => "127.0.0.1:0".into(),
                 "ALLOWED_ORIGIN" => format!("http://localhost:1,{CONTACT}"),

@@ -86,6 +86,8 @@ impl Mac {
                 concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-claude.sh"),
             )
             .env("COCKPIT_STATE_DIR", path.join("state"))
+            // Its folder is read only, which would keep the temporary one from going away.
+            .env("COCKPIT_COMMIT_CHECK", "off")
             .env("UI_DIR", path.join("ui"))
             .env("BIND_ADDR", "127.0.0.1:0")
             .env("AGENT_AUTH_TOKEN", TOKEN)

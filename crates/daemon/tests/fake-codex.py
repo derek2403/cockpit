@@ -8,7 +8,12 @@ import sys
 home = Path(os.environ["CODEX_HOME"])
 assert home == Path.home() / "fake"
 assert not {"AGENT_AUTH_TOKEN", "CLAUDECODE", "CODEX_BIN"}.intersection(os.environ)
-assert sys.argv[1:] == ["app-server"]
+assert sys.argv[1] == "app-server"
+# What the daemon sets for the commands of Codex, and nothing else.
+assert all(
+    flag == "-c" and value.startswith("shell_environment_policy.set.GIT_CONFIG_")
+    for flag, value in zip(sys.argv[2::2], sys.argv[3::2])
+)
 home.mkdir(exist_ok=True)
 with (home / "starts").open("a") as log:
     print("start", file=log)

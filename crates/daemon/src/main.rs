@@ -26,7 +26,7 @@ of the file; hooks uninstall removes the hook.
       --env-file <path>  Where the hook finds the token [the installed daemon's file]
 
 check-commit looks for secrets in what is staged in the repository of this folder and names
-the places.
+the places. Agents and terminals that cockpit starts have git run it before every commit.
 
 wake install lets the daemon wake the Mac for scheduled prompts, and nothing more: it
 allows you to run pmset for this one purpose without a password. wake uninstall takes
@@ -53,6 +53,8 @@ Settings (environment variables win over the file):
   CLAUDE_PERMISSION_MODE  Passed on as --permission-mode
   TAILSCALE_BIN           The tailscale executable, for previews [looked up]
   COCKPIT_STATE_DIR       Where the daemon keeps its state [~/.cockpit]
+  COCKPIT_COMMIT_CHECK    Set to off to let agents and terminals commit without the check
+                          for secrets [on]
   UI_DIR                  The compiled web UI [./dist]
   COCKPIT_TERMINAL_KEEP_MINUTES
                           How long a terminal runs on without a client [30]

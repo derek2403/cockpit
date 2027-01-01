@@ -127,6 +127,7 @@ impl Daemon {
         let role = locked.as_ref().and_then(|file| file.role.clone());
         let web = WebState::new(config, role);
         let state = if web.working() {
+            secrets::hooks::install(&web.config);
             let state = Arc::new(AppState::new(web));
             if let Err(e) = watcher::spawn(state.clone()).await {
                 tracing::error!("live updates are off: {e}");

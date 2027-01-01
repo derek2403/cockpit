@@ -59,7 +59,7 @@ impl Server {
             .codex_bin
             .as_ref()
             .ok_or("Codex is unavailable")?;
-        let mut command = runner::agent_command(bin, &state.config.home);
+        let mut command = runner::agent_command(&state.config, bin, &state.config.home);
         for key in std::env::vars_os().map(|(key, _)| key) {
             if key.as_encoded_bytes().starts_with(b"CODEX_") && key != "CODEX_HOME" {
                 command.env_remove(key);
@@ -68,6 +68,7 @@ impl Server {
         let role = state.work().await.map_err(|e| e.1)?;
         let child = command
             .arg("app-server")
+            .args(crate::secrets::hooks::codex_options(&state.config))
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()

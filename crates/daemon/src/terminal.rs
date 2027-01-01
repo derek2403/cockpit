@@ -32,6 +32,7 @@ use crate::{
     process,
     runner::signal,
     scrollback::{CAPACITY, Scrollback},
+    secrets,
     state::{Shared, lock, now_ms},
     ws::{Gone, Socket},
 };
@@ -129,6 +130,9 @@ impl Terminal {
         command.cwd(cwd);
         for key in scrubbed_env() {
             command.env_remove(key);
+        }
+        for (key, value) in secrets::hooks::environment(&state.config) {
+            command.env(key, value);
         }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");

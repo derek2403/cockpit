@@ -47,6 +47,8 @@ fn spawn(home: &Path) -> (Child, String) {
         )
         .env("TAILSCALE_BIN", "/nonexistent/tailscale")
         .env("COCKPIT_STATE_DIR", home.join("state"))
+        // Its folder is read only, which would keep the temporary one from going away.
+        .env("COCKPIT_COMMIT_CHECK", "off")
         // What nobody looks at would end at once, if it were a plain shell.
         .env("COCKPIT_TERMINAL_KEEP_MINUTES", "0")
         .env("UI_DIR", home.join("ui"))
