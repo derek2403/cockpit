@@ -1,6 +1,8 @@
 //! Login shells in pseudo-terminals. They outlive the WebSockets that show them, so that a
 //! device that drops off finds its shell again.
 
+mod busy;
+
 use std::{
     collections::HashMap,
     fs::File,
@@ -84,6 +86,10 @@ struct Terminal {
     number: AtomicU32,
     /// The program that the shell waits for, as last seen.
     program: Mutex<Option<String>>,
+    /// What it has waited for since it last had the terminal to itself.
+    busy: Mutex<busy::Busy>,
+    /// The number of the client whose page shows the terminal to the user, or 0.
+    watched: AtomicU64,
     master: Mutex<Box<dyn MasterPty + Send>>,
     /// The shell leads its own session, so this is also its pid.
     group: Option<i32>,
@@ -137,6 +143,13 @@ impl Terminal {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env_remove("TERM_PROGRAM");
+        // A daemon with another home than the user's own, as in tests, is not to read or
+        // write what the user's shell keeps in the real one.
+        let home = &state.config.home;
+        if crate::files::trash::own_home().is_none_or(|own| own != *home) {
+            command.env("HOME", home);
+            command.env_remove("ZDOTDIR");
+        }
         if ["LANG", "LC_ALL", "LC_CTYPE"]
             .iter()
             .all(|key| std::env::var_os(key).is_none())
@@ -209,6 +222,8 @@ impl Terminal {
             opened_at_ms: now_ms(),
             number: AtomicU32::new(0),
             program: Mutex::default(),
+            busy: Mutex::default(),
+            watched: AtomicU64::new(0),
             master: Mutex::new(pair.master),
             group,
             input,
@@ -277,13 +292,24 @@ impl Terminal {
             .filter(|&g| Some(g) != self.group)
     }
 
-    /// Looks up which program runs; true if that has changed.
-    fn look(&self) -> bool {
-        let program = self.foreground().and_then(process::name);
+    /// Looks up which program runs, `at` being when that became so. Tells whether it has
+    /// changed, and what has come to an end.
+    fn look(&self, at: Instant) -> (bool, Option<busy::Ended>) {
+        let group = self.foreground();
+        let program = group.and_then(process::name);
+        let foreground = group.map(|group| (group, program.clone()));
+        let is_there = |group| has_processes(Some(group));
+        let ended = lock(&self.busy).look(foreground, at, is_there);
         let mut known = lock(&self.program);
         let changed = *known != program;
         *known = program;
-        changed
+        (changed, ended)
+    }
+
+    /// Whether the page that has the terminal shows it to the user.
+    fn is_watched(&self) -> bool {
+        let watcher = self.watched.load(Ordering::Relaxed);
+        watcher != 0 && *self.holder.borrow() == watcher
     }
 
     /// Hangs up as if the window had been closed, and makes sure the shell is gone.
@@ -767,9 +793,16 @@ async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) 
                 look = Some(Instant::now() + LOOK_AFTER);
             }
             () = sleep_until(look.unwrap_or_else(Instant::now)), if look.is_some() => {
-                look = None;
-                if !exited && terminal.look() {
-                    state.notify(DashboardEvent::TerminalsChanged);
+                // What it finds is so since the output that it waited for.
+                let since = look.take().map_or_else(Instant::now, |at| at - LOOK_AFTER);
+                if !exited {
+                    let (changed, ended) = terminal.look(since);
+                    if changed {
+                        state.notify(DashboardEvent::TerminalsChanged);
+                    }
+                    if let Some(ended) = ended {
+                        finished(&state, &terminal, ended);
+                    }
                 }
             }
             () = sleep_until(expiry.unwrap_or_else(Instant::now)), if expiry.is_some() => {
@@ -797,6 +830,18 @@ async fn keep(state: Shared, terminal: Arc<Terminal>, mut processes: Processes) 
         state.notify(DashboardEvent::TerminalsChanged);
         terminal.hang_up(&mut processes.exit).await;
         tracing::info!("terminal closed");
+    }
+}
+
+/// A command has ended. That is news if it took long and nobody saw it end.
+fn finished(state: &Shared, terminal: &Terminal, ended: busy::Ended) {
+    let is_news = ended.lasted >= state.config.terminal_notice_after
+        && !busy::is_no_command(&ended.program)
+        && !terminal.is_watched();
+    if is_news {
+        let number = terminal.number.load(Ordering::Relaxed);
+        let lasted = ended.lasted.as_millis() as u64;
+        crate::journal::command_ended(state, &terminal.folder, number, ended.program, lasted);
     }
 }
 
@@ -850,6 +895,17 @@ impl Client {
         // Checked under the lock: a client that lost the terminal must not have the last word.
         if *self.terminal.holder.borrow() == self.number {
             let _ = master.resize(size);
+        }
+    }
+
+    /// Notes whether the page of this client shows the terminal. A client that has gone
+    /// or lost the terminal does not count, whatever it said last.
+    fn watch(&self, on: bool) {
+        let watched = &self.terminal.watched;
+        if on {
+            watched.store(self.number, Ordering::Relaxed);
+        } else {
+            let _ = watched.compare_exchange(self.number, 0, Ordering::Relaxed, Ordering::Relaxed);
         }
     }
 
@@ -933,6 +989,7 @@ impl Client {
                             state.terminals.remove(&self.terminal);
                             return Err(End::Removed);
                         }
+                        Ok(TerminalControl::Watching { on }) => self.watch(on),
                         Err(_) => {}
                     },
                     _ => {}

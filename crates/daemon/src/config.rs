@@ -206,6 +206,9 @@ pub struct Config {
     pub ui_dir: PathBuf,
     /// How long a terminal lives on without a client.
     pub terminal_keep: Duration,
+    /// How long a command in a terminal has to take for its end to be told. Only tests
+    /// change it.
+    pub terminal_notice_after: Duration,
     /// Screen Sharing of this Mac. Only tests change it, and never to another host.
     pub screen_addr: SocketAddr,
     /// Whether notifications may be sent to this address. Only tests change it.
@@ -319,6 +322,7 @@ impl Config {
             env_file: None,
             ui_dir: path("UI_DIR", cwd.join("dist")),
             terminal_keep: parse_keep(get("COCKPIT_TERMINAL_KEEP_MINUTES").as_deref())?,
+            terminal_notice_after: Duration::from_secs(30),
             screen_addr: parse_screen(get("SCREEN_ADDR").as_deref())?,
             push_service: push::is_known_service,
             disk: crate::mac::disk,

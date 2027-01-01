@@ -1,6 +1,7 @@
 //! What happened while nobody was looking: runs that ended, chats that began to wait, steps
-//! of Brain tasks, scheduled prompts and updates. Kept here, so that a device that was away
-//! can ask for it. The file has names and titles only, never what was said in a chat.
+//! of Brain tasks, scheduled prompts, long commands in terminals and updates. Kept here, so
+//! that a device that was away can ask for it. The file has names and titles only, never
+//! what was said in a chat.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -10,7 +11,10 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Query, State, rejection::QueryRejection},
+    extract::{
+        Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     routing::get,
 };
 use protocol::{
@@ -23,7 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     folders,
-    routes::{Reply, blocking, parsed},
+    routes::{ApiFailure, Reply, blocking, not_saved, parsed},
     state::{AppState, Shared, lock, now_ms, read_private, write_private},
 };
 
@@ -58,6 +62,7 @@ fn subject(what: &Happened) -> Option<String> {
         Happened::Question { chat, .. } => Some(format!("question {}", chat.session_id)),
         Happened::Step { step_id, .. } => Some(format!("step {step_id}")),
         Happened::Scheduled { job_id, .. } => Some(format!("job {job_id}")),
+        Happened::Terminal { folder, number, .. } => Some(format!("terminal {number} {folder:?}")),
         _ => None,
     }
 }
@@ -121,6 +126,14 @@ impl Journal {
     fn installed(&self, host: &str, commit: &str) -> Option<String> {
         let mut saved = lock(&self.saved);
         saved.installed.insert(host.to_owned(), commit.to_owned())
+    }
+
+    fn notices(&self) -> Notices {
+        lock(&self.saved).notices
+    }
+
+    fn set_notices(&self, notices: Notices) {
+        lock(&self.saved).notices = notices;
     }
 
     /// What was noted after `since_ms`, the newest first.
@@ -264,6 +277,29 @@ pub(crate) fn scheduled(state: &Shared, job: &Job, run: &JobRun) {
             },
             session_id: sent,
             due_ms,
+        })
+    });
+}
+
+/// A command in a terminal has ended after a long time, and no page showed it. All devices
+/// are told, unless that is turned off.
+pub(crate) fn command_ended(
+    state: &Shared,
+    folder: &Option<String>,
+    number: u32,
+    program: String,
+    duration_ms: u64,
+) {
+    if state.journal.notices().terminal {
+        crate::push::command_ended(state, folder.as_deref(), number, &program, duration_ms);
+    }
+    let folder = folder.clone();
+    note(state, move |_| {
+        Some(Happened::Terminal {
+            folder,
+            number,
+            program,
+            duration_ms,
         })
     });
 }
@@ -479,6 +515,7 @@ fn folder(what: &Happened) -> Option<&str> {
     match what {
         Happened::Run { chat, .. } | Happened::Question { chat, .. } => Some(&chat.folder),
         Happened::Step { folder, .. } | Happened::Scheduled { folder, .. } => Some(folder),
+        Happened::Terminal { folder, .. } => folder.as_deref(),
         _ => None,
     }
 }
@@ -512,8 +549,34 @@ fn still_asks(state: &AppState, id: Uuid, question: &str) -> bool {
         || state.outside.of(id).iter().any(|open| open.id == question)
 }
 
+/// `GET /api/journal/notices`
+async fn notices(State(state): State<Shared>) -> Json<Notices> {
+    Json(state.journal.notices())
+}
+
+/// `PUT /api/journal/notices`
+async fn set_notices(
+    State(state): State<Shared>,
+    body: Result<Json<Notices>, JsonRejection>,
+) -> Reply<Notices> {
+    let Json(wanted) = body.map_err(|e| ApiFailure(e.status(), e.body_text()))?;
+    blocking(move || {
+        let _role = state.work_blocking()?;
+        let before = state.journal.notices();
+        state.journal.set_notices(wanted);
+        if let Err(e) = state.journal.persist() {
+            state.journal.set_notices(before);
+            return Err(not_saved("journal.json", &e));
+        }
+        Ok(Json(wanted))
+    })
+    .await?
+}
+
 pub fn router() -> Router<Shared> {
-    Router::new().route("/api/journal", get(list))
+    Router::new()
+        .route("/api/journal", get(list))
+        .route("/api/journal/notices", get(notices).put(set_notices))
 }
 
 #[cfg(test)]

@@ -1645,6 +1645,11 @@ pub enum TerminalControl {
     },
     /// Ends the shell and what runs in it.
     Close,
+    /// Whether the user can see this terminal on this connection now. Until it says so,
+    /// nobody does. What ends in a terminal that is seen needs no notification.
+    Watching {
+        on: bool,
+    },
 }
 
 /// Text frames from the daemon. All but `Attached` are the last one on their socket. The
@@ -1846,6 +1851,9 @@ mod tests {
     fn terminal_wire_shapes() {
         let close: TerminalControl = serde_json::from_value(json!({"type":"close"})).unwrap();
         assert_eq!(close, TerminalControl::Close);
+        let seen: TerminalControl =
+            serde_json::from_value(json!({"type":"watching","on":true})).unwrap();
+        assert_eq!(seen, TerminalControl::Watching { on: true });
         for (event, shape) in [
             (
                 TerminalEvent::Attached { id: "x".into() },

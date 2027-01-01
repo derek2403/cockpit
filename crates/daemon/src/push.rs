@@ -268,6 +268,26 @@ pub(crate) fn tell(state: &Web, notice: Value) {
     });
 }
 
+/// A command in a terminal has ended, which nobody saw. Whether it succeeded is not known,
+/// so the words do not say.
+pub(crate) fn command_ended(
+    state: &Shared,
+    folder: Option<&str>,
+    terminal: u32,
+    program: &str,
+    lasted_ms: u64,
+) {
+    let program: String = program.chars().take(40).collect();
+    let place = folder.unwrap_or("All projects");
+    let lasted = protocol::span_words(lasted_ms);
+    let notice = json!({
+        "title": format!("{program} finished"),
+        "body": format!("{place} \u{b7} {lasted}"),
+        "folder": folder, "terminal": terminal,
+    });
+    tell(&Web::Active(state.clone()), notice);
+}
+
 pub fn question(state: &Shared, folder: &str, id: Uuid, question: &str, title: Option<String>) {
     announce(state, folder, id, title, false, Some(question.to_owned()));
 }

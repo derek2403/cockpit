@@ -17,6 +17,8 @@ use tokio_tungstenite::{
     tungstenite::{Message, client::IntoClientRequest},
 };
 
+mod finished;
+
 const TOKEN: &str = "0123456789abcdef-test-token-0123456789";
 const OTHER_TOKEN: &str = "fedcba9876543210-test-token-0123456789";
 const CONTACT: &str = "https://cockpit.example";
@@ -95,6 +97,15 @@ fn disk(home: &Path) -> Option<(u64, u64)> {
 
 impl Cockpit {
     async fn start(home: &Path, token: &'static str, any_service: bool) -> Self {
+        Self::start_with(home, token, any_service, |_| ()).await
+    }
+
+    async fn start_with(
+        home: &Path,
+        token: &'static str,
+        any_service: bool,
+        change: impl FnOnce(&mut Config),
+    ) -> Self {
         let at = |path: &str| home.join(path).to_str().unwrap().to_owned();
         let mut config = Config::from_lookup(home, |key| {
             Some(match key {
@@ -117,6 +128,7 @@ impl Cockpit {
         if any_service {
             config.push_service = |endpoint| endpoint.host() == Some("127.0.0.1");
         }
+        change(&mut config);
         let daemon = Daemon::start(config).await.unwrap();
         Self {
             address: daemon.addresses[0].to_string(),
