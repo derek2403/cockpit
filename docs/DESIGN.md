@@ -211,6 +211,19 @@ told why it asks, nor the id of the call.
   `logs/update.log`. An executable `after-update` beside `env` runs afterwards, for steps
   that belong to one Mac only. A page compares the name of its script with the one its server
   has now, and offers to reload.
+- **An update of the screen alone interrupts nothing.** `update/kind.rs` sorts the files that differ
+  between the installed commit and `main`. `crates/ui/` and `Trunk.toml` are the screen; `docs/`,
+  `.github/`, the guides and the license at the top are documentation. The daemon is built from none
+  of them: it has no build script and includes only files below `crates/daemon/src`. Any other path,
+  also an unknown one, and any doubt of Git means a full update. `GET /api/update` says which `kind`
+  it is: `full`, `screen` or `docs`. For the screen, `deploy/install.sh --ui-only` builds only the
+  page, swaps the folder and writes the commit to `state/source`. The daemon goes on, and
+  `UpdateChanged` makes open pages look for a new script: the one that started the update reloads,
+  the others offer it, and drafts are kept. For documentation only the commit is noted. Each kind of
+  build has its own marker in `target`, so a build of the page is never installed as a full one.
+- **The server tells when the Mac is silent.** After 3 minutes if the Mac was at work, else after 30,
+  once for each outage. Only where Take over is offered. See
+  [FALLBACK.md](FALLBACK.md#when-the-mac-does-not-answer).
 
 ### Brain rooms
 

@@ -198,6 +198,33 @@ On a paired host, authenticated `GET /api/host` includes `peer_url` and `peer_la
 the local time of the last valid reply in Unix milliseconds, or null until the first reply
 since startup. Public `/api/health` gives the host kind and omits the role.
 
+### When the Mac does not answer
+
+The role poll of the peer asks with `?full=true`, and an active host adds `work` to that answer: how
+many `chats`, `steps` of Brain and `terminals` with a program are at work. An older daemon sends none,
+which counts as idle.
+
+A server on standby with Take over switched on sends one notification, "The Mac does not answer",
+to the devices signed in to it. It says for how long, what was running and how old the last good
+copy is, and opens the page with Take over.
+
+| The last answer said | Told after | Constant in `host/alert.rs` |
+|---|---|---|
+| something was running | 3 minutes | `BUSY` |
+| nothing was running | 30 minutes, as a Mac that goes to sleep idle is normal | `IDLE` |
+
+- Each outage is told once, also across a restart of the server. When the Mac answers again after
+  that, one more notification says "The Mac is back". After a Take over there is none.
+- The server cannot tell a Mac that is down from a connection that is. It does not count time in
+  which it slept itself.
+- The switch "Tell me when the Mac stops answering" on the standby page is on by default
+  (`PUT /api/host/alert` with `{"on": false}`). Below it, each device allows notifications for itself:
+  a device that gets them from the Mac does not get them from the server by that.
+- The choice and the outage are in `push.peer.json` in the server's state folder. The copies of the
+  Mac's state leave out every file there that begins with `push.`, so they do not touch it.
+- `COCKPIT_PEER_ALERT_MINUTES=3,30` sets both waits in the daemon's environment, for tests. The
+  container does not pass it on.
+
 ### Take over
 
 The button on the standby server works only with `COCKPIT_TAKE_OVER=on` in `BASE/.env`. The Mac needs
@@ -403,7 +430,9 @@ Claude Code or Codex, and the Mac is active, it does this by itself:
 
 1. It fetches the branches of `home/Developer/cockpit` into a clone in the volume and checks out the
    commit, which must be on a local branch. The Update button installs from `main`, so there it is.
-   Nothing in `home` is changed.
+   Nothing in `home` is changed. The commit also changes when the Mac installed only a new page or
+   noted new documentation without a restart. The server then builds the whole version all the same,
+   and its cockpit restarts.
 2. It builds the daemon and the page with at most 4 CPUs, and installs the two tools beside the old ones.
 3. **Start test:** the build runs with empty folders on another port. It must say that it is a server on
    standby, refuse work and serve its page. A commit from before the standby existed fails here,

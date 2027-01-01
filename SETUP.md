@@ -190,6 +190,9 @@ up as above. In your clone, on the Mac:
    On the Mac, add the line `COCKPIT_TAKE_OVER=on` to `~/.cockpit/env` and restart cockpit
    ([section 5](#5-settings)). Without it the Mac stays active, whatever the server says.
 
+   From then on the server tells your devices when the Mac stops answering. On the server's page,
+   switch on **Notify this device** on each device that should hear it.
+
 The badge on the logo shows whether you are looking at the Mac or the server. Press the logo to
 choose the other one from the list. That only changes which cockpit you look at: work moves to
 the other host only with **Take over** and **Return to Mac**.
@@ -298,6 +301,9 @@ uncommitted changes to tracked files. Your settings are kept.
 
 The new version is built while you go on working. It is installed once no chat or terminal
 is busy, as cockpit restarts for it.
+
+If only the screen changes, the dialog says so. Then the new page is installed as soon as it is
+built, cockpit does not restart, and nothing is interrupted. Other open pages offer to reload.
 
 ## 8. Uninstall
 

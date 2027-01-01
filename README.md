@@ -160,6 +160,7 @@ How to use it: [docs/BRAIN.md](docs/BRAIN.md#from-plan-to-run)
 
 - Add it to the home screen of an iPhone or iPad like an app
 - Notifications when an agent finishes or needs an answer
+- With a standby server, a notification when the Mac stops answering and when it is back
 - Come back to a running chat without losing anything
 - Light and dark mode
 
@@ -181,7 +182,8 @@ programs you already have, with your own sign-in, and reads the chats they save.
 only while it has work to do. The Codex server starts on demand and closes when idle.
 
 cockpit can update itself from the page. It builds the new version while chats go on, and installs
-it once nothing is running.
+it once nothing is running. An update that changes only the screen installs right away, without a
+restart.
 
 The interface is Rust too, compiled to WebAssembly with [Leptos](https://leptos.dev).
 
