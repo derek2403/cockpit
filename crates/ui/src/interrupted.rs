@@ -79,9 +79,11 @@ pub fn InterruptedChats() -> impl IntoView {
             dialog.close();
         }
     });
+    let dictated = Memo::new(move |_| cockpit.voice.has_kept_elsewhere());
     view! {
-        <Show when=move || count.get() != 0 || cockpit.schedule.missed()>
+        <Show when=move || count.get() != 0 || cockpit.schedule.missed() || dictated.get()>
             <div class="interrupted-bar">
+            <crate::voice::KeptElsewhere />
             <Show when=move || cockpit.schedule.missed()>
                 <button type="button" aria-haspopup="dialog" on:click=move |_|cockpit.schedule.review(cockpit)>"Overdue schedules"</button>
             </Show>
@@ -91,7 +93,7 @@ pub fn InterruptedChats() -> impl IntoView {
                     1 => "1 interrupted chat".into(),
                     n => format!("{n} interrupted chats"),
                 }}
-                {move || (!cockpit.schedule.missed()).then_some(" · Review")}
+                {move || (!cockpit.schedule.missed() && !dictated.get()).then_some(" · Review")}
             </button>
             </Show>
             </div>
