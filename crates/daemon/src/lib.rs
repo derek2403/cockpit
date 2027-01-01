@@ -63,6 +63,7 @@ pub mod ui;
 mod update;
 pub mod uploads;
 pub mod usage;
+mod voice;
 pub mod wake;
 pub mod watcher;
 pub mod windows;

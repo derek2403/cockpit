@@ -76,7 +76,8 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<Upload>), ApiFailure> {
     let host = state.config.host;
     let _slot = SLOTS.acquire().await.map_err(|_| storage_failed(host))?;
-    let image = receive(&headers, body).await?;
+    let too_large = format!("a file can have at most {} MB", MAX_UPLOAD_BYTES >> 20);
+    let image = receive(&headers, body, MAX_UPLOAD_BYTES, &too_large).await?;
     let ext = if let Some(name) = options.name {
         format!("file.{}", safe_name(&name))
     } else {
@@ -156,17 +157,19 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Reads the body, but never keeps more than an image may have. Slightly larger ones are
+/// Reads the body, but never keeps more than `limit`. Slightly larger ones are
 /// read to the end: a browser that is still sending would not see the answer.
-async fn receive(headers: &HeaderMap, mut body: Body) -> Result<Vec<u8>, ApiFailure> {
-    let too_large = || {
-        let text = format!("a file can have at most {} MB", MAX_UPLOAD_BYTES >> 20);
-        ApiFailure(StatusCode::PAYLOAD_TOO_LARGE, text)
-    };
+pub(crate) async fn receive(
+    headers: &HeaderMap,
+    mut body: Body,
+    limit: usize,
+    too_large: &str,
+) -> Result<Vec<u8>, ApiFailure> {
+    let too_large = || ApiFailure(StatusCode::PAYLOAD_TOO_LARGE, too_large.to_owned());
     let announced = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
-    if announced.is_some_and(|len| len > 2 * MAX_UPLOAD_BYTES) {
+    if announced.is_some_and(|len| len > 2 * limit) {
         return Err(too_large());
     }
     let (mut image, mut len) = (Vec::new(), 0);
@@ -182,16 +185,16 @@ async fn receive(headers: &HeaderMap, mut body: Body) -> Result<Vec<u8>, ApiFail
             continue;
         };
         len += data.len();
-        if len <= MAX_UPLOAD_BYTES {
+        if len <= limit {
             image.extend_from_slice(&data);
         } else {
             image = Vec::new();
         }
-        if len > 2 * MAX_UPLOAD_BYTES {
+        if len > 2 * limit {
             break;
         }
     }
-    if len > MAX_UPLOAD_BYTES {
+    if len > limit {
         return Err(too_large());
     }
     Ok(image)

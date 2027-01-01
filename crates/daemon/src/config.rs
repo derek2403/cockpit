@@ -40,6 +40,7 @@ const OWN_KEYS: &[&str] = &[
     "UI_DIR",
     "COCKPIT_TERMINAL_KEEP_MINUTES",
     "SCREEN_ADDR",
+    "COCKPIT_SPEECH_BIN",
 ];
 
 /// Adapt daemon messages only. Pass paths, command output and agent replies through unchanged.
@@ -197,6 +198,10 @@ pub struct Config {
     pub permission_mode: Option<String>,
     /// The only `tailscale` to use. Without it the usual places are searched.
     pub tailscale_bin: Option<PathBuf>,
+    /// Turns speech into text. The installer puts it beside this program, if it can be built.
+    pub speech_bin: Option<PathBuf>,
+    /// How long it may take for one recording. Only tests change it.
+    pub speech_limit: Duration,
     pub state_dir: PathBuf,
     /// The program that looks for secrets before commits of agents and in terminals, which is
     /// this one. `None` if that is switched off.
@@ -313,6 +318,12 @@ impl Config {
             claude_bin: find_executable(get("CLAUDE_BIN"), get("PATH"), &home, cwd)?,
             permission_mode,
             tailscale_bin: get("TAILSCALE_BIN").map(|bin| cwd.join(bin)),
+            speech_bin: optional_path("COCKPIT_SPEECH_BIN").or_else(|| {
+                let own = std::env::current_exe().ok()?;
+                Some(own.with_file_name("cockpit-speech"))
+            }),
+            // Ten minutes of speech take a few seconds.
+            speech_limit: Duration::from_secs(120),
             state_dir: path("COCKPIT_STATE_DIR", home.join(".cockpit")),
             commit_checker: match get(secrets::SWITCH).as_deref() {
                 None | Some("on") => std::env::current_exe().ok(),
