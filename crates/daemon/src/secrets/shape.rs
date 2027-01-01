@@ -155,6 +155,16 @@ pub fn name(name: &str) -> Name {
     }
 }
 
+/// Whether it is surely a name, and not a piece of a key that has a word such as `sk` in it by
+/// chance. Names are shown and values never, so it errs on the side of a value.
+pub fn can_be_shown(name: &str) -> bool {
+    let words = words(name);
+    let digits = name.bytes().filter(u8::is_ascii_digit).count();
+    // The letters of a key change between small and capital all the time.
+    let is_mixed = words.len() >= 4 && name.len() < words.len() * 3;
+    name.len() <= 64 && digits <= 4 && !is_mixed
+}
+
 /// Whether the name speaks of a key or a password, and not only of a token or a signer, which on
 /// a blockchain have addresses that look like keys.
 pub fn names_key(name: &str) -> bool {

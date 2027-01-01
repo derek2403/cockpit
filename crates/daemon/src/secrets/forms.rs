@@ -83,6 +83,8 @@ const MARKED: [Marked; 24] = [
 ];
 const PEM_BEGIN: &str = "-----BEGIN ";
 const PEM_END: &str = "PRIVATE KEY-----";
+/// The words in it.
+const PEM_KIND: &str = "PRIVATE KEY";
 const PEM_KEY: &str = "private key";
 const HEX_KEY: &str = PEM_KEY;
 const SOLANA_KEY: &str = "Solana secret key";
@@ -108,6 +110,8 @@ const MAX_ARRAY: usize = 640;
 /// How far before a value its name is looked for.
 const NAME_REACH: usize = 80;
 const NAMES: usize = 4;
+/// Stands for a name that may be part of another value, and so is not shown.
+const UNSURE: &str = "a variable";
 
 /// How many bytes from the start are all `is`.
 fn run(text: &str, is: fn(u8) -> bool) -> usize {
@@ -121,15 +125,21 @@ fn begins_word(line: &str, at: usize) -> bool {
 
 fn by_mark(line: &str, found: &mut Vec<Found>) {
     for mark in &MARKED {
+        // Not again from within the same one, or a long line would take forever.
+        let mut end = 0;
         for (at, _) in line.match_indices(mark.start) {
+            if at < end || !begins_word(line, at) {
+                continue;
+            }
             let body = &line[at + mark.start.len()..];
             let length = run(body, mark.body);
+            end = at + mark.start.len() + length;
             let fits = if mark.exact {
                 length == mark.least
             } else {
                 length >= mark.least
             };
-            if fits && begins_word(line, at) && !shape::is_placeholder(&body[..length]) {
+            if fits && !shape::is_placeholder(&body[..length]) {
                 found.push((SecretKind::Key, mark.name.into()));
             }
         }
@@ -140,12 +150,12 @@ fn by_mark(line: &str, found: &mut Vec<Found>) {
 /// The key itself follows, on this line or on the next ones.
 pub fn pem_begin(line: &str) -> Option<usize> {
     line.match_indices(PEM_BEGIN).find_map(|(at, _)| {
-        let rest = &line[at + PEM_BEGIN.len()..];
-        let end = rest.find(PEM_END)?;
+        let begin = at + PEM_BEGIN.len();
         // Such as `RSA ` or `OPENSSH `, and nothing else.
-        let is_sort = |b: u8| b.is_ascii_uppercase() || b == b' ';
-        (end <= 30 && rest[..end].bytes().all(is_sort))
-            .then(|| at + PEM_BEGIN.len() + end + PEM_END.len())
+        let sort = run(&line[begin..], |b| b.is_ascii_uppercase() || b == b' ');
+        let end = (begin + sort).checked_sub(PEM_KIND.len())?;
+        (end >= begin && sort <= 30 + PEM_KIND.len() && line[end..].starts_with(PEM_END))
+            .then(|| end + PEM_END.len())
     })
 }
 
@@ -158,11 +168,13 @@ pub fn has_pem_body(text: &str) -> bool {
 }
 
 fn web_tokens(line: &str, found: &mut Vec<Found>) {
+    let mut end = 0;
     for (at, _) in line.match_indices("eyJ") {
-        if !begins_word(line, at) {
+        if at < end || !begins_word(line, at) {
             continue;
         }
         let head = run(&line[at..], word);
+        end = at + head;
         let Some(rest) = line[at + head..].strip_prefix('.') else {
             continue;
         };
@@ -249,7 +261,15 @@ fn names_before(line: &str, at: usize) -> Vec<&str> {
     let before = &line[from..at];
     // Another value of the same list or statement has a name of its own.
     let before = before.rsplit([',', ';']).next().unwrap_or(before);
-    let is_name = |part: &&str| part.bytes().any(|b| b.is_ascii_alphabetic());
+    // So has the value of an option, and what stands before it may be a password.
+    let is_option = |at: &usize| {
+        let next = before.as_bytes().get(at + 2);
+        next.is_some_and(|b| b.is_ascii_alphabetic() || *b == b'-')
+    };
+    let options = before.match_indices(" -").map(|(at, _)| at);
+    let before = &before[options.filter(is_option).last().unwrap_or(0)..];
+    let is_name =
+        |part: &&str| part.bytes().any(|b| b.is_ascii_alphabetic()) && !shape::looks_random(part);
     let parts = before.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'));
     let names: Vec<&str> = parts.filter(is_name).collect();
     names[names.len().saturating_sub(NAMES)..].to_vec()
@@ -267,9 +287,12 @@ fn values(line: &str, is_settings: bool) -> Vec<Value<'_>> {
     let bytes = line.as_bytes();
     let mut at = 0;
     let mut bare = is_settings;
+    // Those of a kind that is not closed any more, such as all of `\"a\": \"b\"`. To look for the
+    // end again from each of them would take forever in a long line.
+    let mut unclosed = Vec::new();
     while at < bytes.len() {
         let byte = bytes[at];
-        if matches!(byte, b'"' | b'\'' | b'`') {
+        if matches!(byte, b'"' | b'\'' | b'`') && !unclosed.contains(&byte) {
             let mut end = at + 1;
             while end < bytes.len() && bytes[end] != byte {
                 end += if bytes[end] == b'\\' { 2 } else { 1 };
@@ -280,6 +303,8 @@ fn values(line: &str, is_settings: bool) -> Vec<Value<'_>> {
                     at,
                 });
                 at = end;
+            } else {
+                unclosed.push(byte);
             }
         } else if bare && (byte == b'=' || (byte == b':' && bytes.get(at + 1) == Some(&b' '))) {
             // Only the first one: the rest belongs to the value.
@@ -338,7 +363,12 @@ fn by_name(line: &str, is_settings: bool, found: &mut Vec<Found>) {
                 found.push((SecretKind::Key, HEX_KEY.into()));
             }
         } else if shape::looks_random(text) {
-            found.push((SecretKind::Assigned, (*name).to_owned()));
+            let name = if shape::can_be_shown(name) {
+                name
+            } else {
+                UNSURE
+            };
+            found.push((SecretKind::Assigned, name.to_owned()));
         }
     }
 }
@@ -607,5 +637,57 @@ mod tests {
         );
         assert!(keys(&format!("const signature = {array};")).is_empty());
         assert!(keys(&format!("[{}]", bytes[..32].join(","))).is_empty());
+    }
+
+    #[test]
+    fn another_value_is_never_shown_as_a_name() {
+        let value = random(33);
+        for (line, other) in [
+            (format!("run \"sk-{}\" \"{value}\"", random(48)), random(48)),
+            (
+                format!("go key-{} \"{value}\"", random_hex(32)),
+                random_hex(32),
+            ),
+            (
+                format!("curl -u admin:MySecret -d \"{value}\""),
+                "MySecret".into(),
+            ),
+            // A piece of a key with `Sk` in it, as it is cut at a `+`.
+            (
+                format!("A=\"x+aQ9Sk8Zt4LmW+y\" B=\"{value}\""),
+                "aQ9Sk8Zt4LmW".into(),
+            ),
+            (
+                format!("A=\"x+aQwSkRtZbLmW+y\" B=\"{value}\""),
+                "aQwSkRtZbLmW".into(),
+            ),
+        ] {
+            for (_, name) in find(&line, false) {
+                assert!(!name.contains(&other[..8]), "{name}");
+            }
+        }
+        // The value itself is still found.
+        let found = find(&format!("api-key: \"{value}\""), false);
+        assert_eq!(found, [(SecretKind::Assigned, "api-key".into())]);
+    }
+
+    #[test]
+    fn long_lines_take_no_time() {
+        for part in [
+            "{\\\"a\\\":\\\"b\\\"}",
+            "AIza",
+            "sk-ant-",
+            "eyJ-",
+            "-----BEGIN ",
+            "http://a.b/c ",
+            "Bearer ",
+            "[",
+        ] {
+            let line = part.repeat((1 << 20) / part.len());
+            let begin = std::time::Instant::now();
+            find(&line, true);
+            // Without care it is minutes.
+            assert!(begin.elapsed().as_secs() < 10, "{part}");
+        }
     }
 }
