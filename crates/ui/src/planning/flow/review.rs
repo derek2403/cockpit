@@ -144,7 +144,12 @@ fn Branch(br: BoardRoom, cluster: ClusterBranch, into: String) -> impl IntoView 
                     <span><Icon glyph=Glyph::Branch />{cluster.branch.clone()}</span>
                 })}
             </div>
-            {(!is_gone).then(|| view! { <p class="flow-review-work">{work(&cluster)}</p> })}
+            {(!is_gone).then(|| view! {
+                <div class="flow-review-work">
+                    <span>{work(&cluster)}</span>
+                    <button type="button" class="button is-small" on:click=show>"See changes"</button>
+                </div>
+            })}
             {lines.into_iter().map(|(tone, line)| view! {
                 <p class=format!("flow-review-line {}", tone.class())><Icon glyph=tone.glyph() /><span>{line}</span></p>
             }).collect_view()}
@@ -170,9 +175,6 @@ fn Branch(br: BoardRoom, cluster: ClusterBranch, into: String) -> impl IntoView 
                         {(beyond > 0).then(|| view! { <li class="muted">{format!("and {}", plural(beyond as u32, "more file"))}</li> })}
                     </ul>
                 </details>
-            })}
-            {(!is_gone).then(|| view! {
-                <button type="button" class="button is-small" on:click=show>"See changes"</button>
             })}
         </li>
     }
@@ -249,7 +251,7 @@ pub(super) fn Review(br: BoardRoom) -> impl IntoView {
                         view! {
                             <p>{format!("The branches go into {into} one after the other, in this order. Nothing is changed before you press Merge branches.")}</p>
                             {review.blocked.clone().map(|why| view! { <p class="error-box" role="alert">{why}</p> })}
-                            <ul class="flow-branches flow-review-list">
+                            <ul class="flow-review-list">
                                 {review.clusters.into_iter().map(|cluster| view! {
                                     <Branch br=br cluster=cluster into=into.clone() />
                                 }).collect_view()}

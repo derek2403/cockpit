@@ -21,15 +21,16 @@
 .flow-branches span { display: flex; flex: none; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); font-size: var(--size-meta); }
 /* What a merge would do: a row for each branch, with what keeps it out in words. */
 .dialog.flow-review { width: min(580px, calc(100vw - 24px)); }
-.flow-review-list { display: grid; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-block); }
-.flow-review-list > li { display: grid; gap: 6px; justify-items: start; min-width: 0; padding: 10px 12px; }
+.flow-review-list { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: var(--radius-block); }
+.flow-review-list > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; padding: 10px 12px; }
 .flow-review-list > li + li { border-top: 1px solid var(--line); }
 .flow-review-name { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; }
 .flow-review-name b { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flow-review-name span { display: flex; align-items: center; gap: 5px; min-width: 0; margin-left: auto; color: var(--muted); font-size: var(--size-meta); overflow-wrap: anywhere; }
 .flow-review-name span .icon { flex: none; }
-.flow-review-work { color: var(--muted); font-size: var(--size-meta); font-variant-numeric: tabular-nums; }
+.flow-review-work { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; color: var(--muted); font-size: var(--size-meta); font-variant-numeric: tabular-nums; }
 .flow-review-line { display: flex; align-items: flex-start; gap: 7px; font-size: var(--size-meta); line-height: 18px; }
+.flow-review-line span { min-width: 0; overflow-wrap: anywhere; }
 .flow-review-line .icon { flex: none; margin-top: 2px; color: var(--muted); }
 .flow-review-line.is-good .icon { color: var(--ok); }
 .flow-review-line.is-waiting { color: var(--high); }
@@ -169,6 +170,9 @@
 }
 @container (max-width: 365px) {
   .flow-head .button .icon { display: none; }
+}
+@media (pointer: fine) {
+  .flow-review .flow-review-work .button { height: 28px; min-height: 0; }
 }
 @media (pointer: coarse) {
   .flow-review-more > summary { min-height: 40px; }
