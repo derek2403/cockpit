@@ -12,7 +12,9 @@ use wasm_bindgen_futures::spawn_local;
 use web_sys::HtmlElement;
 
 use crate::api::{Link, LinkEvent};
-use crate::dom::{idle, listen, load_script, media, now_ms, on_resize, on_wake, sleep, storage};
+use crate::dom::{
+    idle, is_hidden, listen, load_script, media, now_ms, on_resize, on_wake, sleep, storage,
+};
 use crate::icons::{Glyph, Icon};
 use crate::keyrow::{KeyRow, KeyRowButton};
 use crate::route::encode;
@@ -645,6 +647,23 @@ fn Screen(tab: Tab, ctrl: RwSignal<bool>) -> impl IntoView {
         let link = connect(cockpit, tab, &new, want);
         new.link.replace(Some(link));
         focus();
+    });
+
+    // Nobody has to be told about the end of a command that is in sight.
+    let visible = RwSignal::new(!is_hidden());
+    listen(&document(), "visibilitychange", move |_| {
+        visible.set(!is_hidden())
+    });
+    let state = tab.state.clone();
+    Effect::new(move || {
+        // After every connection, as the daemon forgets it with the last one.
+        let on = visible.get() && tabs.is_in_sight(cockpit, key);
+        if state.get() == State::Running
+            && let Some(shell) = shell()
+            && let Some(link) = &*shell.link.borrow()
+        {
+            send_control(link, &TerminalControl::Watching { on });
+        }
     });
 
     Effect::new(move || {

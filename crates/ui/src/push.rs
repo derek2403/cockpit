@@ -3,7 +3,7 @@
 
 use js_sys::{JSON, Reflect};
 use leptos::prelude::*;
-use protocol::{PushKey, PushTarget};
+use protocol::{Notices, PushKey, PushTarget};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use wasm_bindgen::prelude::*;
@@ -175,15 +175,41 @@ async fn test(settings: &Settings) -> Result<(), String> {
     send(settings, "POST", "/api/push/test", json(&target)).await
 }
 
+/// The terminal in the address with which a notification has opened the page, which goes
+/// from there: `/?terminal=2#/app`.
+fn terminal_in_address() -> Option<u32> {
+    let location = window().location();
+    let search = location.search().ok()?;
+    let number = terminal_in(&search)?;
+    let rest = location.pathname().ok()? + &location.hash().ok()?;
+    let history = window().history().ok()?;
+    let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&rest));
+    Some(number)
+}
+
+fn terminal_in(search: &str) -> Option<u32> {
+    search.strip_prefix("?terminal=")?.parse().ok()
+}
+
 /// Renews the subscription, as browser and daemon can both lose it, and opens the chat of
 /// a notification that was clicked.
 pub fn watch(cockpit: Cockpit) {
+    if let Some(number) = terminal_in_address() {
+        let folder = cockpit.route.with_untracked(|route| route.folder.clone());
+        cockpit.tabs.show_number(cockpit, folder, number);
+    }
     let Some(workers) = workers() else { return };
     listen(&workers, "message", move |event| {
         let event: MessageEvent = event.unchecked_into();
-        let chat = Reflect::get(&event.data(), &"chat".into()).ok();
+        let field = |name: &str| Reflect::get(&event.data(), &name.into()).ok();
+        let terminal = field("terminal").and_then(|number| number.as_f64());
+        let chat = field("chat");
         let route = chat.and_then(|chat| chat.as_string());
         let route = route.map(|fragment| Route::parse(&fragment));
+        if let (Some(route), Some(number)) = (&route, terminal) {
+            let folder = route.folder.clone();
+            return cockpit.tabs.show_number(cockpit, folder, number as u32);
+        }
         if let Some(Route {
             folder: Some(folder),
             session,
@@ -263,6 +289,7 @@ pub fn PushChoice() -> impl IntoView {
             <Show when=move || on.get()>
                 <button type="button" class="button is-small" disabled=busy on:click=try_it>"Send a test"</button>
             </Show>
+            <Show when=move || on.get()><TerminalChoice /></Show>
             <p id="push-note" class="muted" role="status">
                 {move || said.get().or(missing.map(Into::into))}
             </p>
@@ -270,9 +297,63 @@ pub fn PushChoice() -> impl IntoView {
     }
 }
 
+/// Whether the end of a long command in a terminal is told. The daemon decides what it
+/// sends, so this is one choice for all devices.
+#[component]
+fn TerminalChoice() -> impl IntoView {
+    const PATH: &str = "/api/journal/notices";
+    let cockpit = use_cockpit();
+    // Not known with a daemon that cannot do it, and then there is no switch.
+    let notices = RwSignal::new(None::<Notices>);
+    let error = RwSignal::new(None::<String>);
+    let ask = move |wanted: Option<Notices>| {
+        let settings = cockpit.settings.get_value();
+        spawn_local(async move {
+            let method = if wanted.is_some() { "PUT" } else { "GET" };
+            match send(&settings, method, PATH, wanted.and_then(|w| json(&w))).await {
+                Ok(now) => drop(notices.try_set(Some(now))),
+                Err(message) if wanted.is_some() => drop(error.try_set(Some(message))),
+                Err(_) => {}
+            }
+        });
+    };
+    ask(None);
+    let toggle = move |_| {
+        error.set(None);
+        let terminal = notices.with_untracked(|now| now.is_some_and(|now| !now.terminal));
+        ask(Some(Notices { terminal }));
+    };
+    view! {
+        <Show when=move || notices.with(Option::is_some)>
+            <button
+                type="button"
+                class="switch-row"
+                role="switch"
+                aria-checked=move || notices.get().is_some_and(|now| now.terminal).to_string()
+                on:click=toggle
+            >
+                <span class="switch-text">
+                    <b>"Also when a long terminal command finishes"</b>
+                    <span>"After 30 seconds or more, if no device shows it. Counts for all your devices."</span>
+                </span>
+                <span class="switch"></span>
+            </button>
+        </Show>
+        {move || error.get().map(|text| view! { <p class="is-error" role="alert">{text}</p> })}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notification_names_a_terminal() {
+        assert_eq!(terminal_in("?terminal=3"), Some(3));
+        for other in ["", "?", "?terminal=", "?terminal=x", "?terminal=-1", "?a=3"] {
+            assert_eq!(terminal_in(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn what_is_missing() {

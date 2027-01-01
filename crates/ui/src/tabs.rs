@@ -22,6 +22,9 @@ use crate::terminal::Shell;
 /// What the daemon starts.
 const SHELL: &str = "zsh";
 
+/// The panel with the folders lies over the page there. As in app.rs and app.css.
+const NARROW: &str = "(max-width: 800px)";
+
 /// A folder, or `None` for the directory that holds all of them.
 pub type Place = Option<String>;
 
@@ -306,6 +309,8 @@ pub struct Tabs {
     all: RwSignal<Vec<Tab>>,
     front: RwSignal<HashMap<Place, u32>>,
     request: RwSignal<Option<Request>>,
+    /// The number of a terminal that is to come to the front in this folder.
+    wanted: RwSignal<Option<(Place, u32)>>,
     /// The folder on screen since the free terminals were last taken.
     visited: StoredValue<Option<Place>>,
     /// Whether the terminals from before a reload have been taken back.
@@ -327,6 +332,7 @@ impl Tabs {
             all: RwSignal::default(),
             front: RwSignal::default(),
             request: RwSignal::new(None),
+            wanted: RwSignal::new(None),
             visited: StoredValue::new(None),
             restored: StoredValue::new(false),
             ended: StoredValue::default(),
@@ -373,6 +379,15 @@ impl Tabs {
     /// Whether somebody can see what this tab prints.
     pub fn is_shown(self, cockpit: Cockpit, key: u32) -> bool {
         cockpit.drawer.get() == Drawer::Open && self.is_front(cockpit, key)
+    }
+
+    /// Like [`Self::is_shown`], and nothing lies over it.
+    pub fn is_in_sight(self, cockpit: Cockpit, key: u32) -> bool {
+        let is_covered = cockpit.file_open.get()
+            || cockpit.changes.is_open()
+            || cockpit.mac.screen_open.get()
+            || cockpit.sidebar_open.get() && media(NARROW);
+        self.is_shown(cockpit, key) && !is_covered
     }
 
     fn holds_any(self) -> bool {
@@ -574,6 +589,23 @@ impl Tabs {
         cockpit.drawer.set(Drawer::Open);
     }
 
+    /// Goes to a folder and brings its terminal with this number to the front, if that is
+    /// still there.
+    pub fn show_number(self, cockpit: Cockpit, folder: Place, number: u32) {
+        cockpit.file_open.set(false);
+        cockpit.changes.close();
+        cockpit.brain.planning.set(false);
+        self.wanted.set(Some((folder.clone(), number)));
+        if untrack(|| Self::place(cockpit)) != folder {
+            match folder {
+                Some(folder) => cockpit.navigate(folder, None, false),
+                None => cockpit.leave_folder(),
+            }
+        }
+        self.open(cockpit);
+        self.focus_after_press();
+    }
+
     /// Closes a tab, after asking if that ends more than an idle shell.
     pub fn ask_to_close(self, cockpit: Cockpit, tab: &Tab) {
         let busy = match tab.state.get_untracked() {
@@ -676,6 +708,7 @@ impl Tabs {
         let place = Self::place(cockpit);
         let open = cockpit.drawer.get() == Drawer::Open;
         let request = self.request.get();
+        let wanted = self.wanted.get();
         let Some(list) = cockpit.terminals.list() else {
             return;
         };
@@ -688,6 +721,17 @@ impl Tabs {
             if self.visited.get_value().as_ref() != Some(&place) {
                 self.visited.set_value(Some(place.clone()));
                 self.take_free(cockpit);
+            }
+            if let Some((_, number)) = wanted.filter(|(folder, _)| *folder == place) {
+                self.wanted.set(None);
+                let bar = self.bar(cockpit);
+                let is_it = |tab: &&Tab| {
+                    tab.folder == place
+                        && (tab.info).with(|i| i.as_ref().is_some_and(|i| i.number == number))
+                };
+                if let Some(tab) = bar.iter().find(is_it) {
+                    self.select(cockpit, tab);
+                }
             }
             if let Some(request) = request {
                 self.request.set(None);
