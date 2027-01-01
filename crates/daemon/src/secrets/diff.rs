@@ -2,13 +2,15 @@
 
 /// For `git diff --cached` and the like, after the options that say what to compare. The
 /// prefixes are given, as the user's settings may leave them out.
-pub const ARGS: [&str; 14] = [
+pub const ARGS: [&str; 15] = [
     "--raw",
     "-z",
     "--patch",
     "--unified=0",
     "--no-color",
     "--no-ext-diff",
+    // The user's settings may ask for lines between two changes.
+    "--inter-hunk-context=0",
     "--no-textconv",
     "--find-renames",
     "--src-prefix=a/",

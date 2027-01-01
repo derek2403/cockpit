@@ -245,3 +245,22 @@ fn a_first_commit_and_no_repository() {
     repo.git(&["add", "."]);
     assert_eq!(repo.found().len(), 1);
 }
+
+#[test]
+fn settings_of_the_user_hide_no_line() {
+    let repo = Repo::new();
+    repo.git(&["config", "diff.interHunkContext", "5"]);
+    repo.git(&["config", "diff.noprefix", "true"]);
+    repo.write("a.ts", "one\ntwo\nthree\n");
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-qm", "a"]);
+    repo.write(
+        "a.ts",
+        &format!("1\ntwo\nconst apiKey = \"{}\";\n", random(40)),
+    );
+    repo.git(&["add", "."]);
+    assert_eq!(
+        repo.found(),
+        ["a.ts:3 value of apiKey, which looks like a secret"]
+    );
+}
