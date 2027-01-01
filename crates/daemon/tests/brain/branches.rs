@@ -1,10 +1,11 @@
-//! The branches of clusters: what the review says before they are merged.
+//! The branches of clusters: what the review says before they are merged, and what
+//! becomes of their folders when the task is over.
 use std::collections::BTreeMap;
 
-use protocol::{BranchReview, Forecast};
+use protocol::{BrainSaved, BranchReview, Forecast, LeftCopy, NewSession, PlanState, Planning};
 
 use super::{
-    board::{apply_latest, git_in, in_app, init_repo, ready},
+    board::{apply_latest, checkout, git_in, in_app, init_repo, project_post, ready},
     *,
 };
 
@@ -407,4 +408,375 @@ async fn the_review_is_for_tasks_that_are_there() {
         .await
         .unwrap();
     assert_eq!(guest.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn saved(c: &Cockpit, body: Value) -> BrainSaved {
+    let reply = post(c, body).await;
+    let status = reply.status();
+    let text = reply.text().await.unwrap();
+    assert!(status.is_success(), "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn registry(c: &Cockpit) -> Vec<Value> {
+    let raw = fs::read(c.path("state/worktrees.json")).unwrap();
+    serde_json::from_slice(&raw).unwrap()
+}
+
+fn has_branch(c: &Cockpit, name: &str) -> bool {
+    !in_app(c, &["branch", "--list", name]).is_empty()
+}
+
+/// Whether the copy, its branch, its line in the registry and its open folder are there.
+async fn is_there(c: &Cockpit, copy: &NewSession, branch: &str) -> [bool; 4] {
+    let open: Vec<FolderInfo> = c.json("/api/folders").await;
+    [
+        copy_dir(c, &copy.folder).exists(),
+        has_branch(c, branch),
+        registry(c)
+            .iter()
+            .any(|tree| tree["chat"]["folder"] == copy.folder.as_str()),
+        open.iter().any(|folder| folder.name == copy.folder),
+    ]
+}
+
+fn fate<'a>(copies: &'a [LeftCopy], name: &str) -> &'a LeftCopy {
+    let mut found = copies.iter().filter(|copy| copy.name == name);
+    let copy = found.next().unwrap_or_else(|| panic!("{name}: {copies:?}"));
+    assert!(found.next().is_none());
+    copy
+}
+
+#[tokio::test]
+async fn copies_go_with_their_clusters_only_if_nothing_is_lost() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    fs::write(c.path("Developer/app/.gitignore"), ".env\nnode_modules/\n").unwrap();
+    c.git_in_app(&["add", "-A"]);
+    c.git_in_app(&["commit", "-qm", "ignore"]);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let names = [
+        "merged",
+        "unmerged",
+        "changed",
+        "new-file",
+        "hidden",
+        "ignored",
+        "busy",
+        "moved",
+        "other-chat",
+        "unlisted",
+    ];
+    let mut copies = BTreeMap::new();
+    for name in names {
+        copies.insert(name, checkout(&c, &id, name).await);
+    }
+    let dir = |name: &str| copy_dir(&c, &copies[name].folder);
+    // Work that the project has, from a chat that was used.
+    let mut ws = c.chat(&copies["merged"].session_id).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, &copies["merged"].folder, "hello").await;
+    whole_run(&mut ws).await;
+    commit(
+        &c,
+        &copies["merged"].folder,
+        &[("done.txt", "done")],
+        "Done",
+    );
+    c.git_in_app(&["merge", "-q", "--ff-only", "merged"]);
+    // Work that it lacks.
+    commit(
+        &c,
+        &copies["unmerged"].folder,
+        &[("more.txt", "more")],
+        "More",
+    );
+    fs::write(dir("changed").join("README.md"), "changed\n").unwrap();
+    fs::write(dir("new-file").join("new.txt"), "new").unwrap();
+    // A change that the status does not show.
+    let hide = ["update-index", "--assume-unchanged", "README.md"];
+    git_in(&c, &copies["hidden"].folder, &hide);
+    fs::write(dir("hidden").join("README.md"), "mine\n").unwrap();
+    fs::write(dir("ignored").join(".env"), "KEY=value").unwrap();
+    fs::create_dir(dir("ignored").join("node_modules")).unwrap();
+    fs::write(dir("ignored").join("node_modules/a.js"), "a").unwrap();
+    let busy = format!("/ws/terminal?folder={}", copies["busy"].folder);
+    let mut terminal = c.ws(&busy).await;
+    expect_output(&mut terminal, "ready> ").await;
+    git_in(&c, &copies["moved"].folder, &["switch", "-qc", "elsewhere"]);
+    // What the registry no longer holds for this cluster is not ours to remove.
+    let mut trees = registry(&c);
+    trees.retain(|tree| tree["chat"]["folder"] != copies["unlisted"].folder.as_str());
+    for tree in &mut trees {
+        if tree["chat"]["folder"] == copies["other-chat"].folder.as_str() {
+            tree["chat"]["session_id"] = json!(uuid::Uuid::new_v4().to_string());
+        }
+    }
+    fs::write(
+        c.path("state/worktrees.json"),
+        serde_json::to_vec(&trees).unwrap(),
+    )
+    .unwrap();
+
+    // Done alone, with the clusters still there, removes nothing.
+    let task = saved(&c, json!({"type":"set_done","id":id,"done":true})).await;
+    assert!(task.copies.is_empty() && task.task.members.len() == 11);
+    for name in names {
+        assert!(dir(name).exists() && has_branch(&c, name), "{name}");
+    }
+
+    let left = saved(&c, json!({"type":"delete_clusters","id":id})).await;
+    assert!(left.task.members.is_empty());
+    assert_eq!(left.copies.len(), 10);
+    let copies_left = &left.copies;
+    let why = |name: &str| {
+        let copy = fate(copies_left, name);
+        assert!(!copy.removed, "{copy:?}");
+        copy.why.clone()
+    };
+    for name in ["merged", "ignored"] {
+        let copy = fate(copies_left, name);
+        assert_eq!((copy.removed, copy.why.as_str()), (true, ""), "{name}");
+        assert_eq!(copy.branch, name);
+        assert_eq!(
+            is_there(&c, &copies[name], name).await,
+            [false; 4],
+            "{name}"
+        );
+    }
+    assert_eq!(why("unmerged"), "1 commit is not merged into main");
+    assert_eq!(why("changed"), "files in it are not committed");
+    assert_eq!(why("new-file"), "files in it are not committed");
+    assert!(why("hidden").contains("not to look"));
+    assert!(why("busy").contains("still at work"));
+    assert!(why("moved").contains("another branch"));
+    assert!(why("other-chat").contains("did not make it"));
+    assert!(why("unlisted").contains("did not make it"));
+    for name in ["unmerged", "changed", "new-file", "hidden", "busy", "moved"] {
+        assert_eq!(is_there(&c, &copies[name], name).await, [true; 4], "{name}");
+        assert!(fate(copies_left, name).words().contains("Source control"));
+    }
+    for name in ["other-chat", "unlisted"] {
+        let there = is_there(&c, &copies[name], name).await;
+        assert_eq!((there[0], there[1], there[3]), (true, true, true), "{name}");
+    }
+    assert_eq!(registry(&c).len(), 7);
+    let read = |name: &str, file: &str| fs::read_to_string(dir(name).join(file)).unwrap();
+    assert_eq!(read("changed", "README.md"), "changed\n");
+    assert_eq!(read("new-file", "new.txt"), "new");
+    assert_eq!(read("hidden", "README.md"), "mine\n");
+    assert_eq!(read("unmerged", "more.txt"), "more");
+    assert_eq!(
+        git_in(&c, &copies["moved"].folder, &["branch", "--show-current"]),
+        "elsewhere\n"
+    );
+    // The project itself is as it was.
+    assert_eq!(in_app(&c, &["status", "--porcelain"]), "");
+    assert_eq!(in_app(&c, &["branch", "--show-current"]), "main\n");
+    assert!(c.path("Developer/app/done.txt").exists());
+    drop(terminal);
+}
+
+#[tokio::test]
+async fn a_worktree_made_by_hand_is_never_removed() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    // Beside the copies and like one of them, but made without cockpit.
+    let beside = c.path("Cockpit Worktrees");
+    fs::create_dir_all(&beside).unwrap();
+    for (name, path) in [
+        ("hand", beside.join("hand-0123456789")),
+        ("apart", c.path("Developer/apart")),
+    ] {
+        c.git_in_app(&["worktree", "add", "-q", "-b", name, path.to_str().unwrap()]);
+    }
+    let mut members = vec![];
+    for (name, path) in [
+        ("hand", beside.join("hand-0123456789")),
+        ("apart", c.path("Developer/apart")),
+    ] {
+        let opened = c.post_folder(json!({"path": path})).await;
+        let folder: FolderInfo = opened.error_for_status().unwrap().json().await.unwrap();
+        project_post(&c, &format!("{}/trust", folder.name), json!({})).await;
+        let chat = uuid::Uuid::new_v4().to_string();
+        members.push((name, path, folder.name, chat));
+    }
+    action(&c, json!({"type":"set_done","id":id,"done":true})).await;
+    // Nothing offers to make them members, so the files say it. One is even listed as a copy.
+    let mut rooms: Value =
+        serde_json::from_slice(&fs::read(c.path("state/brain.json")).unwrap()).unwrap();
+    let mut trees = vec![];
+    for (name, path, folder, chat) in &members {
+        let member =
+            json!({"session_id":chat,"name":name,"agent":"claude","options":{},"folder":folder});
+        rooms[0]["members"].as_array_mut().unwrap().push(member);
+        let chat = json!({"folder":folder,"agent":"claude","session_id":chat});
+        trees.push(json!({"owner":"app","path":path,"chat":chat,"branch":name,"new_branch":true}));
+    }
+    fs::write(c.path("state/brain.json"), rooms.to_string()).unwrap();
+    fs::write(
+        c.path("state/worktrees.json"),
+        serde_json::to_vec(&trees[1..]).unwrap(),
+    )
+    .unwrap();
+    let c = c.restart();
+    let before: Vec<BrainTask> = c.json("/api/brain").await;
+    assert_eq!(before[0].members.len(), 3);
+
+    let left = saved(&c, json!({"type":"delete","id":id})).await;
+    assert_eq!(left.copies.len(), 2);
+    for (name, path, folder, _) in &members {
+        let copy = fate(&left.copies, name);
+        assert!(!copy.removed, "{copy:?}");
+        assert!(path.join("README.md").exists(), "{name}");
+        assert!(has_branch(&c, name), "{name}");
+        let open: Vec<FolderInfo> = c.json("/api/folders").await;
+        assert!(open.iter().any(|f| &f.name == folder), "{name}");
+    }
+    assert!(fate(&left.copies, "hand").why.contains("did not make it"));
+    assert!(fate(&left.copies, "apart").why.contains("no longer as"));
+    assert_eq!(registry(&c).len(), 1);
+    assert!(c.json::<Vec<BrainTask>>("/api/brain").await.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_branch_that_came_with_the_copy_goes_with_it() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    // A branch of the user, checked out into a copy.
+    c.git_in_app(&["branch", "release"]);
+    let changes: Value = c.json("/api/folders/app/changes").await;
+    let request = json!({"action":"checkout","branch":"main","head":changes["head"],
+        "agent":"claude","name":"release","remote":null});
+    let made = project_post(&c, "app/changes/worktrees", request).await;
+    let release: NewSession = serde_json::from_value(made).unwrap();
+    project_post(&c, &format!("{}/trust", release.folder), json!({})).await;
+    let join = json!({"type":"attach","id":id,"name":"release",
+        "session_id":release.session_id,"folder":release.folder});
+    action(&c, join).await;
+    let named = checkout(&c, &id, "brain/named").await;
+    let plain = checkout(&c, &id, "feature").await;
+    // As the registry was before it kept the branch.
+    let mut trees = registry(&c);
+    assert!(trees.iter().all(|tree| tree["branch"].is_string()));
+    assert_eq!(trees[0]["new_branch"], Value::Null);
+    assert_eq!(trees[1]["new_branch"], true);
+    for tree in &mut trees[1..] {
+        let tree = tree.as_object_mut().unwrap();
+        tree.remove("branch");
+        tree.remove("new_branch");
+    }
+    fs::write(
+        c.path("state/worktrees.json"),
+        serde_json::to_vec(&trees).unwrap(),
+    )
+    .unwrap();
+
+    action(&c, json!({"type":"set_done","id":id,"done":true})).await;
+    let left = saved(&c, json!({"type":"delete_clusters","id":id})).await;
+    assert_eq!(left.copies.len(), 3);
+    assert!(left.copies.iter().all(|copy| copy.removed), "{left:?}");
+    assert!(
+        fate(&left.copies, "release")
+            .why
+            .contains("before the copy")
+    );
+    assert_eq!(fate(&left.copies, "brain/named").why, "");
+    assert!(fate(&left.copies, "feature").why.contains("not known"));
+    assert_eq!(
+        is_there(&c, &release, "release").await,
+        [false, true, false, false]
+    );
+    assert_eq!(is_there(&c, &named, "brain/named").await, [false; 4]);
+    assert_eq!(
+        is_there(&c, &plain, "feature").await,
+        [false, true, false, false]
+    );
+    assert!(registry(&c).is_empty());
+}
+
+#[tokio::test]
+async fn closing_a_task_removes_the_copies_whose_work_is_merged() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let merged = checkout(&c, &id, "merged").await;
+    let open = checkout(&c, &id, "open").await;
+    let unused = checkout(&c, &id, "unused").await;
+    for copy in [&merged, &open] {
+        let mut ws = c.chat(&copy.session_id).await;
+        idle_hello(&mut ws).await;
+        prompt(&mut ws, &copy.folder, "hello").await;
+        whole_run(&mut ws).await;
+    }
+    commit(&c, &merged.folder, &[("done.txt", "done")], "Done");
+    c.git_in_app(&["merge", "-q", "--ff-only", "merged"]);
+    commit(&c, &open.folder, &[("more.txt", "more")], "More");
+    commit(&c, &open.folder, &[("most.txt", "most")], "Most");
+
+    // The one that was never asked anything leaves at once.
+    let closed = saved(&c, json!({"type":"close","id":id})).await;
+    assert!(closed.task.done && closed.task.members.len() == 2);
+    assert_eq!(closed.copies.len(), 1);
+    let copy = fate(&closed.copies, "unused");
+    assert_eq!((copy.removed, copy.why.as_str()), (true, ""));
+    assert_eq!(is_there(&c, &unused, "unused").await, [false; 4]);
+
+    let gone = async || {
+        let tasks: Vec<BrainTask> = c.json("/api/brain").await;
+        tasks[0].members.is_empty()
+    };
+    for _ in 0..200 {
+        if gone().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone().await);
+    // Each summary says what became of the copy, once that is known.
+    let said = async || {
+        let plan: Planning = c.json(&format!("/api/brain/plan?id={id}")).await;
+        let closing = plan.messages.into_iter().filter(|m| m.closing);
+        closing
+            .map(|m| (m.author, m.state, m.text))
+            .collect::<Vec<_>>()
+    };
+    let mut summaries = said().await;
+    for _ in 0..200 {
+        if summaries
+            .iter()
+            .all(|(_, _, text)| text.contains("The copy of"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        summaries = said().await;
+    }
+    assert_eq!(summaries.len(), 2, "{summaries:?}");
+    for (author, state, text) in &summaries {
+        assert_eq!(*state, PlanState::Done);
+        let wanted = match author.as_str() {
+            "merged" => {
+                "*The copy of merged is deleted with its branch merged: \
+                         the project has all of its work.*"
+            }
+            _ => {
+                "*The copy of open stays: 2 commits are not merged into main. \
+                  You find it under Source control, Worktrees.*"
+            }
+        };
+        assert!(text.ends_with(wanted), "{text}");
+    }
+    assert_eq!(is_there(&c, &merged, "merged").await, [false; 4]);
+    assert_eq!(is_there(&c, &open, "open").await, [true; 4]);
+    assert_eq!(
+        fs::read_to_string(copy_dir(&c, &open.folder).join("most.txt")).unwrap(),
+        "most"
+    );
 }

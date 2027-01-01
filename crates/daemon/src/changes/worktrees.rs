@@ -17,13 +17,21 @@ use crate::{
 };
 
 mod review;
+mod tidy;
 pub(crate) use review::review;
+pub(crate) use tidy::tidy;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Tree {
     owner: String,
     path: PathBuf,
     chat: NewSession,
+    /// The branch that the folder was made with. Unknown for those from before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    /// Whether that branch was made with the folder, and so may go with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    new_branch: bool,
 }
 
 fn registry(state: &Shared) -> PathBuf {
@@ -386,6 +394,7 @@ async fn apply(
             }
             let mut command = repo.git.plain();
             command.args(["worktree", "add"]);
+            let new_branch = checkout.is_none();
             match checkout {
                 None => {
                     command
@@ -423,6 +432,8 @@ async fn apply(
                 owner,
                 path,
                 chat: chat.clone(),
+                branch: Some(name),
+                new_branch,
             });
             save(state, trees).await?;
             Ok(Some(chat))

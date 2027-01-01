@@ -756,11 +756,13 @@ async fn ask(
     Ok(())
 }
 
-/// Marks a task done and asks its clusters for their summaries. The caller holds the writer.
+/// Marks a task done and asks its clusters for their summaries. `copies` gets what became
+/// of the folders of those that leave at once. The caller holds the writer.
 pub(super) async fn close(
     state: &Shared,
     mut roster: Vec<BrainTask>,
     index: usize,
+    copies: &mut Vec<protocol::LeftCopy>,
 ) -> Reply<BrainTask> {
     let ledger = lock(&state.brain.planning).clone();
     let task = &mut roster[index];
@@ -778,10 +780,11 @@ pub(super) async fn close(
     }
     check_free(state, &ledger, &task.id, &[])?;
     // A cluster that never got a prompt has nothing to say.
-    let mut used = Vec::new();
+    let (mut used, mut unused) = (Vec::new(), Vec::new());
     for member in std::mem::take(&mut task.members) {
-        if was_used(state, session_id(&member.session_id)?).await? {
-            used.push(member);
+        match was_used(state, session_id(&member.session_id)?).await? {
+            true => used.push(member),
+            false => unused.push(member),
         }
     }
     task.members = used;
@@ -790,6 +793,9 @@ pub(super) async fn close(
     state.brain.save(roster).await?;
     state.notify(DashboardEvent::BrainChanged);
     state.notify(DashboardEvent::FoldersChanged);
+    for member in &unused {
+        copies.extend(tidy(state, &task.folder, member).await);
+    }
     if !task.members.is_empty() {
         let leads = task.members.iter().collect();
         ask(state, ledger, &task, leads, FAREWELL, Round::Closing).await?;
@@ -935,9 +941,14 @@ impl ReplySlot {
                 shared.notify(DashboardEvent::BrainChanged);
                 return;
             }
-            if let Some(member) = leaving
-                && let Err(e) = dismiss(&shared, &self.task, &member).await
-            {
+            let Some(member) = leaving else { return };
+            // The summary is what stays of the cluster, so it also says what became of its
+            // chat and of its copy of the project.
+            let fate = match dismiss(&shared, &self.task, &member).await {
+                Ok(copy) => copy.map(|copy| copy.words()),
+                Err(e) => Some(format!("Its chat is still there. {}", e.1)),
+            };
+            if let Some(fate) = fate {
                 let mut next = lock(&shared.brain.planning).clone();
                 let messages = next.messages.get_mut(&self.task);
                 if let Some(reply) = messages
@@ -945,9 +956,7 @@ impl ReplySlot {
                     .flatten()
                     .find(|m| m.id == self.message)
                 {
-                    reply
-                        .text
-                        .push_str(&format!("\n\n*Its chat is still there. {}*", e.1));
+                    reply.text.push_str(&format!("\n\n*{fate}*"));
                 }
                 let _ = next.save(&shared).await;
             }

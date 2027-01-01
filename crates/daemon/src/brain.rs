@@ -10,7 +10,9 @@ use axum::{
     Json,
     extract::{State, rejection::JsonRejection},
 };
-use protocol::{BrainAction, BrainMember, BrainTask, DashboardEvent, MAX_PROMPT_BYTES};
+use protocol::{
+    BrainAction, BrainMember, BrainSaved, BrainTask, DashboardEvent, LeftCopy, MAX_PROMPT_BYTES,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -146,13 +148,19 @@ pub async fn list(State(state): State<Shared>) -> Reply<Vec<BrainTask>> {
 pub async fn change(
     State(state): State<Shared>,
     body: Result<Json<BrainAction>, JsonRejection>,
-) -> Reply<BrainTask> {
+) -> Reply<BrainSaved> {
     let Json(action) =
         body.map_err(|e| ApiFailure(e.status(), "Cannot read the task change".into()))?;
+    let shared = state.clone();
+    let work = async move {
+        let mut copies = Vec::new();
+        let Json(task) = apply(shared, action, &mut copies).await?;
+        Ok(Json(BrainSaved { task, copies }))
+    };
     // Finish a write even if a phone loses its connection mid-request.
     state
         .tasks
-        .spawn(apply(state.clone(), action))
+        .spawn(work)
         .await
         .map_err(|_| routes::internal())?
 }
@@ -190,30 +198,47 @@ async fn delete_chat(state: &Shared, id: Uuid) -> Result<(), ApiFailure> {
     routes::delete_chat(state, id).await
 }
 
+/// The copy of the project that was made for a cluster goes once the cluster has left a
+/// task that is done, if nothing is lost by that. Says what became of it, if it had one.
+async fn tidy(state: &Shared, owner: &str, member: &BrainMember) -> Option<LeftCopy> {
+    let folder = member.folder.as_ref()?;
+    let (chat, name) = (&member.session_id, &member.name);
+    Some(crate::changes::worktrees::tidy(state, owner, folder, chat, name).await)
+}
+
 /// A cluster has left its summary, so its chat can go, unless the task was reopened
-/// meanwhile. The caller holds the writer.
-async fn dismiss(state: &Shared, task: &str, member: &str) -> Result<(), ApiFailure> {
+/// meanwhile. Answers with what became of its copy of the project. The caller holds the
+/// writer.
+async fn dismiss(state: &Shared, task: &str, member: &str) -> Result<Option<LeftCopy>, ApiFailure> {
     let mut next = lock(&state.brain.current).clone();
     let Some(task) = next.iter_mut().find(|t| t.id == task && t.done) else {
-        return Ok(());
+        return Ok(None);
     };
     let id = session_id(member)?;
     // Refused if somebody has already sent it something else.
     delete_chat(state, id).await?;
-    task.members.retain(|m| m.session_id != member);
+    let owner = task.folder.clone();
+    let at = task.members.iter().position(|m| m.session_id == member);
+    let gone = at.map(|at| task.members.remove(at));
     state.brain.save(next).await?;
     state.notify(DashboardEvent::BrainChanged);
     state.notify(DashboardEvent::FoldersChanged);
-    Ok(())
+    // Only now that no cluster works in it any more.
+    match &gone {
+        Some(gone) => Ok(tidy(state, &owner, gone).await),
+        None => Ok(None),
+    }
 }
 
 /// The chats of a task that is done, and with `whole` the task too. What cannot be deleted
-/// stays a member, so nothing is lost out of sight. The caller holds the writer.
+/// stays a member, so nothing is lost out of sight. `copies` gets what became of the
+/// folders of those that went. The caller holds the writer.
 async fn delete(
     state: &Shared,
     mut next: Vec<BrainTask>,
     index: usize,
     whole: bool,
+    copies: &mut Vec<LeftCopy>,
 ) -> Reply<BrainTask> {
     if !next[index].done {
         return Err(bad_request("Mark the task done first"));
@@ -228,13 +253,14 @@ async fn delete(
         chats.push(id);
     }
     let mut failure = None;
+    let mut gone = Vec::new();
     for id in chats {
         if let Err(e) = delete_chat(state, id).await {
             let name = &next[index].members[0].name;
             failure = Some(ApiFailure(e.0, format!("{name} is still there. {}", e.1)));
             break;
         }
-        next[index].members.remove(0);
+        gone.push(next[index].members.remove(0));
     }
     let updated = next[index].clone();
     let is_gone = whole && failure.is_none();
@@ -246,10 +272,21 @@ async fn delete(
     state.brain.save(next).await?;
     state.notify(DashboardEvent::BrainChanged);
     state.notify(DashboardEvent::FoldersChanged);
-    failure.map_or(Ok(Json(updated)), Err)
+    // Only now that no cluster works in them any more.
+    for member in &gone {
+        copies.extend(tidy(state, &updated.folder, member).await);
+    }
+    let Some(mut failure) = failure else {
+        return Ok(Json(updated));
+    };
+    // An error carries nothing but its words.
+    for copy in copies.iter() {
+        failure.1 = format!("{} {}", failure.1, copy.words());
+    }
+    Err(failure)
 }
 
-async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
+async fn apply(state: Shared, action: BrainAction, copies: &mut Vec<LeftCopy>) -> Reply<BrainTask> {
     let rooms = &state.brain;
     let _write = rooms.writer.lock().await;
     let mut next = lock(&rooms.current).clone();
@@ -310,7 +347,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
     }
     if let BrainAction::DeleteClusters { .. } | BrainAction::Delete { .. } = action {
         let whole = matches!(action, BrainAction::Delete { .. });
-        return delete(&state, next, index, whole).await;
+        return delete(&state, next, index, whole, copies).await;
     }
     rooms.board.protect_plan(&next[index], &action)?;
     match action {
@@ -319,7 +356,7 @@ async fn apply(state: Shared, action: BrainAction) -> Reply<BrainTask> {
         _ => {}
     }
     if let BrainAction::Close { .. } = action {
-        return planning::close(&state, next, index).await;
+        return planning::close(&state, next, index, copies).await;
     }
     // A run and a change to that chat's membership cannot pass each other.
     // Keep the session alive until the new roster is durable.

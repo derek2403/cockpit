@@ -1,5 +1,6 @@
-//! The branches that clusters work on: what merging them would bring into the project.
-use super::Agent;
+//! The branches that clusters work on: what merging them would bring into the project, and
+//! what becomes of their folders when the task is over.
+use super::{Agent, BrainTask};
 use crate::Commit;
 use serde::{Deserialize, Serialize};
 
@@ -94,9 +95,104 @@ pub enum Forecast {
     Gone,
 }
 
+/// What POST /api/brain answers: the task, and what became of the copies of the project
+/// whose clusters left with this change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BrainSaved {
+    #[serde(flatten)]
+    pub task: BrainTask,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<LeftCopy>,
+}
+
+/// The copy of the project that a cluster worked in, after its chat was deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftCopy {
+    /// The cluster.
+    pub name: String,
+    /// Empty if it is not known.
+    pub branch: String,
+    /// The folder is deleted, with the files in it that git ignores.
+    pub removed: bool,
+    /// Why the folder stays, or why only its branch does. Begins in lower case and has no
+    /// full stop. Empty if both are gone.
+    pub why: String,
+}
+
+impl LeftCopy {
+    /// One sentence for the user.
+    pub fn words(&self) -> String {
+        let Self { name, branch, .. } = self;
+        let named = match branch.is_empty() {
+            true => "branch".to_owned(),
+            false => format!("branch {branch}"),
+        };
+        match (self.removed, self.why.is_empty()) {
+            (true, true) => format!(
+                "The copy of {name} is deleted with its {named}: the project has all of its work."
+            ),
+            (true, false) => format!(
+                "The copy of {name} is deleted. Its {named} stays: {}.",
+                self.why
+            ),
+            (false, _) => format!(
+                "The copy of {name} stays: {}. You find it under Source control, Worktrees.",
+                self.why
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_with_copies_is_still_a_task() {
+        let task = BrainTask {
+            id: "t".into(),
+            folder: "app".into(),
+            title: "Checkout".into(),
+            goal: "One page".into(),
+            done: true,
+            done_at_ms: None,
+            members: vec![],
+        };
+        let copy = |removed, why: &str| LeftCopy {
+            name: "Web".into(),
+            branch: "brain/web".into(),
+            removed,
+            why: why.into(),
+        };
+        let mut saved = BrainSaved {
+            task: task.clone(),
+            copies: vec![],
+        };
+        // A page from before reads the task, and a daemon from before sends no copies.
+        let wire = serde_json::to_string(&saved).unwrap();
+        assert_eq!(wire, serde_json::to_string(&task).unwrap());
+        assert_eq!(serde_json::from_str::<BrainSaved>(&wire).unwrap(), saved);
+        saved.copies = vec![copy(false, "2 commits are not merged into main")];
+        let wire = serde_json::to_string(&saved).unwrap();
+        assert_eq!(serde_json::from_str::<BrainTask>(&wire).unwrap(), task);
+        assert_eq!(serde_json::from_str::<BrainSaved>(&wire).unwrap(), saved);
+
+        assert_eq!(
+            saved.copies[0].words(),
+            "The copy of Web stays: 2 commits are not merged into main. \
+             You find it under Source control, Worktrees."
+        );
+        assert_eq!(
+            copy(true, "").words(),
+            "The copy of Web is deleted with its branch brain/web: \
+             the project has all of its work."
+        );
+        assert_eq!(
+            copy(true, "it was there before the copy").words(),
+            "The copy of Web is deleted. Its branch brain/web stays: \
+             it was there before the copy."
+        );
+    }
 
     #[test]
     fn a_forecast_has_a_type_on_the_wire() {
