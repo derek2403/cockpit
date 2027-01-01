@@ -146,7 +146,8 @@ same lines as another, is left as it is, with the reason. Nothing is pushed.
 
 **What becomes of the copies.** When a cluster leaves a task that is done, its copy of the project is
 deleted with its branch if the project has all of its commits, nothing in it is uncommitted or new,
-and nothing runs in it. The files in it that git ignores, such as `.env`, go with it. Every other copy
+nothing runs in it or in a folder below it, no other task works in it, and no agent has made another
+worktree in it. The files in it that git ignores, such as `.env`, go with it. Every other copy
 stays as it is. Cockpit says which ones stay and why, and you find them under Source control →
 Worktrees. A folder that Cockpit did not make for the cluster is never touched. With **Keep the
 chats** all copies stay.

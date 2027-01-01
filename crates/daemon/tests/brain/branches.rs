@@ -643,6 +643,69 @@ async fn a_worktree_made_by_hand_is_never_removed() {
 }
 
 #[tokio::test]
+async fn what_lies_or_works_below_a_copy_keeps_it() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    fs::write(c.path("Developer/app/.gitignore"), ".claude/\n").unwrap();
+    fs::create_dir(c.path("Developer/app/web")).unwrap();
+    fs::write(c.path("Developer/app/web/a.txt"), "a\n").unwrap();
+    c.git_in_app(&["add", "-A"]);
+    c.git_in_app(&["commit", "-qm", "web"]);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let names = ["nested", "below", "outside", "base"];
+    let mut copies = BTreeMap::new();
+    for name in names {
+        copies.insert(name, checkout(&c, &id, name).await);
+    }
+    let dir = |name: &str| copy_dir(&c, &copies[name].folder);
+    // An agent made a worktree of its own in an ignored folder, with work in it.
+    let own = ".claude/worktrees/helper";
+    let add = ["worktree", "add", "-q", "-b", "helper", own];
+    git_in(&c, &copies["nested"].folder, &add);
+    fs::write(dir("nested").join(own).join("draft.txt"), "draft").unwrap();
+    // A terminal in a folder of the copy that is open by itself, or was.
+    let opened = c
+        .post_folder(json!({"path": dir("below").join("web")}))
+        .await;
+    let web: FolderInfo = opened.error_for_status().unwrap().json().await.unwrap();
+    let mut terminal = c.ws(&format!("/ws/terminal?folder={}", web.name)).await;
+    expect_output(&mut terminal, "ready> ").await;
+    // Claude Code in a terminal that is not ours. This test stands for its process.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    let me = std::process::id();
+    fs::create_dir_all(c.path("cc/sessions")).unwrap();
+    let session = json!({"pid":me,"sessionId":uuid::Uuid::new_v4(),"status":"idle",
+        "cwd":dir("outside").join("web"),"startedAt":now});
+    fs::write(
+        c.path(&format!("cc/sessions/{me}.json")),
+        crate::session_file(session),
+    )
+    .unwrap();
+    // The project of another task.
+    let other =
+        json!({"type":"create","folder":copies["base"].folder,"title":"Other","goal":"More"});
+    action(&c, other).await;
+
+    action(&c, json!({"type":"set_done","id":id,"done":true})).await;
+    let left = saved(&c, json!({"type":"delete_clusters","id":id})).await;
+    assert_eq!(left.copies.len(), 4);
+    for (name, why) in [
+        ("nested", "another worktree"),
+        ("below", "still at work"),
+        ("outside", "still at work"),
+        ("base", "another task"),
+    ] {
+        let copy = fate(&left.copies, name);
+        assert!(!copy.removed && copy.why.contains(why), "{copy:?}");
+        assert_eq!(is_there(&c, &copies[name], name).await, [true; 4], "{name}");
+    }
+    let draft = dir("nested").join(own).join("draft.txt");
+    assert_eq!(fs::read_to_string(draft).unwrap(), "draft");
+    drop(terminal);
+}
+
+#[tokio::test]
 async fn only_a_branch_that_came_with_the_copy_goes_with_it() {
     let c = Cockpit::start();
     init_repo(&c);

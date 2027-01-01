@@ -52,6 +52,48 @@ async fn hides_changes(git: &Git, top: &std::path::Path) -> Result<bool, ApiFail
     .await
 }
 
+/// What is at work in this copy or in a folder below it, as far as Cockpit can see.
+async fn occupied(
+    state: &Shared,
+    top: &std::path::Path,
+) -> Result<Option<&'static str>, ApiFailure> {
+    let (state, top) = (state.clone(), top.to_owned());
+    blocking(move || {
+        let names = state.opened.names_within(&top);
+        let sessions = crate::live::list(&state.config.live_sessions_dir(), &[]);
+        if names.iter().any(|name| in_use(&state, name))
+            || sessions
+                .iter()
+                .any(|s| PathBuf::from(&s.cwd).starts_with(&top))
+        {
+            return Some("a chat, a terminal or a step is still at work in it");
+        }
+        let has_task = names.iter().any(|name| state.brain.has_folder(name));
+        has_task.then_some("another task works in it")
+    })
+    .await
+}
+
+/// Whether another worktree of the repository lies in this one. Agents make theirs in folders
+/// that git ignores, so what is not committed there would go without a word.
+async fn holds_another(git: &Git, top: &std::path::Path) -> Result<bool, ApiFailure> {
+    let args = ["worktree", "list", "--porcelain", "-z"];
+    let listed = git.read(None, args, vec![]).await?;
+    let top = top.to_owned();
+    blocking(move || {
+        let mut paths = listed
+            .split(|&b| b == 0)
+            .filter_map(|line| line.strip_prefix(b"worktree "))
+            .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)));
+        // One that is gone from the disk has nothing to lose.
+        paths.any(|path| {
+            path.canonicalize()
+                .is_ok_and(|path| path != top && path.starts_with(&top))
+        })
+    })
+    .await
+}
+
 /// Removes the copy of `folder` that was made for the chat `session` of the project `owner`,
 /// and its branch, and says what became of them.
 pub(crate) async fn tidy(
@@ -97,8 +139,8 @@ pub(crate) async fn tidy(
         if !fits {
             return stays("it is on another branch than the one it was made with");
         }
-        if in_use(&shared, &folder) {
-            return stays("a chat, a terminal or a step is still at work in it");
+        if let Some(why) = occupied(&shared, &tree.path).await? {
+            return stays(why);
         }
         let contained = ["merge-base", "--is-ancestor", &now.head, &head];
         if now.ahead != 0 || !repo.git.read_some(None, contained, 128).await?.is_ok() {
@@ -114,6 +156,13 @@ pub(crate) async fn tidy(
         }
         if hides_changes(&repo.git.at(tree.path.clone()), &tree.path).await? {
             return stays("git is told not to look at some files in it, which may have changes");
+        }
+        if holds_another(&repo.git, &tree.path).await? {
+            return stays("another worktree lies in it");
+        }
+        // Something may have begun while git was asked.
+        if let Some(why) = occupied(&shared, &tree.path).await? {
+            return stays(why);
         }
         // Git looks once more by itself, and counts new files whatever the user has set.
         // What it ignores goes with the folder, so this needs no force and never gets it.

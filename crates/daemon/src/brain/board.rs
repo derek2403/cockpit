@@ -77,6 +77,16 @@ impl Rooms {
         )
     }
 
+    /// Whether a task has this folder as its project, or a cluster works in it.
+    pub(crate) fn has_folder(&self, folder: &str) -> bool {
+        lock(&self.current).iter().any(|t| {
+            t.folder == folder
+                || t.members
+                    .iter()
+                    .any(|m| m.folder.as_deref() == Some(folder))
+        })
+    }
+
     pub(crate) fn checkout_in_use(&self, folder: &str) -> bool {
         let tasks = lock(&self.current);
         let projects = lock(&self.board.projects);

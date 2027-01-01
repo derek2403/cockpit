@@ -84,6 +84,14 @@ impl OpenFolders {
         self.all().into_iter().map(|folder| folder.path).collect()
     }
 
+    /// The names of this folder and of those below it, also of closed ones, as what runs in
+    /// a folder goes on when it is closed.
+    pub fn names_within(&self, path: &Path) -> Vec<String> {
+        let known = lock(&self.known);
+        let within = known.folders.iter().filter(|f| f.path.starts_with(path));
+        within.map(|folder| folder.name.clone()).collect()
+    }
+
     /// The open folders that can be used.
     pub fn usable(&self) -> Vec<Folder> {
         let mut folders = self.all();

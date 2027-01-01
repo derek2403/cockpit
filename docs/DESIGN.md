@@ -290,8 +290,10 @@ told why it asks, nor the id of the call.
   It needs git 2.38. With an older one the forecast is unknown and the rest is shown.
 - **Copies after a task.** When a cluster leaves a task that is done, `worktrees/tidy.rs` removes
   its copy and branch only if all of this holds: the registry has the copy for this project and
-  chat, in the folder of the copies and on the branch it was made with; no run, terminal or
-  step is in it; the project's HEAD contains its commits; and git shows no changed or new
+  chat, in the folder of the copies and on the branch it was made with; no run, terminal,
+  step or Claude Code outside of cockpit is in it or in a folder below it, which is looked at
+  again right before the removal; it is no folder of another task; no other worktree lies in it,
+  as agents make theirs in `.claude/worktrees`, which git may ignore; the project's HEAD contains its commits; and git shows no changed or new
   file and is not told to overlook one (`assume-unchanged`, `skip-worktree`). Ignored files go with it. Never
   `--force` or `-D`, so git checks once more. A branch that was there before the copy stays. In entries from before the
   registry kept the branch, the name of the folder tells it, and only a `brain/` branch is deleted.
