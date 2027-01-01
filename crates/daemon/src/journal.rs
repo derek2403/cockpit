@@ -22,7 +22,7 @@ use protocol::{
     JournalEntry, Notices, QuestionOutcome, RunEnd, Scheduled, StepEnd,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast::{Receiver, error::RecvError};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use uuid::Uuid;
 
 use crate::{
@@ -53,6 +53,11 @@ pub struct Journal {
     path: PathBuf,
     saved: Mutex<Saved>,
     writer: Mutex<()>,
+    /// Questions as they come and go. Not by `AppState::events`, whose receivers are taken
+    /// for pages that could answer one.
+    questions: UnboundedSender<DashboardEvent>,
+    /// Until [`begin`] takes it.
+    heard: Mutex<Option<UnboundedReceiver<DashboardEvent>>>,
 }
 
 /// What an entry is about, for [`MAX_OF_ONE`].
@@ -72,10 +77,23 @@ impl Journal {
         let path = state_dir.join("journal.json");
         let mut saved: Saved = read_private(&path);
         saved.trim(now_ms());
+        let (questions, heard) = mpsc::unbounded_channel();
         Self {
+            questions,
+            heard: Mutex::new(Some(heard)),
             saved: Mutex::new(saved),
             path,
             writer: Mutex::default(),
+        }
+    }
+
+    /// Call with everything that the pages are told.
+    pub(crate) fn hear(&self, event: &DashboardEvent) {
+        if matches!(
+            event,
+            DashboardEvent::QuestionAsked { .. } | DashboardEvent::QuestionClosed { .. }
+        ) {
+            let _ = self.questions.send(event.clone());
         }
     }
 
@@ -363,14 +381,13 @@ pub(crate) fn is_usage_limit(error: &str) -> bool {
 
 /// Follows what the pages are told, as questions come from several places. One after the
 /// other, so that the end of a question finds its beginning.
-async fn keep(state: Shared, mut events: Receiver<DashboardEvent>) {
+async fn keep(state: Shared, mut events: UnboundedReceiver<DashboardEvent>) {
     loop {
         let event = tokio::select! {
             () = state.shutdown.cancelled() => return,
             event = events.recv() => match event {
-                Ok(event) => event,
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => return,
+                Some(event) => event,
+                None => return,
             },
         };
         let (shared, at_ms) = (Arc::clone(&state), now_ms());
@@ -411,8 +428,9 @@ async fn keep(state: Shared, mut events: Receiver<DashboardEvent>) {
 
 /// Call once, before anything runs.
 pub(crate) fn begin(state: &Shared) {
-    let events = state.events.subscribe();
-    state.tasks.spawn(keep(Arc::clone(state), events));
+    if let Some(events) = lock(&state.journal.heard).take() {
+        state.tasks.spawn(keep(Arc::clone(state), events));
+    }
     let shared = Arc::clone(state);
     state.tasks.spawn_blocking(move || look_around(&shared));
 }

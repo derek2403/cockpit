@@ -224,6 +224,7 @@ impl AppState {
 
     /// Nobody may be listening, which is fine.
     pub fn notify(&self, event: DashboardEvent) {
+        self.journal.hear(&event);
         let _ = self.events.send(event);
     }
 
