@@ -58,6 +58,7 @@ pub(super) struct Details {
     answered: Option<u64>,
     parts: Vec<Part>,
     take_over: bool,
+    alert: Option<super::alert::Status>,
 }
 
 impl Details {
@@ -68,6 +69,7 @@ impl Details {
             answered: status.peer_last_seen_ms,
             parts: parts(&status.status),
             take_over: status.take_over,
+            alert: status.alert.clone(),
         }
     }
 }
@@ -90,6 +92,9 @@ pub(super) fn Standby(
     });
     let since = Memo::new(move |_| details.with(|d| d.as_ref().and_then(|d| d.since)));
     let answered = move || details.with(|d| d.as_ref().and_then(|d| d.answered));
+    let alert = Memo::new(move |_| details.with(|d| d.as_ref().and_then(|d| d.alert.clone())));
+    // What would be cut off there, for whoever thinks about taking over.
+    let was = move || alert.with(|a| a.as_ref().and_then(|a| a.was.clone()));
     let rows = Memo::new(move |_| {
         details.with(|d| d.as_ref().map(|d| d.parts.clone()).unwrap_or_default())
     });
@@ -126,9 +131,10 @@ pub(super) fn Standby(
                             <span title=move || answered().map(local_time)>{move || match answered() {
                                 Some(at) => format!("Last reply from {} {} · {}", host.name, age_words(now.get(), at), local_clock(at)),
                                 None => format!("No reply from {} since startup", host.name),
-                            }}</span>
+                            }}{move || was().map(|was| format!(" · {was}"))}</span>
                         </p>
                         {(active==HostKind::Mac).then(||view!{<TakeOver details=details offline=offline />})}
+                        <super::alert::AlertChoice status=alert offline=offline />
                         <super::ReturnPanel />
                         <section class="standby-copies">
                             <h2>"Last good copies"</h2>

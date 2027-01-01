@@ -236,6 +236,58 @@
   align-items: center;
 }
 
+/* Whether the server tells the devices that the Mac stopped answering */
+
+.standby-alert {
+  display: grid;
+  margin-top: 24px;
+  padding: 4px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.standby-alert .switch-row {
+  min-height: 44px;
+  margin: 0 -8px;
+  padding-block: 9px;
+}
+
+.standby-alert .switch-row:disabled {
+  background: none;
+  cursor: default;
+}
+
+.standby-alert .switch-row:disabled .switch {
+  opacity: 0.5;
+}
+
+.standby-alert .switch-text {
+  flex: 1;
+  gap: 2px;
+}
+
+.standby-alert .switch-state {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--size-meta);
+}
+
+.standby-alert p {
+  padding-bottom: 9px;
+  font-size: var(--size-meta);
+  overflow-wrap: anywhere;
+}
+
+.standby-alert p:empty {
+  display: none;
+}
+
+.standby-alert p + .switch-row {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+
 .standby-copies {
   margin-top: 32px;
 }

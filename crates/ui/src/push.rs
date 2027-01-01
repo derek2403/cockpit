@@ -34,7 +34,7 @@ fn workers() -> Option<ServiceWorkerContainer> {
 }
 
 /// Why this page cannot have notifications, if so.
-fn missing() -> Option<&'static str> {
+pub(crate) fn missing() -> Option<&'static str> {
     let has = |name: &str| Reflect::has(&window(), &name.into()).unwrap_or(false);
     if workers().is_some() && has("PushManager") && has("Notification") {
         return None;
@@ -59,7 +59,7 @@ fn needed(secure: bool, mobile: bool, app: bool) -> &'static str {
     }
 }
 
-fn is_on() -> bool {
+pub(crate) fn is_on() -> bool {
     storage::get(KEY).is_some()
         && missing().is_none()
         && Notification::permission() == NotificationPermission::Granted
@@ -113,7 +113,7 @@ async fn subscribe(key: &str) -> Result<PushSubscription, JsValue> {
 
 /// Makes sure that the browser is subscribed and that the daemon knows. A `renewal` stops
 /// when notifications are turned off meanwhile.
-async fn register(settings: &Settings, renewal: bool) -> Result<(), String> {
+pub(crate) async fn register(settings: &Settings, renewal: bool) -> Result<(), String> {
     let ended = || renewal && storage::get(KEY).is_none();
     let PushKey { public_key } = send(settings, "GET", "/api/push", None).await?;
     if ended() {
@@ -131,7 +131,7 @@ async fn register(settings: &Settings, renewal: bool) -> Result<(), String> {
 }
 
 /// Asks for permission. Call it straight from the click, or Safari refuses.
-fn ask() -> impl Future<Output = Result<(), String>> {
+pub(crate) fn ask() -> impl Future<Output = Result<(), String>> {
     let asked = Notification::request_permission();
     async move {
         if let Ok(asked) = asked {
@@ -153,7 +153,7 @@ pub async fn leave(settings: &Settings) {
 }
 
 /// Works without the daemon too: that notices with the next notification it sends.
-async fn end(settings: &Settings) {
+pub(crate) async fn end(settings: &Settings) {
     storage::set(KEY, "");
     let Some(subscription) = subscription().await else {
         return;

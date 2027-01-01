@@ -1,4 +1,5 @@
 //! One daemon per page. Resolve it before mounting even the sign-in screen.
+mod alert;
 mod returning;
 mod standby;
 mod swap;
@@ -111,6 +112,8 @@ struct Status {
     phase: String,
     #[serde(default)]
     take_over: bool,
+    #[serde(default)]
+    alert: Option<alert::Status>,
     return_home: Option<returning::Status>,
     peer_url: Option<String>,
     at_ms: Option<u64>,
