@@ -95,6 +95,8 @@ A room for a task that needs several agents: Claude, Codex or both.
 - See what every agent does while it does it
 - Steps wait for others or run at the same time
 - Optional checks after every step, with one attempt at a repair
+- Look at the work of every cluster, and at how the merges would go, before you merge
+- Copies of the project go after the task once all of their work is merged
 - Let it ask you before it goes on
 
 ![Steps of a plan as connected boxes, one of them working](docs/images/brain-run.png)

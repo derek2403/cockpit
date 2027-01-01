@@ -280,7 +280,23 @@ told why it asks, nor the id of the call.
   `closing`, by which the Summary page of a finished task finds the last one of each cluster.
 - **Deleting.** Only a task that is done can lose its clusters or be deleted, and only
   while none of its chats runs. Chats go where a deleted chat goes. What cannot be
-  deleted stays a member. Worktrees and project memory stay.
+  deleted stays a member. Project memory stays.
+- **Review before a merge.** `GET /api/brain/branches?id=` reads each cluster's branch: commits
+  (the latest 20), files against the merge base (the first 200), what is not committed, the
+  step that holds it back, and the files that several clusters changed (the first 100). The
+  forecast follows the order and the rules of `combine` with `git merge-tree --write-tree`
+  and puts each result under the next branch. The objects that this writes go to a temporary
+  folder through `GIT_OBJECT_DIRECTORY`, so the repository stays the same to the byte.
+  It needs git 2.38. With an older one the forecast is unknown and the rest is shown.
+- **Copies after a task.** When a cluster leaves a task that is done, `worktrees/tidy.rs` removes
+  its copy and branch only if all of this holds: the registry has the copy for this project and
+  chat, in the folder of the copies and on the branch it was made with; no run, terminal or
+  step is in it; the project's HEAD contains its commits; and git shows no changed or new
+  file and is not told to overlook one (`assume-unchanged`, `skip-worktree`). Ignored files go with it. Never
+  `--force` or `-D`, so git checks once more. A branch that was there before the copy stays. In entries from before the
+  registry kept the branch, the name of the folder tells it, and only a `brain/` branch is deleted.
+  `POST /api/brain` answers with the task and, in `copies`, what became of each copy. After a summary,
+  which comes later, that is said below the summary. `set_done` removes nothing.
 - **Usage.** Private `brain-usage.json` tracks cumulative counters, daily UTC
   differences, reported plan windows, provider switches and per-task limits.
   The first report for an existing chat can include earlier work. Claude's

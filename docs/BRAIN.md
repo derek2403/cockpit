@@ -137,10 +137,19 @@ stays in Chats. Files that git ignores, such as `.env`, are not in the copies. A
 copy gets those commits merged into its own first. If both changed the same lines, it
 stops and says so, and no file is touched.
 
-**Merge branches** under the steps then brings the branches into the project, one after the
-other, and moves them up to the result. A branch with an unfinished step, or that changed the
-same lines as another, is left as it is, with the reason. Nothing is pushed. The branches and their
-folders stay until you remove them under Source control → Worktrees.
+**Merge branches** under the steps first shows what would happen: the commits and files of every
+cluster, what is not committed, which step holds a branch back, the files that more than one cluster
+changed, and whether git can merge each branch. Looking changes nothing. **Merge branches** in that
+dialog then brings the branches into the project, one after the other, and moves them up to the
+result. A branch with an unfinished step, with files that are not committed, or that changed the
+same lines as another, is left as it is, with the reason. Nothing is pushed.
+
+**What becomes of the copies.** When a cluster leaves a task that is done, its copy of the project is
+deleted with its branch if the project has all of its commits, nothing in it is uncommitted or new,
+and nothing runs in it. The files in it that git ignores, such as `.env`, go with it. Every other copy
+stays as it is. Cockpit says which ones stay and why, and you find them under Source control →
+Worktrees. A folder that Cockpit did not make for the cluster is never touched. With **Keep the
+chats** all copies stay.
 
 **Checks** are optional: one trusted shell command per line, for every step of the
 project. A failed check sends its output to the same cluster for one repair. After a
