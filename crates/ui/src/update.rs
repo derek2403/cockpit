@@ -73,7 +73,7 @@ impl Updates {
         });
     }
 
-    async fn look(self) {
+    async fn look(self, cockpit: Cockpit) {
         let own = own_files();
         let Ok(page) = api::own_page().await else {
             return;
@@ -82,7 +82,9 @@ impl Updates {
             return;
         }
         self.stale.try_set(true);
-        if self.mine.try_get_value() == Some(true) {
+        // What is being dictated would be lost. `follow` comes here again, and there is a button.
+        let holds = untrack(|| cockpit.voice.holds_anything());
+        if self.mine.try_get_value() == Some(true) && !holds {
             reload();
         }
     }
@@ -93,18 +95,18 @@ impl Updates {
             return;
         }
         self.refresh(cockpit);
-        spawn_local(self.follow());
+        spawn_local(self.follow(cockpit));
     }
 
-    async fn follow(self) {
-        self.look().await;
+    async fn follow(self, cockpit: Cockpit) {
+        self.look(cockpit).await;
         // A page that is published elsewhere follows a little later.
         for _ in 0..24 {
             if self.mine.try_get_value() != Some(true) {
                 return;
             }
             sleep(5_000).await;
-            self.look().await;
+            self.look(cockpit).await;
         }
         // There was no new page in it. The next one may be somebody else's update.
         if self.status.try_with_untracked(at_rest) == Some(true) {
@@ -129,7 +131,7 @@ impl Updates {
             }
             self.status.try_set(Some(status));
             if ended {
-                self.follow().await;
+                self.follow(cockpit).await;
             }
         });
     }
@@ -186,7 +188,7 @@ fn spares(kind: UpdateKind) -> Option<&'static str> {
     }
 }
 
-/// Drafts and the place in the app are saved all the time.
+/// Drafts and the place in the app are saved all the time, but not a dictation.
 fn reload() {
     let _ = window().location().reload();
 }
@@ -198,7 +200,7 @@ pub fn UpdateButton() -> impl IntoView {
     on_wake(move |_| {
         if !is_hidden() {
             update.refresh(cockpit);
-            spawn_local(update.look());
+            spawn_local(update.look(cockpit));
         }
     });
     let label = Memo::new(move |_| update.call_to());
@@ -296,6 +298,9 @@ pub fn UpdateDialog() -> impl IntoView {
             && (has_new || step != UpdateStep::Idle);
         view! {
             {says.map(|says| view! { <p role="status">{says}</p> })}
+            {(update.stale.get() && cockpit.voice.holds_anything()).then(|| view! {
+                <p class="update-note">"A dictation is not written down yet. Loading the page again would lose it."</p>
+            })}
             {status.problem.map(|problem| view! { <p class="is-error" role="alert">{problem}</p> })}
             {status.installed.map(|installed| view! { <h3>"Installed"</h3>{version(installed)} })}
             {has_new.then(|| view! {
