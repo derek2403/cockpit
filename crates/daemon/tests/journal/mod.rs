@@ -187,3 +187,177 @@ async fn a_waiting_chat_is_noted_and_when_it_was_answered() {
         "{file}"
     );
 }
+
+async fn brain(cockpit: &Cockpit, path: &str, body: Value) -> Value {
+    let (status, answer) = cockpit.job_request(Method::POST, path, body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    answer
+}
+
+/// Applies a change to the steps of a task, whatever their revision is by now.
+async fn steps(cockpit: &Cockpit, task: &str, mut action: Value) -> Value {
+    let board: Value = cockpit.json(&format!("/api/brain/board?id={task}")).await;
+    action["id"] = json!(task);
+    action["revision"] = board["revision"].clone();
+    brain(cockpit, "/api/brain/board", action).await
+}
+
+async fn step_becomes(cockpit: &Cockpit, task: &str, step: &str, wanted: &str) {
+    eventually_async(async || {
+        let board: Value = cockpit.json(&format!("/api/brain/board?id={task}")).await;
+        let mut cards = board["cards"].as_array().unwrap().iter();
+        cards.any(|card| card["id"] == step && card["state"] == wanted)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn steps_of_a_task_are_noted_with_its_name_and_not_as_runs() {
+    let cockpit = Cockpit::start();
+    cockpit.git_in_app(&["init", "-q", "-b", "main"]);
+    cockpit.git_in_app(&["config", "user.name", "Test"]);
+    cockpit.git_in_app(&["config", "user.email", "test@example.invalid"]);
+    fs::write(cockpit.path("Developer/app/README.md"), "fixture\n").unwrap();
+    cockpit.git_in_app(&["add", "-A"]);
+    cockpit.git_in_app(&["commit", "-qm", "fixture"]);
+    let create = json!({"type":"create","folder":"app","title":"Checkout","goal":"PRIVATE goal"});
+    let task = brain(&cockpit, "/api/brain", create).await;
+    let task = task["id"].as_str().unwrap();
+    let attach = json!({"type":"attach","id":task,"session_id":ID,"name":"Backend"});
+    brain(&cockpit, "/api/brain", attach).await;
+    let add = async |title: &str, details: &str, pause: bool| {
+        let draft = json!({"title":title,"details":details,"session_id":ID,"pause":pause});
+        let board = steps(
+            &cockpit,
+            task,
+            json!({"type":"save","card":null,"draft":draft}),
+        )
+        .await;
+        let card = board["cards"].as_array().unwrap().last().unwrap();
+        card["id"].as_str().unwrap().to_owned()
+    };
+    let step = |entry: &JournalEntry| match &entry.what {
+        Happened::Step {
+            folder,
+            task,
+            step_id,
+            title,
+            end,
+        } => {
+            assert_eq!(folder, "app");
+            assert_eq!(
+                (task.title.as_str(), task.cluster.as_str()),
+                ("Checkout", "Backend")
+            );
+            (step_id.clone(), title.clone(), *end, entry.needs_you)
+        }
+        other => panic!("{other:?}"),
+    };
+
+    // One that the user is to look at.
+    let paused = add("API contract", "PRIVATE details", true).await;
+    steps(&cockpit, task, json!({"type":"start","cards":[paused]})).await;
+    step_becomes(&cockpit, task, &paused, "review").await;
+    let noted = cockpit.journal_of(1).await;
+    let title = "API contract".to_owned();
+    assert_eq!(
+        step(&noted[0]),
+        (paused.clone(), title, protocol::StepEnd::Review, true)
+    );
+    // Accepting it is what the user did, and then it waits no more.
+    steps(&cockpit, task, json!({"type":"accept","card":paused})).await;
+    assert!(!step(&cockpit.journal_of(1).await[0]).3);
+
+    // One that is done by itself.
+    let plain = add("Form", "", false).await;
+    steps(&cockpit, task, json!({"type":"start","cards":[plain]})).await;
+    step_becomes(&cockpit, task, &plain, "done").await;
+    let noted = cockpit.journal_of(2).await;
+    let (id, _, end, needs_you) = step(&noted[0]);
+    assert_eq!(
+        (id, end, needs_you),
+        (plain, protocol::StepEnd::Finished, false)
+    );
+
+    // One that the user stops is no news.
+    let held = add("Tests", "brain hold", false).await;
+    steps(&cockpit, task, json!({"type":"start","cards":[held]})).await;
+    cockpit.wait_for_file("brain-started").await;
+    steps(&cockpit, task, json!({"type":"stop","card":held})).await;
+    step_becomes(&cockpit, task, &held, "interrupted").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(cockpit.journal(0).await.len(), 2);
+
+    // A run of the cluster that is no step names the task.
+    let mut ws = cockpit.chat(ID).await;
+    idle_hello(&mut ws).await;
+    cockpit.run(&mut ws, "hi").await;
+    let noted = cockpit.journal_of(3).await;
+    let Happened::Run { chat, .. } = &noted[0].what else {
+        panic!("{noted:?}")
+    };
+    let place = chat.task.as_ref().unwrap();
+    assert_eq!(
+        (place.title.as_str(), place.cluster.as_str()),
+        ("Checkout", "Backend")
+    );
+    assert_eq!(chat.title.as_deref(), Some("Backend"));
+    let file = cockpit.journal_file("Backend").await;
+    assert!(!file.contains("PRIVATE"), "{file}");
+}
+
+#[tokio::test]
+async fn scheduled_prompts_are_noted_when_their_time_has_come() {
+    let home = prepare();
+    let hour_ago = now_ms() - 3_600_000;
+    let missed = due(once("PRIVATE missed", hour_ago));
+    // Nothing here can run it.
+    let mut other = due(once("PRIVATE other", hour_ago));
+    other["agent"] = json!("codex");
+    leave_jobs(home.path(), &[missed, other]);
+    let cockpit = Cockpit::start_in(home);
+    // Both prompts, and the run of the one that was sent.
+    let noted = cockpit.journal_of(3).await;
+    let prompt = |id: u64| {
+        let found = noted.iter().find_map(|entry| match &entry.what {
+            Happened::Scheduled {
+                job_id,
+                folder,
+                session_id,
+                outcome,
+                due_ms,
+                ..
+            } if *job_id == id => {
+                assert_eq!(folder, "app");
+                // Long after its time, which tells that it was missed.
+                assert!(entry.at_ms - due_ms >= 3_600_000);
+                Some((session_id.clone(), *outcome))
+            }
+            _ => None,
+        });
+        found.unwrap()
+    };
+    let (chat, outcome) = prompt(1);
+    assert_eq!(outcome, protocol::Scheduled::Sent);
+    assert_eq!(prompt(2), (None, protocol::Scheduled::NotSent));
+    let run = noted.iter().find_map(|entry| match &entry.what {
+        Happened::Run { chat, .. } => Some(chat.session_id.clone()),
+        _ => None,
+    });
+    assert_eq!(run, chat);
+    let file = cockpit.journal_file("not_sent").await;
+    assert!(!file.contains("PRIVATE"), "{file}");
+
+    // One that the user sends by hand is known to them.
+    let later = cockpit
+        .save_job(once("PRIVATE later", now_ms() + 3_600_000))
+        .await;
+    let path = format!("/api/jobs/{}/run", later.id);
+    let (status, _) = cockpit.job_request(Method::POST, &path, json!(null)).await;
+    assert_eq!(status, StatusCode::OK);
+    let sent = cockpit.job(later.id).await.last.unwrap();
+    let mut ws = cockpit.chat(&sent.session_id).await;
+    whole_run(&mut ws).await;
+    let noted = cockpit.journal_of(4).await;
+    assert!(matches!(noted[0].what, Happened::Run { .. }));
+}

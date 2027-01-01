@@ -82,6 +82,11 @@ impl Source {
     }
 }
 
+/// The commit that is installed, if cockpit was installed from a Git checkout.
+pub(crate) fn installed(state_dir: &Path) -> Option<String> {
+    Source::read(state_dir).map(|source| source.commit)
+}
+
 /// What the user would lose if the daemon ended now.
 fn running(state: &Shared) -> Vec<String> {
     let mut found: Vec<_> = state

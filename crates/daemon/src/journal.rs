@@ -1,6 +1,6 @@
-//! What happened while nobody was looking: runs that ended and chats that began to wait.
-//! Kept here, so that a device that was away can ask for it. The file has names and titles
-//! only, never what was said in a chat.
+//! What happened while nobody was looking: runs that ended, chats that began to wait, steps
+//! of Brain tasks, scheduled prompts and updates. Kept here, so that a device that was away
+//! can ask for it. The file has names and titles only, never what was said in a chat.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -14,7 +14,8 @@ use axum::{
     routing::get,
 };
 use protocol::{
-    Agent, ChatRef, DashboardEvent, Happened, JournalEntry, Notices, QuestionOutcome, RunEnd,
+    Agent, BoardCard, CardState, ChatRef, DashboardEvent, Happened, HostKind, Job, JobRun,
+    JournalEntry, Notices, QuestionOutcome, RunEnd, Scheduled, StepEnd,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -29,7 +30,8 @@ use crate::{
 /// The oldest go first.
 const MAX_ENTRIES: usize = 400;
 const KEEP_MS: u64 = 14 * 24 * 60 * 60 * 1000;
-/// Of one chat, so that one that runs all day does not push out the others.
+/// Of one chat, step or scheduled prompt, so that one that runs all day does not push out
+/// the others.
 const MAX_OF_ONE: usize = 8;
 
 /// `journal.json` in the state directory.
@@ -54,6 +56,8 @@ fn subject(what: &Happened) -> Option<String> {
     match what {
         Happened::Run { chat, .. } => Some(format!("run {}", chat.session_id)),
         Happened::Question { chat, .. } => Some(format!("question {}", chat.session_id)),
+        Happened::Step { step_id, .. } => Some(format!("step {step_id}")),
+        Happened::Scheduled { job_id, .. } => Some(format!("job {job_id}")),
         _ => None,
     }
 }
@@ -102,6 +106,21 @@ impl Journal {
         *closed_ms = Some(at_ms);
         *answered = was_answered;
         true
+    }
+
+    /// Whether it is noted that this prompt waits for a decision since it was due then.
+    fn knows_overdue(&self, job: u64, due: u64) -> bool {
+        let saved = lock(&self.saved);
+        saved.entries.iter().any(|entry| {
+            matches!(entry.what, Happened::Scheduled { job_id, outcome: Scheduled::Overdue, due_ms, .. }
+                if job_id == job && due_ms == due)
+        })
+    }
+
+    /// Remembers which commit is installed on this kind of host, and gives the one before.
+    fn installed(&self, host: &str, commit: &str) -> Option<String> {
+        let mut saved = lock(&self.saved);
+        saved.installed.insert(host.to_owned(), commit.to_owned())
     }
 
     /// What was noted after `since_ms`, the newest first.
@@ -212,6 +231,83 @@ pub(crate) fn run_ended(state: &Shared, folder: &str, id: Uuid, started_ms: u64,
     });
 }
 
+/// A step of a Brain task has come to an end, or needs the user.
+pub(crate) fn step_ended(state: &Shared, folder: &str, card: BoardCard, end: StepEnd) {
+    let folder = folder.to_owned();
+    note(state, move |state| {
+        Some(Happened::Step {
+            folder,
+            // Without a cluster it could not have run.
+            task: state.brain.place(&card.draft.session_id)?,
+            step_id: card.id,
+            title: card.draft.title,
+            end,
+        })
+    });
+}
+
+/// The time of a scheduled prompt has come, and this became of it.
+pub(crate) fn scheduled(state: &Shared, job: &Job, run: &JobRun) {
+    let (job_id, folder, agent) = (job.id, job.folder.clone(), job.agent);
+    let due_ms = job.next_ms.unwrap_or(run.at_ms);
+    let sent = run.error.is_none().then(|| run.session_id.clone());
+    note(state, move |state| {
+        let id = sent.as_deref().and_then(folders::parse_session_id);
+        Some(Happened::Scheduled {
+            job_id,
+            title: id.and_then(|id| chat(state, &folder, id).title),
+            folder,
+            agent,
+            outcome: match sent {
+                Some(_) => Scheduled::Sent,
+                None => Scheduled::NotSent,
+            },
+            session_id: sent,
+            due_ms,
+        })
+    });
+}
+
+/// What the start of the daemon finds: another version, and prompts that were due while
+/// another host had the work. Blocking.
+fn look_around(state: &AppState) {
+    let now = now_ms();
+    let mut news = false;
+    if let Some(commit) = crate::update::installed(&state.config.state_dir) {
+        let host = match state.config.host {
+            HostKind::Mac => "mac",
+            HostKind::Server => "server",
+        };
+        let before = state.journal.installed(host, &commit);
+        news = before.as_ref() != Some(&commit);
+        // The first start with a journal is no update.
+        if news && before.is_some() {
+            let commit = commit.chars().take(7).collect();
+            state.journal.add(now, Happened::Updated { commit });
+        }
+    }
+    for job in state.jobs.overdue() {
+        let due_ms = job.next_ms.unwrap_or_default();
+        if state.journal.knows_overdue(job.id, due_ms) {
+            continue;
+        }
+        news = true;
+        let what = Happened::Scheduled {
+            job_id: job.id,
+            folder: job.folder,
+            agent: job.agent,
+            session_id: job.session_id,
+            title: None,
+            outcome: Scheduled::Overdue,
+            due_ms,
+        };
+        state.journal.add(now, what);
+    }
+    if news {
+        persist(state);
+    }
+}
+
 /// Whether an error of a run says that the usage limit of the agent is used up. As the page
 /// tells it, in `timeline.rs`.
 pub(crate) fn is_usage_limit(error: &str) -> bool {
@@ -281,6 +377,8 @@ async fn keep(state: Shared, mut events: Receiver<DashboardEvent>) {
 pub(crate) fn begin(state: &Shared) {
     let events = state.events.subscribe();
     state.tasks.spawn(keep(Arc::clone(state), events));
+    let shared = Arc::clone(state);
+    state.tasks.spawn_blocking(move || look_around(&shared));
 }
 
 #[derive(Deserialize)]
@@ -326,6 +424,50 @@ fn answer(state: &AppState, since_ms: u64) -> Vec<JournalEntry> {
                 };
                 entry.needs_you = closed_ms.is_none() && still_asks(state, id, question_id);
             }
+            Happened::Step {
+                folder,
+                task,
+                step_id,
+                end,
+                ..
+            } => {
+                let wanted = match end {
+                    StepEnd::Finished => continue,
+                    StepEnd::Failed => CardState::Failed,
+                    StepEnd::Interrupted => CardState::Interrupted,
+                    StepEnd::Review => CardState::Review,
+                };
+                let now = state.brain.step_state(folder, &task.id, step_id);
+                entry.needs_you = now == Some(wanted);
+            }
+            Happened::Scheduled {
+                job_id,
+                outcome: Scheduled::Overdue,
+                due_ms,
+                ..
+            } => {
+                let mut overdue = state.jobs.overdue().into_iter();
+                entry.needs_you =
+                    overdue.any(|job| job.id == *job_id && job.next_ms == Some(*due_ms));
+            }
+            Happened::Scheduled {
+                folder,
+                agent,
+                session_id: Some(session_id),
+                title,
+                ..
+            } => {
+                // As a chat is called, and never by the words of the prompt that was sent.
+                let mut chat = ChatRef {
+                    folder: folder.clone(),
+                    session_id: session_id.clone(),
+                    agent: *agent,
+                    title: title.take(),
+                    task: None,
+                };
+                present(state, &mut chats, &mut chat);
+                *title = chat.title;
+            }
             _ => {}
         }
     }
@@ -336,6 +478,7 @@ fn answer(state: &AppState, since_ms: u64) -> Vec<JournalEntry> {
 fn folder(what: &Happened) -> Option<&str> {
     match what {
         Happened::Run { chat, .. } | Happened::Question { chat, .. } => Some(&chat.folder),
+        Happened::Step { folder, .. } | Happened::Scheduled { folder, .. } => Some(folder),
         _ => None,
     }
 }
@@ -518,6 +661,92 @@ mod tests {
         assert!(is_usage_limit("The Codex usage limit has been reached."));
         assert!(!is_usage_limit("Context limit exceeded"));
         assert!(!is_usage_limit("Too many requests"));
+    }
+
+    /// A daemon that is not started, with `app` open and what is in its state folder.
+    fn state(home: &Path) -> Shared {
+        let home = home.canonicalize().unwrap();
+        std::fs::create_dir_all(home.join("app")).unwrap();
+        std::fs::create_dir_all(home.join("state")).unwrap();
+        let open = serde_json::json!({"folders": [{"name": "app", "path": home.join("app"), "open": true}]});
+        std::fs::write(home.join("state/folders.json"), open.to_string()).unwrap();
+        let config = crate::config::Config::from_lookup(&home, |key| {
+            let value = match key {
+                "HOME" | "WATCH_ROOT" => home.clone(),
+                "CLAUDE_BIN" => "/bin/sh".into(),
+                "COCKPIT_STATE_DIR" => home.join("state"),
+                "TAILSCALE_BIN" => "/nonexistent/tailscale".into(),
+                "AGENT_AUTH_TOKEN" => return Some("0123456789abcdef".repeat(4)),
+                _ => return None,
+            };
+            Some(value.to_str().unwrap().to_owned())
+        });
+        let web = crate::state::WebState::new(config.unwrap(), None);
+        Arc::new(AppState::new(web))
+    }
+
+    #[test]
+    fn another_version_is_noted_once_and_not_the_first() {
+        let home = tempfile::tempdir().unwrap();
+        let source = |commit: &str| {
+            let text = format!(
+                "/nonexistent/repo\n{}\n/nonexistent/prefix\n",
+                commit.repeat(40)
+            );
+            std::fs::write(home.path().join("state/source"), text).unwrap();
+        };
+        let state = state(home.path());
+        look_around(&state);
+        assert!(state.journal.since(0).is_empty());
+        source("a");
+        look_around(&state);
+        assert!(state.journal.since(0).is_empty());
+        for _ in 0..2 {
+            source("b");
+            look_around(&state);
+        }
+        let noted = state.journal.since(0);
+        let commit = "bbbbbbb".to_owned();
+        assert_eq!(noted.len(), 1);
+        assert_eq!(noted[0].what, Happened::Updated { commit });
+        // The copy that the other host gets says nothing about the version there.
+        let kept = Journal::load(&home.path().join("state"));
+        assert_eq!(
+            lock(&kept.saved).installed.keys().collect::<Vec<_>>(),
+            ["mac"]
+        );
+    }
+
+    #[test]
+    fn a_prompt_that_waits_for_a_decision_is_noted_once() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("state")).unwrap();
+        let job = |id: u64, overdue: bool| {
+            serde_json::json!({
+                "id": id, "folder": "app", "text": "PRIVATE words", "overdue": overdue,
+                "when": {"type": "once", "at_ms": 1000}, "next_ms": 1000,
+            })
+        };
+        let jobs = serde_json::json!({"last_id": 2, "jobs": [job(1, true), job(2, false)]});
+        std::fs::write(home.path().join("state/jobs.json"), jobs.to_string()).unwrap();
+        let state = state(home.path());
+        look_around(&state);
+        look_around(&state);
+        let noted = answer(&state, 0);
+        assert_eq!(noted.len(), 1);
+        let Happened::Scheduled {
+            job_id,
+            outcome,
+            due_ms,
+            ..
+        } = noted[0].what
+        else {
+            panic!("{noted:?}")
+        };
+        assert_eq!((job_id, outcome, due_ms), (1, Scheduled::Overdue, 1000));
+        assert!(noted[0].needs_you);
+        let file = std::fs::read_to_string(&state.journal.path).unwrap();
+        assert!(!file.contains("PRIVATE"), "{file}");
     }
 
     #[test]

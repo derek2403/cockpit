@@ -129,6 +129,12 @@ impl JobStore {
         })
     }
 
+    /// Those that were due while another host had the work, and wait for a decision.
+    pub(crate) fn overdue(&self) -> Vec<Job> {
+        let current = lock(&self.current);
+        current.jobs.iter().filter(|j| j.overdue).cloned().collect()
+    }
+
     /// When each of them is due next. Blocking.
     pub fn due(&self) -> Vec<u64> {
         let current = lock(&self.current);
@@ -229,6 +235,10 @@ async fn send(state: Shared, job: Job, by_hand: bool) {
         .to_string(),
         error: result.err(),
     };
+    // Whoever sent it by hand knows, and what was cut off is sent by the next daemon.
+    if !by_hand && !is_cut_off {
+        crate::journal::scheduled(&state, &job, &run);
+    }
     let shared = Arc::clone(&state);
     let kept = blocking(move || shared.jobs.sent(&job, (!is_cut_off).then_some(run)));
     if let Ok(Err(e)) = kept.await {

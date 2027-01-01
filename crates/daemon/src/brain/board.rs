@@ -9,7 +9,7 @@ use super::*;
 use axum::extract::Query;
 pub(crate) use engine::{Answer, wake};
 use protocol::{
-    Board, BoardAction, BoardCard, BoardRequest, BrainProgress, CardDraft, CardState::*,
+    Board, BoardAction, BoardCard, BoardRequest, BrainProgress, CardDraft, CardState::*, StepEnd,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -106,6 +106,18 @@ impl Rooms {
         at_work(projects.values().flat_map(|p| p.tasks.values().flatten()))
     }
 
+    /// How far a step is, if it is still there.
+    pub(crate) fn step_state(
+        &self,
+        folder: &str,
+        task: &str,
+        step: &str,
+    ) -> Option<protocol::CardState> {
+        let projects = lock(&self.board.projects);
+        let mut cards = projects.get(folder)?.tasks.get(task)?.iter();
+        cards.find(|card| card.id == step).map(|card| card.state)
+    }
+
     pub(crate) fn checkout_in_use(&self, folder: &str) -> bool {
         let tasks = lock(&self.current);
         let projects = lock(&self.board.projects);
@@ -194,11 +206,38 @@ impl Store {
     }
 }
 
+/// The steps that this change has brought to an end, or to a point where they need the
+/// user. What the user did is no news: a step that was accepted or stopped.
+fn ended(before: Option<&Project>, after: &Project, is_cut_off: bool) -> Vec<(BoardCard, StepEnd)> {
+    let earlier = |task: &str, card: &BoardCard| {
+        let mut cards = before?.tasks.get(task)?.iter();
+        cards.find(|old| old.id == card.id).map(|old| old.state)
+    };
+    let mut news = Vec::new();
+    for (task, cards) in &after.tasks {
+        for card in cards {
+            let was = earlier(task, card);
+            let end = match card.state {
+                _ if was == Some(card.state) => continue,
+                Done if was != Some(Review) => StepEnd::Finished,
+                Review => StepEnd::Review,
+                Failed => StepEnd::Failed,
+                Interrupted if is_cut_off || !card.error.starts_with("Stopped") => {
+                    StepEnd::Interrupted
+                }
+                _ => continue,
+            };
+            news.push((card.clone(), end));
+        }
+    }
+    news
+}
+
 // All callers hold Rooms::writer. Never keep a std mutex across an await.
 async fn publish(state: &Shared, folder: &str, mut project: Project) -> Result<(), ApiFailure> {
     project.revision += 1;
     let mut projects = lock(&state.brain.board.projects).clone();
-    projects.insert(folder.to_owned(), project);
+    let before = projects.insert(folder.to_owned(), project);
     let path = state.config.state_dir.join(FILE);
     let saved = blocking(move || {
         let bytes = serde_json::to_vec(&projects).map_err(|_| routes::internal())?;
@@ -206,8 +245,14 @@ async fn publish(state: &Shared, folder: &str, mut project: Project) -> Result<(
         Ok::<_, ApiFailure>(projects)
     })
     .await??;
+    let is_cut_off = state.shutdown.is_cancelled();
+    let after = saved.get(folder);
+    let news = after.map(|after| ended(before.as_ref(), after, is_cut_off));
     *lock(&state.brain.board.projects) = saved;
     state.notify(DashboardEvent::BrainChanged);
+    for (card, end) in news.unwrap_or_default() {
+        crate::journal::step_ended(state, folder, card, end);
+    }
     Ok(())
 }
 
@@ -608,5 +653,77 @@ mod tests {
         let (steps, chats) = at_work(cards.iter());
         assert_eq!(steps, 3);
         assert_eq!(chats, HashSet::from([ids[1], ids[2]]));
+    }
+
+    fn step(id: &str, state: protocol::CardState, error: &str) -> BoardCard {
+        let mut card = fresh(CardDraft::default(), None);
+        (card.id, card.state, card.error) = (id.into(), state, error.into());
+        card
+    }
+
+    fn project(cards: Vec<BoardCard>) -> Project {
+        Project {
+            tasks: [("task".to_owned(), cards)].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_what_the_user_did_not_do_is_news() {
+        let before = project(vec![
+            step("ran", Checking, ""),
+            step("paused", Checking, ""),
+            step("checked", Checking, ""),
+            step("accepted", Review, ""),
+            step("stopped", Running, ""),
+            step("taken off", Queued, ""),
+            step("blocked", Queued, ""),
+            step("old", Failed, ""),
+            step("again", Interrupted, ""),
+        ]);
+        let after = project(vec![
+            step("ran", Done, ""),
+            step("paused", Review, ""),
+            step("checked", Failed, ""),
+            step("accepted", Done, ""),
+            step("stopped", Interrupted, "Stopped."),
+            step("taken off", Interrupted, "Stopped before it started."),
+            step(
+                "blocked",
+                Interrupted,
+                "Trust this folder before running steps",
+            ),
+            step("old", Failed, ""),
+            step("again", Queued, ""),
+            step("new", Draft, ""),
+        ]);
+        let news = |is_cut_off| {
+            let news = ended(Some(&before), &after, is_cut_off);
+            let mut news: Vec<_> = news.into_iter().map(|(card, end)| (card.id, end)).collect();
+            news.sort();
+            news
+        };
+        let wanted = [
+            ("blocked", StepEnd::Interrupted),
+            ("checked", StepEnd::Failed),
+            ("paused", StepEnd::Review),
+            ("ran", StepEnd::Finished),
+        ];
+        assert_eq!(news(false), wanted.map(|(id, end)| (id.to_owned(), end)));
+        // A daemon that stops was not asked to by the user.
+        let cut: Vec<_> = news(true).into_iter().map(|(id, _)| id).collect();
+        assert_eq!(
+            cut,
+            [
+                "blocked",
+                "checked",
+                "paused",
+                "ran",
+                "stopped",
+                "taken off"
+            ]
+        );
+        // Without an earlier state, how far a step is counts as it is.
+        assert_eq!(ended(None, &after, false).len(), 6);
     }
 }
