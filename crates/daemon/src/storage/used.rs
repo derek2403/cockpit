@@ -31,6 +31,7 @@ impl Wanted<'_> {
 
     /// The programs that fill a cache, as the kernel calls them. Those that `node` or
     /// `python` runs go by that name, and are only noticed while they have a file open.
+    /// `brew` is a script that goes on in a Ruby of its own, see `is_brew`.
     fn tools(&self) -> &'static [&'static str] {
         match self.kind {
             StorageKind::Npm => &["npm", "npx"],
@@ -42,6 +43,12 @@ impl Wanted<'_> {
             StorageKind::Rust | StorageKind::Next | StorageKind::Turbo => &[],
         }
     }
+}
+
+/// Homebrew brings its own Ruby along, which runs nothing else.
+fn is_brew(process: &Process) -> bool {
+    let program = process.program.as_deref();
+    program.is_some_and(|path| path.components().any(|c| c.as_os_str() == "portable-ruby"))
 }
 
 /// One process of this user.
@@ -62,9 +69,13 @@ struct Table {
     parents: HashSet<i32>,
 }
 
-/// The folder of the list that a path is in.
-fn which(roots: &[&Path], path: &Path) -> Option<usize> {
-    roots.iter().position(|root| path.starts_with(root))
+/// Remembers the folders of the list that a path is in. One can lie in another.
+fn note(roots: &[&Path], path: &Path, open_in: &mut Vec<usize>) {
+    for (at, root) in roots.iter().enumerate() {
+        if path.starts_with(root) && !open_in.contains(&at) {
+            open_in.push(at);
+        }
+    }
 }
 
 fn user() -> u32 {
@@ -109,6 +120,9 @@ fn by_processes(table: &Table, wanted: &[Wanted]) -> Vec<Option<String>> {
         };
         if let Some(found) = all().find(works) {
             return Some(named(found, "is running in this project"));
+        }
+        if wanted.kind == StorageKind::Homebrew && all().any(is_brew) {
+            return Some("brew is running".to_owned());
         }
         let fills = |process: &&Process| wanted.tools().contains(&process.name.as_str());
         all().find(fills).map(|found| named(found, "is running"))
@@ -329,9 +343,8 @@ mod mac {
                 }
                 open.assume_init()
             };
-            let at = path_of(&open.vnode.vip_path).and_then(|path| which(roots, &path));
-            if let Some(at) = at.filter(|at| !found.contains(at)) {
-                found.push(at);
+            if let Some(path) = path_of(&open.vnode.vip_path) {
+                note(roots, &path, &mut found);
             }
         }
         found
@@ -399,11 +412,8 @@ mod procfs {
             let mut open_in = Vec::new();
             let files = fs::read_dir(dir.join("fd")).into_iter().flatten().flatten();
             for file in files {
-                let at = fs::read_link(file.path())
-                    .ok()
-                    .and_then(|path| which(roots, &path));
-                if let Some(at) = at.filter(|at| !open_in.contains(at)) {
-                    open_in.push(at);
+                if let Ok(path) = fs::read_link(file.path()) {
+                    note(roots, &path, &mut open_in);
                 }
             }
             table.own.push(Process {
@@ -594,6 +604,36 @@ mod tests {
             [None, None, Some("uv is running".to_owned())]
         );
         assert_eq!(why(vec![process(7, "uvicorn", "/tmp")], &[]), none());
+    }
+
+    #[test]
+    fn homebrew_is_known_by_its_ruby() {
+        let brew = [wanted(
+            StorageKind::Homebrew,
+            "/home/me/Library/Caches/Homebrew",
+        )];
+        let why = |program: &str| {
+            let mut ruby = process(7, "ruby", "/tmp");
+            ruby.program = Some(program.into());
+            let table = Table {
+                own: vec![ruby],
+                parents: HashSet::new(),
+            };
+            by_processes(&table, &brew)
+        };
+        let own = "/opt/homebrew/Library/Homebrew/vendor/portable-ruby/4.0.0/bin/ruby";
+        assert_eq!(why(own), [Some("brew is running".to_owned())]);
+        assert_eq!(why("/usr/bin/ruby"), [None]);
+    }
+
+    #[test]
+    fn a_file_is_open_in_every_folder_around_it() {
+        let roots = [Path::new("/a/target"), Path::new("/a/target/b/target")];
+        let mut open_in = Vec::new();
+        for path in ["/a/target/b/target/file", "/a/target/c", "/a/targets"] {
+            note(&roots, Path::new(path), &mut open_in);
+        }
+        assert_eq!(open_in, [0, 1]);
     }
 
     #[test]
