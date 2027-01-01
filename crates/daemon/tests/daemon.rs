@@ -1704,6 +1704,7 @@ mod brain;
 mod command_menu;
 mod host;
 mod single_task;
+mod updates;
 
 /// Waits until this is at work: tasks, each with its agents, as `w(One,Two) a`.
 async fn at_work(ws: &mut Ws, wanted: &str) -> Vec<WorkingTask> {
@@ -7155,7 +7156,10 @@ async fn an_update_is_built_at_once_and_installed_when_nothing_runs() {
     let old = git(&repo, &["rev-parse", "HEAD"]);
     let place = copy.to_str().unwrap();
     git(&repo, &["worktree", "add", "-q", "--detach", place]);
-    git(&repo, &["commit", "-qm", "New button", "--allow-empty"]);
+    // No file of the page or the documentation, so the daemon has to be replaced.
+    fs::write(repo.join("Cargo.lock"), "new").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "New button"]);
     let new = git(&repo, &["rev-parse", "HEAD"]);
 
     let status = || cockpit.json::<UpdateStatus>("/api/update");

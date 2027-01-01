@@ -3,6 +3,12 @@
 //! Building takes minutes, so it is done first, while chats go on. Then it waits until
 //! nothing runs, because installing ends this daemon and with it everything it started.
 //! `deploy/install.sh` does both, and leaves in `source` where it was run.
+//!
+//! An update that changes nothing the daemon is built from skips the wait and the restart
+//! (`kind.rs`, `screen.rs`).
+
+mod kind;
+mod screen;
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -14,7 +20,7 @@ use std::{
 };
 
 use axum::{Json, extract::State};
-use protocol::{DashboardEvent, InstalledVersion, SetUpdate, UpdateStatus, UpdateStep};
+use protocol::{DashboardEvent, InstalledVersion, SetUpdate, UpdateKind, UpdateStatus, UpdateStep};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
@@ -216,8 +222,13 @@ async fn describe(state: &Shared) -> UpdateStatus {
         let subjects = git.line(&["log", &max, "--format=%s", &new]).await;
         let subjects = subjects.ok().flatten().unwrap_or_default();
         status.changes = subjects.lines().map(str::to_owned).collect();
+        status.kind = kind::between(&git, &source.commit, "refs/heads/main").await;
     }
-    status.running = look(state).await;
+    // Only a full update lets anything finish first. One that is built already goes on,
+    // whatever `main` has become since.
+    if status.kind == UpdateKind::Full || step == UpdateStep::Waiting {
+        status.running = look(state).await;
+    }
     status
 }
 
@@ -262,12 +273,14 @@ pub async fn set(
             _ = cancel.cancelled() => return,
             _ = stop.cancelled() => return,
         };
-        if let Err(problem) = done {
+        let problem = done.err();
+        if let Some(problem) = &problem {
             tracing::warn!("the update failed: {problem}");
-            // Not over one that was started after this one was cancelled.
-            if !cancel.is_cancelled() {
-                shared.updates.set(&shared, UpdateStep::Idle, Some(problem));
-            }
+        }
+        // Not over one that was started after this one was cancelled. Without a problem
+        // the daemon was left alone, and the pages hear that there is a new one for them.
+        if !cancel.is_cancelled() {
+            shared.updates.set(&shared, UpdateStep::Idle, problem);
         }
     });
     Ok(Json(describe(&state).await))
@@ -284,6 +297,11 @@ impl Drop for Group {
 
 async fn update(state: &Shared, source: &Source, git: &Git) -> Result<(), String> {
     let target = move_to_main(state, git).await?;
+    match kind::between(git, &source.commit, &target).await {
+        UpdateKind::Full => {}
+        UpdateKind::Screen => return screen::install(state, source, git, &target).await,
+        UpdateKind::Docs => return screen::note(state, source, &target).await,
+    }
     let log = || {
         source
             .log()

@@ -1420,6 +1420,19 @@ pub enum UpdateStep {
     Installing,
 }
 
+/// What an update has to replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateKind {
+    /// The daemon too. It waits until nothing runs, and cockpit restarts.
+    #[default]
+    Full,
+    /// Only the page. Nothing waits and nothing is interrupted.
+    Screen,
+    /// Nothing that is installed, such as documentation. Only the commit is noted.
+    Docs,
+}
+
 /// `GET /api/update`, and the answer to a `PUT` of [`SetUpdate`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UpdateStatus {
@@ -1430,6 +1443,9 @@ pub struct UpdateStatus {
     pub changes: Vec<String>,
     /// How many there are, also those that `changes` leaves out.
     pub count: usize,
+    /// What these commits change. An older daemon knows only the full update.
+    #[serde(default)]
+    pub kind: UpdateKind,
     pub step: UpdateStep,
     /// What runs now, which an update lets finish.
     pub running: Vec<String>,
