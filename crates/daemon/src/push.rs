@@ -254,6 +254,11 @@ pub(crate) fn card_failed(state: &Shared, folder: &str, id: Uuid, card: &str) {
         "body":format!("{folder} · {card}"),
         "folder":folder, "session_id":id.to_string(),
     });
+    tell(&Web::Active(state.clone()), notice);
+}
+
+/// Something about this host itself, to every device. A host on standby can say it too.
+pub(crate) fn tell(state: &Web, notice: Value) {
     let shared = state.clone();
     state.tasks.spawn(async move {
         let copy = shared.clone();
@@ -309,13 +314,13 @@ fn announce(
             message["title"] = json!(format!("{agent} needs an answer"));
             message["question"] = json!(true);
         }
-        deliver_to(&state, message, devices);
+        deliver_to(&Web::Active(state), message, devices);
     });
 }
 
-fn deliver_to(state: &Shared, message: Value, devices: Vec<PushDevice>) {
+fn deliver_to(state: &Web, message: Value, devices: Vec<PushDevice>) {
     for device in devices {
-        let (shared, message) = (Arc::clone(state), message.clone());
+        let (shared, message) = (state.clone(), message.clone());
         state.tasks.spawn(async move {
             if let Err(e) = send(&shared, &device, &message).await {
                 let host = device.endpoint.parse::<Uri>().unwrap_or_default();
@@ -344,7 +349,7 @@ fn message(agent: &str, folder: &str, id: Uuid, title: Option<&str>, is_error: b
 }
 
 /// Sends to one device, and forgets the device if it is gone.
-async fn send(state: &Shared, device: &PushDevice, message: &Value) -> Result<(), Undelivered> {
+async fn send(state: &Web, device: &PushDevice, message: &Value) -> Result<(), Undelivered> {
     let sent = tokio::select! {
         () = state.shutdown.cancelled() => Err(Undelivered::Failed("shutting down".into())),
         sent = tokio::time::timeout(SEND_LIMIT, post(state, device, message)) => {
@@ -352,7 +357,7 @@ async fn send(state: &Shared, device: &PushDevice, message: &Value) -> Result<()
         }
     };
     if sent == Err(Undelivered::Gone) {
-        let (shared, endpoint) = (Arc::clone(state), device.endpoint.clone());
+        let (shared, endpoint) = (state.clone(), device.endpoint.clone());
         if let Ok(Err(e)) = blocking(move || shared.push.remove(&endpoint)).await {
             tracing::warn!("cannot save push.json: {e}");
         }
@@ -360,7 +365,7 @@ async fn send(state: &Shared, device: &PushDevice, message: &Value) -> Result<()
     sent
 }
 
-async fn post(state: &Shared, device: &PushDevice, message: &Value) -> Result<(), Undelivered> {
+async fn post(state: &Web, device: &PushDevice, message: &Value) -> Result<(), Undelivered> {
     let failed = |reason: &str| Undelivered::Failed(reason.to_owned());
     let endpoint: Uri = device
         .endpoint
@@ -371,7 +376,7 @@ async fn post(state: &Shared, device: &PushDevice, message: &Value) -> Result<()
         .ok_or_else(|| failed("not a known push service"))?;
     let body = sealed(device, message.to_string().as_bytes())
         .ok_or_else(|| failed("cannot encrypt for this device"))?;
-    let shared = Arc::clone(state);
+    let shared = state.clone();
     let key = blocking(move || shared.push.key())
         .await
         .map_err(|_| failed("internal error"))?
@@ -481,7 +486,7 @@ pub async fn test(
         "title": "Notifications work",
         "body": "You will see one like this when a chat finishes.",
     });
-    let reason = match send(&state, device, &message).await {
+    let reason = match send(&Web::Active(state.clone()), device, &message).await {
         Ok(()) => return Ok(StatusCode::NO_CONTENT),
         Err(Undelivered::Gone) => return Err(gone()),
         Err(Undelivered::Refused(status)) if contact(&state.config).is_none() => format!(

@@ -609,6 +609,7 @@ printf '%s' '{{"copy":"last"}}' > status.json
     assert_eq!(role(&server)["base"], "last");
 }
 
+mod alert;
 mod returning;
 
 #[tokio::test]

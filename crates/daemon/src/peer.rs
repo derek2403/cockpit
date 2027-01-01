@@ -74,6 +74,9 @@ pub(crate) struct Answer {
     split_with: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     request_return: Option<String>,
+    /// What runs on the active host. A daemon from before this existed sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work: Option<host::alert::AtWork>,
 }
 
 impl Answer {
@@ -87,6 +90,7 @@ impl Answer {
             base: None,
             split_with: None,
             request_return: None,
+            work: None,
             phase: role.map_or(Phase::Active, |r| r.phase),
         }
     }
@@ -112,6 +116,9 @@ async fn role(State(state): State<Web>, Query(details): Query<Details>) -> Reply
         ));
     }
     let mut answer = Answer::new(state.active(), state.role.as_ref());
+    if details.full {
+        answer.work = host::alert::at_work(&state).await;
+    }
     if details.full
         && let Some(role) = &state.role
     {
@@ -251,6 +258,7 @@ pub(crate) struct Monitor {
     mac: bool,
     clock: Mutex<Clock>,
     wake: Notify,
+    pub(crate) alert: host::alert::Alert,
 }
 
 struct Clock {
@@ -296,6 +304,7 @@ impl Monitor {
                 note: None,
             }),
             wake: Notify::new(),
+            alert: host::alert::Alert::load(config),
         }
     }
 
@@ -556,6 +565,7 @@ pub(crate) async fn watch(state: Web, peer: Peer) {
                 clock.note = Some("The server did not answer. Retrying in the background.");
             }
         }
+        host::alert::observe(&state, answer.as_ref().map(|a| a.work)).await;
         if let Some(answer) = &answer
             && answer.active == HostKind::Server
             && let Some(request) = &answer.request_return

@@ -87,6 +87,13 @@ impl Rooms {
         })
     }
 
+    /// Steps that are queued, run or are being checked, of all tasks.
+    pub(crate) fn steps_at_work(&self) -> u32 {
+        let projects = lock(&self.board.projects);
+        let cards = projects.values().flat_map(|p| p.tasks.values().flatten());
+        cards.filter(|card| reserved(card)).count() as u32
+    }
+
     pub(crate) fn checkout_in_use(&self, folder: &str) -> bool {
         let tasks = lock(&self.current);
         let projects = lock(&self.board.projects);

@@ -356,6 +356,7 @@ fn validate_state(dir: &Path) -> Result<(), ApiFailure> {
             "previews.json" => reads::<previews::Saved>(&path),
             "push.json" => reads::<push::Stored>(&path),
             "push-key.json" => reads::<String>(&path),
+            super::alert::FILE => reads::<super::alert::Saved>(&path),
             "usage.json" => reads::<protocol::UsageSnapshot>(&path),
             "wake.json" => reads::<wake::Saved>(&path),
             // Short-lived CLI files are not state stores.

@@ -16,6 +16,7 @@ pub use calls::CallTrace;
 pub use history::{HistoryError, Page, page};
 pub use json::{has_messages, parse};
 pub use open::OpenTask;
+pub(crate) use record::parse_timestamp;
 pub use record::{
     Block, Content, IMAGE_TITLE, MIN_THOUGHT_MS, Usage, is_real_model, tag_body, trim_input,
     trim_input_to, trim_output,

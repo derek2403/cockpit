@@ -261,6 +261,7 @@ pub fn router(state: Web) -> Router {
         .route("/api/host", get(crate::host::get))
         .route("/api/host/return", post(crate::host::returning::start))
         .route("/api/host/take-over", post(crate::host::takeover::start))
+        .route("/api/host/alert", put(crate::host::alert::set))
         .route("/api/host/resolve", post(crate::peer::resolve))
         .route(
             "/api/push",

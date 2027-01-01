@@ -34,6 +34,7 @@ const OWN_KEYS: &[&str] = &[
     "COCKPIT_PEER_URL",
     "COCKPIT_PEER_KEY",
     "COCKPIT_PEER_SEND_KEY",
+    "COCKPIT_PEER_ALERT_MINUTES",
     "COCKPIT_STATE_DIR",
     "UI_DIR",
     "COCKPIT_TERMINAL_KEEP_MINUTES",
@@ -175,6 +176,8 @@ pub struct Config {
     pub role_file: Option<PathBuf>,
     pub take_over: bool,
     pub peer: Option<Peer>,
+    /// How long the Mac may be silent before the standby server tells the devices.
+    pub peer_alert: crate::host::alert::After,
     /// Canonical.
     pub home: PathBuf,
     /// Canonical.
@@ -285,6 +288,9 @@ impl Config {
             claude_dir_is_custom,
             claude_dir,
             bind: parse_bind(get("BIND_ADDR").as_deref().unwrap_or(DEFAULT_BIND))?,
+            peer_alert: crate::host::alert::After::parse(
+                get("COCKPIT_PEER_ALERT_MINUTES").as_deref(),
+            )?,
             peer: Peer::read(get, &token)?,
             token,
             allowed_origins: parse_origins(get("ALLOWED_ORIGIN").as_deref().unwrap_or(""))?,

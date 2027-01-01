@@ -1,6 +1,7 @@
 //! The copy process and cockpit coordinate via flock on a stable sibling of
 //! the role file. The role itself is replaced, so locking its inode would race.
 
+pub mod alert;
 pub(crate) mod returning;
 pub(crate) mod takeover;
 
@@ -457,6 +458,7 @@ pub(crate) async fn get(State(state): State<Web>) -> Reply<Value> {
         info["note"] = json!(note.map(str::to_owned).or(warning));
         if state.config.host == HostKind::Server && state.active() == HostKind::Mac {
             info["take_over"] = json!(state.config.take_over);
+            info["alert"] = json!(alert::describe(&state));
         }
         if state.split() {
             info["switch"] = json!(role.map(|r| &r.switch));
