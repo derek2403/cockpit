@@ -154,8 +154,16 @@ pub async fn change(
     let shared = state.clone();
     let work = async move {
         let mut copies = Vec::new();
-        let Json(task) = apply(shared, action, &mut copies).await?;
-        Ok(Json(BrainSaved { task, copies }))
+        match apply(shared, action, &mut copies).await {
+            Ok(Json(task)) => Ok(Json(BrainSaved { task, copies })),
+            Err(mut failure) => {
+                // An error carries nothing but its words.
+                for copy in &copies {
+                    failure.1 = format!("{} {}", failure.1, copy.words());
+                }
+                Err(failure)
+            }
+        }
     };
     // Finish a write even if a phone loses its connection mid-request.
     state
@@ -276,14 +284,7 @@ async fn delete(
     for member in &gone {
         copies.extend(tidy(state, &updated.folder, member).await);
     }
-    let Some(mut failure) = failure else {
-        return Ok(Json(updated));
-    };
-    // An error carries nothing but its words.
-    for copy in copies.iter() {
-        failure.1 = format!("{} {}", failure.1, copy.words());
-    }
-    Err(failure)
+    failure.map_or(Ok(Json(updated)), Err)
 }
 
 async fn apply(state: Shared, action: BrainAction, copies: &mut Vec<LeftCopy>) -> Reply<BrainTask> {

@@ -706,6 +706,41 @@ async fn what_lies_or_works_below_a_copy_keeps_it() {
 }
 
 #[tokio::test]
+async fn a_failed_deletion_still_says_what_became_of_the_first_copies() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    let first = checkout(&c, &id, "first").await;
+    let second = checkout(&c, &id, "second").await;
+    let mut ws = c.chat(&second.session_id).await;
+    idle_hello(&mut ws).await;
+    prompt(&mut ws, &second.folder, "hello").await;
+    whole_run(&mut ws).await;
+    action(&c, json!({"type":"set_done","id":id,"done":true})).await;
+    // The second chat is open in Claude Code elsewhere, for which this test stands.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+    let me = std::process::id();
+    fs::create_dir_all(c.path("cc/sessions")).unwrap();
+    let session = json!({"pid":me,"sessionId":second.session_id,"status":"idle",
+        "cwd":copy_dir(&c, &second.folder),"startedAt":now});
+    fs::write(
+        c.path(&format!("cc/sessions/{me}.json")),
+        crate::session_file(session),
+    )
+    .unwrap();
+    let failed = post(&c, json!({"type":"delete","id":id})).await;
+    assert!(!failed.status().is_success());
+    let why = failed.text().await.unwrap();
+    assert!(why.contains("second is still there."), "{why}");
+    assert!(why.contains("The copy of first is deleted"), "{why}");
+    assert_eq!(why.matches("The copy of").count(), 1, "{why}");
+    assert_eq!(is_there(&c, &first, "first").await, [false; 4]);
+    assert_eq!(is_there(&c, &second, "second").await, [true; 4]);
+    let rooms: Vec<BrainTask> = c.json("/api/brain").await;
+    assert_eq!(rooms[0].members.len(), 1);
+}
+
+#[tokio::test]
 async fn only_a_branch_that_came_with_the_copy_goes_with_it() {
     let c = Cockpit::start();
     init_repo(&c);
