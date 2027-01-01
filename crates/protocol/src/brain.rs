@@ -2,6 +2,9 @@
 use super::{Agent, RunOptions, TaskInfo, TaskState};
 use serde::{Deserialize, Serialize};
 
+mod branches;
+pub use branches::*;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BrainTask {
     pub id: String,

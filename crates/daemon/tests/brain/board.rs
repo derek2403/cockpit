@@ -1,6 +1,6 @@
 use super::*;
 
-fn init_repo(cockpit: &Cockpit) {
+pub(super) fn init_repo(cockpit: &Cockpit) {
     cockpit.git_in_app(&["init", "-q", "-b", "main"]);
     cockpit.git_in_app(&["config", "user.name", "Test"]);
     cockpit.git_in_app(&["config", "user.email", "test@example.invalid"]);
@@ -9,7 +9,7 @@ fn init_repo(cockpit: &Cockpit) {
     cockpit.git_in_app(&["commit", "-qm", "fixture"]);
 }
 
-async fn board(cockpit: &Cockpit, task: &str) -> Value {
+pub(super) async fn board(cockpit: &Cockpit, task: &str) -> Value {
     cockpit.json(&format!("/api/brain/board?id={task}")).await
 }
 
@@ -62,7 +62,7 @@ fn request(task: &str, revision: u64, action: Value) -> Value {
     body
 }
 
-async fn wait_state(cockpit: &Cockpit, task: &str, card: &str, expected: &str) -> Value {
+pub(super) async fn wait_state(cockpit: &Cockpit, task: &str, card: &str, expected: &str) -> Value {
     timeout(PATIENCE, async {
         loop {
             let value = board(cockpit, task).await;
@@ -423,7 +423,7 @@ async fn board_rejects_stale_revisions_cycles_missing_prerequisites_and_bad_owne
     );
 }
 
-async fn apply_latest(c: &Cockpit, id: &str, action: Value) -> Value {
+pub(super) async fn apply_latest(c: &Cockpit, id: &str, action: Value) -> Value {
     let revision = board(c, id).await["revision"].as_u64().unwrap();
     submit(c, request(id, revision, action)).await
 }
@@ -440,7 +440,7 @@ pub(super) async fn usage(c: &Cockpit, body: Value) {
         .unwrap();
 }
 
-async fn ready(c: &Cockpit, id: &str, session: &str, title: &str) -> String {
+pub(super) async fn ready(c: &Cockpit, id: &str, session: &str, title: &str) -> String {
     let board = apply_latest(
         c,
         id,
@@ -543,7 +543,7 @@ async fn primary_checkout_serializes_cards_and_restart_interrupts_the_whole_queu
     assert_eq!(apply_latest(&c, &id, json!({"type":"refresh"})).await, now);
 }
 
-async fn project_post(c: &Cockpit, path: &str, body: Value) -> Value {
+pub(super) async fn project_post(c: &Cockpit, path: &str, body: Value) -> Value {
     c.http
         .post(c.url(&format!("/api/folders/{path}")))
         .bearer_auth(TOKEN)
@@ -558,7 +558,7 @@ async fn project_post(c: &Cockpit, path: &str, body: Value) -> Value {
         .unwrap()
 }
 
-async fn checkout(c: &Cockpit, task: &str, name: &str) -> protocol::NewSession {
+pub(super) async fn checkout(c: &Cockpit, task: &str, name: &str) -> protocol::NewSession {
     let changes: Value = c.json("/api/folders/app/changes").await;
     let chat:protocol::NewSession=serde_json::from_value(project_post(c,"app/changes/worktrees",
         json!({"action":"create","branch":"main","head":changes["head"],"agent":"claude","name":name})).await).unwrap();
@@ -656,7 +656,7 @@ async fn independent_managed_checkouts_run_together_and_later_steps_pick_up_thei
     assert!(c.path("Developer/app/feature.txt").exists());
 }
 
-fn git_in(c: &Cockpit, folder: &str, args: &[&str]) -> String {
+pub(super) fn git_in(c: &Cockpit, folder: &str, args: &[&str]) -> String {
     let out = Command::new("git")
         .env_clear()
         .env("HOME", c.home.path())
@@ -951,7 +951,7 @@ async fn a_plan_is_laid_out_as_steps_without_starting_work() {
     assert_eq!(cleared["cards"], json!([]));
 }
 
-fn in_app(c: &Cockpit, args: &[&str]) -> String {
+pub(super) fn in_app(c: &Cockpit, args: &[&str]) -> String {
     let ran = Command::new("git")
         .env_clear()
         .env("HOME", c.home.path())

@@ -2,6 +2,7 @@ use super::*;
 use protocol::{Agent, BrainTask};
 
 mod board;
+mod branches;
 mod clusters;
 mod planning;
 mod tools;

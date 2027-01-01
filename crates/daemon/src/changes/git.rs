@@ -437,6 +437,11 @@ impl Scratch {
     pub fn index(&self) -> PathBuf {
         self.0.join("index")
     }
+
+    /// For objects that must not get into the repository.
+    pub fn objects(&self) -> PathBuf {
+        self.0.join("objects")
+    }
 }
 
 impl Drop for Scratch {

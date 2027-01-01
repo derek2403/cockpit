@@ -16,6 +16,9 @@ use crate::{
     state::{read_private, write_private},
 };
 
+mod review;
+pub(crate) use review::review;
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Tree {
     owner: String,
@@ -80,6 +83,16 @@ async fn clean(git: &Git, ignored: bool) -> Result<bool, ApiFailure> {
         return Err(failure("Could not check for uncommitted files"));
     }
     Ok(!ran.cut && ran.out.is_empty())
+}
+
+/// Whether a chat, a terminal or a step of a task is at work in this folder.
+fn in_use(state: &Shared, folder: &str) -> bool {
+    let terminals = state.terminals.list();
+    state.brain.checkout_in_use(folder)
+        || !state.runner.active_in(folder).is_empty()
+        || terminals
+            .iter()
+            .any(|t| t.folder.as_deref() == Some(folder))
 }
 
 /// Require both Git's registration and the folder's original, canonical location. A stale
