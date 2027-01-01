@@ -274,14 +274,20 @@ fn look(state: &Shared) -> Option<(u64, u64)> {
 
 /// Looks at the free space now and then, until the daemon stops.
 pub async fn watch(state: Shared) {
+    let mut shown = None;
     loop {
         let shared = state.clone();
-        let looked = blocking(move || {
-            look(&shared);
-        });
-        if looked.await.is_err() {
+        let Ok(disk) = blocking(move || look(&shared)).await else {
             return;
+        };
+        let low = disk.filter(|&(free, total)| is_low_space(free, total));
+        let low = low.map(|(free, _)| amount(free));
+        // The button on every page says how little is left. Only the clock tells this, as a
+        // page that is told asks, and would be told again.
+        if low.is_some() && shown.is_some() && low != shown {
+            state.notify(DashboardEvent::StorageChanged);
         }
+        shown = low;
         tokio::select! {
             () = state.shutdown.cancelled() => return,
             () = tokio::time::sleep(LOOK_EVERY) => {}
