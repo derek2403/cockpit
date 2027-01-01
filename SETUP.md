@@ -294,9 +294,12 @@ settings are not changed, and hooks of your own still run. Three things to know:
 
 - To skip the check once in a terminal, put `COCKPIT_COMMIT_CHECK=off` before `git commit`.
   Agents are told to ask you first.
-- Tools that install Git hooks, such as lefthook or pre-commit, cannot do so there. Put
+- Tools that install Git hooks, such as lefthook, pre-commit or Git LFS, cannot do so there. Put
   `GIT_CONFIG_COUNT=0` before their install command, or use a terminal outside cockpit.
-- `git commit --no-verify` skips it, as it skips every hook.
+  `git lfs track` does not even say so: run `GIT_CONFIG_COUNT=0 git lfs install --local` once in a
+  new repository, or its large files are not pushed.
+- `git commit --no-verify` skips it, as it skips every hook. Git before 2.31 does not know this
+  way to set a hook, so there is no check with it.
 
 `cockpit check-commit` runs the same check by hand in any repository.
 

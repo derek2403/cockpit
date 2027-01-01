@@ -990,6 +990,9 @@ told why it asks, nor the id of the call.
     the real 0.180 through `command/exec`, without a prompt.
   - Not seen by the hook: `git commit --no-verify`, a `core.hooksPath` given with `git -c`, a
     merge without conflicts, and commits that a hook of the repository makes itself.
+  - Names are shown, so what may be a piece of another value is never taken for one: the finding
+    then says "a variable". A line may be 1 MB long, so nothing may go through its rest again from
+    every match.
 
 ## Working rules for this repo
 
