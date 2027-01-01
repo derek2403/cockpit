@@ -27,6 +27,7 @@ impl Cockpit {
 
     async fn finish(&self, shown: &Changes, stop: bool) -> Answer<Discarding> {
         let wanted = FinishRequest {
+            anyway: None,
             kind: merging(shown).kind,
             head: shown.head.clone(),
             stop,
@@ -444,4 +445,39 @@ async fn names_with_accents_in_either_form() {
     let path = merging(&shown).files[0].path.clone();
     let conflict = cockpit.conflict(&path).await.unwrap();
     assert_eq!(conflict.pieces.len(), 1, "{conflict:?}");
+}
+
+#[tokio::test]
+async fn a_merge_with_a_new_secret_waits_for_a_word_of_the_user() {
+    let (cockpit, app) = apart();
+    // What the other branch has is committed already.
+    app.git(&["checkout", "-q", "side"]);
+    app.write("there.txt", &token());
+    app.git(&["add", "."]);
+    app.git(&["commit", "-qm", "There"]);
+    app.git(&["checkout", "-q", "main"]);
+    assert!(!app.try_git(&["merge", "side"]).0);
+    app.write("a.txt", &format!("solved\n{}\n", token()));
+    app.git(&["add", "a.txt"]);
+    let shown = cockpit.changes().await;
+    let refused = cockpit.finish(&shown, false).await.unwrap_err();
+    assert!(
+        refused.1.contains("a.txt:2 (GitHub token)"),
+        "{}",
+        refused.1
+    );
+    assert!(!refused.1.contains("there.txt"), "{}", refused.1);
+
+    let mut wanted = FinishRequest {
+        anyway: Some("another".into()),
+        kind: MergeKind::Merge,
+        head: shown.head.clone(),
+        stop: false,
+    };
+    let url = cockpit.url("app/changes/finish");
+    let asked = cockpit.http.post(url).bearer_auth(TOKEN).json(&wanted);
+    let stopped: CommitStopped = asked.send().await.unwrap().json().await.unwrap();
+    wanted.anyway = Some(stopped.secrets.unwrap().seen);
+    let done: Discarding = cockpit.post("app/changes/finish", &wanted).await.unwrap();
+    assert_eq!(done.changes.merging, None);
 }

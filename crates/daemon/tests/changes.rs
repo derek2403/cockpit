@@ -10,8 +10,8 @@ use std::{
 };
 
 use protocol::{
-    ApiError, BranchRequest, Branches, ChangeKind, ChangedFile, Changes, CommitRequest, Committed,
-    DiffRequest, FileDiff, History, PastFiles, PickedFile, PushRequest,
+    ApiError, BranchRequest, Branches, ChangeKind, ChangedFile, Changes, CommitRequest,
+    CommitStopped, Committed, DiffRequest, FileDiff, History, PastFiles, PickedFile, PushRequest,
 };
 use reqwest::StatusCode;
 use serde::{Serialize, de::DeserializeOwned};
@@ -231,6 +231,7 @@ async fn answer<T: DeserializeOwned>(res: reqwest::Response) -> Result<T, (Statu
 
 fn request(shown: &Changes, paths: &[&str]) -> CommitRequest {
     CommitRequest {
+        anyway: None,
         message: "Change things\n\n# not a comment".into(),
         branch: shown.branch.clone(),
         head: shown.head.clone(),
@@ -1236,4 +1237,81 @@ async fn global_push_rule_is_checked_even_for_old_clients() {
         .await
         .unwrap();
     assert_eq!(pushed.push.ahead, 0);
+}
+
+/// What looks like a token, and is nowhere in this file as one piece.
+fn token() -> String {
+    format!("gh{}_{}", "p", "a1B2c3D4e5F6".repeat(3))
+}
+
+#[tokio::test]
+async fn a_commit_with_a_secret_waits_for_a_word_of_the_user() {
+    let (cockpit, app) = Cockpit::with_commit();
+    app.write(".gitignore", ".env\n");
+    app.write(".env", &format!("PORT=3000\nSOME_KEY={}\n", token()));
+    app.write("a.txt", &format!("one\n{}\n", token()));
+    app.write("b.txt", "fine on port 3000\n");
+    let shown = cockpit.changes().await;
+    // Only what is picked counts.
+    cockpit.commit(&shown, &["b.txt"]).await.unwrap();
+
+    let shown = cockpit.changes().await;
+    let mut wanted = request(&shown, &["a.txt"]);
+    let stopped = async |wanted: &CommitRequest| {
+        let url = cockpit.url("app/changes/commit");
+        let asked = cockpit.http.post(url).bearer_auth(TOKEN).json(wanted);
+        let res = asked.send().await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let text = res.text().await.unwrap();
+        assert!(!text.contains(&token()), "{text}");
+        serde_json::from_str::<CommitStopped>(&text).unwrap()
+    };
+    let first = stopped(&wanted).await;
+    let found = first.secrets.unwrap();
+    let places: Vec<String> = found
+        .findings
+        .iter()
+        .map(|f| format!("{} {}", f.place(), f.what()))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            "a.txt:2 GitHub token",
+            "a.txt:2 value of SOME_KEY from .env"
+        ]
+    );
+    assert!(first.error.contains("a.txt:2 (GitHub token)"));
+    assert_eq!(app.git(&["rev-list", "--count", "HEAD"]).trim(), "2");
+
+    // The word counts for what was read, and for nothing else.
+    app.write("a.txt", &format!("one\ntwo\n{}\n", token()));
+    let shown = cockpit.changes().await;
+    wanted = request(&shown, &["a.txt"]);
+    wanted.anyway = Some(found.seen);
+    let second = stopped(&wanted).await.secrets.unwrap();
+    wanted.anyway = Some(second.seen);
+    wanted.allow_secrets = false;
+    cockpit
+        .post::<Committed>("app/changes/commit", &wanted)
+        .await
+        .unwrap();
+    assert_eq!(app.git(&["rev-list", "--count", "HEAD"]).trim(), "3");
+}
+
+#[tokio::test]
+async fn files_confirmed_by_name_are_not_asked_about_twice() {
+    let (cockpit, app) = Cockpit::with_commit();
+    app.write(".env", &format!("SOME_KEY={}\n", token()));
+    fs::write(app.dir.join("a.bin"), [0, 1, 2]).unwrap();
+    let shown = cockpit.changes().await;
+    let mut wanted = request(&shown, &[".env", "a.bin"]);
+    assert!(
+        cockpit
+            .post::<Committed>("app/changes/commit", &wanted)
+            .await
+            .is_err()
+    );
+    wanted.allow_secrets = true;
+    let done: Committed = cockpit.post("app/changes/commit", &wanted).await.unwrap();
+    assert_eq!(done.unchecked, ["a.bin"]);
 }

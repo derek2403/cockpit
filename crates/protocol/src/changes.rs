@@ -191,7 +191,7 @@ pub struct DiffHunk {
 
 /// `POST /api/folders/{name}/changes/commit`. Commits exactly these files. Answers with
 /// [`Committed`], or 409 if the branch, the last commit or one of the files is no longer as
-/// it was shown.
+/// it was shown, or 422 with a [`CommitStopped`] if they seem to hold secrets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommitRequest {
     pub message: String,
@@ -201,6 +201,10 @@ pub struct CommitRequest {
     /// The user has confirmed files that may hold secrets.
     #[serde(default)]
     pub allow_secrets: bool,
+    /// The user has read what the check for secrets found and commits anyway: the
+    /// [`SecretsFound::seen`] of those findings. It counts for nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anyway: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -218,6 +222,9 @@ pub struct Committed {
     /// What did not go as it should, though the commit is there.
     pub warning: Option<String>,
     pub changes: Changes,
+    /// Files of the commit that were not checked for secrets: binary or very large.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchecked: Vec<String>,
 }
 
 /// What a commit would take that looks like a secret. Places and names only, never a value.
@@ -234,7 +241,7 @@ pub struct SecretsFound {
     /// The change as a whole was too large, so its end was not looked at.
     #[serde(default)]
     pub cut: bool,
-    /// Stands for all of these findings.
+    /// Stands for all of these findings. [`CommitRequest::anyway`] sends it back.
     #[serde(default)]
     pub seen: String,
 }
@@ -289,6 +296,15 @@ impl SecretFinding {
             (SecretKind::Key | SecretKind::Other, _) => name.clone(),
         }
     }
+}
+
+/// The body of the 422 that stops a commit for what it found. Older pages read it as an
+/// [`crate::ApiError`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommitStopped {
+    pub error: String,
+    #[serde(default)]
+    pub secrets: Option<SecretsFound>,
 }
 
 /// `POST /api/folders/{name}/changes/push`. Pushes the branch to its upstream, never by force.

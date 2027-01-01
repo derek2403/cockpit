@@ -184,6 +184,7 @@ impl Review {
             kind: merging.kind,
             head: untrack(|| self.read(|changes| changes.head.clone())),
             stop,
+            anyway: None,
         };
         let doing = if stop { Doing::Stop } else { Doing::Finish };
         self.act(cockpit, doing, wanted, move |folder, done: Discarding| {

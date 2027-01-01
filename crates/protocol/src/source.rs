@@ -165,11 +165,15 @@ pub enum Solution {
     AsItIs,
 }
 
-/// `POST /api/folders/{name}/changes/finish`. Answers with [`Discarding`].
+/// `POST /api/folders/{name}/changes/finish`. Answers with [`Discarding`], or 422 with a
+/// [`crate::CommitStopped`] if what would be committed seems to hold secrets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FinishRequest {
     pub kind: MergeKind,
     pub head: Option<String>,
     /// Goes back to how it was before the merge.
     pub stop: bool,
+    /// As in [`crate::CommitRequest::anyway`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anyway: Option<String>,
 }

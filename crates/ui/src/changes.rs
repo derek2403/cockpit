@@ -421,6 +421,7 @@ impl Review {
                 })
                 .collect(),
             allow_secrets: self.allow_secrets.get_untracked(),
+            anyway: None,
         };
         self.act(
             cockpit,

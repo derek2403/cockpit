@@ -27,10 +27,12 @@ use axum::{
     Json, Router,
     extract::{Path, State, rejection::JsonRejection},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use protocol::{
-    Changes, Commit, CommitRequest, Committed, DiffRequest, FileDiff, PushRequest, PushState,
+    Changes, Commit, CommitRequest, CommitStopped, Committed, DiffRequest, FileDiff, PushRequest,
+    PushState, SecretFinding, SecretsFound,
 };
 use tokio::{sync::Semaphore, time::sleep};
 
@@ -259,11 +261,76 @@ async fn file_diff(
     diff::of_entry(&repo, &snapshot, entry).await.map(Json)
 }
 
+/// Why there is no commit.
+enum Stopped {
+    Failed(ApiFailure),
+    /// The user has to look at these first.
+    Secrets(SecretsFound),
+}
+
+impl From<ApiFailure> for Stopped {
+    fn from(failure: ApiFailure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+impl IntoResponse for Stopped {
+    fn into_response(self) -> Response {
+        let found = match self {
+            Self::Failed(failure) => return failure.into_response(),
+            Self::Secrets(found) => found,
+        };
+        // For pages that know no more than the text.
+        let places: Vec<String> = found.findings.iter().take(5).map(in_words).collect();
+        let stopped = CommitStopped {
+            error: format!(
+                "Nothing was committed, as it seems to hold secrets: {}",
+                places.join(", ")
+            ),
+            secrets: Some(found),
+        };
+        (StatusCode::UNPROCESSABLE_ENTITY, Json(stopped)).into_response()
+    }
+}
+
+/// Such as `src/a.ts:12 (value of API_KEY from .env)`.
+pub(crate) fn in_words(finding: &SecretFinding) -> String {
+    format!("{} ({})", finding.place(), finding.what())
+}
+
+/// Stops a commit of what is staged in `index`, or else in the user's own, if it seems to hold
+/// secrets. `confirmed` are files that the user has confirmed by name, and `anyway` stands for all that they have read. Answers with what to tell them after the commit,
+/// and the files that were not looked into.
+async fn check_secrets(
+    repo: &Repo,
+    index: Option<&std::path::Path>,
+    confirmed: Vec<String>,
+    anyway: Option<&str>,
+) -> Result<(Option<String>, Vec<String>), Stopped> {
+    let index = index.map(Into::into);
+    let found = match repo.git.check_secrets(index, confirmed).await {
+        Ok(found) => found,
+        // A check that is broken must not keep anybody from working.
+        Err(e) => {
+            tracing::warn!("the check for secrets did not work: {e}");
+            let words = format!("The check for secrets did not work, so nothing was checked: {e}");
+            return Ok((Some(words), Vec::new()));
+        }
+    };
+    if !found.findings.is_empty() && anyway != Some(found.seen.as_str()) {
+        return Err(Stopped::Secrets(found));
+    }
+    let words = found
+        .cut
+        .then(|| "The change is very large, so only its beginning was checked for secrets.".into());
+    Ok((words, found.skipped))
+}
+
 /// Goes on when the client goes away: a commit or a push must not stop halfway.
-async fn finish<T: Send + 'static>(
+async fn finish<T: Send + 'static, E: From<ApiFailure> + Send + 'static>(
     state: &Shared,
-    work: impl Future<Output = Result<T, ApiFailure>> + Send + 'static,
-) -> Result<T, ApiFailure> {
+    work: impl Future<Output = Result<T, E>> + Send + 'static,
+) -> Result<T, E> {
     let permit = WRITER.try_acquire().map_err(|_| {
         ApiFailure(
             StatusCode::TOO_MANY_REQUESTS,
@@ -283,16 +350,16 @@ async fn commit(
     State(state): State<Shared>,
     Path(name): Path<String>,
     wanted: Result<Json<CommitRequest>, JsonRejection>,
-) -> Reply<Committed> {
+) -> Result<Json<Committed>, Stopped> {
     let wanted = body(wanted)?;
     if wanted.message.trim().is_empty() {
-        return Err(bad_request("The commit needs a message"));
+        return Err(bad_request("The commit needs a message").into());
     }
     if wanted.message.len() > MAX_MESSAGE {
-        return Err(bad_request("The message is larger than 64 KB"));
+        return Err(bad_request("The message is larger than 64 KB").into());
     }
     if wanted.files.is_empty() {
-        return Err(bad_request("No file is chosen"));
+        return Err(bad_request("No file is chosen").into());
     }
     let git = git_in(&state, name).await?;
     let work = async move {
@@ -302,41 +369,45 @@ async fn commit(
     finish(&state, work).await.map(Json)
 }
 
-async fn make_commit(repo: &Repo, wanted: CommitRequest) -> Result<Committed, ApiFailure> {
+async fn make_commit(repo: &Repo, wanted: CommitRequest) -> Result<Committed, Stopped> {
     if let Some(what) = repo.unfinished() {
-        return Err(bad_request(&format!("{what} is in progress")));
+        return Err(bad_request(&format!("{what} is in progress")).into());
     }
     let place = repo.place().await?;
     if (&place.branch, &place.head) != (&wanted.branch, &wanted.head) {
-        return Err(stale());
+        return Err(stale().into());
     }
     let snapshot = Snapshot::take(repo, &place, None).await?;
     let choices = parts::choose(repo, &snapshot, &wanted.files).await?;
     let picked: Vec<&Entry> = choices.iter().map(|choice| choice.entry).collect();
     if let Some(entry) = picked.iter().find(|entry| entry.file.blocked.is_some()) {
-        return Err(bad_request(&format!(
-            "{} cannot be committed",
-            entry.file.path
-        )));
+        return Err(bad_request(&format!("{} cannot be committed", entry.file.path)).into());
     }
     if let Some(entry) = picked.iter().find(|entry| entry.file.secret)
         && !wanted.allow_secrets
     {
-        return Err(bad_request(&format!(
-            "{} may hold secrets",
-            entry.file.path
-        )));
+        return Err(bad_request(&format!("{} may hold secrets", entry.file.path)).into());
     }
     snapshot.stage(repo, &place, &picked).await?;
     parts::narrow(repo, &snapshot, &choices).await?;
     // What was staged just now is what was shown, unless something changed meanwhile.
     for entry in &picked {
         if !entry.is_unchanged(repo).await {
-            return Err(stale());
+            return Err(stale().into());
         }
     }
+    let confirmed = picked.iter().filter(|entry| entry.file.secret);
+    let confirmed = confirmed.map(|entry| entry.file.path.clone()).collect();
+    let index = snapshot.index();
+    let (note, unchecked) = check_secrets(
+        repo,
+        Some(index.as_ref()),
+        confirmed,
+        wanted.anyway.as_deref(),
+    )
+    .await?;
     if repo.place().await? != place {
-        return Err(stale());
+        return Err(stale().into());
     }
 
     let mut command = repo.git.plain();
@@ -351,10 +422,11 @@ async fn make_commit(repo: &Repo, wanted: CommitRequest) -> Result<Committed, Ap
             "git did not commit, and did not say why".into()
         } else {
             words
-        }));
+        })
+        .into());
     };
     // A hook that ran after the commit may have failed.
-    let mut warning = (!ran.is_ok()).then(|| ran.words());
+    let mut warning = (!ran.is_ok()).then(|| ran.words()).or(note);
     if let Err(e) = follow_commit(repo, &place.base, &head).await {
         warning = Some(format!(
             "The files are committed, but git's index could not be brought up to date: {}",
@@ -367,6 +439,7 @@ async fn make_commit(repo: &Repo, wanted: CommitRequest) -> Result<Committed, Ap
         commit: commits.into_iter().next().ok_or_else(no_repository)?,
         warning,
         changes: changes(repo).await?,
+        unchecked,
     })
 }
 

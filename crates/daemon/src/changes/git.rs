@@ -11,6 +11,7 @@ use std::{
 };
 
 use axum::http::StatusCode;
+use protocol::SecretsFound;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::Command as Process,
@@ -22,6 +23,7 @@ use crate::{
     config::scrubbed_env,
     routes::ApiFailure,
     runner::signal,
+    secrets,
     state::{Shared, Web, lock},
 };
 
@@ -168,6 +170,34 @@ impl Git {
             dir,
             ..self.clone()
         }
+    }
+
+    /// Looks for secrets in what is staged, in `index` or else in the user's own.
+    pub async fn check_secrets(
+        &self,
+        index: Option<PathBuf>,
+        confirmed: Vec<String>,
+    ) -> Result<SecretsFound, String> {
+        let inherited = std::env::vars_os().map(|(key, _)| key);
+        let removed = inherited.filter(|key| key.as_encoded_bytes().starts_with(b"GIT_"));
+        let mut env: Vec<_> = scrubbed_env()
+            .into_iter()
+            .chain(removed)
+            .map(|key| (key, None))
+            .collect();
+        env.push(("PATH".into(), Some(self.path.clone())));
+        if let Some(index) = index {
+            env.push(("GIT_INDEX_FILE".into(), Some(index.into())));
+        }
+        let place = secrets::Place {
+            git: self.bin.clone(),
+            dir: self.dir.clone(),
+            env,
+            confirmed,
+        };
+        tokio::task::spawn_blocking(move || place.check())
+            .await
+            .map_err(|_| "it failed".to_owned())?
     }
 
     /// As the user would run it, except that nothing can ask for a password.

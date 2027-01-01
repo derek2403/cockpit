@@ -124,7 +124,7 @@ pub(crate) async fn tidy(
         let is_ours =
             |t: &&Tree| t.owner == owner && t.chat.folder == folder && t.chat.session_id == session;
         let Some(tree) = trees.iter().find(is_ours).cloned() else {
-            return Ok(stays("", "Cockpit did not make it for this cluster"));
+            return Ok::<_, ApiFailure>(stays("", "Cockpit did not make it for this cluster"));
         };
         let place = repo.place().await?;
         let (Some(into), Some(head)) = (place.branch, place.head) else {

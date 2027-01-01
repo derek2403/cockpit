@@ -15,7 +15,7 @@ use protocol::{
 use tokio::time::sleep;
 
 use super::{
-    COMMIT_LIMIT, INDEX_PAUSE, INDEX_TRIES, READERS, body, changes, finish,
+    COMMIT_LIMIT, INDEX_PAUSE, INDEX_TRIES, READERS, Stopped, body, changes, check_secrets, finish,
     git::{failure, run},
     git_in,
     keep::{self, Staged, Staging, cannot},
@@ -595,7 +595,7 @@ async fn end(
     State(state): State<Shared>,
     Path(name): Path<String>,
     wanted: Result<Json<FinishRequest>, JsonRejection>,
-) -> Reply<Discarding> {
+) -> Result<Json<Discarding>, Stopped> {
     let wanted = body(wanted)?;
     let git = git_in(&state, name).await?;
     let shared = Shared::clone(&state);
@@ -604,20 +604,22 @@ async fn end(
         let place = repo.place().await?;
         let (kind, incoming) = unfinished(&repo).ok_or_else(stale)?;
         if (kind, &place.head) != (wanted.kind, &wanted.head) {
-            return Err(stale());
+            return Err(stale().into());
         }
         let command = command_of(kind).ok_or_else(stale)?;
-        let id = if wanted.stop {
-            stop(&repo, command, incoming.as_deref()).await?
+        let (id, warning) = if wanted.stop {
+            (stop(&repo, command, incoming.as_deref()).await?, None)
         } else {
-            go_on(&repo, kind, command).await?;
-            None
+            (
+                None,
+                go_on(&repo, kind, command, wanted.anyway.as_deref()).await?,
+            )
         };
         // The branch may be another one than during a rebase.
         shared.notify(DashboardEvent::FoldersChanged);
         Ok(Discarding {
             id,
-            warning: None,
+            warning,
             changes: changes(&repo).await?,
         })
     };
@@ -663,9 +665,15 @@ async fn check_staged(repo: &Repo) -> Result<(), ApiFailure> {
     Ok(())
 }
 
-async fn go_on(repo: &Repo, kind: MergeKind, command: &str) -> Result<(), ApiFailure> {
+/// Answers with what the user has to know though it went well.
+async fn go_on(
+    repo: &Repo,
+    kind: MergeKind,
+    command: &str,
+    anyway: Option<&str>,
+) -> Result<Option<String>, Stopped> {
     if !unmerged(repo).await?.is_empty() {
-        return Err(bad_request("Some files are still in conflict"));
+        return Err(bad_request("Some files are still in conflict").into());
     }
     check_staged(repo).await?;
     // Nothing is left of this commit, and git would only ask what to do about it. Skipping it in a
@@ -683,6 +691,10 @@ async fn go_on(repo: &Repo, kind: MergeKind, command: &str) -> Result<(), ApiFai
         let args = ["diff-index", "--cached", "--quiet", "HEAD", "--"];
         repo.git.read_some(None, args, 1024).await?.is_ok()
     };
+    let note = match is_empty {
+        true => None,
+        false => check_secrets(repo, None, Vec::new(), anyway).await?.0,
+    };
     let before = digest(repo);
     let mut git = repo.git.plain();
     git.args([command, if is_empty { "--skip" } else { "--continue" }]);
@@ -690,9 +702,9 @@ async fn go_on(repo: &Repo, kind: MergeKind, command: &str) -> Result<(), ApiFai
     // Of several commits, the next one may be in conflict as well. That is no failure.
     let is_next = digest(repo) != before || !unmerged(repo).await?.is_empty();
     if !ran.is_ok() && !is_next {
-        return Err(failure(ran.words()));
+        return Err(failure(ran.words()).into());
     }
-    Ok(())
+    Ok(note)
 }
 
 /// Goes back to before it. git leaves alone what it has not touched itself.
