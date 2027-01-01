@@ -61,6 +61,18 @@ fn reserved(card: &BoardCard) -> bool {
     matches!(card.state, Queued | Running | Checking)
 }
 
+fn at_work<'a>(cards: impl Iterator<Item = &'a BoardCard>) -> (u32, HashSet<Uuid>) {
+    let (mut steps, mut chats) = (0, HashSet::new());
+    for card in cards.filter(|card| reserved(card)) {
+        steps += 1;
+        // One that is queued has no turn yet. What its chat does now is something else.
+        if card.state != Queued {
+            chats.extend(card.draft.session_id.parse::<Uuid>().ok());
+        }
+    }
+    (steps, chats)
+}
+
 pub(super) struct Store {
     projects: Mutex<Projects>,
     stops: Mutex<HashMap<String, CancellationToken>>,
@@ -87,11 +99,11 @@ impl Rooms {
         })
     }
 
-    /// Steps that are queued, run or are being checked, of all tasks.
-    pub(crate) fn steps_at_work(&self) -> u32 {
+    /// How many steps are queued, run or are being checked, of all tasks, and the chats in
+    /// which they do.
+    pub(crate) fn steps_at_work(&self) -> (u32, HashSet<Uuid>) {
         let projects = lock(&self.board.projects);
-        let cards = projects.values().flat_map(|p| p.tasks.values().flatten());
-        cards.filter(|card| reserved(card)).count() as u32
+        at_work(projects.values().flat_map(|p| p.tasks.values().flatten()))
     }
 
     pub(crate) fn checkout_in_use(&self, folder: &str) -> bool {
@@ -572,4 +584,29 @@ async fn apply(state: Shared, request: BoardRequest) -> Reply<Board> {
     publish(&state, &task.folder, project).await?;
     wake(&state);
     Ok(Json(store.project(&task).view(&task.id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_at_work_name_the_chats_they_run_in() {
+        let ids: Vec<_> = (0..4).map(|_| Uuid::new_v4()).collect();
+        let card = |state: &str, id: &Uuid| -> BoardCard {
+            let card = serde_json::json!({
+                "id": "a", "title": "a", "state": state, "session_id": id, "attempts": 1,
+            });
+            serde_json::from_value(card).unwrap()
+        };
+        let cards = [
+            card("queued", &ids[0]),
+            card("running", &ids[1]),
+            card("checking", &ids[2]),
+            card("done", &ids[3]),
+        ];
+        let (steps, chats) = at_work(cards.iter());
+        assert_eq!(steps, 3);
+        assert_eq!(chats, HashSet::from([ids[1], ids[2]]));
+    }
 }

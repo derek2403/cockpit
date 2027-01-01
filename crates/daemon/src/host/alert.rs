@@ -104,9 +104,15 @@ impl AtWork {
     /// What an update waits for, and the steps of Brain. Blocking.
     fn count(state: &Shared) -> Self {
         let busy = |terminal: &protocol::TerminalInfo| terminal.program.is_some();
+        // A step runs as a turn of a chat, and is not to be counted as both.
+        let (steps, theirs) = state.brain.steps_at_work();
+        let active = state.runner.active();
         Self {
-            chats: state.runner.at_work().len() as u32,
-            steps: state.brain.steps_at_work(),
+            chats: active
+                .iter()
+                .filter(|(id, ..)| !theirs.contains(id))
+                .count() as u32,
+            steps,
             terminals: state.terminals.list().iter().filter(|t| busy(t)).count() as u32,
         }
     }
@@ -216,7 +222,7 @@ impl Watch {
         });
         self.looked = Some((wall, passed));
         let Some(work) = answer else {
-            return self.silent(wall, slept, after);
+            return self.silent(wall, passed, slept, after);
         };
         self.heard = Some((wall, work));
         let Some(outage) = self.saved.outage.take() else {
@@ -231,7 +237,13 @@ impl Watch {
         (back, true)
     }
 
-    fn silent(&mut self, wall: u64, slept: bool, after: After) -> (Option<Notice>, bool) {
+    fn silent(
+        &mut self,
+        wall: u64,
+        passed: u64,
+        slept: bool,
+        after: After,
+    ) -> (Option<Notice>, bool) {
         let mut changed = false;
         let heard = self.heard.filter(|_| !slept);
         let outage = self.saved.outage.get_or_insert_with(|| {
@@ -253,7 +265,13 @@ impl Watch {
             after.idle
         };
         let silent_ms = wall.saturating_sub(outage.since_ms);
-        if !self.saved.on || outage.told_ms.is_some() || u128::from(silent_ms) < limit.as_millis() {
+        // After a start the network may not be up yet, and nobody listened before it.
+        let listened = self.heard.is_some() || u128::from(passed) >= after.busy.as_millis();
+        if !listened
+            || !self.saved.on
+            || outage.told_ms.is_some()
+            || u128::from(silent_ms) < limit.as_millis()
+        {
             return (None, changed);
         }
         outage.told_ms = Some(wall);
@@ -587,15 +605,22 @@ mod tests {
         };
         let mut watch = restart(&file);
         assert_eq!(watch.step(2 * MINUTE, 0, None, AFTER), (None, false));
-        let (told, changed) = watch.step(3 * MINUTE, MINUTE, None, AFTER);
-        assert!(matches!(told, Some(Notice::Down { work: CHATS, .. })) && changed);
-        let mut watch = restart(&serde_json::to_string(&watch.saved).unwrap());
-        assert_eq!(watch.step(4 * MINUTE, 0, None, AFTER), (None, false));
-        let back = Notice::Back {
+        // It was not there for a while, and its network may need a moment too.
+        let quiet = watch.step(4 * MINUTE, 2 * MINUTE, None, AFTER);
+        assert_eq!(quiet, (None, false));
+        let (told, changed) = watch.step(5 * MINUTE, 3 * MINUTE, None, AFTER);
+        let down = Notice::Down {
             silent_ms: 5 * MINUTE,
+            work: CHATS,
+        };
+        assert_eq!((told, changed), (Some(down), true));
+        let mut watch = restart(&serde_json::to_string(&watch.saved).unwrap());
+        assert_eq!(watch.step(6 * MINUTE, 0, None, AFTER), (None, false));
+        let back = Notice::Back {
+            silent_ms: 7 * MINUTE,
         };
         assert_eq!(
-            watch.step(5 * MINUTE, MINUTE, Some(CHATS), AFTER),
+            watch.step(7 * MINUTE, MINUTE, Some(CHATS), AFTER),
             (Some(back), true)
         );
     }

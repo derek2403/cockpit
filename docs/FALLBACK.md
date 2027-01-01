@@ -215,6 +215,9 @@ copy is, and opens the page with Take over.
 
 - Each outage is told once, also across a restart of the server. When the Mac answers again after
   that, one more notification says "The Mac is back". After a Take over there is none.
+- After a start the server listens for the shorter time before it tells of an outage that began
+  earlier, as its own network may not be up yet.
+- A step of Brain runs in a chat. It counts as a step, not as a chat too.
 - The server cannot tell a Mac that is down from a connection that is. It does not count time in
   which it slept itself.
 - The switch "Tell me when the Mac stops answering" on the standby page is on by default
