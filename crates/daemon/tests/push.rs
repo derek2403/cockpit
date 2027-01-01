@@ -518,7 +518,7 @@ async fn a_full_disk_is_told_once_until_it_has_recovered() {
     for (at, (gb, low, told)) in steps.into_iter().enumerate() {
         if at == count {
             cockpit.daemon.shutdown().await;
-            assert_eq!(stored(home.path(), "storage.json")["low"], true);
+            assert_eq!(stored(home.path(), "push.storage.json")["low"], true);
             cockpit = Cockpit::start(home.path(), TOKEN, true).await;
         }
         free(gb);

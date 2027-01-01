@@ -85,7 +85,7 @@ impl Place {
     }
 
     fn hooks(&self) -> PathBuf {
-        self.root().join("state dir/git-hooks")
+        self.root().join("state dir/source.git-hooks")
     }
 
     fn command(&self, program: &str, dir: &Path) -> Command {

@@ -38,7 +38,9 @@ const NAMES: [&str; 17] = [
 ];
 
 fn folder(config: &Config) -> PathBuf {
-    config.state_dir.join("git-hooks")
+    // The copies for the standby server leave out what begins with `source.`: the hooks name
+    // the program of this host.
+    config.state_dir.join("source.git-hooks")
 }
 
 fn allow(path: &Path, mode: u32) -> io::Result<()> {

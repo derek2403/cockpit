@@ -10,7 +10,7 @@ struct Checked(Cockpit);
 
 impl Drop for Checked {
     fn drop(&mut self) {
-        let folder = self.0.path("state/git-hooks");
+        let folder = self.0.path("state/source.git-hooks");
         let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
     }
 }
@@ -88,7 +88,7 @@ async fn codex_cannot_commit_a_secret() {
     let said = fs::read_to_string(cockpit.0.path("codex.said")).unwrap();
     assert!(said.contains(STOPPED), "{said}");
     // Told as settings too, as Codex may keep variables with such names from its commands.
-    let folder = cockpit.0.home.path().join("state/git-hooks");
+    let folder = cockpit.0.home.path().join("state/source.git-hooks");
     let args = fs::read_to_string(cockpit.0.path("codex.args")).unwrap();
     assert_eq!(
         args,
@@ -114,7 +114,7 @@ async fn a_terminal_cannot_commit_a_secret() {
 #[tokio::test]
 async fn the_check_can_be_switched_off() {
     let cockpit = start("off");
-    assert!(!cockpit.0.path("state/git-hooks").exists());
+    assert!(!cockpit.0.path("state/source.git-hooks").exists());
     let mut ws = cockpit.0.chat(ID).await;
     idle_hello(&mut ws).await;
     prompt(&mut ws, "app", "hello").await;

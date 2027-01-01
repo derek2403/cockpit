@@ -69,9 +69,13 @@ struct Scan {
     problem: Option<String>,
 }
 
-/// `storage.json` in the state directory.
+/// In the state directory. Each host has a disk of its own, and the copies for the standby
+/// server leave out what begins with `push.`.
+pub(crate) const FILE: &str = "push.storage.json";
+
+/// What [`FILE`] holds.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-struct Told {
+pub(crate) struct Told {
     /// The devices were told that the disk is nearly full, and it has not recovered since.
     low: bool,
     #[serde(default)]
@@ -101,7 +105,7 @@ pub struct Storage {
 
 impl Storage {
     pub fn load(state_dir: &Path) -> Self {
-        let file = state_dir.join("storage.json");
+        let file = state_dir.join(FILE);
         Self {
             told: Mutex::new(read_private(&file)),
             file,

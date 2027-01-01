@@ -836,7 +836,7 @@ told why it asks, nor the id of the call.
     until it is installed, and none can be started while something is cleared.
   - *Low space* is below 10% or 15 GB (`LOW_SPACE_*`), looked at every 5 minutes. One push is sent,
     and the next only after 2 points and 5 GB more than that were free meanwhile.
-    `storage.json` remembers it across restarts.
+    `push.storage.json` remembers it across restarts.
 - **The Mac itself** (`mac.rs`), behind one button in the header.
   - *Keep awake* is `caffeinate -i -w <pid of the daemon>`: `-s` would not hold on battery, and
     with `-w` it ends however the daemon ends. The choice is in `awake.json`, so it goes on
@@ -1007,7 +1007,7 @@ told why it asks, nor the id of the call.
   - Brain checks an index of its own before it stages anything, and never commits anyway, also
     not if the check fails. Everywhere else a check that fails gives a warning and lets go on.
   - Agents and terminals get `core.hooksPath` through `GIT_CONFIG_COUNT`, `_KEY_n` and `_VALUE_n`,
-    so neither a repository nor the user's settings change. The folder, `git-hooks` in the state
+    so neither a repository nor the user's settings change. The folder, `source.git-hooks` in the state
     folder, is written at every start. It has all 17 hooks of a client, each of which hands on to
     the one that the repository would have run (`secrets/forward.sh`).
   - It is read only: lefthook, git-lfs and others install where git says that the hooks are, and

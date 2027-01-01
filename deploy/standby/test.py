@@ -23,6 +23,7 @@ FORBIDDEN = [
     ".cockpit/env", ".cockpit/signing/key.pem", ".cockpit/state/devices.json", ".cockpit/state/push.json",
     ".cockpit/state/push-key.json", ".cockpit/state/brain-mcp-1.json", ".cockpit/state/awake.json",
     ".cockpit/state/wake.json", ".cockpit/state/previews.json", ".cockpit/state/usage.json", ".cockpit/state/source",
+    ".cockpit/state/push.peer.json", ".cockpit/state/push.storage.json", ".cockpit/state/source.git-hooks/pre-commit",
     ".cockpit/state/brain.json.lock", ".claude/sessions/1.json", ".claude/.credentials.json", ".claude/settings.json",
     ".claude/projects/p/x.lock", ".codex/auth.json", ".codex/auth.json.lock", ".codex/logs_2.sqlite",
     ".codex/history.jsonl", ".config/gh/hosts.yml", ".config/solana/id.json", ".git-credentials", ".ssh/id_ed25519",

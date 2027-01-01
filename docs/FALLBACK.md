@@ -59,9 +59,9 @@ launchctl bootout gui/$(id -u)/local.cockpit.standby
   `.cockpit/standby/trusted-folders.txt`.
 
 Never copied: `~/.cockpit/env` and `signing`; in the state folder `devices.json`, `push.json`,
-`push-key.json`, `brain-mcp*`, `awake.json`, `wake.json`, `previews.json`, `usage.json` and
-`source`; `~/.claude.json`, sign-ins and everything else that is not listed above. Lock files
-(`*.lock`) are left out in `.git`, `.claude`, `.codex` and `.cockpit`; elsewhere, as with
+`push-key.json`, `brain-mcp*`, `awake.json`, `wake.json`, `previews.json`, `usage.json`,
+`source`, and what begins with `push.` or `source.`; `~/.claude.json`, sign-ins and
+everything else that is not listed above. Lock files (`*.lock`) are left out in `.git`, `.claude`, `.codex` and `.cockpit`; elsewhere, as with
 `Cargo.lock`, they are project files. The server checks every name again.
 
 ### Wallet keys

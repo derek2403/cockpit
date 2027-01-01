@@ -357,6 +357,7 @@ fn validate_state(dir: &Path) -> Result<(), ApiFailure> {
             "previews.json" => reads::<previews::Saved>(&path),
             "push.json" => reads::<push::Stored>(&path),
             "push-key.json" => reads::<String>(&path),
+            crate::storage::FILE => reads::<crate::storage::Told>(&path),
             super::alert::FILE => reads::<super::alert::Saved>(&path),
             "usage.json" => reads::<protocol::UsageSnapshot>(&path),
             "wake.json" => reads::<wake::Saved>(&path),
@@ -428,4 +429,24 @@ fn complete(file: &mut File, mut end: u64) -> io::Result<u64> {
         end = start;
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_files_that_a_host_keeps_for_itself_do_not_stop_a_take_over() {
+        let dir = tempfile::tempdir().unwrap();
+        // The opener follows no link, and the temporary folder of macOS is behind one.
+        let state = &dir.path().canonicalize().unwrap();
+        fs::write(state.join(crate::storage::FILE), r#"{"low":true}"#).unwrap();
+        fs::write(state.join(super::super::alert::FILE), r#"{"on":true}"#).unwrap();
+        fs::write(state.join("journal.json"), "{}").unwrap();
+        fs::create_dir(state.join("source.git-hooks")).unwrap();
+        let said = |r: Result<(), ApiFailure>| r.map_err(|e| e.1);
+        assert_eq!(said(validate_state(state)), Ok(()));
+        fs::write(state.join("unheard-of.json"), "{}").unwrap();
+        assert!(said(validate_state(state)).is_err());
+    }
 }
