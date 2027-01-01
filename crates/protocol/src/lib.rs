@@ -24,6 +24,8 @@ mod text;
 pub use text::*;
 mod run;
 pub use run::*;
+mod storage;
+pub use storage::*;
 
 /// Browsers cannot set headers on a WebSocket, so the UI offers two subprotocols:
 /// [`WS_PROTOCOL`] and `bearer.<token>`. The daemon checks the second and echoes
@@ -1384,6 +1386,9 @@ pub enum DashboardEvent {
     WakeChanged,
     /// `GET /api/update` has news.
     UpdateChanged,
+    /// `GET /api/storage` has news: a measurement is done, something was cleared, or the
+    /// disk is nearly full or no longer.
+    StorageChanged,
     Lagged,
 }
 

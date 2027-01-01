@@ -51,6 +51,7 @@ pub mod server;
 pub mod sessions;
 pub mod standby;
 pub mod state;
+mod storage;
 pub mod stream;
 pub mod tasks;
 pub mod terminal;
@@ -138,6 +139,7 @@ impl Daemon {
                 state.tasks.spawn(wake::keep(state.clone()));
             }
             state.tasks.spawn(schedule::keep(state.clone()));
+            state.tasks.spawn(storage::watch(state.clone()));
             let changed = state.runner.agent_changes();
             state
                 .tasks

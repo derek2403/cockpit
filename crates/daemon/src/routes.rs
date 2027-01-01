@@ -137,6 +137,7 @@ fn work(state: Shared) -> Router<Web> {
         .merge(crate::search::router())
         .merge(changes::router())
         .merge(crate::run::router())
+        .merge(crate::storage::router())
         .route("/api/sessions/{id}", delete(delete_session))
         .route("/api/sessions/{id}/title", put(rename_session))
         .route("/api/sessions/{id}/history", get(history))

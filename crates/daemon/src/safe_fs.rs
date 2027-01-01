@@ -17,7 +17,9 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux as platform;
 
-pub use platform::{copy_to_free, create_new, flags, move_to, open, open_for_trim, swap};
+pub use platform::{
+    copy_to_free, create_new, flags, move_to, open, open_folder, open_for_trim, swap,
+};
 
 /// All of a file. Another kind of entry, or one with more than `max` bytes, is `InvalidData`.
 pub fn read(path: &Path, max: u64) -> io::Result<Vec<u8>> {

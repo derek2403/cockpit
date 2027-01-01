@@ -28,7 +28,7 @@ use crate::{
     changes::git::Git,
     routes::{Reply, bad_request, blocking},
     runner,
-    state::{Shared, lock},
+    state::{AppState, Shared, lock},
 };
 
 const SHOWN: usize = 50;
@@ -186,6 +186,19 @@ impl Updates {
     }
 }
 
+/// Whether an update is on its way, and then the checkout that it is built in, if that is
+/// known, and whether it is built already. The build lies in the target folders there.
+pub(crate) fn building(state: &AppState) -> Option<(Option<PathBuf>, bool)> {
+    let step = state.updates.step();
+    (step != UpdateStep::Idle).then(|| {
+        let source = Source::read(&state.config.state_dir);
+        (
+            source.map(|source| source.repo),
+            step != UpdateStep::Building,
+        )
+    })
+}
+
 async fn describe(state: &Shared) -> UpdateStatus {
     let (step, problem) = {
         let current = lock(&state.updates.0);
@@ -255,6 +268,12 @@ pub async fn set(
     let cancel = CancellationToken::new();
     {
         let mut current = lock(&state.updates.0);
+        // It may take away what is being built. What is cleared later sees this update.
+        if state.storage.is_clearing() {
+            return Err(bad_request(
+                "Storage is being cleared. Try again when that is done.",
+            ));
+        }
         if current.step != UpdateStep::Idle {
             return Err(bad_request("An update is already on its way."));
         }

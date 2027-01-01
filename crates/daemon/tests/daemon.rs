@@ -1187,6 +1187,7 @@ async fn a_run_streams_and_lands_in_history() {
             | DashboardEvent::AwakeChanged
             | DashboardEvent::WakeChanged
             | DashboardEvent::UpdateChanged
+            | DashboardEvent::StorageChanged
             | DashboardEvent::JobsChanged
             | DashboardEvent::CommandsChanged { .. }
             | DashboardEvent::InterruptedChanged
