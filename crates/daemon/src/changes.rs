@@ -299,8 +299,9 @@ pub(crate) fn in_words(finding: &SecretFinding) -> String {
 }
 
 /// Stops a commit of what is staged in `index`, or else in the user's own, if it seems to hold
-/// secrets. `confirmed` are files that the user has confirmed by name, and `anyway` stands for all that they have read. Answers with what to tell them after the commit,
-/// and the files that were not looked into.
+/// secrets. `confirmed` are files that the user has confirmed by name, and `anyway` stands for all
+/// that they have read. Answers with what to tell them after the commit, and the files that were
+/// not looked into.
 async fn check_secrets(
     repo: &Repo,
     index: Option<&std::path::Path>,
