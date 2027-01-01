@@ -1011,6 +1011,28 @@ async fn steps_run_one_after_the_other_and_their_work_is_committed() {
 }
 
 #[tokio::test]
+async fn a_step_that_leaves_a_secret_waits_with_its_files_as_they_were() {
+    let c = Cockpit::start();
+    init_repo(&c);
+    let id = create(&c).await;
+    action(&c, attach(&id, ID)).await;
+    let token = format!("gh{}_{}", "p", "a1B2c3D4e5F6".repeat(3));
+    fs::write(c.path("to-write"), format!("one\n{token}\n")).unwrap();
+    let mut draft = draft("brain write one.txt", ID, vec![]);
+    draft["pause"] = json!(false);
+    let saved = apply_latest(&c, &id, json!({"type":"save","card":null,"draft":draft})).await;
+    let card = saved["cards"][0]["id"].as_str().unwrap().to_owned();
+    apply_latest(&c, &id, json!({"type":"start","cards":[card]})).await;
+    let end = wait_state(&c, &id, &card, "review").await;
+    let error = end["cards"][0]["error"].as_str().unwrap();
+    assert!(error.contains("one.txt:2 (GitHub token)"), "{error}");
+    assert!(!error.contains(&token), "{error}");
+    assert_eq!(in_app(&c, &["log", "--format=%s"]), "fixture\n");
+    // Not staged either.
+    assert_eq!(in_app(&c, &["status", "--porcelain"]), "?? one.txt\n");
+}
+
+#[tokio::test]
 #[cfg_attr(not(target_os = "macos"), ignore = "checks run only on macOS")]
 async fn stopping_project_checks_interrupts_the_card_without_a_repair_turn() {
     let c = Cockpit::start();

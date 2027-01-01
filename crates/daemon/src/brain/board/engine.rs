@@ -2,7 +2,10 @@
 //! No polling and no supervisor prompt. Only approved, queued work can start.
 use super::*;
 use crate::brain::quote::foreign;
-use crate::changes::{git::Git, must};
+use crate::changes::{
+    git::{Git, Scratch},
+    must,
+};
 use protocol::{BudgetDecision, ChatEvent, HostKind, UsageProvider};
 use tokio::sync::oneshot;
 
@@ -166,6 +169,58 @@ fn secret(entry: &str) -> Option<&str> {
         .find(|name| crate::changes::is_secret(name))
 }
 
+/// What a commit of this index would hold.
+async fn tree(git: &Git, index: Option<&Path>) -> Result<Vec<u8>, String> {
+    git.read(index, ["write-tree"], vec![])
+        .await
+        .map_err(|e| e.1)
+}
+
+/// Looks for secrets in all that a step left behind, and answers with the tree it has looked at.
+/// It works on an index of its own, so that what it refuses is not left staged.
+async fn check_rest(git: &Git) -> Result<Vec<u8>, String> {
+    let words = |e: ApiFailure| e.1;
+    let scratch = Scratch::new().map_err(words)?;
+    let index = scratch.index();
+    let own = git.line(&["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+    let own = own.await.map_err(words)?;
+    // Without one yet, nothing is staged.
+    if let Some(own) = own.filter(|own| Path::new(own).exists()) {
+        std::fs::copy(own, &index).map_err(|e| format!("Cannot read git's index: {e}"))?;
+    }
+    let mut add = git.plain();
+    add.args(["add", "--all"]).env("GIT_INDEX_FILE", &index);
+    must(add).await.map_err(words)?;
+    // Nobody is here to say that it may be committed anyway.
+    let found = git
+        .check_secrets(Some(index.clone()), Vec::new())
+        .await
+        .map_err(|e| {
+            format!("Its changes could not be checked for secrets, so they were not committed: {e}. Look at them under Source control.")
+        })?;
+    if let Some(first) = found.findings.first() {
+        let more = found.findings.len() - 1 + found.more as usize;
+        let more = match more {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        return Err(format!(
+            "Its changes seem to hold secrets, so they were not committed: {}{more}. Look at them under Source control.",
+            crate::changes::in_words(first)
+        ));
+    }
+    if found.cut {
+        return Err(
+            "Its changes are too large to check all of them for secrets, so they were not committed. Look at them under Source control."
+                .into(),
+        );
+    }
+    if let Some(words) = crate::secrets::not_checked(&found) {
+        tracing::warn!("{words}");
+    }
+    tree(git, Some(&index)).await
+}
+
 /// Commits what a step left behind, on this Mac only.
 async fn commit_rest(state: &Shared, git: &Git, title: &str) -> Result<Option<String>, String> {
     let words = |e: ApiFailure| e.1;
@@ -183,10 +238,17 @@ async fn commit_rest(state: &Shared, git: &Git, title: &str) -> Result<Option<St
             "{name} may hold secrets, so its changes were not committed. Look at them under Source control."
         ));
     }
+    let checked = check_rest(git).await?;
     state.work().await.map_err(words)?;
     let mut add = git.plain();
     add.args(["add", "--all"]);
     must(add).await.map_err(words)?;
+    if tree(git, None).await? != checked {
+        return Err(
+            "Its files changed while they were checked for secrets, so they were not committed. Look at them under Source control."
+                .into(),
+        );
+    }
     state.work().await.map_err(words)?;
     let mut commit = git.plain();
     commit.args(["commit", "--quiet", "-m", title]);

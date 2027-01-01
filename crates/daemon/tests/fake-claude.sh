@@ -158,7 +158,7 @@ record "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$quoted\
 init
 case "$prompt" in
     *"brain hold"*) touch "$HOME/brain-started"; wait_for brain-release; result 'done'; exit 0 ;;
-    *"brain write "*) echo made > "$(printf '%s' "$prompt" | sed -n 's/.*brain write \([^ ]*\).*/\1/p' | head -1)"; result 'written'; exit 0 ;;
+    *"brain write "*) { cat "$HOME/to-write" 2> /dev/null || echo made; } > "$(printf '%s' "$prompt" | sed -n 's/.*brain write \([^ ]*\).*/\1/p' | head -1)"; result 'written'; exit 0 ;;
     *"Request from "*)
         case "$prompt" in
             *"helper hold"*) touch "$HOME/helper-started"; wait_for helper-release ;;
