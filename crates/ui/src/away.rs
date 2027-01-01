@@ -28,6 +28,8 @@ const PERIOD: &str = "cockpit.away";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// After waking up it can take a while until the daemon can be reached.
 const TRY_AGAIN_MS: u32 = 5_000;
+/// Everything that asks for an answer before the page can be used again.
+const DIALOGS: &str = "dialog[open], [aria-modal=\"true\"]";
 
 #[derive(Clone)]
 struct View {
@@ -130,6 +132,10 @@ impl Away {
     fn in_sight(self) {
         let (now, last) = (now_ms(), last_seen());
         if let Some(period) = Period::ended(last, now) {
+            // The page may have been in sight too shortly to show the last one.
+            let waits = (self.ready).try_update_untracked(Option::take).flatten();
+            let untold = self.period.get_untracked();
+            let period = period.with(untold.or(waits.and_then(|view| view.period)));
             storage::set(PERIOD, &period.write());
             self.period.set(Some(period));
         } else if !is_due(last, now) {
@@ -178,7 +184,8 @@ impl Away {
         !is_hidden()
             && !is_asked_for
             && !is_typing(self.last_key.get_value(), now_ms())
-            && !is_there("dialog[open], .mac-screen, .has-keyboard")
+            && !is_there(DIALOGS)
+            && !is_there(".has-keyboard")
     }
 
     /// It does not come back after a reload either.
@@ -198,8 +205,8 @@ impl Away {
     fn escape(self, event: &KeyboardEvent) {
         let target = event.target().and_then(|t| t.dyn_into::<Element>().ok());
         // There it belongs to the program that runs.
-        let is_taken = target.is_some_and(|t| matches!(t.closest(".xterm"), Ok(Some(_))))
-            || is_there("dialog[open]");
+        let is_taken =
+            target.is_some_and(|t| matches!(t.closest(".xterm"), Ok(Some(_)))) || is_there(DIALOGS);
         if self.view.with_untracked(Option::is_some) && !is_taken && !event.is_composing() {
             event.stop_propagation();
             event.prevent_default();

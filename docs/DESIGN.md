@@ -529,7 +529,7 @@ told why it asks, nor the id of the call.
   (`cockpit.last-seen`, per device). If that is 10 minutes old when the page is in sight again,
   it was away, however that came about. The summary waits until no dialog is open and nobody
   has typed for 3 s, and never takes the focus. Not dismissed, it comes back after a reload
-  for 10 minutes. Several runs of a chat are one row, about the last. The palette has the last
+  for 10 minutes. If there was no time to show it, the next one begins where it did. Several runs of a chat are one row, about the last. The palette has the last
   24 hours as "Recent activity".
 - **The running creature** is one strip of poses, moved by a `steps()` animation of
   `transform`, so the browser neither lays out nor paints for it.

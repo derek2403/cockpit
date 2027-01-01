@@ -26,6 +26,12 @@ impl Period {
         (now.saturating_sub(since) >= AWAY).then_some(Self { since, back: now })
     }
 
+    /// Together with an earlier one that the user was not told about.
+    pub fn with(self, untold: Option<Self>) -> Self {
+        let since = untold.map_or(self.since, |untold| untold.since.min(self.since));
+        Self { since, ..self }
+    }
+
     /// One that was found before the page was loaded again, and not dismissed.
     pub fn read(text: &str, now: u64) -> Option<Self> {
         let (since, back) = text.split_once('-')?;
@@ -71,6 +77,14 @@ mod tests {
         // The first visit, and a clock that was set back.
         assert_eq!(Period::ended(None, NOW), None);
         assert_eq!(Period::ended(Some(NOW + 60 * MINUTE), NOW), None);
+    }
+
+    #[test]
+    fn what_was_not_told_is_told_the_next_time() {
+        let period = |since, back| Period { since, back };
+        let second = period(200, 300);
+        assert_eq!(second.with(Some(period(50, 190))), period(50, 300));
+        assert_eq!(second.with(None), second);
     }
 
     #[test]
