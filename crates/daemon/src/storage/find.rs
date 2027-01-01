@@ -11,7 +11,7 @@ use std::{
 
 use protocol::StorageKind;
 
-use super::dir::{Budget, Dir, Sort, Stopped};
+use super::dir::{Budget, CARGO_LOCKS, Dir, Sort, Stopped};
 
 /// How far below an open folder, or `WATCH_ROOT`, build folders are looked for.
 pub(super) const MAX_DEPTH: usize = 8;
@@ -173,7 +173,11 @@ pub(super) fn parts<E>(
             Ok(())
         }
         _ => {
-            for name in root.names().unwrap_or_default() {
+            let mut names = root.names().unwrap_or_default();
+            // What it is known by goes last, so that the rest can be cleared another time
+            // if this ends early.
+            names.sort_by_key(|name| NEXT_SIGNS.contains(&name.as_c_str()));
+            for name in names {
                 each(root, &name)?;
             }
             Ok(())
@@ -181,7 +185,7 @@ pub(super) fn parts<E>(
     }
 }
 
-/// Whole folders with cargo's lock in them, which it puts where it builds. Other things
+/// Whole folders with a lock of cargo in them, which it puts where it builds. Other things
 /// that lie in a target folder, such as scripts of the user, are nobody's to delete.
 fn cargo_parts<E>(
     dir: &Dir,
@@ -195,7 +199,7 @@ fn cargo_parts<E>(
         let Ok(child) = dir.child(&name) else {
             continue;
         };
-        if child.has_file(c".cargo-lock") {
+        if CARGO_LOCKS.iter().any(|lock| child.has_file(lock)) {
             each(dir, &name)?;
         } else if depth < CARGO_DEPTH {
             cargo_parts(&child, depth + 1, each)?;
@@ -487,13 +491,15 @@ pub(super) mod tests {
             ],
         );
         target(&target_dir.join("ui"), &[]);
+        // With a build folder of its own (`build.build-dir`), cargo has only this one there.
+        write(&target_dir.join("split/.cargo-build-lock"), "");
         write(&target_dir.join("browser/check.mjs"), "mine");
         write(&target_dir.join("notes.md"), "mine");
         write(&target_dir.join("doc/index.html"), "docs");
         symlink(target_dir.join("debug"), target_dir.join("latest")).unwrap();
         assert_eq!(
             part_names(StorageKind::Rust, &target_dir),
-            ["debug", "debug", "release", "wasm-release"]
+            ["debug", "debug", "release", "split", "wasm-release"]
         );
         assert!(has_parts(
             StorageKind::Rust,

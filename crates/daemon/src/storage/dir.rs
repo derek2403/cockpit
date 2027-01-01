@@ -21,6 +21,13 @@ use crate::safe_fs;
 pub(super) const MAX_DEPTH: usize = 40;
 /// Files with several names are remembered up to this many, to count them once.
 const MAX_LINKED: usize = 2_000_000;
+/// What cargo locks in a folder that it builds in. Which of them are there depends on its
+/// version and on what was asked of it.
+pub(super) const CARGO_LOCKS: [&CStr; 3] = [
+    c".cargo-lock",
+    c".cargo-build-lock",
+    c".cargo-artifact-lock",
+];
 const OPEN: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,18 +184,38 @@ impl Dir {
         Ok(names)
     }
 
-    /// The first bytes of a file in it.
-    pub fn start_of(&self, name: &CStr, most: u64) -> Option<Vec<u8>> {
-        plain(name).ok()?;
+    fn file(&self, name: &CStr) -> io::Result<File> {
+        plain(name)?;
         // Not blocking, as a pipe could have taken its place.
         let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
         // SAFETY: the folder is open, and the name outlives the call.
         let fd = unsafe { libc::openat(self.0.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 {
-            return None;
+            return last_error();
         }
         // SAFETY: just opened, and nobody else has it.
-        let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    /// Whether cargo builds something in it is for cargo's own locks to say. As long as the
+    /// files are kept, a build that starts waits. `None` if one is at work.
+    pub fn hold_builds(&self) -> Option<Vec<File>> {
+        let mut held = Vec::new();
+        for name in CARGO_LOCKS {
+            let Ok(file) = self.file(name) else { continue };
+            // SAFETY: the file is open.
+            let done = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if done != 0 && io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock {
+                return None;
+            }
+            held.push(file);
+        }
+        Some(held)
+    }
+
+    /// The first bytes of a file in it.
+    pub fn start_of(&self, name: &CStr, most: u64) -> Option<Vec<u8>> {
+        let file = self.file(name).ok()?;
         if !file.metadata().ok()?.is_file() {
             return None;
         }
@@ -351,11 +378,19 @@ impl<'a> Remover<'a> {
 
     /// Everything in `dir`, which itself stays.
     pub fn empty(&mut self, dir: &Dir, depth: usize) -> Result<(), Stopped> {
-        let Ok(names) = dir.names() else {
+        let Ok(mut names) = dir.names() else {
             self.left += 1;
             return Ok(());
         };
+        // Cargo's locks go last, and only once the rest has gone: what is left without them
+        // would not be recognised any more, and could never be cleared.
+        let is_mark = |name: &CString| CARGO_LOCKS.contains(&name.as_c_str());
+        names.sort_by_key(is_mark);
+        let before = self.left;
         for name in names {
+            if is_mark(&name) && self.left > before {
+                break;
+            }
             self.remove(dir, &name, depth)?;
         }
         Ok(())
@@ -580,6 +615,44 @@ mod tests {
         assert_eq!(remover.left, 0);
         assert!(root.join("item").is_dir());
         assert_eq!(fs::read_dir(root.join("item")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_build_that_goes_only_in_part_keeps_its_mark() {
+        let (_tmp, root) = scratch();
+        fs::create_dir_all(root.join("debug/deps/deep")).unwrap();
+        for file in [".cargo-lock", "app", "zlast"] {
+            fs::write(root.join("debug").join(file), "x").unwrap();
+        }
+        let cancel = CancellationToken::new();
+        let dir = Dir::open(&root).unwrap();
+        // What is in `deps` is too deep to go.
+        let mut remover = Remover::new(&cancel, disk(&root));
+        remover.remove(&dir, c"debug", MAX_DEPTH - 1).unwrap();
+        assert!(remover.left > 0);
+        assert!(!root.join("debug/app").exists() && !root.join("debug/zlast").exists());
+        assert!(root.join("debug/.cargo-lock").is_file());
+        let mut remover = Remover::new(&cancel, disk(&root));
+        remover.remove(&dir, c"debug", 0).unwrap();
+        assert!(remover.left == 0 && !root.join("debug").exists());
+    }
+
+    #[test]
+    fn builds_of_cargo_are_held_back_and_noticed() {
+        let (_tmp, root) = scratch();
+        fs::write(root.join(".cargo-lock"), "").unwrap();
+        fs::write(root.join(".cargo-build-lock"), "").unwrap();
+        let dir = Dir::open(&root).unwrap();
+        let cargo = File::open(root.join(".cargo-build-lock")).unwrap();
+        // As cargo does, also where several builds share it.
+        cargo.try_lock_shared().unwrap();
+        assert!(dir.hold_builds().is_none());
+        cargo.unlock().unwrap();
+        let held = dir.hold_builds().unwrap();
+        assert_eq!(held.len(), 2);
+        assert!(cargo.try_lock_shared().is_err());
+        drop(held);
+        cargo.try_lock_shared().unwrap();
     }
 
     #[test]

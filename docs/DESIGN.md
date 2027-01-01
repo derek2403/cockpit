@@ -783,8 +783,10 @@ told why it asks, nor the id of the call.
     `node_modules`, `.git` or one that was found, nor in hidden folders and `Library` right in the
     home folder. A target folder is known by cargo's tag (which other tools write too, so it
     has to name cargo) or its `.rustc_info.json`, `.next` and `.turbo` by what is in them and the
-    project beside them. Of a target folder only what has cargo's `.cargo-lock` in it goes, as
-    people keep files of their own there. So `target/doc` and the like stay.
+    project beside them. Of a target folder only what has a lock of cargo in it goes
+    (`.cargo-lock`, `.cargo-build-lock` or `.cargo-artifact-lock`), as people keep files of their
+    own there. So `target/doc` and the like stay. The locks are deleted last, so that the rest
+    is still recognised when clearing ends early.
   - *Download caches* are fixed paths below the home folder: npm, Yarn, pnpm, pip, uv and
     Homebrew. Caches moved elsewhere by a setting are not found.
   - *Measuring* runs on a thread of its own at low priority, for 10 minutes or 30 million
@@ -798,8 +800,9 @@ told why it asks, nor the id of the call.
   - *In use* means: a chat, Brain step or terminal program of cockpit at work in the project, a
     process of this user that works in it, was started from the item or has a file open in it,
     or the tool that fills the cache. A shell at its prompt does not count. The system is asked
-    right before, and every 5 s while deleting goes on. If it cannot be asked, nothing goes.
-    What starts in a project while its folder is being deleted is not held back.
+    right before, with an answer at most 1 s old. If it cannot be asked, nothing goes. Cargo's
+    locks are held while its folder is deleted, so a build that starts waits and then begins
+    afresh. Next.js and Turborepo are not held back.
   - *An update* of cockpit keeps the target folders of its checkout from the start of the build
     until it is installed, and none can be started while something is cleared.
   - *Low space* is below 10% or 15 GB (`LOW_SPACE_*`), looked at every 5 minutes. One push is sent,

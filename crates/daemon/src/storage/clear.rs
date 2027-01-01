@@ -19,7 +19,7 @@ use super::{
 use crate::state::AppState;
 
 /// Deleting a large folder takes a while, and what is in use changes meanwhile.
-const LOOK_AGAIN: Duration = Duration::from_secs(5);
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
 pub(super) struct Outcome {
@@ -105,7 +105,19 @@ pub(super) fn run(state: &AppState, scan: Option<&Scan>, ids: Vec<String>) -> Ou
             continue;
         }
         let mut remover = Remover::new(&state.shutdown, disk);
+        let mut is_building = false;
         let done = find::parts(item.kind, &opened.root, &mut |dir, name| {
+            // A build may have started since the processes were looked at.
+            let _held = match item.kind {
+                StorageKind::Rust => match dir.child(name).map(|build| build.hold_builds()) {
+                    Ok(None) => {
+                        is_building = true;
+                        return Ok(());
+                    }
+                    held => held.ok().flatten(),
+                },
+                _ => None,
+            };
             remover.remove(dir, name, 0)
         });
         let is_gone = done.is_ok() && remover.left == 0;
@@ -116,6 +128,10 @@ pub(super) fn run(state: &AppState, scan: Option<&Scan>, ids: Vec<String>) -> Ou
         tracing::info!("cleared {}: {} bytes", item.label, remover.freed);
         outcome.freed += remover.freed;
         match (done, remover.left) {
+            (Ok(()), _) if is_building => {
+                outcome.refuse(item, "cargo is building in it");
+                outcome.smaller.push(item.id.clone());
+            }
             (Ok(()), 0) => {
                 outcome.cleared.push(item.id.clone());
                 outcome.gone.push(item.id.clone());
