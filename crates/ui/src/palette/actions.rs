@@ -188,6 +188,12 @@ pub static ACTIONS: &[Action] = &[
         Run::Press(".schedule-button"),
     ),
     action(
+        "Recent activity",
+        "while you were away journal history finished failed",
+        Glyph::Clock,
+        Run::Do(|doors| doors.cockpit.away.recent(doors.cockpit)),
+    ),
+    action(
         "Previews",
         "localhost site browser",
         Glyph::Globe,

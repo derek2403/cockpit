@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod ask;
 mod attachments;
+mod away;
 mod blocks;
 mod brain;
 mod brain_tree;

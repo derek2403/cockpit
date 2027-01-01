@@ -15,6 +15,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::api::{self, Failure, Link, LinkEvent};
+use crate::away::Away;
 use crate::changes::Review;
 use crate::chat::Chat;
 use crate::chime;
@@ -101,6 +102,7 @@ pub struct Cockpit {
     pub mac: MacSection,
     pub wake: Wake,
     pub update: Updates,
+    pub away: Away,
     pub tabs: Tabs,
     pub changes: Review,
     pub runs: crate::run::Runs,
@@ -260,6 +262,7 @@ impl Cockpit {
             mac: MacSection::new(),
             wake: Wake::new(),
             update: Updates::new(),
+            away: Away::new(),
             tabs: Tabs::new(),
             changes: Review::new(),
             runs: crate::run::Runs::new(),

@@ -1,0 +1,162 @@
+/* "While you were away": a card under the top bar, and a sheet on the phone. */
+
+.away {
+  position: fixed;
+  z-index: 40;
+  top: calc(var(--top) + var(--bar) + 8px);
+  right: calc(var(--right) + 12px);
+  display: flex;
+  flex-direction: column;
+  width: 380px;
+  max-height: min(560px, calc(var(--page-height, 100dvh) - var(--top) - var(--bar) - var(--bottom) - 24px));
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  outline: 0;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+
+.away-scrim {
+  display: none;
+}
+
+.away header {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 12px 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.away h2 {
+  margin: 0;
+  font-size: var(--size-text);
+  font-weight: 600;
+}
+
+.away header p {
+  margin: 2px 0 0;
+  font-size: var(--size-meta);
+}
+
+.away header .button {
+  flex: none;
+}
+
+.away-list {
+  padding: 4px 8px 8px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+
+.away-list > p {
+  margin: 8px;
+  font-size: var(--size-ui);
+}
+
+.away h3 {
+  margin: 10px 8px 2px;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  font-weight: 500;
+}
+
+.away h3 small {
+  font-size: inherit;
+}
+
+.away ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.away-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+
+button.away-row:hover {
+  background: var(--hover);
+}
+
+.away-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 20px;
+  color: var(--muted);
+}
+
+.away-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  line-height: 20px;
+}
+
+.away-text b {
+  overflow: hidden;
+  color: var(--strong);
+  font-size: var(--size-ui);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.away-text small {
+  color: var(--muted);
+  font-size: var(--size-meta);
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.away time {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--size-meta);
+  line-height: 20px;
+}
+
+@media (pointer: coarse) {
+  .away-row {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 620px) {
+  .away-scrim {
+    position: fixed;
+    z-index: 40;
+    display: block;
+    inset: 0;
+    background: var(--veil);
+  }
+
+  .away {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    max-height: min(80%, calc(var(--page-height, 100dvh) - var(--top) - 24px));
+    border-width: 1px 0 0;
+    border-radius: 14px 14px 0 0;
+  }
+
+  .away-list {
+    padding: 4px calc(8px + var(--right)) calc(12px + var(--bottom)) calc(8px + var(--left));
+  }
+}

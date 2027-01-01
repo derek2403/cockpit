@@ -510,6 +510,7 @@ pub(crate) fn Dashboard(gate: RwSignal<Gate>, on_change: Callback<Settings>) -> 
             <crate::brain::CopiesLeft />
             <crate::rewind::Dialog />
             <crate::palette::Palette />
+            <crate::away::AwaySummary />
             <PreviewsDialog />
             {crate::host::is_mac().then(|| view! { <UpdateDialog /> })}
             <ScheduleDialog />
